@@ -90,7 +90,7 @@ private data Found(
 private found(outputs: Vector[Output]) -> Result[(Found, Probed), string]
   if outputs.length != 1 then return Err("the probe gave no output")
   val o = outputs(0)
-  if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+  if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
   val p = readProbed(o.stdout)
   Ok((foundIn(p)?, p))
 
@@ -150,11 +150,11 @@ sizeShown(n: long) -> string
   val units = ["KiB", "MiB", "GiB", "TiB"]
   var v = real(n) / 1024.0
   var u = 0
-  while v >= 1024.0 && u < units.length - 1
+  while v >= 1024.0 and u < units.length - 1
     v = v / 1024.0
     u += 1
   val tenths = long(v * 10.0 + 0.5)
-  s"${tenths / 10}.${tenths % 10} ${units(u)}"
+  s"${tenths / 10}.${tenths rem 10} ${units(u)}"
 
 // The kind of what is at a path, in words: `a directory`, `a symlink`.
 private kindWords(kind: string) -> string = kind match
@@ -238,10 +238,10 @@ private changedAttributeLines(
   val out = StringWriter()
   val owner = changes.exists(c -> c.field == "owner")
   val group = changes.exists(c -> c.field == "group")
-  if owner || group
+  if owner or group
     val o = text(node, "owner")
     val g = text(node, "group")
-    if owner && g.isDefined then out.write(s"chown ${quote(s"${o.get}:${g.get}")?} $target\n")
+    if owner and g.isDefined then out.write(s"chown ${quote(s"${o.get}:${g.get}")?} $target\n")
     else if owner then out.write(s"chown ${quote(o.get)?} $target\n")
     else out.write(s"chgrp ${quote(g.get)?} $target\n")
   if changes.exists(c -> c.field == "mode") then out.write(
@@ -276,12 +276,12 @@ impl Content
 // The number of lines in `t` in words: `1 line`, `9 lines`; a last line without its end counts.
 private lineCount(t: string) -> string
   var n = t.count(c -> c == '\n')
-  if t.nonEmpty && !t.endsWith("\n") then n += 1
+  if t.nonEmpty and not t.endsWith("\n") then n += 1
   if n == 1 then "1 line" else s"$n lines"
 
 // `bytes` as text, when they are UTF-8 holding no NUL.
 private textOf(bytes: Array[byte]) -> Option[string] = string.fromUtf8(bytes) match
-  Ok(t) if !t.exists(c -> int(c) == 0) -> Some(t)
+  Ok(t) if not t.exists(c -> int(c) == 0) -> Some(t)
   _ -> None
 
 // The content `node` declares.
@@ -314,13 +314,13 @@ private validateLine(node: Node) -> Result[Option[string], string] = node.field(
     // parameter stands there as it is; anywhere else it takes quotes of its own.
     val inner = text.replace("\\" + stagedPath, "${1}")
     val t = inner.replace(s"'$stagedPath'", "%s").replace(stagedPath, "%s")
-    if inner == text && !t.contains("%s") then return Err(
+    if inner == text and not t.contains("%s") then return Err(
       "a `validate` command names the file it checks as `%s`"
     )
     Ok(Some(s"/bin/sh -c ${quote(t.replace("%s", "\"$1\""))?} fettle \"$$t\" </dev/null"))
   Some(CommandV(program, args, None, false)) ->
     val words = word(StrV(program)) :: args.map(a -> word(a).replace(stagedPath, "%s"))
-    if !words.exists(w -> w.contains("%s")) then return Err(
+    if not words.exists(w -> w.contains("%s")) then return Err(
       "a `validate` command names the file it checks as `%s`"
     )
     val out = Buffer[string]()
@@ -339,13 +339,13 @@ class FileProvider(): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     val c = if present(node) then contentOf(node, ctx)? else None
     val wanted = c.filter(
-      x -> !x.secret && x.text.isDefined && x.bytes.length <= diffLimit
+      x -> not x.secret and x.text.isDefined and x.bytes.length <= diffLimit
     ).map(x -> x.sha256)
     Ok([pathProbe(node.id.title, wanted)?])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val (f, probed) = found(outputs)?
-    if !present(node)
+    if not present(node)
       return f.kind match
         "absent" -> Ok(Delta(InSync, "", [], None, probed))
         "file" -> Ok(Delta(Remove, "", [], None, probed))
@@ -376,7 +376,7 @@ class FileProvider(): Provider
               (
                 Some(after),
                 Some(before),
-              ) if !c.secret && textOf(before.utf8).isDefined && !before.contains("\u{FFFD}") ->
+              ) if not c.secret and textOf(before.utf8).isDefined and not before.contains("\u{FFFD}") ->
                 Some((before, after))
               _ -> None
             diff = shownDiff
@@ -385,7 +385,7 @@ class FileProvider(): Provider
           _ -> ()
         val attrs = attributeChanges(node, f)
         changes ++= attrs
-        if !attrs.isEmpty then words += changesText(attrs)
+        if not attrs.isEmpty then words += changesText(attrs)
         if changes.isEmpty then Ok(Delta(InSync, "", [], None, probed))
         else Ok(Delta(Modify, words.mkString(", "), changes.toVector, diff, probed))
       k -> Err(s"the path is ${kindWords(k)}, not a file")
@@ -399,9 +399,9 @@ class FileProvider(): Provider
     val content = contentOf(node, ctx)?
     val f = foundIn(delta.current)?
     val rewrite = delta.op == Create
-      || f.kind == "link"
-      || delta.changes.exists(c -> c.field == "content")
-    if !rewrite
+      or f.kind == "link"
+      or delta.changes.exists(c -> c.field == "content")
+    if not rewrite
       val lines = changedAttributeLines(node, p, delta.changes)?
       return Ok([Step(script(lines), Array.empty[byte](), lines.trim)])
     val body = StringWriter()
@@ -430,8 +430,8 @@ class DirectoryProvider(): Provider
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val (f, probed) = found(outputs)?
-    if !present(node)
-      if node.field("source").isDefined || node.field("purge") == Some(BoolV(true))
+    if not present(node)
+      if node.field("source").isDefined or node.field("purge") == Some(BoolV(true))
         return Err("a directory declared absent takes neither `source` nor `purge`")
       if node.field("recurse") == Some(BoolV(true)) then return Err(
         "a directory declared absent takes no `recurse`"
@@ -470,7 +470,7 @@ class DirectoryProvider(): Provider
 // subdirectory the directory's `source` tree made (decision 166).
 private purgedDirs(node: Node, g: Graph) -> Vector[string] =
   [node.id.title] ++ g.nodes.filter(
-    n -> n.id.kind == "directory" && n.tree == node.id.title
+    n -> n.id.kind == "directory" and n.tree == node.id.title
   ).map(n -> n.id.title)
 
 // The paths the resources of `g` declare, each keeping itself and what is below it from a `purge`:
@@ -487,7 +487,7 @@ private declaredPaths(g: Graph) -> Vector[string]
       _ -> ()
     for f in ["into", "creates"]
       text(n, f) match
-        Some(p) if n.id.kind == "archive" || n.id.kind == "command" -> out += p
+        Some(p) if n.id.kind == "archive" or n.id.kind == "command" -> out += p
         _ -> ()
   out.toVector
 
@@ -496,7 +496,7 @@ private data Purged(path: string, dir: bool)
 
 // A path as a plan's line shows it: quoted when it holds a control character.
 private pathShown(p: string) -> string = if p.exists(
-  c -> int(c) < 32 || int(c) == 127
+  c -> int(c) < 32 or int(c) == 127
 ) then graphQuote(p) else p
 
 // What a `purge` of a directory removes: every entry that `purgedDirs` holds and that no resource of
@@ -529,7 +529,7 @@ class PurgeProvider(): Provider
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
     val o = outputs(0)
-    if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+    if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val probed = readProbed(o.stdout)
     val gone = undeclared(node, probed, ctx)?
     if gone.isEmpty then return Ok(Delta(InSync, "", [], None, probed))
@@ -566,16 +566,16 @@ private undeclared(node: Node, probed: Probed, ctx: Context) -> Result[Vector[Pu
   val kept = declaredPaths(g)
   val gone = Buffer[Purged]()
   for (k, v) in probed.entries
-    if k != "entry" || v.isEmpty then continue
+    if k != "entry" or v.isEmpty then continue
     val path = encoding.fromHex(v.slice(1, v.byteLength)) match
       Ok(bytes) -> string.fromUtf8Lossy(bytes.toArray())
       Err(_) -> return Err("the probe printed an entry that is not hexadecimal")
     val name = path.slice(path.lastIndexOf("/") + 1, path.byteLength)
-    if !dirs.contains(parentOf(path)) || name.isEmpty || name == "." || name == ".."
+    if not dirs.contains(parentOf(path)) or name.isEmpty or name == "." or name == ".."
       return Err(
         s"the probe printed `${pathShown(path)}`, which is in no directory this purge empties"
       )
-    if !kept.exists(p -> within(p, path)) then gone += Purged(path, v.startsWith("d"))
+    if not kept.exists(p -> within(p, path)) then gone += Purged(path, v.startsWith("d"))
   Ok(gone.toVector.sortBy(p -> p.path))
 
 // --- symlink ---------------------------------------------------------------------------------------
@@ -589,7 +589,7 @@ class SymlinkProvider(): Provider
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val (f, probed) = found(outputs)?
-    if !present(node)
+    if not present(node)
       return f.kind match
         "absent" -> Ok(Delta(InSync, "", [], None, probed))
         "link" -> Ok(Delta(Remove, "", [], None, probed))

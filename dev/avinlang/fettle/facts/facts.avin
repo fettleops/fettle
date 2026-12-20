@@ -62,24 +62,24 @@ private val inits: Vector[string] = ["Systemd", "OpenRc", "Launchd", "NoInit"]
 // `f` when each of its names is a variant of its type and a version that must be a whole number is
 // one, otherwise what is wrong.
 private validated(f: Facts) -> Result[Facts, string]
-  if !oses.contains(f.os) then return Err(s"`${f.os}` is not an Os (${oses.mkString(", ")})")
-  if !distros.contains(f.distro) then return Err(
+  if not oses.contains(f.os) then return Err(s"`${f.os}` is not an Os (${oses.mkString(", ")})")
+  if not distros.contains(f.distro) then return Err(
     s"`${f.distro}` is not a Distro (${distros.mkString(", ")})"
   )
-  if !cpuNames.contains(f.arch) then return Err(
+  if not cpuNames.contains(f.arch) then return Err(
     s"`${f.arch}` is not a Cpu (${cpuNames.mkString(", ")})"
   )
-  if !inits.contains(f.init) then return Err(
+  if not inits.contains(f.init) then return Err(
     s"`${f.init}` is not an Init (${inits.mkString(", ")})"
   )
-  if wholeVersion(f.distro) && f.version.toLongOption().isEmpty
+  if wholeVersion(f.distro) and f.version.toLongOption().isEmpty
     return Err(s"the ${f.distro} version `${f.version}` is not a whole number")
   Ok(f)
 
 // Whether the distribution's version is a whole number.
 private wholeVersion(
     distro: string
-) -> bool = distro == "Debian" || distro == "Fedora" || distro == "Rhel"
+) -> bool = distro == "Debian" or distro == "Fedora" or distro == "Rhel"
 
 // Reads facts written as JSON, as a fixture or `fettle facts --json` writes them: an object with
 // `os`, `distro`, `version`, `arch`, `init`, `cpus`, `memory` (bytes), `hostname`, `user` and `root`,
@@ -91,7 +91,7 @@ readFacts(text: string) -> Result[Facts, string] = parseJson(text) match
     val num = (k: string) -> j.get(k).flatMap(v -> v.asLong).getOrElse(0)
     for k in ["os", "distro", "arch", "init"]
       if str(k).isEmpty then return Err(s"the facts have no `$k`")
-    val missing = omissible.filter(k -> !j.has(k))
+    val missing = omissible.filter(k -> not j.has(k))
     val at = (k: string) -> j.get(k).getOrElse(Json.Null)
     validated(
       Facts(
@@ -175,7 +175,7 @@ private addressIn(j: Json) -> Result[IpAddress, string] =
 
 private mountIn(j: Json) -> Result[FileSystem, string]
   val path = named(j, "path", "a mount")?
-  if !path.startsWith("/") then return Err(
+  if not path.startsWith("/") then return Err(
     s"the mount `$path` of the facts is not an absolute path"
   )
   Ok(
@@ -216,7 +216,7 @@ factsJson(f: Facts) -> string
     ("interfaces", jsonList(f.interfaces.map(i -> interfaceJson(i)))),
     ("mounts", jsonList(f.mounts.map(m -> mountJson(m)))),
     ("packages", jsonList(f.packages.map(p -> jsonQuote(p)))),
-  ].filter((k, _) -> !f.missing.contains(k)).map((k, v) -> s"\"$k\": $v")
+  ].filter((k, _) -> not f.missing.contains(k)).map((k, v) -> s"\"$k\": $v")
   // Reads of files are written where a run made some (decision 302).
   val read = if f.files.isEmpty then [] else [
     s"\"files\": ${jsonList(f.files.map(r -> fileJson(r)))}",
@@ -241,7 +241,7 @@ private mountJson(m: FileSystem) -> string
 // The facts as a person reads them, one a line, each named as the program names it; then the
 // interfaces and the mounts, a table each.
 showFacts(f: Facts) -> string
-  val distro = if f.version.isEmpty || f.distro == "Other" then f.distro else s"${f.distro} ${f.version}"
+  val distro = if f.version.isEmpty or f.distro == "Other" then f.distro else s"${f.distro} ${f.version}"
   val shown = if f.distro == "Other" then s"Other(${f.version})" else distro
   val rows = [
     ("os", f.os),
@@ -264,7 +264,7 @@ showFacts(f: Facts) -> string
     ("ipv4", f.ipv4.getOrElse("none")),
     ("ipv6", f.ipv6.getOrElse("none")),
     ("packages", s"${f.packages.length} installed"),
-  ].filter((k, _) -> !f.missing.contains(k))
+  ].filter((k, _) -> not f.missing.contains(k))
   val interfaces = f.interfaces.map(
     i -> [
       i.name,
@@ -297,8 +297,8 @@ private roundSize(bytes: long) -> string
     if bytes / step >= 1024
       step = step * 1024
       name = n
-  val tenths = (bytes / step) * 10 + (bytes % step) * 10 / step
-  if tenths % 10 == 0 then s"${tenths / 10}$name" else s"${tenths / 10}.${tenths % 10}$name"
+  val tenths = (bytes / step) * 10 + (bytes rem step) * 10 / step
+  if tenths rem 10 == 0 then s"${tenths / 10}$name" else s"${tenths / 10}.${tenths rem 10}$name"
 
 // The facts script: POSIX `sh` with `uname`, `id`, `getconf` and `/etc/os-release`, read-only, printing
 // one `key=value` line a fact. `init` is what is running as the init system: systemd when
@@ -460,7 +460,7 @@ parseFacts(text: string) -> Result[Facts, string]
     if eq <= 0 then return Err(s"line ${n + 1} of the facts is not `key=value`: `$line`")
     val key = line.slice(0, eq)
     val value = line.slice(eq + 1, line.byteLength)
-    if key.startsWith("net.") || key.startsWith("disk.") then many += (
+    if key.startsWith("net.") or key.startsWith("disk.") then many += (
       key,
       value,
     ) else kv(key) = value
@@ -534,13 +534,13 @@ private initOf(name: string) -> Result[string, string] = name match
 // A value of `/etc/os-release` without its quotes: `"…"` with `\"`, `\\`, `\$` and `` \` `` unescaped,
 // or `'…'` as it is.
 private unquoted(v: string) -> string
-  if v.byteLength >= 2 && v.startsWith("\"") && v.endsWith("\"")
+  if v.byteLength >= 2 and v.startsWith("\"") and v.endsWith("\"")
     val inner = v.slice(1, v.byteLength - 1)
     val out = StringWriter()
     var escaped = false
     for c in inner.chars
       if escaped
-        if !"\"\\$`".contains(c.toString()) then out.write("\\")
+        if not "\"\\$`".contains(c.toString()) then out.write("\\")
         out.write(c.toString())
         escaped = false
       elif c == '\\'
@@ -549,7 +549,7 @@ private unquoted(v: string) -> string
         out.write(c.toString())
     if escaped then out.write("\\")
     return out.text
-  if v.byteLength >= 2 && v.startsWith("'") && v.endsWith("'") then return v.slice(
+  if v.byteLength >= 2 and v.startsWith("'") and v.endsWith("'") then return v.slice(
     1,
     v.byteLength - 1,
   )
@@ -583,5 +583,5 @@ private distroOf(os: string, kv: Table[string, string]) -> Result[(string, strin
 // The facts of the host `t` reaches: the facts script run there, its output parsed.
 gather(t: Transport) -> Result[Facts, string]
   val ran = t.run(factsScript, Array.empty[byte]()).mapErr(e -> e.message)?
-  if !ran.succeeded then return Err(s"the facts script ${ran.endingText}: ${ran.err.trim}")
+  if not ran.succeeded then return Err(s"the facts script ${ran.endingText}: ${ran.err.trim}")
   parseFacts(ran.out)

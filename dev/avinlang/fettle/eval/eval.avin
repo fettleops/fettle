@@ -141,7 +141,7 @@ class Evaluator(
     declare()
     for r in facts.files
       hostFiles(r.path) = r
-    readsHost = !offline
+    readsHost = not offline
     val memberships = groups.filter(g -> g.hosts.exists(h -> h.name == hostName))
     if memberships.isEmpty
       diagnostics += Diagnostic(
@@ -158,7 +158,7 @@ class Evaluator(
           ApplyD(a) ->
             // `all`, a group holding the host, or the host itself by name.
             val group: Option[GroupDecl] =
-              if a.target == "all" || a.target == hostName then memberships.headOption
+              if a.target == "all" or a.target == hostName then memberships.headOption
               else memberships.find(g -> g.name == a.target)
             for g in group.toList
               val h = hostOf(g, hostName, facts, login.getOrElse(facts.user), a.target == "all")
@@ -167,7 +167,7 @@ class Evaluator(
               for c in a.calls
                 callStatement(c, env, "")
           _ -> ()
-    if !stopped then builder.expandTrees(listTree)
+    if not stopped then builder.expandTrees(listTree)
     val g = builder.finish()
     diagnostics ++= builder.diagnostics
     Evaluated(g, diagnostics.toVector, self, unread.toVector)
@@ -188,15 +188,15 @@ class Evaluator(
     )
     // Every kind's resource has `present`, `true` unless it is set (decision 277).
     if node.field("present") == Some(BoolV(false))
-      if !sets(k, "remove") then return Err(noRemove(k.name))
+      if not sets(k, "remove") then return Err(noRemove(k.name))
       // `exists` is set where `remove` is: the checker refuses `remove` without it.
-      if !partExists(k, node, probed)? then return Ok(Judged(Holds, NoneV, ""))
+      if not partExists(k, node, probed)? then return Ok(Judged(Holds, NoneV, ""))
       return Ok(Judged(Unwanted, part(k, "remove", node, Some(probed))?, ""))
     part(k, "ok", node, Some(probed))? match
       BoolV(true) -> Ok(Judged(Holds, NoneV, ""))
       BoolV(false) ->
         // A kind without `exists` cannot tell a missing resource from one that differs.
-        val verdict = if sets(k, "exists") && !partExists(
+        val verdict = if sets(k, "exists") and not partExists(
           k,
           node,
           probed,
@@ -226,7 +226,7 @@ class Evaluator(
     var found: Option[(Expr, int)] = None
     for (s, i) in k.body.zipWithIndex
       s match
-        ActionS(n, x, _) if n == name && found.isEmpty -> found = Some((x, i))
+        ActionS(n, x, _) if n == name and found.isEmpty -> found = Some((x, i))
         _ -> ()
     found match
       Some((e, i)) -> evaluated(e, s"action `$name`", scopeAt(k, node, i, None)?)
@@ -234,7 +234,7 @@ class Evaluator(
 
   override makes(node: Node) -> Result[Option[Vector[string]], string]
     val k = kindOf(node)?
-    if !sets(k, "makes") then return Ok(None)
+    if not sets(k, "makes") then return Ok(None)
     val items = part(k, "makes", node, None)? match
       ListV(vs) -> vs
       other -> return Err(s"its `makes` is `${other.shown}`, not a list of paths")
@@ -244,7 +244,7 @@ class Evaluator(
         PathV(t) -> t
         StrV(t) -> t
         other -> return Err(s"its `makes` holds `${other.shown}`, not a path")
-      if !p.startsWith("/") then return Err(
+      if not p.startsWith("/") then return Err(
         s"its `makes` names `$p`, which is not an absolute path"
       )
       out += normalAbsolute(p)
@@ -290,7 +290,7 @@ class Evaluator(
       None -> k.probeNames
     for s in k.body.take(at)
       s match
-        ValS(p, t, x, _) if !patternNames(p).exists(n -> readers.contains(n)) ->
+        ValS(p, t, x, _) if not patternNames(p).exists(n -> readers.contains(n)) ->
           val v = declaredAs(evaluated(x, s"`val ${showPattern(p)}`", env)?, t)
           matchPattern(p, v) match
             Some(bound) -> env = bound ++ env
@@ -364,7 +364,7 @@ class Evaluator(
     for s in settings
       s match
         FieldS(n, v, _) if connectionFields.exists((x, _) -> x == n) ->
-          if !given.contains(n) then order += n
+          if not given.contains(n) then order += n
           given(n) = expr(v, [])
         _ -> ()
     val address = expr(h.address, [])
@@ -409,7 +409,7 @@ class Evaluator(
       s match
         FieldS(n, v, _) -> given(n) = expr(v, [])
         _ -> ()
-    val vars: Value = if all || g.varsType.isEmpty then RecordV("", []) else typeAt(
+    val vars: Value = if all or g.varsType.isEmpty then RecordV("", []) else typeAt(
       g.varsType,
       g.span,
     ) match
@@ -470,7 +470,7 @@ class Evaluator(
       // Read through `host.hasPackage(name)` (decision 299).
       ("packages", "packages", SetV(f.packages.map(p -> StrV(p)))),
     ]
-    held.filter((_, source, _) -> !f.missing.contains(source)).map((name, _, v) -> (name, v))
+    held.filter((_, source, _) -> not f.missing.contains(source)).map((name, _, v) -> (name, v))
 
   private optional(t: Option[string]) -> Value = t.map(x -> StrV(x)).getOrElse(NoneV)
 
@@ -478,7 +478,7 @@ class Evaluator(
   private reachable(list: List[IpAddress]) -> Value =
     ListV(
       distinct(
-        list.map(a -> a.ip).filter(ip -> !ip.startsWith("127.") && ip != "::1").map(ip -> StrV(ip))
+        list.map(a -> a.ip).filter(ip -> not ip.startsWith("127.") and ip != "::1").map(ip -> StrV(ip))
       )
     )
 
@@ -528,8 +528,8 @@ class Evaluator(
         NoneV
       Some(r) -> fileValue(r)
       None ->
-        if !unread.contains(path) then unread += path
-        if !readsHost then error(
+        if not unread.contains(path) then unread += path
+        if not readsHost then error(
           "E0420",
           s"the facts given hold no read of `$path`: add it to their `files`, or plan against the host",
           s,
@@ -602,7 +602,7 @@ class Evaluator(
   // module comes before it.
   private variantAt(n: string, at: Span, other: bool) -> Option[(string, Variant)]
     val found = types.variants(n, at.file)
-    if other && !found.own then None else found.owners.headOption
+    if other and not found.own then None else found.owners.headOption
 
   // A role call in statement position; answers the resources it declared.
   private callStatement(
@@ -708,7 +708,7 @@ class Evaluator(
         env.find((k, _) -> k == n) match
           Some((_, v)) -> bound ++= refsOf(v)
           None -> ()
-      val left = o.names.filter(n -> !env.exists((k, _) -> k == n))
+      val left = o.names.filter(n -> not env.exists((k, _) -> k == n))
       val found = o.found ++ bound.toList
       if left.isEmpty then builder.trigger(
         found.flatMap(x -> builder.find(x).toList),
@@ -716,7 +716,7 @@ class Evaluator(
         o.action,
         o.span,
       )
-      else if !laterOns.isEmpty then laterOns.last += o with {found = found, names = left}
+      else if not laterOns.isEmpty then laterOns.last += o with {found = found, names = left}
 
   // Makes the trigger `on sources -> action` on the resource at `target`, written at `span`, or, when
   // a source names a value not yet bound, leaves it to the end of the block (`block`).
@@ -731,7 +731,7 @@ class Evaluator(
     val later = Buffer[string]()
     for x in sources
       x match
-        NameE(n, ns) if !laterOns.isEmpty && !visible(n, ns, env) -> later += n
+        NameE(n, ns) if not laterOns.isEmpty and not visible(n, ns, env) -> later += n
         _ -> now ++= refsOf(expr(x, env))
     if later.isEmpty then builder.trigger(
       now.toList.flatMap(x -> builder.find(x).toList),
@@ -744,9 +744,9 @@ class Evaluator(
   // Whether the name `n`, written at `at`, has a value in `env`, as `name` finds it.
   private visible(n: string, at: Span, env: List[(string, Value)]) -> bool =
     env.exists((k, _) -> k == n)
-      || ["host", "none", "true", "false"].contains(n)
-      || variantAt(n, at, false).isDefined
-      || valAt(n, at).isDefined
+      or ["host", "none", "true", "false"].contains(n)
+      or variantAt(n, at, false).isDefined
+      or valAt(n, at).isDefined
 
   // Runs a statement, answering the scope after it.
   private stmt(s: Stmt, env: List[(string, Value)], user: string) -> List[(string, Value)] = s match
@@ -791,7 +791,7 @@ class Evaluator(
             block(a.body, bound ++ env, user)
             done = true
           None -> ()
-      if !done then error("E0312", s"no arm of this `match` matches ${v.shown}", sp)
+      if not done then error("E0312", s"no arm of this `match` matches ${v.shown}", sp)
       env
     AsS(u, body, _) ->
       val who = text(expr(u, env))
@@ -799,9 +799,9 @@ class Evaluator(
       env
     AssertS(c, message, sp) ->
       // A condition or a message that stops on its own (`fail`, an overflow) has reported already.
-      if !truth(expr(c, env)) && !stopped
+      if not truth(expr(c, env)) and not stopped
         val m = message.map(x -> text(expr(x, env))).getOrElse(s"assertion failed: ${showExpr(c)}")
-        if !stopped then error("E0315", m, sp, "`assert`")
+        if not stopped then error("E0315", m, sp, "`assert`")
       env
     _ -> env
 
@@ -830,7 +830,7 @@ class Evaluator(
             LambdaE(ps, body, _) -> replacementText(lambdaNames(ps), body, env)
             _ -> expr(v, inner)
           spec.field(n) match
-            Some(f) if n == "source" && f.kind == PathT && mountOf(v.extent.file).isDefined ->
+            Some(f) if n == "source" and f.kind == PathT and mountOf(v.extent.file).isDefined ->
               value = packageSource(text(value), mountOf(v.extent.file).get, v.extent)
             Some(f) -> value = if f.kind == PathT then PathV(
               normalPath(text(value), v.extent)
@@ -872,7 +872,7 @@ class Evaluator(
       env: List[(string, Value)],
       out: Buffer[Value],
   )
-    if !mentions(e, ps)
+    if not mentions(e, ps)
       out += StrV(text(expr(e, env)))
       return
     e match
@@ -1024,7 +1024,7 @@ class Evaluator(
     PathV(normalAbsolute(s"$dir/$rel"))
 
   private normalPath(p: string, at: Span) -> string
-    if !p.startsWith("/")
+    if not p.startsWith("/")
       error("E0313", s"`$p` is not an absolute path", at, "relative path")
       return p
     normalAbsolute(p)
@@ -1062,7 +1062,7 @@ class Evaluator(
       ListE(items, _) -> ListV(items.map(i -> expr(i, env)))
       MapE(entries, _) -> MapV(entries.map((k, v) -> (expr(k, env), expr(v, env))))
       TupleE(items, _) -> RecordV("", items.map(i -> ("", expr(i, env))))
-      UnaryE("!", x, _) -> BoolV(!truth(expr(x, env)))
+      UnaryE("!", x, _) -> BoolV(not truth(expr(x, env)))
       UnaryE(_, x, s) -> expr(x, env) match
         IntV(v) -> if v == minLong then overflow(s) else IntV(-v)
         _ -> NoneV
@@ -1278,15 +1278,15 @@ class Evaluator(
         if y == minLong then return overflow(s)
         add(x, -y, s).map(v -> IntV(v)).getOrElse(NoneV)
       ("*", IntV(x), IntV(y)) ->
-        if x == minLong || y == minLong
-          if x != 0 && x != 1 && y != 0 && y != 1 then return overflow(s)
-        else if x != 0 && (y > maxLong / abs(x) || y < -maxLong / abs(x)) then return overflow(s)
+        if x == minLong or y == minLong
+          if x != 0 and x != 1 and y != 0 and y != 1 then return overflow(s)
+        else if x != 0 and (y > maxLong / abs(x) or y < -maxLong / abs(x)) then return overflow(s)
         IntV(x * y)
       ("/", IntV(_), IntV(0)) | ("%", IntV(_), IntV(0)) ->
         error("E0317", "division by zero", s, "divides by zero")
         NoneV
       ("/", IntV(x), IntV(y)) -> IntV(x / y)
-      ("%", IntV(x), IntV(y)) -> IntV(x % y)
+      ("%", IntV(x), IntV(y)) -> IntV(x rem y)
       ("..", IntV(x), IntV(y)) -> range(x, y, s)
       ("..<", IntV(x), IntV(y)) -> range(x, y - 1, s)
       _ -> BoolV(compare(op, a, b))
@@ -1294,7 +1294,7 @@ class Evaluator(
   private abs(x: long) -> long = if x < 0 then -x else x
 
   private add(x: long, y: long, s: Span) -> Option[long]
-    if (y > 0 && x > maxLong - y) || (y < 0 && x < minLong - y)
+    if (y > 0 and x > maxLong - y) or (y < 0 and x < minLong - y)
       overflow(s)
       return None
     Some(x + y)
@@ -1349,7 +1349,7 @@ class Evaluator(
       [a] ->
         val given = text(expr(a.value, env))
         val pkg = packageOf(a.value.extent.file, packages.map((p, _) -> p))
-        if pkg.isDefined && leavesPackage(given)
+        if pkg.isDefined and leavesPackage(given)
           error(
             "E0324",
             s"`local` in a package names `$given`, which is outside the package",
@@ -1378,7 +1378,7 @@ class Evaluator(
         val file = vaultPath(s.file, text(expr(a.value, env)))
         val name = text(expr(b.value, env))
         vaults(file) match
-          Names(ns) if !ns.contains(name) ->
+          Names(ns) if not ns.contains(name) ->
             error("E0322", s"the vault `$file` holds no secret `$name`", s, "no such secret")
           Unreadable(why) ->
             error("E0323", s"the vault `$file` $why", s, "unreadable vault")
@@ -1387,7 +1387,7 @@ class Evaluator(
       _ -> NoneV
     FieldE(NameE("secret", _), fn, _) ->
       val given = args.map(a -> expr(a.value, env))
-      if fn == "literal" || fn == "concat" then SecretV(fn, given)
+      if fn == "literal" or fn == "concat" then SecretV(fn, given)
       else SecretV(s"$fn ${given.map(v -> text(v)).mkString(" ")}", [])
     FieldE(target, method, ms) -> methodCall(expr(target, env), method, args, ms, env)
     NameE(n, ns) ->
@@ -1705,7 +1705,7 @@ class Evaluator(
     for (k, v) in es
       out += (k, more.find((x, _) -> x == k).map((_, w) -> w).getOrElse(v))
     for (k, v) in more
-      if !es.exists((x, _) -> x == k) then out += (k, v)
+      if not es.exists((x, _) -> x == k) then out += (k, v)
     out.toList
 
   // `es` with `more` merged in, as `merged` does, but where both hold a map at one key, those maps
@@ -1717,7 +1717,7 @@ class Evaluator(
         (MapV(a), MapV(b)) -> MapV(mergedDeep(a, b))
         _ -> w).getOrElse(v))
     for (k, v) in more
-      if !es.exists((x, _) -> x == k) then out += (k, v)
+      if not es.exists((x, _) -> x == k) then out += (k, v)
     out.toList
 
   // What `r`, the reading of a function's text, gives as a value, or its refusal as the error `code`
@@ -1754,14 +1754,14 @@ class Evaluator(
   private grouped(keyed: List[(Value, Value)]) -> List[(Value, Value)]
     val keys = Buffer[Value]()
     for (k, _) in keyed
-      if !keys.contains(k) then keys += k
+      if not keys.contains(k) then keys += k
     keys.toList.map(k -> (k, ListV(keyed.filter((x, _) -> x == k).map((_, v) -> v))))
 
   // `xs` with each value kept at its first place only.
   private distinct(xs: List[Value]) -> List[Value]
     val out = Buffer[Value]()
     for x in xs
-      if !out.contains(x) then out += x
+      if not out.contains(x) then out += x
     out.toList
 
   // Which of two values of one ordered type comes first: below zero for `a`, above for `b`.
@@ -1782,7 +1782,7 @@ class Evaluator(
 
   private apply1(args: List[Arg], x: Value, env: List[(string, Value)]) -> Value = args match
     // Several parameters take a tuple apart, as one tuple of them would (decision 290).
-    [Arg(_, LambdaE(ps, body, s), _)] if !ps.isEmpty ->
+    [Arg(_, LambdaE(ps, body, s), _)] if not ps.isEmpty ->
       val p = if ps.length == 1 then ps.head else TupleP(ps, s)
       matchPattern(p, x) match
         Some(bound) -> expr(body, bound ++ env)
@@ -1804,7 +1804,7 @@ class Evaluator(
     VariantP("Some", [inner], _) -> if v == NoneV then None else matchPattern(inner, v)
     VariantP(n, fields, _) -> v match
       VariantV(_, name, fs) ->
-        if name != n || fs.length != fields.length then return None
+        if name != n or fs.length != fields.length then return None
         var out: List[(string, Value)] = []
         for (fp, (_, fv)) in fields.zip(fs)
           matchPattern(fp, fv) match

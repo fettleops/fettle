@@ -27,7 +27,7 @@ data Sources(
 
 impl Sources
   // Whether a passphrase is at hand without asking anyone.
-  unattended -> bool = file.isDefined || command.isDefined || env.isDefined
+  unattended -> bool = file.isDefined or command.isDefined or env.isDefined
 
 // `text` without one line end at its end, `\n` or `\r\n`.
 private chomp(
@@ -69,7 +69,7 @@ private plainName(file: string) -> string
 plainErrors(
     file: string,
     text: string,
-) -> string = readPlain(file, text).diagnostics.filter(d -> !d.warning).map(
+) -> string = readPlain(file, text).diagnostics.filter(d -> not d.warning).map(
   d -> render(d, text)
 ).mkString("")
 
@@ -94,8 +94,8 @@ private opened(file: string, pass: ByteBlock) -> Result[string, string]
 data Editing(editor: string, again: (string) -> bool)
 
 // The editor `$VISUAL` names, else `$EDITOR`, else `vi`.
-editorOf(env: (string) -> Option[string]) -> string = env("VISUAL").filter(v -> !v.isEmpty).orElse(
-  env("EDITOR").filter(v -> !v.isEmpty)
+editorOf(env: (string) -> Option[string]) -> string = env("VISUAL").filter(v -> not v.isEmpty).orElse(
+  env("EDITOR").filter(v -> not v.isEmpty)
 ).getOrElse("vi")
 
 // Runs the editor on `plain`'s text in a fresh `0700` directory until it reads, and answers the edited
@@ -125,14 +125,14 @@ private editIn(
       "sh",
       file,
     ).run().mapErr(e -> s"the editor `${editing.editor}`: $e")?
-    if !ran.isSuccess then return Err(
+    if not ran.isSuccess then return Err(
       s"the editor `${editing.editor}` failed, so nothing was saved"
     )
     val text = fs.readText(file).mapErr(e -> s"$e")?
     val errors = plainErrors(name, text)
     if errors.isEmpty then return Ok(Some(text))
     eprint(errors)
-    if !editing.again("The secrets do not read. Edit them again? [Y/n] ") then return Ok(None)
+    if not editing.again("The secrets do not read. Edit them again? [Y/n] ") then return Ok(None)
   Ok(None)
 
 // `fettle vault create <file>`: a new vault, its secrets written in the editor, sealed under a
@@ -182,7 +182,7 @@ encrypt(file: string, src: Sources, limits: Limits = moderate()) -> Result[unit,
   val plain = localfile.readText(file).mapErr(e -> s"$e")?
   if plain.startsWith("$FETTLE_VAULT;") then return Err(s"`$file` is already a vault")
   val errors = plainErrors(file, plain)
-  if !errors.isEmpty then return Err(
+  if not errors.isEmpty then return Err(
     s"`$file` was not sealed, since its secrets do not read:\n$errors"
   )
   val pass = passphrase(src, true)?
@@ -260,19 +260,19 @@ private class Opened(val root: string, val src: Sources, val interactive: bool)
       None -> Err(s"the vault `$file` holds no secret `$name`")
 
   private read(file: string) -> VaultNames
-    if !interactive && !src.unattended then return Unopened
+    if not interactive and not src.unattended then return Unopened
     if pass.isEmpty then pass = Some(passphrase(src))
     val p = pass.get match
       Ok(b) -> b
       Err(e) -> return Unreadable(s"cannot be opened: $e")
-    val path = if root == "." || root.isEmpty then file else s"$root/$file"
+    val path = if root == "." or root.isEmpty then file else s"$root/$file"
     val text = localfile.readText(path) match
       Ok(t) -> t
       Err(e) -> return Unreadable(s"cannot be read: $e")
     openVault(text, p) match
       Ok(plain) ->
         val parsed = readPlain(file, plain)
-        if parsed.diagnostics.exists(d -> !d.warning) then return Unreadable(
+        if parsed.diagnostics.exists(d -> not d.warning) then return Unreadable(
           s"holds secrets that do not read; `fettle vault edit $file` shows where"
         )
         opened(file) = parsed

@@ -20,12 +20,12 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 accountName(name: string) -> Result[string, string]
   val body = if name.endsWith("$") then name.slice(0, name.byteLength - 1) else name
   val chars = body.forall(
-    c -> 'a' <= c <= 'z' || 'A' <= c <= 'Z' || '0' <= c <= '9' || c == '_' || c == '.' || c == '-'
+    c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '.' or c == '-'
   )
   val first = chars
-    && body.nonEmpty
-    && body.slice(0, 1).forall(c -> 'a' <= c <= 'z' || 'A' <= c <= 'Z' || c == '_')
-  if first && name.byteLength <= 32 then Ok(name)
+    and body.nonEmpty
+    and body.slice(0, 1).forall(c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or c == '_')
+  if first and name.byteLength <= 32 then Ok(name)
   else Err(
     s"`$name` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32"
   )
@@ -88,7 +88,7 @@ data GroupEntry(name: string, gid: long, members: Vector[string])
 // are a group with no members: musl's `getent` (Alpine) leaves out an empty member list's `:`.
 groupEntry(line: string) -> Result[GroupEntry, string]
   val f = colonFields(line)
-  if f.length != 4 && f.length != 3 then return Err(s"`$line` is not an entry of /etc/group")
+  if f.length != 4 and f.length != 3 then return Err(s"`$line` is not an entry of /etc/group")
   val members = if f.length == 4 then f(3).split(',').filter(m -> m.nonEmpty).toVector else []
   f(2).toLongOption() match
     Some(gid) -> Ok(GroupEntry(f(0), gid, members))
@@ -132,7 +132,7 @@ private accountToolsOf(p: Probed) -> Result[string, string] = p.value("tools") m
 private accountProbed(outputs: Vector[Output]) -> Result[Probed, string]
   if outputs.length != 1 then return Err("the probe gave no output")
   val o = outputs(0)
-  if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+  if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
   Ok(readProbed(o.stdout))
 
 // --- group -----------------------------------------------------------------------------------------
@@ -149,7 +149,7 @@ class GroupProvider(): Provider
     val line = p.value("group")
     val found = if line.isEmpty then None else Some(groupEntry(line)?)
     val gid = number(node, "gid")?
-    if !present(node)
+    if not present(node)
       if found.isEmpty then return Ok(Delta(InSync, "", [], None, p))
       _ = accountToolsOf(p)?
       return Ok(Delta(Remove, "", [], None, p))
@@ -294,7 +294,7 @@ private wantedUser(node: Node, ctx: Context, reveal: bool) -> Result[WantedUser,
   for k in keys.getOrElse([])
     if k.isEmpty then return Err("an authorized key is empty")
     if k.exists(
-      c -> c == '\n' || c == '\r' || int(c) == 0
+      c -> c == '\n' or c == '\r' or int(c) == 0
     ) then return Err("an authorized key is one line")
   val (password, secret) = node.field("password") match
     None -> (None, false)
@@ -324,9 +324,9 @@ private wantedUser(node: Node, ctx: Context, reveal: bool) -> Result[WantedUser,
 // `hash` checked as what `chpasswd -e` takes: a crypt(3) hash (`$6$…`, `$y$…`) or a locked or
 // disabled entry (`!…`, `*`), on one line, holding no `:`.
 private passwordHash(hash: string) -> Result[string, string]
-  if hash.exists(c -> c == ':' || c == '\n' || c == '\r' || int(c) == 0)
+  if hash.exists(c -> c == ':' or c == '\n' or c == '\r' or int(c) == 0)
     return Err("`password` holds a `:` or a line end, which no password hash does")
-  if !(hash.startsWith("$") || hash.startsWith("!") || hash.startsWith("*"))
+  if not (hash.startsWith("$") or hash.startsWith("!") or hash.startsWith("*"))
     return Err(
       "`password` is a crypt(3) hash (`$y$…`, `$6$…`, made with `mkpasswd`), not a password"
     )
@@ -341,7 +341,7 @@ private keyCount(n: int) -> string = if n == 1 then "1 key" else s"$n keys"
 // Whether `attrs` (`<mode> <owner> <group>`) has the mode `mode` and the owner `owner`.
 private ownedAs(attrs: string, mode: string, owner: string) -> bool
   val words = attrs.split(' ').filter(w -> w.nonEmpty)
-  words.length >= 2 && words(0) == mode && words(1) == owner
+  words.length >= 2 and words(0) == mode and words(1) == owner
 
 // The supplementary groups of `groups`: without the primary group `primary`, each once.
 private others(
@@ -358,8 +358,8 @@ class UserProvider(): Provider
       [
         userProbe(
           node.id.title,
-          on && node.field("authorizedKeys").isDefined,
-          on && node.field("password").isDefined,
+          on and node.field("authorizedKeys").isDefined,
+          on and node.field("password").isDefined,
         )?,
       ]
     )
@@ -367,7 +367,7 @@ class UserProvider(): Provider
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val p = accountProbed(outputs)?
     val found = foundUser(p)?
-    if !present(node)
+    if not present(node)
       if found.isEmpty then return Ok(Delta(InSync, "", [], None, p))
       _ = accountToolsOf(p)?
       return Ok(Delta(Remove, "", [], None, p))
@@ -393,9 +393,9 @@ class UserProvider(): Provider
       Some(gs) ->
         val wanted = others(gs, w.group.getOrElse(u.primary))
         val have = others(u.groups, u.primary)
-        val added = wanted.filter(g -> !have.contains(g))
-        val removed = have.filter(g -> !wanted.contains(g))
-        if !added.isEmpty || !removed.isEmpty
+        val added = wanted.filter(g -> not have.contains(g))
+        val removed = have.filter(g -> not wanted.contains(g))
+        if not added.isEmpty or not removed.isEmpty
           changes += FieldChange("groups", listed(have), listed(wanted))
           words += "groups " + (added.map(g -> s"+$g") ++ removed.map(g -> s"-$g")).mkString(" ")
       None -> ()
@@ -427,19 +427,19 @@ class UserProvider(): Provider
         if u.keysFile == "other" then return Err(
           s"`${u.entry.home}/.ssh/authorized_keys` is not a file"
         )
-        val added = ks.filter(k -> !u.keys.contains(k))
-        val removed = u.keys.filter(k -> !ks.contains(k))
-        val wantsFile = !ks.isEmpty || u.keysFile != "absent"
+        val added = ks.filter(k -> not u.keys.contains(k))
+        val removed = u.keys.filter(k -> not ks.contains(k))
+        val wantsFile = not ks.isEmpty or u.keysFile != "absent"
         val owner = u.entry.name
         val attrsWrong = wantsFile
-          && (
-            !ownedAs(u.ssh, "700", owner) || !ownedAs(u.keysFile, "600", owner)
+          and (
+            not ownedAs(u.ssh, "700", owner) or not ownedAs(u.keysFile, "600", owner)
           )
-        if !added.isEmpty || !removed.isEmpty
+        if not added.isEmpty or not removed.isEmpty
           changes += FieldChange("authorizedKeys", keyCount(u.keys.length), keyCount(ks.length))
           val counts = Buffer[string]()
-          if !added.isEmpty then counts += s"+${added.length}"
-          if !removed.isEmpty then counts += s"-${removed.length}"
+          if not added.isEmpty then counts += s"+${added.length}"
+          if not removed.isEmpty then counts += s"-${removed.length}"
           words += s"authorizedKeys ${counts.mkString(" ")}"
         else if attrsWrong
           changes += FieldChange(
@@ -450,7 +450,7 @@ class UserProvider(): Provider
     if changes.isEmpty then return Ok(Delta(InSync, "", [], None, p))
     if accountToolsOf(p)? == "busybox"
       for c in changes
-        if c.field == "uid" || c.field == "group" || c.field == "shell" || c.field == "home"
+        if c.field == "uid" or c.field == "group" or c.field == "shell" or c.field == "home"
           return Err(
             s"busybox cannot change a user's `${c.field}`; install the `shadow` package for `usermod`"
           )
@@ -465,7 +465,7 @@ class UserProvider(): Provider
       return Ok([Step(script(line + "\n"), Array.empty[byte](), line)])
     val w = wantedUser(node, ctx, true)?
     val out = Buffer[Step]()
-    val changed = (f: string) -> delta.op == Create || delta.changes.exists(c -> c.field == f)
+    val changed = (f: string) -> delta.op == Create or delta.changes.exists(c -> c.field == f)
     if delta.op == Create
       val bare = homeIsCheckout(node, ctx)
       val body = if busybox then busyboxCreate(n, w, bare)? else shadowCreate(n, w, bare)?
@@ -493,7 +493,7 @@ class UserProvider(): Provider
       )
       _ -> ()
     w.keys match
-      Some(ks) if changed("authorizedKeys") && (delta.op != Create || !ks.isEmpty) ->
+      Some(ks) if changed("authorizedKeys") and (delta.op != Create or not ks.isEmpty) ->
         out += Step(
           keysScript(n),
           ks.map(k -> k + "\n").mkString("").utf8,
@@ -508,7 +508,7 @@ private created(w: WantedUser) -> string
   w.uid.foreach(u -> words += s"uid $u")
   w.group.foreach(g -> words += s"group $g")
   w.groups.foreach(
-    gs -> if !gs.isEmpty then words += s"groups ${listed(others(gs, w.group.getOrElse("")))}"
+    gs -> if not gs.isEmpty then words += s"groups ${listed(others(gs, w.group.getOrElse("")))}"
   )
   w.shell.foreach(s -> words += s"shell $s")
   w.home.foreach(h -> words += s"home $h")
@@ -519,14 +519,14 @@ private created(w: WantedUser) -> string
 
 // Whether a new user gets a home directory: every user but a system user that declares neither a
 // home nor keys.
-private makesHome(w: WantedUser) -> bool = !w.system || w.home.isDefined || w.keys.exists(
-  ks -> !ks.isEmpty
+private makesHome(w: WantedUser) -> bool = not w.system or w.home.isDefined or w.keys.exists(
+  ks -> not ks.isEmpty
 )
 
 // Whether the program checks a repository out at the home of the user `node`. That home is made
 // empty, without the files of `/etc/skel`, as a checkout is never made over files (decision 259).
 private homeIsCheckout(node: Node, ctx: Context) -> bool = ctx.graph.exists(
-  g -> g.nodes.exists(n -> n.id.kind == "gitCheckout" && !removal(n) && n.id.title == homeOf(node))
+  g -> g.nodes.exists(n -> n.id.kind == "gitCheckout" and not removal(n) and n.id.title == homeOf(node))
 )
 
 // `useradd` for a new user, `n` its name as a shell word, its home left empty when `bare`.
@@ -539,7 +539,7 @@ private shadowCreate(n: string, w: WantedUser, bare: bool) -> Result[string, str
     Some(g) -> words ++= ["-g", quote(g)?]
     None -> ()
   w.groups.map(gs -> others(gs, w.group.getOrElse(""))) match
-    Some(gs) if !gs.isEmpty -> words ++= ["-G", quote(gs.mkString(","))?]
+    Some(gs) if not gs.isEmpty -> words ++= ["-G", quote(gs.mkString(","))?]
     _ -> ()
   w.shell match
     Some(s) -> words ++= ["-s", quote(s)?]
@@ -548,7 +548,7 @@ private shadowCreate(n: string, w: WantedUser, bare: bool) -> Result[string, str
     Some(h) -> words ++= ["-d", quote(h)?]
     None -> ()
   words += if makesHome(w) then "-m" else "-M"
-  if makesHome(w) && bare then words ++= ["-k", "/dev/null"]
+  if makesHome(w) and bare then words ++= ["-k", "/dev/null"]
   words += n
   Ok(words.mkString(" ") + "\n")
 
@@ -568,7 +568,7 @@ private busyboxCreate(n: string, w: WantedUser, bare: bool) -> Result[string, st
   w.home match
     Some(h) -> words ++= ["-h", quote(h)?]
     None -> ()
-  if !makesHome(w) then words += "-H"
+  if not makesHome(w) then words += "-H"
   else if bare then words ++= ["-k", "/dev/null"]
   words += n
   val out = StringWriter()
@@ -606,9 +606,9 @@ private busyboxGroups(n: string, w: WantedUser, found: Option[FoundUser]) -> Res
     (Some(gs), Some(u)) ->
       val wanted = others(gs, w.group.getOrElse(u.primary))
       val have = others(u.groups, u.primary)
-      for g in wanted.filter(g -> !have.contains(g))
+      for g in wanted.filter(g -> not have.contains(g))
         out.write(s"addgroup $n ${quote(g)?}\n")
-      for g in have.filter(g -> !wanted.contains(g))
+      for g in have.filter(g -> not wanted.contains(g))
         out.write(s"delgroup $n ${quote(g)?}\n")
     _ -> ()
   Ok(out.text)

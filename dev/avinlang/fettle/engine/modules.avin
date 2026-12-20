@@ -88,7 +88,7 @@ moduleParams(field: Option[Value]) -> Result[Vector[(string, string)], string]
 
 // A parameter's value as `/sys/module` shows a boolean (`Y`, `N`) and as a program declares it.
 private paramValue(v: string) -> string =
-  if v == "1" || v == "y" || v == "Y" then "Y" else if v == "0" || v == "n" || v == "N" then "N" else v
+  if v == "1" or v == "y" or v == "Y" then "Y" else if v == "0" or v == "n" or v == "N" then "N" else v
 
 // The provider of `kernelModule`; `root` is where the host's `/proc`, `/sys`, `/lib/modules` and
 // `/etc` are.
@@ -108,7 +108,7 @@ class KernelModuleProvider(val root: string = ""): Provider
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 2 then return Err("the probe gave no output")
     for o in outputs
-      if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+      if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(outputs(0).stdout)
     val o = readProbed(outputs(1).stdout)
     val name = moduleNameOf(node)?
@@ -122,7 +122,7 @@ class KernelModuleProvider(val root: string = ""): Provider
     val optionsFile = moduleOptionsFile(root, name)
     val hasLoad = p.value("load") == "yes"
     val hasOptions = o.value("options") == "yes"
-    if !flag(node, "present").getOrElse(true)
+    if not flag(node, "present").getOrElse(true)
       if builtin then return Err(s"`$name` is built into the kernel, so it cannot be unloaded")
       val changes = Buffer[FieldChange]()
       val words = Buffer[string]()
@@ -140,24 +140,24 @@ class KernelModuleProvider(val root: string = ""): Provider
         words += s"remove $optionsFile"
       if changes.isEmpty then return Ok(Delta(InSync, "", [], None, p))
       return Ok(Delta(Remove, words.mkString(", "), changes.toVector, None, p))
-    if builtin && params.nonEmpty
+    if builtin and params.nonEmpty
       val (k0, v0) = params(0)
       return Err(
         s"`$name` is built into the kernel, so its options are set on the kernel's command line (`${moduleName(name)}.$k0=$v0`), not by modprobe"
       )
     val persistent = flag(node, "persistent").getOrElse(true)
-    val loadOk = !persistent || hasLoad && p.rest.getOrElse("") == moduleLoadText(name)
-    val optionsOk = !persistent
-      || params.isEmpty
-      || hasOptions && o.rest.getOrElse("") == moduleOptionsText(
+    val loadOk = not persistent or hasLoad and p.rest.getOrElse("") == moduleLoadText(name)
+    val optionsOk = not persistent
+      or params.isEmpty
+      or hasOptions and o.rest.getOrElse("") == moduleOptionsText(
         name,
         params,
       )
-    val up = loaded || builtin
-    if up && loadOk && optionsOk then return Ok(Delta(InSync, "", [], None, p))
+    val up = loaded or builtin
+    if up and loadOk and optionsOk then return Ok(Delta(InSync, "", [], None, p))
     val changes = Buffer[FieldChange]()
     var note = ""
-    if !up
+    if not up
       val k = p.value("kernel")
       if p.value("disabled") == "1" then return Err(
         s"`$name` is not loaded, and this host's kernel loads no more modules until it restarts (kernel.modules_disabled is 1)"
@@ -179,8 +179,8 @@ class KernelModuleProvider(val root: string = ""): Provider
         )?
         note = " (modprobe is not installed yet)"
       changes += FieldChange("loaded", "no", "yes")
-    if !loadOk then changes += FieldChange("boot", if hasLoad then "changed" else "no", "yes")
-    if !optionsOk then changes += FieldChange(
+    if not loadOk then changes += FieldChange("boot", if hasLoad then "changed" else "no", "yes")
+    if not optionsOk then changes += FieldChange(
       "options",
       if hasOptions then "changed" else "none",
       moduleParamsShown(params),
@@ -227,7 +227,7 @@ class KernelModuleProvider(val root: string = ""): Provider
   // until it is loaded again, which fettle does not do, as unloading a module in use breaks what uses
   // it: the report says which option waits for that.
   override notes(node: Node, found: Probed, ctx: Context) -> Vector[string]
-    if !flag(node, "present").getOrElse(true) then return []
+    if not flag(node, "present").getOrElse(true) then return []
     val params = moduleParams(node.field("params")) match
       Ok(ps) -> ps
       Err(_) -> return []

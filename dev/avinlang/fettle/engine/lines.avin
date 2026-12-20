@@ -109,7 +109,7 @@ private earlierEdits(node: Node, ctx: Context) -> Vector[Node] = ctx.graph match
     if at < 0 then []
     else
       g.nodes.slice(0, at).filter(
-        n -> editsLines(n.id.kind) && n.id.title == node.id.title && !ctx.left.contains(n.id)
+        n -> editsLines(n.id.kind) and n.id.title == node.id.title and not ctx.left.contains(n.id)
       ).toVector
   None -> []
 
@@ -218,7 +218,7 @@ private editTrouble(
     changes: Vector[FieldChange],
 ) -> Result[Delta, string] = probed.value("type") match
   "absent" ->
-    if !present(node) then Ok(Delta(InSync, "", [], None, probed))
+    if not present(node) then Ok(Delta(InSync, "", [], None, probed))
     else
       val path = node.id.title
       leftToEarlier(node, ctx, fileLack(path), missingFileError(node.id.kind, path)).map(
@@ -290,7 +290,7 @@ private lineChanges(records: string) -> Result[Vector[LineChange], string]
       r.slice(1, r.byteLength).toLongOption() match
         Some(n) -> out += Added(int(n))
         None -> return Err(s"the probe printed `$r`")
-    else if r.startsWith("-") || r.startsWith("~")
+    else if r.startsWith("-") or r.startsWith("~")
       val colon = r.indexOf(":")
       val number = if colon < 0 then None else r.slice(1, colon).toLongOption()
       val was = r.slice(colon + 1, r.byteLength)
@@ -327,8 +327,8 @@ private lineHunks(changes: Vector[LineChange], line: string) -> Vector[string]
         var put = 0
         var j = i
         while (j < changes.length
-            && !isAdded(changes(j))
-            && numberOf(changes(j)) == at + texts.length)
+            and not isAdded(changes(j))
+            and numberOf(changes(j)) == at + texts.length)
           changes(j) match
             Replaced(_, was) ->
               texts += was
@@ -369,7 +369,7 @@ class LineInFileProvider(): Provider
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
     val o = outputs(0)
-    if !o.succeeded then return Err(s"the file cannot be read (status ${o.code}): ${o.stderr.trim}")
+    if not o.succeeded then return Err(s"the file cannot be read (status ${o.code}): ${o.stderr.trim}")
     val probed = readProbed(o.stdout)
     val line = lineOf(node)?
     _ = patternOf(node)?
@@ -379,7 +379,7 @@ class LineInFileProvider(): Provider
       "file" ->
         val changes = lineChanges(probed.rest.getOrElse(""))?
         if changes.isEmpty then return Ok(Delta(InSync, "", [], None, probed))
-        val replaced = changes.count(c -> !isAdded(c) && !isGone(c))
+        val replaced = changes.count(c -> not isAdded(c) and not isGone(c))
         val gone = changes.count(c -> isGone(c))
         val words = Buffer[string]()
         if replaced > 0 then words += s"${linesWord(replaced)} replaced"

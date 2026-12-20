@@ -74,14 +74,14 @@ tabCommand(env: Vector[(string, string)], command: string) -> string =
 // `tabCommand` writes them; a command it did not write is all command.
 tabCommandParts(text: string) -> (Vector[(string, string)], string)
   val whole: (Vector[(string, string)], string) = ([], text)
-  if !text.startsWith("export ") then return whole
+  if not text.startsWith("export ") then return whole
   val env = Buffer[(string, string)]()
   var at = 7
   while at < text.byteLength
     val eq = text.indexOf("=", at)
     if eq < 0 then return whole
     val name = text.slice(at, eq)
-    if !variableShaped(name) then return whole
+    if not variableShaped(name) then return whole
     at = eq + 1
     var value = ""
     var quoted = false
@@ -94,7 +94,7 @@ tabCommandParts(text: string) -> (Vector[(string, string)], string)
       if text.slice(at, at + 3) == "\\''"
         value += "'"
         at += 2
-    if !quoted then return whole
+    if not quoted then return whole
     env += (name, value)
     if text.slice(at, at + 2) == "; " then return (
       env.toVector,
@@ -106,7 +106,7 @@ tabCommandParts(text: string) -> (Vector[(string, string)], string)
 
 // Whether `name` is written as a variable's name, one cron sets itself among them.
 private variableShaped(name: string) -> bool =
-  cronVariableNameError(name).isEmpty || cronFixedVariables.contains(name)
+  cronVariableNameError(name).isEmpty or cronFixedVariables.contains(name)
 
 // The variables a job's file sets, by name: each line `NAME=value` or `NAME = value`, the value
 // between `"` or `'` as cron reads it, or with the blanks at its end dropped where it has none.
@@ -119,8 +119,8 @@ fileEnvironment(content: string) -> Vector[(string, string)]
       if variableShaped(name)
         val rest = line.slice(eq + 1, line.byteLength).stripLeading
         val q = rest.slice(0, 1)
-        val close = if q == "\"" || q == "'" then rest.indexOf(q, 1) else -1
-        if q != "\"" && q != "'" then env += (name, rest.stripTrailing)
+        val close = if q == "\"" or q == "'" then rest.indexOf(q, 1) else -1
+        if q != "\"" and q != "'" then env += (name, rest.stripTrailing)
         else if close < 0 then env += (name, rest.slice(1, rest.byteLength))
         else env += (name, rest.slice(1, close))
   env.toVector.sortBy((n, _) -> n)
@@ -148,7 +148,7 @@ cronCommand(c: Value) -> Result[string, string]
     ).render?
     other -> return Err(s"`${other.shown}` is not a command")
   if line.isEmpty then return Err("a cron job's `command` is empty")
-  if line.exists(c -> int(c) < 32 && c != '\t' || int(c) == 127)
+  if line.exists(c -> int(c) < 32 and c != '\t' or int(c) == 127)
     return Err("a cron job's `command` is one line with no control characters")
   Ok(line)
 
@@ -159,7 +159,7 @@ cronJobOf(node: Node) -> Result[CronJob, string]
     Some(e) -> return Err(e)
     None -> ()
   val user = accountName(text(node, "user").getOrElse("root"))?
-  if !wantsJob(node) then return Ok(CronJob(name, "", user, ""))
+  if not wantsJob(node) then return Ok(CronJob(name, "", user, ""))
   val schedule = node.field("schedule") match
     Some(StrV(t)) -> cronScheduleError(t) match
       Some(e) -> return Err(s"`$t` is not a cron schedule: $e")
@@ -194,18 +194,18 @@ cronEnvironment(field: Option[Value]) -> Result[Vector[(string, string)], string
 
 // The first `count` words of `line` and what follows them, past the blanks between.
 private leadingWords(line: string, count: int) -> Option[(Vector[string], string)]
-  val blank = (i: int) -> line.slice(i, i + 1) == " " || line.slice(i, i + 1) == "\t"
+  val blank = (i: int) -> line.slice(i, i + 1) == " " or line.slice(i, i + 1) == "\t"
   val words = Buffer[string]()
   var at = 0
   while words.length < count
-    while at < line.byteLength && blank(at)
+    while at < line.byteLength and blank(at)
       at += 1
     val from = at
-    while at < line.byteLength && !blank(at)
+    while at < line.byteLength and not blank(at)
       at += 1
     if at == from then return None
     words += line.slice(from, at)
-  while at < line.byteLength && blank(at)
+  while at < line.byteLength and blank(at)
     at += 1
   Some((words.toVector, line.slice(at, line.byteLength)))
 
@@ -248,17 +248,17 @@ cronFound(p: Probed, job: CronJob) -> CronFound
   var exact = false
   if inTab
     var i = 0
-    while i < lines.length && !found
+    while i < lines.length and not found
       if lines(i) == job.marker
         found = true
         line = if i + 1 < lines.length then lines(i + 1) else ""
       i += 1
-    exact = found && line == job.tabLine
+    exact = found and line == job.tabLine
   else
     found = p.value("job") == "yes"
     for l in lines
-      if l.trim.nonEmpty && !l.trim.startsWith("#") then line = l
-    exact = found && content == job.fileText
+      if l.trim.nonEmpty and not l.trim.startsWith("#") then line = l
+    exact = found and content == job.fileText
   CronFound(
     inTab,
     p.value("daemon") == "yes",
@@ -330,13 +330,13 @@ class CronProvider(
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
     val o = outputs(0)
-    if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+    if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(o.stdout)
     val job = cronJobOf(node)?
     val f = cronFound(p, job)
-    if !wantsJob(node)
-      if !f.found && f.also.isEmpty then return Ok(Delta(InSync, "", [], None, p))
-      if f.inTab && !f.tool then return Err(noCrontab)
+    if not wantsJob(node)
+      if not f.found and f.also.isEmpty then return Ok(Delta(InSync, "", [], None, p))
+      if f.inTab and not f.tool then return Err(noCrontab)
       return Ok(Delta(Remove, "remove", [FieldChange("present", "true", "false")], None, p))
     if f.inTab
       for (n, _) in job.environment
@@ -351,9 +351,9 @@ class CronProvider(
       if job.command.contains("#") then return Err(s"$hash, so the job's command cannot hold one")
       for (n, v) in job.environment
         if v.contains("#") then return Err(s"$hash, so the value of `$n` cannot hold one")
-    if f.exact && f.also.isEmpty then return Ok(Delta(InSync, "", [], None, p))
-    if f.inTab && !f.tool then return Err(noCrontab)
-    if !f.inTab && f.daemon && !f.dir
+    if f.exact and f.also.isEmpty then return Ok(Delta(InSync, "", [], None, p))
+    if f.inTab and not f.tool then return Err(noCrontab)
+    if not f.inTab and f.daemon and not f.dir
       return Err(
         s"this host's cron keeps no job files: there is no `$dir`, and it is not BusyBox crond"
       )
@@ -361,14 +361,14 @@ class CronProvider(
       + (
         if f.userKnown then "" else s" (no user `${job.user}` yet)"
       )
-    if !f.found && f.also.isEmpty then return Ok(
+    if not f.found and f.also.isEmpty then return Ok(
       Delta(Create, s"${job.schedule} as ${job.user}$note", [], None, p)
     )
     val changes = Buffer[FieldChange]()
     val words = Buffer[string]()
     var diff: Option[(string, string)] = None
     if f.found
-      cronLineFields(f.line, !f.inTab) match
+      cronLineFields(f.line, not f.inTab) match
         Some((schedule, user, line)) ->
           val (env, command) = if f.inTab then tabCommandParts(line) else (
             fileEnvironment(p.rest.getOrElse("")),
@@ -377,7 +377,7 @@ class CronProvider(
           if schedule != job.schedule
             changes += FieldChange("schedule", schedule, job.schedule)
             words += s"schedule $schedule -> ${job.schedule}"
-          if !f.inTab && user != job.user
+          if not f.inTab and user != job.user
             changes += FieldChange("user", user, job.user)
             words += s"user $user -> ${job.user}"
           if env != job.environment
@@ -390,17 +390,17 @@ class CronProvider(
           if command != job.command
             changes += FieldChange("command", command, job.command)
             words += "command"
-          if env != job.environment || command != job.command
+          if env != job.environment or command != job.command
             diff = Some((entryText(env, command), entryText(job.environment, job.command)))
         None -> ()
-      if changes.isEmpty && !f.exact
+      if changes.isEmpty and not f.exact
         changes += FieldChange("entry", "differs", "declared")
         words += "rewrite its entry"
     val others = f.also.mkString(", ")
-    if !f.found
+    if not f.found
       changes += FieldChange("user", others, job.user)
       words += s"user $others -> ${job.user}"
-    else if !f.also.isEmpty
+    else if not f.also.isEmpty
       changes += FieldChange("crontab", others, job.user)
       words += s"remove from the crontab of $others"
     Ok(Delta(Modify, words.mkString(", ") + note, changes.toVector, diff, p))
@@ -410,13 +410,13 @@ class CronProvider(
     Ok(job) if wantsJob(node) ->
       val f = cronFound(found, job)
       val out = Buffer[Lack]()
-      if !f.daemon
+      if not f.daemon
         out += Lack(
           "cron is not installed",
           n -> mayInstall(n),
           titled(["cron", "cronie", "dcron"]),
         )
-      if !f.userKnown then out += userLack(job.user)
+      if not f.userKnown then out += userLack(job.user)
       out.toVector
     _ -> []
 
@@ -426,7 +426,7 @@ class CronProvider(
     val none = Array.empty[byte]()
     val u = quote(job.user)?
     val userCheck = s"id -u $u >/dev/null 2>&1 || { echo ${quote(s"there is no user ${job.user} on this host")?} >&2; exit 1; }\n"
-    if !f.inTab
+    if not f.inTab
       val d = quote(dir)?
       val n = quote(job.name)?
       if delta.op == Remove

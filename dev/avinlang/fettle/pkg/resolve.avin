@@ -47,19 +47,19 @@ val vendorDir: string = "vendor"
 private at(
     root: string,
     rel: string,
-) -> string = if root.isEmpty || root == "." then rel else fs.join(root, rel)
+) -> string = if root.isEmpty or root == "." then rel else fs.join(root, rel)
 
 // The manifest of the project at `root`: `fettle.hocon`'s, or none where there is no such file.
 readManifest(root: string) -> Result[Option[Manifest], string]
   val file = at(root, manifestFile)
-  if !fs.exists(file) then return Ok(None)
+  if not fs.exists(file) then return Ok(None)
   val text = fs.readText(file).mapErr(e -> e.message)?
   Ok(Some(parseManifest(file, text)?))
 
 // What `fettle.sum` of the project at `root` records; nothing where there is no such file.
 readSum(root: string) -> Result[List[SumEntry], string]
   val file = at(root, sumFile)
-  if !fs.exists(file) then return Ok([])
+  if not fs.exists(file) then return Ok([])
   val text = fs.readText(file).mapErr(e -> e.message)?
   parseSum(file, text)
 
@@ -73,7 +73,7 @@ requireFettle(files: Iterable[string]) -> Result[unit, string]
     var dir = fs.absolute(f).toOption.flatMap(p -> fs.parent(p))
     while true
       val d = dir match
-        Some(d) if !seen.contains(d) -> d
+        Some(d) if not seen.contains(d) -> d
         _ -> break
       seen(d) = true
       val file = fs.join(d, manifestFile)
@@ -94,7 +94,7 @@ private packageManifest(
     by: string,
 ) -> Result[Manifest, string]
   val file = fs.join(dir, manifestFile)
-  if !fs.exists(file) then return Ok(emptyManifest)
+  if not fs.exists(file) then return Ok(emptyManifest)
   val text = fs.readText(file).mapErr(e -> e.message)?
   parseManifest(
     s"$url@${v.tag}/$manifestFile",
@@ -127,10 +127,10 @@ private pathOf(dir: string, file: string, d: Dep) -> Result[string, string]
   val p = d.path.getOrElse("")
   val joined = if p.startsWith("/") then p else fs.join(dir, p)
   val where = s"$file:${d.line}: the dependency `${d.label}` is `path = \"$p\"`"
-  if !fs.exists(joined) then return Err(s"$where, and $joined does not exist")
-  if !fs.isDir(joined) then return Err(s"$where, and $joined is no directory")
+  if not fs.exists(joined) then return Err(s"$where, and $joined does not exist")
+  if not fs.isDir(joined) then return Err(s"$where, and $joined is no directory")
   val abs = fs.canonicalize(joined).mapErr(e -> e.message)?
-  if !fs.exists(fs.join(abs, manifestFile))
+  if not fs.exists(fs.join(abs, manifestFile))
     return Err(s"$where, and $abs has no $manifestFile; a package's root holds its $manifestFile")
   Ok(abs)
 
@@ -202,7 +202,7 @@ private pathsFrom(
       return Err(
         if abs == chain(
           0
-        ) && chain.length == 1 then s"$file:${d.line}: the dependency `${d.label}` names this project itself; a project does not depend on itself" else s"$file:${d.line}: the dependency `${d.label}` leads back round: $circle; packages named by `path` do not depend on each other in a circle"
+        ) and chain.length == 1 then s"$file:${d.line}: the dependency `${d.label}` names this project itself; a project does not depend on itself" else s"$file:${d.line}: the dependency `${d.label}` leads back round: $circle; packages named by `path` do not depend on each other in a circle"
       )
     if clear.contains(abs) then continue
     val pf = fs.join(abs, manifestFile)
@@ -218,7 +218,7 @@ private pathsFrom(
 // Refuses `w` where `wants` name its URL the other way, by `git` against `path`: one directory read
 // two ways.
 private oneWay(wants: Iterable[Want], w: Want) -> Result[unit, string] =
-  if wants.exists(x -> x.local != w.local && x.url == w.url)
+  if wants.exists(x -> x.local != w.local and x.url == w.url)
     Err(s"`${w.url}` is a dependency by `git` and by `path`; name it one way")
   else Ok(())
 
@@ -237,7 +237,7 @@ private namesOf(
   for w in wants
     val name = w.name.getOrElse(ownName(w.url, abouts(w.url)))
     // A name an entry or the package gives is a module name, checked where it is written.
-    if !isModuleName(name)
+    if not isModuleName(name)
       return Err(
         s"the package `${w.url}`, needed by ${w.by}, is named `$name` by its URL, which is no module name; give its dependency in $manifestFile a `name`: $moduleNameRule"
       )
@@ -341,10 +341,10 @@ private class Vendored(root: string, sum: List[SumEntry])
     if there == Some(e.hash) then return Ok((likely, e.hash))
     for n in fs.listDir(top).mapErr(x -> x.message)?
       val d = fs.absolute(fs.join(top, n)).mapErr(x -> x.message)?
-      if fs.isDir(d) && hashOf(d)? == e.hash then return Ok((d, e.hash))
+      if fs.isDir(d) and hashOf(d)? == e.hash then return Ok((d, e.hash))
     there match
       // A copy another package is recorded with is that package's.
-      Some(h) if !sum.exists(x -> x.hash == h) -> Ok((likely, h))
+      Some(h) if not sum.exists(x -> x.hash == h) -> Ok((likely, h))
       _ ->
         Err(
           s"`$vendorDir/` holds no copy of `${e.url}` ${e.version.tag} with the hash $sumFile records; run `fettle vendor` to copy the packages again"
@@ -429,9 +429,9 @@ projectPackages(
 // packages into `vendor/` again where it has one. A package a `path` names is neither recorded nor
 // copied. Answers a line for each package.
 private record(root: string, text: string, packages: List[Package]) -> Result[string, string]
-  if !text.isEmpty
+  if not text.isEmpty
     fs.writeText(at(root, manifestFile), text).mapErr(e -> e.message)?
-  val entries = packages.filter(p -> !p.local).map(
+  val entries = packages.filter(p -> not p.local).map(
     p -> SumEntry(p.url, p.version, p.commit, p.hash)
   )
   fs.writeText(at(root, sumFile), sumText(entries)).mapErr(e -> e.message)?
@@ -468,7 +468,7 @@ splitSpec(spec: string) -> Result[(string, Option[Version]), string]
   val cut = spec.lastIndexOf("@")
   if cut < 0 then return Ok((spec, None))
   val after = spec.slice(cut + 1, spec.byteLength)
-  if after.contains(":") || after.contains("/") then return Ok((spec, None))
+  if after.contains(":") or after.contains("/") then return Ok((spec, None))
   parseVersion(after) match
     Some(v) -> Ok((spec.slice(0, cut), Some(v)))
     None -> Err(s"`$after` is not a version; write `$spec` as `<url>@1.2.0`")
@@ -490,11 +490,11 @@ update(root: string, which: Option[string], cache: string) -> Result[string, str
         val cur = parseManifest(manifestFile, text)?
         text = withDependency(cur, d.label, d.git, newestVersion(d.git)?)
     Some(w) ->
-      m.deps.find(d -> d.name == Some(w) || d.label == w || d.path.isEmpty && d.git == w) match
+      m.deps.find(d -> d.name == Some(w) or d.label == w or d.path.isEmpty and d.git == w) match
         Some(d) if d.path.isDefined -> return unversioned(w)
         Some(d) -> text = withDependency(m, d.label, d.git, newestVersion(d.git)?)
         None ->
-          recorded(root, m, cache)?.find(p -> p.name == w || p.url == w) match
+          recorded(root, m, cache)?.find(p -> p.name == w or p.url == w) match
             Some(p) if p.local -> return unversioned(w)
             Some(p) ->
               // A name that another package's dependency gives it is written, as it is not its own.
@@ -529,7 +529,7 @@ vendor(root: string, cache: string) -> Result[string, string]
     fs.removeDirAll(dir).mapErr(e -> e.message)?
   val packages = recorded(root, m, cache)?
   copyVendor(root, packages)?
-  Ok(packages.filter(p -> !p.local).map(p -> p.shown).mkString(""))
+  Ok(packages.filter(p -> not p.local).map(p -> p.shown).mkString(""))
 
 // Copies each of `packages` into `vendor/<name>` of the project at `root`, made afresh, each copy
 // checked against its hash; a package a `path` names is not copied.

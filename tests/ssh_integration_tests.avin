@@ -53,14 +53,14 @@ private val targetsConfig = integrationState() + "/ssh_config"
 
 // The targets' SSH configuration, or `None`, saying the test is skipped, where they are not up.
 targetConfig() -> Option[ssh.SshConfig]
-  if !fs.exists(targetsConfig)
+  if not fs.exists(targetsConfig)
     skipping(s"$targetsConfig is missing")
     return None
   ssh.SshConfig.read(targetsConfig).ok
 
 // Says the test is skipped because of `why`, or fails it where `FETTLE_INTEGRATION` is `required`.
 private skipping(why: string)
-  assertEq(process.env("FETTLE_INTEGRATION") == Some("required") && why.nonEmpty, false)
+  assertEq(process.env("FETTLE_INTEGRATION") == Some("required") and why.nonEmpty, false)
   println(s"skipped: $why; run `tests/integration/targets.zsh up`")
 
 // Says the test is skipped where `e` says the target is not reachable, and fails it otherwise.
@@ -109,11 +109,11 @@ emptyConfig() -> ssh.SshConfig = ssh.SshConfig.parse("").ok.get
 // login user, and fettle's own state: its pending-trigger record and apply lock (`pendingRecord`,
 // `applyLock`), which a run keeps apart from other runs' where `FETTLE_TEST_STATE` names a directory
 // of its own (`tests/integration/run.zsh` sets it).
-tokenOf(pid: long, millis: long) -> string = s"r${pid}m${millis % 100000}"
+tokenOf(pid: long, millis: long) -> string = s"r${pid}m${millis rem 100000}"
 
 // A numeric id of a user or group made from the same process and time as the token, from 20000 up to
 // 49999 (above the ids a distribution hands out), so that two runs rarely share one.
-idOf(pid: long, millis: long) -> int = 20000 + int((pid * 31 + millis % 100000) % 30000)
+idOf(pid: long, millis: long) -> int = 20000 + int((pid * 31 + millis rem 100000) rem 30000)
 
 private val runPid: long = process.pid()
 private val runMillis: long = now().epochMillis
@@ -157,7 +157,7 @@ factKeys(text: string) -> Vector[string] = text.split('\n').filter(l -> l.contai
 
 // Those of `factKeys` every host has in one order: not the network's, the mounts' and the hypervisor's.
 private machineKeys(text: string) -> Vector[string] = factKeys(text).filter(
-  k -> k != "packages" && !["net.", "disk.", "virt."].exists(p -> k.startsWith(p))
+  k -> k != "packages" and not ["net.", "disk.", "virt."].exists(p -> k.startsWith(p))
 )
 
 // The facts of `alias` gathered over SSH, checked against what the image is, and the keys of the
@@ -192,7 +192,7 @@ factsOf(alias: string, distro: string, version: string, init: string, fixture: s
   assertEq(eth.mac, Some(outOf(t, "cat /sys/class/net/eth0/address").trim))
   assertEq(eth.ipv4.map(a -> a.ip).mkString(" "), f.ipv4.getOrElse(""))
   assertEq(f.mounts.map(m -> m.path).mkString(" "), "/")
-  assertEq(f.mounts.head.size > f.mounts.head.free && f.mounts.head.free > 0, true)
+  assertEq(f.mounts.head.size > f.mounts.head.free and f.mounts.head.free > 0, true)
   assertEq(
     parseFacts(recorded).map(x -> (x.distro, x.version, x.init)),
     Ok((distro, version, init)),
@@ -242,7 +242,7 @@ factsCommandOverSsh()
   if targetConfig().isEmpty then return
   factsText(["fettle-debian12", "--ssh-config", targetsConfig, "--json"]) match
     Ok(text) -> assertEq(
-      text.contains("\"distro\": \"Debian\"") || text.contains("\"distro\":\"Debian\""),
+      text.contains("\"distro\": \"Debian\"") or text.contains("\"distro\":\"Debian\""),
       true,
     )
     Err((_, message)) -> skippedFor(
@@ -782,11 +782,11 @@ trustCommand()
     None -> return
   val name = s"${target.user.get}@${target.host}:${target.port.get}"
   val args = [name, "--yes", "--ssh-config", "/dev/null", "--known-hosts", kh]
-  if trust(args) == 1 && fs.readText(kh) == Ok("")
+  if trust(args) == 1 and fs.readText(kh) == Ok("")
     skipping("alpine3 does not answer")
     return
   // The key recorded is the Ed25519 one, the type `ssh` asks for first.
-  assertEq(fs.readText(kh).map(t -> t.contains(" ssh-ed25519 ") && !t.contains("ecdsa")), Ok(true))
+  assertEq(fs.readText(kh).map(t -> t.contains(" ssh-ed25519 ") and not t.contains("ecdsa")), Ok(true))
   assertEq(trust(args), 0)
   assertEq(trust([name, "--bogus"]), 2)
   assertEq(trust([]), 2)
@@ -1030,7 +1030,7 @@ appliesTo(alias: string)
     dnfWithout("nginx"),
     "else apt-get purge -y nginx nginx-common >/dev/null 2>&1; apt-get update >/dev/null 2>&1; fi",
   ].mkString("\n")
-  if !root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
+  if not root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
     _ = t.close()
     _ = fs.removeDirAll(dir)
     skipping(s"$alias has no package index (no network?)")
@@ -1226,7 +1226,7 @@ waitsForLock(alias: string, holder: string, seconds: int = 8)
     dnfWithout("tree"),
     "else apt-get remove -y tree >/dev/null 2>&1; apt-get update >/dev/null 2>&1; fi",
   ].mkString("\n")
-  if !root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
+  if not root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
     _ = t.close()
     _ = fs.removeDirAll(dir)
     skipping(s"$alias has no package index (no network?)")
@@ -1268,7 +1268,7 @@ missingPackages(alias: string)
   val fresh = "if command -v apk >/dev/null; then apk del tree >/dev/null 2>&1; apk update >/dev/null 2>&1\n"
     + dnfWithout("tree")
     + "\nelse apt-get remove -y tree >/dev/null 2>&1; apt-get update >/dev/null 2>&1; fi"
-  if !root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
+  if not root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
     _ = t.close()
     _ = fs.removeDirAll(dir)
     skipping(s"$alias has no package index (no network?)")
@@ -1841,7 +1841,7 @@ private localeOn(alias: string, musl: bool)
   val args = boxArgs(dir, kh)
   val name = "fr_CA.UTF-8"
   val hadLocales = musl
-    || outOf(root, "dpkg -s locales >/dev/null 2>&1 && echo yes || echo no").trim == "yes"
+    or outOf(root, "dpkg -s locales >/dev/null 2>&1 && echo yes || echo no").trim == "yes"
   val link = outOf(root, "test -L /etc/default/locale && readlink /etc/default/locale || true").trim
   val file = if musl then "/etc/profile.d/10-fettle-locale.sh" else "/etc/default/locale"
   val saved = outOf(root, s"cat $file 2>/dev/null || echo MISSING")
@@ -2003,7 +2003,7 @@ cronOn(alias: string, files: bool, cron: string = "cron")
   val fresh =
     if files then s"rm -f /etc/cron.d/$cronJob /etc/cron.d/$cronJob2; command -v dnf >/dev/null || apt-get update >/dev/null 2>&1"
     else s"for u in root fettle; do f=/etc/crontabs/$$u; [ -f \"$$f\" ] && sed -i '/^# fettle: cron $cronJob/,+1d' \"$$f\"; done; [ -s /etc/crontabs/fettle ] || rm -f /etc/crontabs/fettle"
-  if !root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
+  if not root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
     _ = t.close()
     _ = fs.removeDirAll(dir)
     skipping(s"$alias has no package index (no network?)")
@@ -2047,7 +2047,7 @@ cronOn(alias: string, files: bool, cron: string = "cron")
     "0\n",
   )
   assertEq(planCommand(args), 0)
-  if !files then _ = root.run(
+  if not files then _ = root.run(
     "[ -s /etc/crontabs/fettle ] || rm -f /etc/crontabs/fettle",
     Array.empty[byte](),
   )
@@ -2100,7 +2100,7 @@ cronEnvOn(alias: string, files: bool, cron: string = "cron", daemon: string = "c
   val fresh =
     if files then s"rm -f /etc/cron.d/$envJob $envFile; command -v dnf >/dev/null || apt-get update >/dev/null 2>&1"
     else s"sed -i '/^# fettle: cron $envJob/,+1d' /etc/crontabs/root; rm -f $envFile; apk update >/dev/null 2>&1"
-  if !root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
+  if not root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
     _ = t.close()
     _ = fs.removeDirAll(dir)
     skipping(s"$alias has no package index (no network?)")
@@ -2193,7 +2193,7 @@ systemdOn(alias: string, pam: string = "libpam-systemd")
   val name = named("fettle-unit")
   val who = account("fu")
   val index = "command -v dnf >/dev/null || apt-get update >/dev/null 2>&1"
-  if !root.run(index, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
+  if not root.run(index, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
     _ = t.close()
     _ = fs.removeDirAll(dir)
     skipping(s"$alias has no package index (no network?)")
@@ -2540,7 +2540,7 @@ applyFourAtOnce()
   assertEq(applyCommand(["four", "--yes", "--parallel", "4"] ++ options), 0)
   assertEq(roots.toVector.map(r -> outOf(r, s"cat $parFile")), ["par\n", "par\n", "par\n", "par\n"])
   val together = times()
-  assertEq(together.forall((s, e) -> s > 0 && e >= s + 3), true)
+  assertEq(together.forall((s, e) -> s > 0 and e >= s + 3), true)
   // Every host started before any ended: the four ran at once.
   assertEq(together.map((s, _) -> s).max < together.map((_, e) -> e).min, true)
   assertEq(planCommand(["four"] ++ options), 0)
@@ -2632,9 +2632,9 @@ applyFourInBatches()
       outOf(r, s"cat ${rollFile}.end").trim.toLongOption().getOrElse(-1),
     )
   )
-  assertEq(times(0).0 < times(1).1 && times(1).0 < times(0).1, true)
-  assertEq(times(2).0 >= times(0).1 && times(2).0 >= times(1).1, true)
-  assertEq(times(3).0 >= times(0).1 && times(3).0 >= times(1).1, true)
+  assertEq(times(0).0 < times(1).1 and times(1).0 < times(0).1, true)
+  assertEq(times(2).0 >= times(0).1 and times(2).0 >= times(1).1, true)
+  assertEq(times(3).0 >= times(0).1 and times(3).0 >= times(1).1, true)
   clear()
   for r in roots
     _ = r.close()
@@ -3229,7 +3229,7 @@ private val hostServer: string = s"$hostsUser.example.net"
 // The user `hostsUser`, the key `key` of `userServer` in its file, and `laptopBare` of `hostServer`
 // on port 2222 in the host's, present as said.
 private hostsBody(key: string, present: bool) -> Vector[string] =
-  if !present then [
+  if not present then [
     s"user \"$hostsUser\"",
     "  shell = \"/bin/sh\"",
     s"knownHost \"$userServer\"",
@@ -3482,7 +3482,7 @@ runNamesAreUnique()
     loginFile,
   ]
     assertEq(mine.contains(token()), true)
-  assertEq(runId() >= 20000 && runId(11) < 50000 + 11, true)
+  assertEq(runId() >= 20000 and runId(11) < 50000 + 11, true)
   assertEq(idOf(4242, 1700000) != idOf(4243, 1700000), true)
 
 // What `fettle run` of `argv` with `a` printed, `E ` before a piece on standard error and `O ` before
@@ -4339,7 +4339,7 @@ planParallelSameText()
   // Four are planned, h4 is not reached, h5 is not planned.
   assertEq(
     one.map(
-      t -> (t.contains("unreachable") && t.contains("h4"), t.contains("h5"), t.contains("h3"))
+      t -> (t.contains("unreachable") and t.contains("h4"), t.contains("h5"), t.contains("h3"))
     ),
     Ok((true, true, true)),
   )

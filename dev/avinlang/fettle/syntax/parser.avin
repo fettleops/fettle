@@ -1,7 +1,7 @@
 module dev.avinlang.fettle.syntax
 
 import dev.avinlang.parsing.{
-  Error, Failure, ParseError, Position, Rule, Success, TokenParsers, Tokens, guard, not, opt,
+  Error, Failure, ParseError, Position, Rule, Success, TokenParsers, Tokens, guard, notFollowedBy, opt,
   recover, rep, rep1, rep1sep, repsep, chainl1
 }
 
@@ -184,7 +184,7 @@ private class TemplateBlocks(
               blocks += true
             BadF(w) ->
               // The block of a block directive that does not parse is read, so its `@end` closes it.
-              if w == "for" || w == "if"
+              if w == "for" or w == "if"
                 _ = ifBlock(BoolE(false, s), s)
               else
                 return (alone(parts.toVector, blocks.toVector), Some(Directive(form, s)))
@@ -208,8 +208,8 @@ private class TemplateBlocks(
             out += p
             val at = t.lastIndexOf("\n")
             val tail = if at < 0 then t else t.slice(at + 1, t.byteLength)
-            val blank = tail.charIterator().toVector.forall(c -> c == ' ' || c == '\t')
-            lead = if !blank then None else if at >= 0 then Some(tail) else lead.map(l -> l + tail)
+            val blank = tail.charIterator().toVector.forall(c -> c == ' ' or c == '\t')
+            lead = if not blank then None else if at >= 0 then Some(tail) else lead.map(l -> l + tail)
           ExprP(x) ->
             out += ((lead, lineEndAfter(parts, k + 1)) match
               (Some(l), Some(ended)) -> LineP(x, l, ended)
@@ -228,7 +228,7 @@ private class TemplateBlocks(
     while j < parts.length
       parts(j) match
         TextP("") -> j += 1
-        TextP(t) -> return if t.startsWith("\n") || t.startsWith("\r\n") then Some(true) else None
+        TextP(t) -> return if t.startsWith("\n") or t.startsWith("\r\n") then Some(true) else None
         _ -> return None
     Some(false)
 
@@ -316,7 +316,7 @@ private oldCollectionTypes(params: List[Param], out: Buffer[Diagnostic])
 
 // Whether `t` is a list or a map type written in the bracket form, `List[T]` or `Map[K, V]`.
 private isOldCollection(t: TypeExpr) -> bool = t match
-  NamedT(n, args, _) -> (n == "List" || n == "Map") && !args.isEmpty
+  NamedT(n, args, _) -> (n == "List" or n == "Map") and not args.isEmpty
   _ -> false
 
 // Reports `t`, or the outermost types inside it, where it is written `List[T]` or `Map[K, V]`: a list
@@ -327,7 +327,7 @@ private oldCollectionType(t: TypeExpr, out: Buffer[Diagnostic])
     NamedT(n, args, s) ->
       if isOldCollection(t)
         val (word, form) = if n == "List" then ("list", "[T]") else ("map", "{K: V}")
-        val fits = (n == "List" && args.length == 1) || (n == "Map" && args.length == 2)
+        val fits = (n == "List" and args.length == 1) or (n == "Map" and args.length == 2)
         out += Diagnostic(
           "E0159",
           s"`${t.written}` is not a type: a $word type is written `$form`",
@@ -382,7 +382,7 @@ private syntaxError(
 ) -> Diagnostic
   val at = Pos(e.pos.offset, e.pos.line, e.pos.column)
   val i = tokens.indexWhere(
-    t -> t.extent.start.offset == e.pos.offset && !(t is Dedent(_)) && !(t is Indent(_))
+    t -> t.extent.start.offset == e.pos.offset and not (t is Dedent(_)) and not (t is Indent(_))
   )
   strayHost(tokens, i) match
     Some(h) -> Diagnostic(
@@ -409,11 +409,11 @@ private syntaxError(
 // Whether the token at `i`, where a syntax error was found, is a `[` written directly after a value: a
 // name or a closing bracket, as `xs[0]` indexes a list in other languages.
 private indexing(tokens: Vector[Token], i: int) -> bool =
-  i >= 1 && isSym(tokens(i), "[") && touching(tokens(i - 1), tokens(i)) && (
+  i >= 1 and isSym(tokens(i), "[") and touching(tokens(i - 1), tokens(i)) and (
     isName(tokens(i - 1))
-      || isSym(tokens(i - 1), ")")
-      || isSym(tokens(i - 1), "]")
-      || isSym(tokens(i - 1), "}")
+      or isSym(tokens(i - 1), ")")
+      or isSym(tokens(i - 1), "]")
+      or isSym(tokens(i - 1), "}")
   )
 
 // The `host` of the line a syntax error at token `i` stands on, where that line declares a host
@@ -423,11 +423,11 @@ private indexing(tokens: Vector[Token], i: int) -> bool =
 // these places.
 private strayHost(tokens: Vector[Token], i: int) -> Option[Token]
   val hostAt = (j: int) -> 0 <= j
-    && isWord(tokens(j), "host")
-    && beginsLine(tokens, j)
-    && isName(tokens(j + 1))
-  if i >= 1 && hostAt(i - 1) then return Some(tokens(i - 1))
-  if i >= 2 && isWord(tokens(i), "at") && hostAt(i - 2) then return Some(tokens(i - 2))
+    and isWord(tokens(j), "host")
+    and beginsLine(tokens, j)
+    and isName(tokens(j + 1))
+  if i >= 1 and hostAt(i - 1) then return Some(tokens(i - 1))
+  if i >= 2 and isWord(tokens(i), "at") and hostAt(i - 2) then return Some(tokens(i - 2))
   None
 
 // The words that begin a line whose next word is a name: a declaration's, or the target of an
@@ -474,23 +474,23 @@ private joinHyphenated(
     result += t
     i += 1
     if (i < tokens.length
-        && naming.exists(w -> isWord(t, w))
-        && beginsLine(tokens, i - 1)
-        && isName(tokens(i)))
+        and naming.exists(w -> isWord(t, w))
+        and beginsLine(tokens, i - 1)
+        and isName(tokens(i)))
       var last = i
       while (last + 2 < tokens.length
-          && isSym(tokens(last + 1), "-")
-          && touching(tokens(last), tokens(last + 1))
-          && touching(
+          and isSym(tokens(last + 1), "-")
+          and touching(tokens(last), tokens(last + 1))
+          and touching(
             tokens(last + 1),
             tokens(last + 2),
           )
-          && isNamePiece(tokens(last + 2)))
+          and isNamePiece(tokens(last + 2)))
         last += 2
       if last > i
         val span = tokens(i).extent.through(tokens(last).extent)
         val written = text.slice(span.start.offset, span.end.offset)
-        if !reported.contains(written)
+        if not reported.contains(written)
           reported += written
           out += Diagnostic(
             "E0152",
@@ -551,7 +551,7 @@ private isSym(t: Token, s: string) -> bool = t match
   _ -> false
 
 private isName(t: Token) -> bool = t match
-  Word(x, _) -> !keywords.contains(x)
+  Word(x, _) -> not keywords.contains(x)
   _ -> false
 
 private textOf(t: Token) -> string = t match
@@ -562,7 +562,7 @@ private textOf(t: Token) -> string = t match
 // Whether `t` can begin a resource's title: a string, a name or a number.
 private isTitleStart(t: Token) -> bool = t match
   StringLit(_, _, _) | ShellLit(_, _, _) | CmdLit(_, _, _) | IntLit(_, _) -> true
-  Word(x, _) -> !keywords.contains(x) || x == "true" || x == "false" || x == "none"
+  Word(x, _) -> not keywords.contains(x) or x == "true" or x == "false" or x == "none"
   _ -> false
 
 // Where an interpolation's expression ends: at its closing `}`.
@@ -632,13 +632,13 @@ object Grammar: TokenParsers[Token]
 
   // The end of a line, or nothing just after a block, which ends its line itself.
   lazy val lineEnd: P[unit] = newline ^^^ () | Rule((input: Tokens[Token]) ->
-    if input.offset > 0 && (input.items(input.offset - 1) is Dedent(_)) then Some(()) else input.fail("the end of the line"))
+    if input.offset > 0 and (input.items(input.offset - 1) is Dedent(_)) then Some(()) else input.fail("the end of the line"))
 
   // Skips the rest of a line and any block under it, stopping before the end of the block it is in.
   lazy val skipLine: P[unit] = Rule((input: Tokens[Token]) ->
     var depth = 0
     var done = false
-    while !done && !input.atEnd()
+    while not done and not input.atEnd()
       input.first() match
         EndOfFile(_) -> done = true
         Dedent(_) ->
@@ -647,13 +647,13 @@ object Grammar: TokenParsers[Token]
           else
             depth -= 1
             input.offset += 1
-            if depth == 0 && !(input.atEnd() || (input.first() is Indent(_))) then done = true
+            if depth == 0 and not (input.atEnd() or (input.first() is Indent(_))) then done = true
         Indent(_) ->
           depth += 1
           input.offset += 1
         Newline(_) ->
           input.offset += 1
-          if depth == 0 && !(input.atEnd() || (input.first() is Indent(_))) then done = true
+          if depth == 0 and not (input.atEnd() or (input.first() is Indent(_))) then done = true
         _ -> input.offset += 1
     Some(()))
 
@@ -669,7 +669,7 @@ object Grammar: TokenParsers[Token]
       None -> t)
 
   lazy val baseType: P[TypeExpr] = guard(
-    token("a type", t -> isSym(t, "[") || isSym(t, "{") || isSym(t, "(") || isName(t))
+    token("a type", t -> isSym(t, "[") or isSym(t, "{") or isSym(t, "(") or isName(t))
   )
     ~> (listType | mapType | tupleType | refType | namedType)
 
@@ -677,7 +677,7 @@ object Grammar: TokenParsers[Token]
   // single element. `(T)` with no comma is `T` in parentheses, as `(x)` is the expression `x`.
   lazy val tupleType: P[TypeExpr] = sym("(") ~ commas1(typeExpr) ~ opt(sym(",")) ~ sym(")") ^^ (
     match (((open, items), comma), close) ->
-      if items.length == 1 && comma.isEmpty then items.head else TupleOfT(
+      if items.length == 1 and comma.isEmpty then items.head else TupleOfT(
         items,
         open.extent.through(close.extent),
       )
@@ -857,7 +857,7 @@ object Grammar: TokenParsers[Token]
   lazy val primary: P[Expr] = literal
     | name ^^ (match (n, s) -> NameE(n, s))
     | sym("(") ~ commas(expr) ~ opt(sym(",")) ~ sym(")") ^^ (match (((open, items), comma), close) ->
-      if items.length == 1 && comma.isEmpty then items.head else TupleE(items, open.extent.through(close.extent)))
+      if items.length == 1 and comma.isEmpty then items.head else TupleE(items, open.extent.through(close.extent)))
     | sym("(") ~ expr ~ (sym(":") ~> typeExpr) ~ sym(")") ^^ (
       match (((open, x), t), close) -> AscribeE(x, t, open.extent.through(close.extent))
     )
@@ -907,7 +907,7 @@ object Grammar: TokenParsers[Token]
   lazy val block: P[List[Stmt]] = indent ~> rep(stmtLine) <~ dedent
     ^^ (ss -> ss.flatMap(s -> s.toList))
 
-  lazy val stmtLine: P[Option[Stmt]] = not(dedent | eof)
+  lazy val stmtLine: P[Option[Stmt]] = notFollowedBy(dedent | eof)
     ~> recover(stmt ^^ (s -> Some(s)), skipLine, (msg, at) -> None)
 
   lazy val stmt: P[
@@ -939,7 +939,7 @@ object Grammar: TokenParsers[Token]
 
   lazy val fieldName: P[(string, Span)] = token(
     "a field",
-    t -> isName(t) || isWord(t, "group"),
+    t -> isName(t) or isWord(t, "group"),
   )
     ^^ (t -> (textOf(t), t.extent))
 
@@ -954,7 +954,7 @@ object Grammar: TokenParsers[Token]
   // A resource's kind: a name, or `group`, which is also the inventory's word.
   lazy val kindName: P[(string, Span)] = token(
     "a resource kind",
-    t -> isName(t) || isWord(t, "group"),
+    t -> isName(t) or isWord(t, "group"),
   )
     ^^ (t -> (textOf(t), t.extent))
 
@@ -1067,7 +1067,7 @@ object Grammar: TokenParsers[Token]
     Some((ns, close)) -> Import(m, ns, i.extent.through(close.extent))
     None -> Import(m, List[(string, Span)](), i.extent.through(ms)))
 
-  lazy val declLine: P[Option[Decl]] = not(eof)
+  lazy val declLine: P[Option[Decl]] = notFollowedBy(eof)
     ~> recover(decl ^^ (d -> Some(d)), skipLine, (msg, at) -> None)
 
   lazy val decl: P[Decl] = dataDecl
@@ -1107,7 +1107,7 @@ object Grammar: TokenParsers[Token]
   lazy val kindBody: P[List[Stmt]] = indent ~> rep(kindLine) <~ dedent
     ^^ (ss -> ss.flatMap(s -> s.toList))
 
-  lazy val kindLine: P[Option[Stmt]] = not(dedent | eof)
+  lazy val kindLine: P[Option[Stmt]] = notFollowedBy(dedent | eof)
     ~> recover(
       (kindAction | kindNeeds | kindVal | kindPart) ^^ (s -> Some(s)),
       skipLine,
@@ -1148,7 +1148,7 @@ object Grammar: TokenParsers[Token]
 
   lazy val kindPartName: P[(string, Span)] = token(
     "a kind's part (`probe`, `ok`, `apply` or `show`)",
-    t -> isName(t) || isWord(t, "apply"),
+    t -> isName(t) or isWord(t, "apply"),
   )
     ^^ (t -> (textOf(t), t.extent))
 
@@ -1185,7 +1185,7 @@ object Grammar: TokenParsers[Token]
   private lazy val groupPart: P[Option[GroupPart]] = hostLine
     | stmtLine ^^ (s -> s.map(x -> SettingPart(x)))
 
-  lazy val groupDecl: P[Decl] = kw("group") ~! (name ~ opt(sym(":") ~> name) ~ (newline ~> opt(indent ~> rep(not(dedent | eof) ~> groupPart) <~ dedent))) ^^ (match (g, (((n, s), vars), parts)) ->
+  lazy val groupDecl: P[Decl] = kw("group") ~! (name ~ opt(sym(":") ~> name) ~ (newline ~> opt(indent ~> rep(notFollowedBy(dedent | eof) ~> groupPart) <~ dedent))) ^^ (match (g, (((n, s), vars), parts)) ->
     val fields = Buffer[Stmt]()
     val hosts = Buffer[HostDecl]()
     for p in parts.getOrElse(List[Option[GroupPart]]()).flatMap(x -> x.toList)

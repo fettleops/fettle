@@ -44,15 +44,15 @@ private answerOf(node: Node, ctx: Context, reveal: bool) -> Result[Answer, strin
     )
     Some(other) -> return Err(s"a debconf `value` is a string or a secret, not `${other.shown}`")
     None -> return Err("a `debconf` needs its `value`")
-  if reveal || !secret
+  if reveal or not secret
     debconfValueError(kind, value) match
       Some(e) -> return Err(e)
       None -> ()
   val owner = node.field("package") match
     Some(StrV(p)) -> p
     _ -> debconfOwner(question)
-  if !validPackageName(owner) then return Err(s"`$owner` is not a package name")
-  Ok(Answer(question, kind, value, owner, secret || kind == "password"))
+  if not validPackageName(owner) then return Err(s"`$owner` is not a package name")
+  Ok(Answer(question, kind, value, owner, secret or kind == "password"))
 
 // Whether the host whose facts `ctx` holds keeps debconf's answers: Debian and Ubuntu, whose
 // packages ask their questions through it.
@@ -60,7 +60,7 @@ private debconfHost(ctx: Context) -> Result[unit, string]
   val f = ctx.facts match
     Some(x) -> x
     None -> return Err("the host's facts are not known")
-  if f.distro == "Debian" || f.distro == "Ubuntu" then Ok(())
+  if f.distro == "Debian" or f.distro == "Ubuntu" then Ok(())
   else Err(
     s"a `debconf` answer is for Debian and Ubuntu, whose packages ask their questions through debconf; this host is ${f.distro}"
   )
@@ -96,7 +96,7 @@ class DebconfProvider(val root: string = ""): Provider
     _ = debconfHost(ctx)?
     val a = answerOf(node, ctx, false)?
     val file = if a.kind == "password" then "passwords.dat" else "config.dat"
-    Ok([Shell(debconfProbe(quote(a.question)?, file, root, !a.hidden))])
+    Ok([Shell(debconfProbe(quote(a.question)?, file, root, not a.hidden))])
 
   // The database changes only when an answer is given or a package is installed or removed, which
   // gives or drops its questions' answers but never changes one this resource gave.
@@ -105,7 +105,7 @@ class DebconfProvider(val root: string = ""): Provider
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
     val o = outputs(0)
-    if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+    if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(o.stdout)
     val a = answerOf(node, ctx, true)?
     val shown = if a.hidden then "(secret)" else s"\"${a.value}\""

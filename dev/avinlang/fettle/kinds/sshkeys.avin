@@ -22,7 +22,7 @@ impl KeyLine
     )
 
   // Whether `other` is the same key, whatever its options and comment.
-  sameKey(other: KeyLine) -> bool = keyType == other.keyType && body == other.body
+  sameKey(other: KeyLine) -> bool = keyType == other.keyType and body == other.body
 
   // The key's fingerprint as OpenSSH writes it (`ssh-keygen -l`, sshd's `Accepted publickey` log
   // line): `SHA256:` and the base64, without its `=` padding, of the SHA-256 of the decoded key;
@@ -46,22 +46,22 @@ private val plainKeyTypes: Vector[string] = [
 // Whether `word` is a key type OpenSSH reads: one of `plainKeyTypes`, or its certificate
 // (`ssh-ed25519-cert-v01@openssh.com`).
 keyTypeKnown(word: string) -> bool = plainKeyTypes.exists(
-  t -> t == word || t.stripSuffix("@openssh.com") + "-cert-v01@openssh.com" == word
+  t -> t == word or t.stripSuffix("@openssh.com") + "-cert-v01@openssh.com" == word
 )
 
-private blankByte(b: byte) -> bool = b == byte(32) || b == byte(9)
+private blankByte(b: byte) -> bool = b == byte(32) or b == byte(9)
 
 // The first offset at or after `from` of a byte of `text` that is not a space or a tab.
 private skipBlanks(text: string, from: int) -> int
   var i = from
-  while i < text.byteLength && blankByte(text.byteAt(i))
+  while i < text.byteLength and blankByte(text.byteAt(i))
     i += 1
   i
 
 // The offset of the first space or tab of `text` at or after `from`, or its end.
 private wordEnd(text: string, from: int) -> int
   var i = from
-  while i < text.byteLength && !blankByte(text.byteAt(i))
+  while i < text.byteLength and not blankByte(text.byteAt(i))
     i += 1
   i
 
@@ -88,17 +88,17 @@ private optionsEnd(text: string, from: int) -> int
 // it, read as a key line, if it is one.
 keyLineOf(line: string) -> Option[KeyLine]
   val start = skipBlanks(line, 0)
-  if start >= line.byteLength || line.byteAt(start) == byte(35) then return None
+  if start >= line.byteLength or line.byteAt(start) == byte(35) then return None
   var at = start
   var options = ""
-  if !keyTypeKnown(line.slice(start, wordEnd(line, start)))
+  if not keyTypeKnown(line.slice(start, wordEnd(line, start)))
     val end = optionsEnd(line, start)
     if end < 0 then return None
     options = line.slice(start, end)
     at = skipBlanks(line, end)
   val typeEnd = wordEnd(line, at)
   val keyType = line.slice(at, typeEnd)
-  if !keyTypeKnown(keyType) then return None
+  if not keyTypeKnown(keyType) then return None
   val bodyStart = skipBlanks(line, typeEnd)
   val bodyEnd = wordEnd(line, bodyStart)
   if bodyEnd == bodyStart then return None
@@ -112,7 +112,7 @@ keyLineOf(line: string) -> Option[KeyLine]
 declaredKey(text: string) -> Result[KeyLine, (string, string)]
   val t = text.trim
   if t.isEmpty then return Err(("E0460", "`key` is empty"))
-  if t.contains("PRIVATE KEY") || t.startsWith("PuTTY-User-Key-File")
+  if t.contains("PRIVATE KEY") or t.startsWith("PuTTY-User-Key-File")
     return Err(
       ("E0461", "`key` is a private key; give the public key, the one line of its `.pub` file")
     )
@@ -123,12 +123,12 @@ declaredKey(text: string) -> Result[KeyLine, (string, string)]
         "`key` is an RFC 4716 public key; `ssh-keygen -i -f <file>` prints it as the one line OpenSSH reads",
       )
     )
-  if t.contains("\n") || t.contains("\r") then return Err(
+  if t.contains("\n") or t.contains("\r") then return Err(
     ("E0460", "`key` is one line, and this holds a line break")
   )
   if t.exists(c -> int(c) == 0) then return Err(("E0460", "`key` holds a NUL byte"))
   val first = t.slice(0, wordEnd(t, 0))
-  if !keyTypeKnown(first)
+  if not keyTypeKnown(first)
     keyLineOf(t) match
       Some(k) -> return Err(
         ("E0460", s"`key` begins with options (`${k.options}`); put them in `options`")
@@ -156,8 +156,8 @@ private keyBodyError(k: KeyLine) -> Option[string]
   if bytes.length < 4 then return Some(wrong)
   var n = 0
   for i in 0 ..< 4
-    n = n * 256 + (int(bytes(i)) + 256) % 256
-  if n != k.keyType.byteLength || bytes.length < 4 + n then return Some(wrong)
+    n = n * 256 + (int(bytes(i)) + 256) rem 256
+  if n != k.keyType.byteLength or bytes.length < 4 + n then return Some(wrong)
   string.fromUtf8(bytes.slice(4, 4 + n).toArray()) match
     Ok(name) if name == k.keyType -> None
     _ -> Some(wrong)
@@ -168,7 +168,7 @@ private keyBodyError(k: KeyLine) -> Option[string]
 // read as. Empty is no options.
 keyOptionsError(text: string) -> Option[string]
   if text.isEmpty then return None
-  if text.contains("\n") || text.contains("\r") then return Some(
+  if text.contains("\n") or text.contains("\r") then return Some(
     "`options` is part of one line, and this holds a line break"
   )
   if text.exists(c -> int(c) == 0) then return Some("`options` holds a NUL byte")
@@ -190,7 +190,7 @@ keyOptionsError(text: string) -> Option[string]
 // not expand.
 keyPathError(text: string) -> Option[string]
   if text.isEmpty then return Some("`path` is empty; leave it out for `~/.ssh/authorized_keys`")
-  if text.contains("\n") || text.contains("\r") then return Some("`path` holds a line break")
+  if text.contains("\n") or text.contains("\r") then return Some("`path` holds a line break")
   if text.exists(c -> int(c) == 0) then return Some("`path` holds a NUL byte")
   if text.endsWith("/") then return Some(
     "`path` ends with `/`, so it names a directory, not a file"

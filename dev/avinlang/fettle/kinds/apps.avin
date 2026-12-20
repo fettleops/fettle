@@ -42,16 +42,16 @@ val npmPackageKind: KindSpec = KindSpec(
   [FieldSpec("version", StringT), FieldSpec("present", BoolT, false, "true")],
 )
 
-private asciiLetter(c: char) -> bool = 'a' <= c <= 'z' || 'A' <= c <= 'Z'
+private asciiLetter(c: char) -> bool = 'a' <= c <= 'z' or 'A' <= c <= 'Z'
 
 private asciiDigit(c: char) -> bool = '0' <= c <= '9'
 
 // Whether `name` is a Python package's name: letters, digits, `-`, `_` and `.`, a letter or a digit
 // at each end.
 private pythonName(name: string) -> bool
-  val edge = (w: string) -> w.forall(c -> asciiLetter(c) || asciiDigit(c))
-  name.nonEmpty && edge(name.slice(0, 1)) && edge(name.slice(name.byteLength - 1, name.byteLength)) && name.forall(
-    c -> asciiLetter(c) || asciiDigit(c) || c == '-' || c == '_' || c == '.'
+  val edge = (w: string) -> w.forall(c -> asciiLetter(c) or asciiDigit(c))
+  name.nonEmpty and edge(name.slice(0, 1)) and edge(name.slice(name.byteLength - 1, name.byteLength)) and name.forall(
+    c -> asciiLetter(c) or asciiDigit(c) or c == '-' or c == '_' or c == '.'
   )
 
 // `name` as pip compares names: in lower case, each run of `-`, `_` and `.` one `-`, so
@@ -69,42 +69,42 @@ private versionClause(clause: string) -> bool
     None -> false
     Some(o) ->
       val v = c.slice(o.byteLength, c.byteLength).trim
-      v.nonEmpty && v.forall(x -> asciiLetter(x) || asciiDigit(x) || ".*+!-_".contains(s"$x"))
+      v.nonEmpty and v.forall(x -> asciiLetter(x) or asciiDigit(x) or ".*+!-_".contains(s"$x"))
 
 // The name of the package the requirement `text` asks for, as pip compares names, once
 // `requirementError` finds nothing wrong with it.
 requirementName(text: string) -> string = pythonPackageName(
-  text.trim.takeWhile(c -> asciiLetter(c) || asciiDigit(c) || c == '-' || c == '_' || c == '.')
+  text.trim.takeWhile(c -> asciiLetter(c) or asciiDigit(c) or c == '-' or c == '_' or c == '.')
 )
 
 // Why `text`, one of a `venv`'s `packages`, is not a package's name with the extras and versions it
 // may take (`gunicorn==23.0.0`, `uvicorn[standard]`, `django>=5,<6`), or `None` when it is one.
 requirementError(text: string) -> Option[string]
   val t = text.trim
-  val name = t.takeWhile(c -> asciiLetter(c) || asciiDigit(c) || c == '-' || c == '_' || c == '.')
+  val name = t.takeWhile(c -> asciiLetter(c) or asciiDigit(c) or c == '-' or c == '_' or c == '.')
   if (t.contains(
         "://"
       )
-      || t.contains("@")
-      || t.contains("/")
-      || t.contains(";")
-      || t.startsWith("-")
-      || t.startsWith("."))
+      or t.contains("@")
+      or t.contains("/")
+      or t.contains(";")
+      or t.startsWith("-")
+      or t.startsWith("."))
     return Some(
       s"`$text` is more than a package's name and version: a URL, a path, an option or a condition stands in a file of `requirements`"
     )
   val refused = Some(
     s"`$text` is not a package for pip: write its name, with any extras and version (`gunicorn==23.0.0`, `uvicorn[standard]`, `django>=5,<6`)"
   )
-  if !pythonName(name) then return refused
+  if not pythonName(name) then return refused
   var rest = t.slice(name.byteLength, t.byteLength).trim
   if rest.startsWith("[")
     val close = rest.indexOf("]")
     if close < 0 then return refused
-    if !rest.slice(1, close).split(",").forall(e -> pythonName(e.trim)) then return refused
+    if not rest.slice(1, close).split(",").forall(e -> pythonName(e.trim)) then return refused
     rest = rest.slice(close + 1, rest.byteLength).trim
-  if rest.isEmpty || rest.split(",").forall(c -> versionClause(c)) then return None
-  if rest.startsWith("=") && versionClause("=" + rest) then Some(
+  if rest.isEmpty or rest.split(",").forall(c -> versionClause(c)) then return None
+  if rest.startsWith("=") and versionClause("=" + rest) then Some(
     s"`$text` pins no version: a version is pinned with `==`, as in `$name==${rest.slice(1, rest.byteLength).trim}`"
   )
   else refused
@@ -115,8 +115,8 @@ requirementTwice(name: string) -> string =
 
 // Why `python` does not name a Python interpreter: a command's name or an absolute path.
 pythonError(python: string) -> Option[string] =
-  if python.nonEmpty && !python.startsWith("-") && (python.startsWith("/") || !python.contains("/")) && !python.exists(
-    c -> int(c) <= 32 || int(c) == 127
+  if python.nonEmpty and not python.startsWith("-") and (python.startsWith("/") or not python.contains("/")) and not python.exists(
+    c -> int(c) <= 32 or int(c) == 127
   ) then None
   else Some(
     s"`python` is the command or the absolute path of a Python (`python3.12`), and `$python` is neither"
@@ -126,18 +126,18 @@ pythonError(python: string) -> Option[string] =
 // digits, `-`, `.`, `_` and `~`, not beginning with `.` or `_`, after `@scope/` or not.
 npmNameError(name: string) -> Option[string]
   val word = (w: string) ->
-    w.nonEmpty && !w.startsWith(".") && !w.startsWith("_") && !w.startsWith("-") && w.forall(
-      c -> 'a' <= c <= 'z' || asciiDigit(c) || c == '-' || c == '.' || c == '_' || c == '~'
+    w.nonEmpty and not w.startsWith(".") and not w.startsWith("_") and not w.startsWith("-") and w.forall(
+      c -> 'a' <= c <= 'z' or asciiDigit(c) or c == '-' or c == '.' or c == '_' or c == '~'
     )
   val parts = name.split("/")
   val good =
-    if name.startsWith("@") then parts.length == 2 && word(
+    if name.startsWith("@") then parts.length == 2 and word(
       parts(0).slice(1, parts(0).byteLength)
-    ) && word(parts(1))
+    ) and word(parts(1))
     else word(name)
-  if good && name.byteLength <= 214 then return None
+  if good and name.byteLength <= 214 then return None
   val at = name.lastIndexOf("@")
-  if at > 0 && npmNameError(name.slice(0, at)).isEmpty then Some(
+  if at > 0 and npmNameError(name.slice(0, at)).isEmpty then Some(
     s"`$name` names a version: write `npmPackage \"${name.slice(0, at)}\"` with `version = \"${name.slice(at + 1, name.byteLength)}\"`"
   )
   else Some(s"`$name` is not the name of a package of the npm registry (`pm2`, `@angular/cli`)")
@@ -147,9 +147,9 @@ npmVersionError(version: string) -> Option[string]
   val core = version.takeWhile(c -> c != '-')
   val rest = version.slice(core.byteLength, version.byteLength)
   val parts = core.split(".")
-  val exact = parts.length == 3 && parts.forall(p -> p.nonEmpty && p.forall(c -> asciiDigit(c)))
-    && rest.forall(
-      c -> asciiLetter(c) || asciiDigit(c) || c == '-' || c == '.'
-    ) && rest.byteLength != 1
-  if version == "latest" || exact then None
+  val exact = parts.length == 3 and parts.forall(p -> p.nonEmpty and p.forall(c -> asciiDigit(c)))
+    and rest.forall(
+      c -> asciiLetter(c) or asciiDigit(c) or c == '-' or c == '.'
+    ) and rest.byteLength != 1
+  if version == "latest" or exact then None
   else Some(s"`version` is one exact version (`5.4.2`) or `latest`, and `$version` is neither")

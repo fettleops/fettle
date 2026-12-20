@@ -65,7 +65,7 @@ private handedAround(node: Node, g: Graph) -> Result[Around, string]
   for n in g.nodes
     val path = n.id.title
     n.id.kind match
-      "gitCheckout" if within(top, path) && !removal(n) ->
+      "gitCheckout" if within(top, path) and not removal(n) ->
         return Err(
           s"`${n.id.shown}` makes all it would hand over: give the checkout its `owner` and `group`"
         )
@@ -75,7 +75,7 @@ private handedAround(node: Node, g: Graph) -> Result[Around, string]
       ) then whole += findPattern(path, top)
       "nodeModules" -> if within(path, top) then whole += findPattern(s"$path/node_modules", top)
       "user" -> pathField(n, "home") match
-        Some(h) if below(h, top) && text(
+        Some(h) if below(h, top) and text(
           node,
           "owner",
         ) != Some(path) -> whole += findPattern(h, top)
@@ -83,7 +83,7 @@ private handedAround(node: Node, g: Graph) -> Result[Around, string]
       "authorizedKey" -> pathField(n, "path") match
         Some(p) if below(p, top) -> whole += findPattern(p, top)
         _ -> ()
-      "knownHost" -> if n.field("user").isEmpty && below(systemKnownHosts, top) then whole += findPattern(
+      "knownHost" -> if n.field("user").isEmpty and below(systemKnownHosts, top) then whole += findPattern(
         systemKnownHosts,
         top,
       )
@@ -98,12 +98,12 @@ private handedAround(node: Node, g: Graph) -> Result[Around, string]
             )
             val made = n.tree.nonEmpty
             if text(n, "owner").exists(
-              o -> !made || text(node, "owner") != Some(o)
+              o -> not made or text(node, "owner") != Some(o)
             ) then owner += findPattern(path, top)
             if text(n, "group").exists(
-              o -> !made || text(node, "group") != Some(o)
+              o -> not made or text(node, "group") != Some(o)
             ) then group += findPattern(path, top)
-            if modeOf(n).exists(m -> !made || same != Some(m)) then mode += findPattern(path, top)
+            if modeOf(n).exists(m -> not made or same != Some(m)) then mode += findPattern(path, top)
         if n.id.kind == "archive"
           pathField(n, "into") match
             Some(into) if within(into, top) ->
@@ -129,7 +129,7 @@ private handedMode(node: Node, name: string) -> Option[long] = node.field(name) 
 // where it is written out, in the same words.
 private handedRefused(node: Node) -> Option[string]
   val (mode, files) = (handedMode(node, "mode"), handedMode(node, "fileMode"))
-  if text(node, "owner").isEmpty && text(node, "group").isEmpty && mode.isEmpty && files.isEmpty
+  if text(node, "owner").isEmpty and text(node, "group").isEmpty and mode.isEmpty and files.isEmpty
     return Some(recurseNothing)
   refusedRecurse(node.id.title).orElse(mode.flatMap(m -> recurseModeError(m)))
     .orElse(files.flatMap(m -> recurseFileModeError(m)))
@@ -156,7 +156,7 @@ private chmodWords(m: long) -> string
       val bits = [("r", 4), ("w", 2), ("x", 1)].filter(
         (_, b) -> (((m >> long(shift)) & long(b)) != 0) == held
       ).map((l, _) -> l)
-      if !bits.isEmpty then out += s"$who$sign${bits.mkString("")}"
+      if not bits.isEmpty then out += s"$who$sign${bits.mkString("")}"
   if (m & 0o4000) != 0 then out += "u+s"
   if (m & 0o2000) != 0 then out += "g+s"
   if (m & 0o1000) != 0 then out += "+t"
@@ -325,7 +325,7 @@ private surveyLines(groups: Vector[(string, string)], links: Vector[string]) -> 
   out.write("look() {\n  out=$({ find . -xdev \"$@\" -name .")
   for (letter, tests) in groups
     out.write(findGroup(tests, s"printf '$letter//%s\\n'"))
-  if !links.isEmpty
+  if not links.isEmpty
     out.write(findGroup(s"! -type d -links +1 ${anyOf(links)}", "stat \"$sf\" \"$sv\""))
   out.write(s"; echo \"z//$$?\"; } | awk -v most=$namedEntries '\n$entriesProgram')\n}\n")
   out.write(
@@ -420,7 +420,7 @@ class RecurseProvider(): Provider
       ("f", t.programs),
     ]
       if tests.nonEmpty then groups += (letter, tests)
-    if !t.owned.isEmpty
+    if not t.owned.isEmpty
       groups += ("s", s"-type f \\( -perm -4000 -o -perm -2000 \\) ${anyOf(t.owned)}")
     val d = quote(node.id.title)?
     Ok(
@@ -444,7 +444,7 @@ class RecurseProvider(): Provider
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
     val o = outputs(0)
-    if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+    if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(o.stdout)
     val top = node.id.title
     p.get("real") match
@@ -491,14 +491,14 @@ class RecurseProvider(): Provider
     val shown = Buffer[string]()
     body.write(handedSetup(node, a)?)
     body.write(eachLine)
-    if !t.files.isEmpty
+    if not t.files.isEmpty
       // A link made since the plan stops the step, as one found by the plan stops that.
       body.write(surveyLines([], t.files))
       body.write("survey \"$@\"\ncase $out in\n  'outside 0 '*) ;;\n")
       body.write(
         "  *) echo 'fettle: a file here has another name (a hard link) elsewhere' >&2; exit 1 ;;\nesac\n"
       )
-    if !t.owned.isEmpty
+    if not t.owned.isEmpty
       // A new owner is never given a program that runs as the account that had it: the bits go first.
       body.write("again find . -xdev \"$@\" ! -name . -type f \\( -perm -4000 -o -perm -2000 \\) ")
       body.write(s"${anyOf(t.owned)} -exec sh -c \"$$each\" sh chmod -- u-s,g-s {} +\n")
@@ -517,7 +517,7 @@ class RecurseProvider(): Provider
     body.write("\n")
     text(node, "owner").foreach(o -> shown += s"chown -h $o")
     text(node, "group").foreach(g -> shown += s"chgrp -h $g")
-    if t.dirs.nonEmpty || t.plain.nonEmpty then shown += "chmod"
+    if t.dirs.nonEmpty or t.plain.nonEmpty then shown += "chmod"
     Ok(
       [
         Step(

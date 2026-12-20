@@ -96,15 +96,15 @@ fits(actual: Ty, expected: Ty) -> bool = (actual, expected) match
   // A path is text: it widens to a string wherever one is wanted.
   (PathTy, StrTy) | (PathTy, ContentTy) -> true
   (OneOrListTy(a), OneOrListTy(b)) -> fits(a, b)
-  (a, OneOrListTy(e)) -> fits(a, e) || fits(a, ListTy(e))
+  (a, OneOrListTy(e)) -> fits(a, e) or fits(a, ListTy(e))
   (RefTy(_), RefTy("")) -> true
   (GroupTy, RefTy("")) -> true
   (OptTy(a), OptTy(i)) -> fits(a, i)
-  (a, OptTy(i)) -> a == expected || fits(a, i)
+  (a, OptTy(i)) -> a == expected or fits(a, i)
   (ListTy(a), ListTy(b)) -> fits(a, b)
   (SetTy(a), SetTy(b)) -> fits(a, b)
-  (MapTy(ka, va), MapTy(kb, vb)) -> fits(ka, kb) && fits(va, vb)
-  (TupleTy(xs), TupleTy(ys)) -> xs.length == ys.length && xs.zip(ys).forall((a, b) -> fits(a, b))
+  (MapTy(ka, va), MapTy(kb, vb)) -> fits(ka, kb) and fits(va, vb)
+  (TupleTy(xs), TupleTy(ys)) -> xs.length == ys.length and xs.zip(ys).forall((a, b) -> fits(a, b))
   (HostTy(_), HostTy(DataTy(""))) -> true
   (_, JsonTy) -> isJson(actual)
   _ -> actual == expected
@@ -116,7 +116,7 @@ isJson(t: Ty) -> bool = t match
   StrTy | IntTy | BoolTy | PathTy | JsonTy | NothingTy | ErrTy -> true
   OptTy(i) -> isJson(i)
   ListTy(e) -> isJson(e)
-  MapTy(k, v) -> (k == StrTy || k == NothingTy || k == ErrTy) && isJson(v)
+  MapTy(k, v) -> (k == StrTy or k == NothingTy or k == ErrTy) and isJson(v)
   _ -> false
 
 // Whether `t` is a `json` or a `json?`: an expected type under which a list or map literal's items
@@ -143,7 +143,7 @@ holdsJson(t: Ty) -> bool = t match
 joined(a: Ty, b: Ty) -> Option[Ty]
   if a == NothingTy then return Some(optional(b))
   if b == NothingTy then return Some(optional(a))
-  if fits(b, a) && fits(a, b) then Some(widest(a, b))
+  if fits(b, a) and fits(a, b) then Some(widest(a, b))
   else if fits(b, a) then Some(a)
   else if fits(a, b) then Some(b)
   else None
@@ -152,7 +152,7 @@ joined(a: Ty, b: Ty) -> Option[Ty]
 // one (decision 273): `if c then 1 else "x"` is a `json` where one is wanted.
 joinedFor(expected: Option[Ty], a: Ty, b: Ty) -> Option[Ty] = joined(a, b) match
   Some(j) -> Some(j)
-  None -> if wantsJson(expected) && fits(a, JsonTy) && fits(b, JsonTy) then expected else None
+  None -> if wantsJson(expected) and fits(a, JsonTy) and fits(b, JsonTy) then expected else None
 
 // Of two types that fit each other, the one that takes both: a `string` where one has a `path` and
 // the other a `string`, at any depth.
@@ -205,7 +205,7 @@ holdsSecret(t: Ty) -> bool = t match
   ListTy(e) -> holdsSecret(e)
   SetTy(e) -> holdsSecret(e)
   OptTy(e) -> holdsSecret(e)
-  MapTy(k, v) -> holdsSecret(k) || holdsSecret(v)
+  MapTy(k, v) -> holdsSecret(k) or holdsSecret(v)
   TupleTy(items) -> items.exists(i -> holdsSecret(i))
   _ -> false
 
@@ -224,7 +224,7 @@ distance(a: string, b: string) -> int
     for j in 1 .. ys.length
       val cost = if xs(i - 1) == ys(j - 1) then 0 else 1
       var d = min(min(previous(j) + 1, current(j - 1) + 1), previous(j - 1) + cost)
-      if i > 1 && j > 1 && xs(i - 1) == ys(j - 2) && xs(i - 2) == ys(j - 1)
+      if i > 1 and j > 1 and xs(i - 1) == ys(j - 2) and xs(i - 2) == ys(j - 1)
         d = min(d, beforePrevious(j - 2) + 1)
       current += d
     beforePrevious = previous
@@ -238,7 +238,7 @@ nearest(name: string, candidates: Iterable[string]) -> Option[string]
   var bestDistance = 3
   for c in candidates
     val d = distance(name, c)
-    if c != name && d < bestDistance && d < name.byteLength && d <= max(2, name.byteLength / 3)
+    if c != name and d < bestDistance and d < name.byteLength and d <= max(2, name.byteLength / 3)
       best = Some(c)
       bestDistance = d
   best

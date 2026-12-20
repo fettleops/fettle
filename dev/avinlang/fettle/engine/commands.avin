@@ -63,7 +63,7 @@ private exists(p: string) -> string = s"[ -e $p ] || [ -L $p ]"
 
 impl Guards
   // Whether the command has no guard.
-  none -> bool = creates.isEmpty && removes.isEmpty && unless.isEmpty && onlyIf.isEmpty
+  none -> bool = creates.isEmpty and removes.isEmpty and unless.isEmpty and onlyIf.isEmpty
 
   // The probe commands of the guards, in the order `creates`, `removes`, `unless`, `onlyIf`.
   probes -> Vector[Command]
@@ -129,13 +129,13 @@ guardVerdict(
         if applying then return Err(lackCause(node, ctx, lack).getOrElse(why))
         leftToEarlier(node, ctx, lack, why)?
         return Ok(GuardsDeferred(program))
-      if name == "unless" && o.succeeded then return Ok(GuardedOff)
-      if name == "onlyIf" && !o.succeeded then return Ok(GuardedOff)
+      if name == "unless" and o.succeeded then return Ok(GuardedOff)
+      if name == "onlyIf" and not o.succeeded then return Ok(GuardedOff)
   Ok(Unguarded)
 
 // The guards of the command `node`, checked.
 private guardsOf(node: Node, ctx: Context) -> Result[Guards, string]
-  if node.user.nonEmpty && !ctx.root then return Err(
+  if node.user.nonEmpty and not ctx.root then return Err(
     s"running as `${node.user}` needs a root login"
   )
   Ok(
@@ -204,7 +204,7 @@ private runStep(node: Node, guarded: bool, ctx: Context) -> Result[Step, string]
 class CommandProvider(): Provider
   // `creates` and `removes` look for a path; `unless` and `onlyIf` run a command of the user's, whose
   // answer may change by itself.
-  override steady(node: Node) -> bool = node.field("unless").isEmpty && node.field("onlyIf").isEmpty
+  override steady(node: Node) -> bool = node.field("unless").isEmpty and node.field("onlyIf").isEmpty
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     _ = commandLine(runOf(node)?, node.user)?
@@ -226,7 +226,7 @@ class CommandProvider(): Provider
       if path.isDefined
         val o = outputs(at)
         at += 1
-        if !o.succeeded then return Err(
+        if not o.succeeded then return Err(
           s"the `$name` probe failed with status ${o.code}: ${o.stderr.trim}"
         )
         val there = readProbed(o.stdout).value(name) == "yes"
@@ -289,10 +289,10 @@ private urlOf(node: Node) -> Result[string, string]
     Some(u) -> u
     None -> return Err("a download needs a `url`")
   val schemes = ["https://", "http://", "ftp://", "file://"]
-  if !schemes.exists(s -> url.startsWith(s)) then return Err(
+  if not schemes.exists(s -> url.startsWith(s)) then return Err(
     s"`$url` is not an https, http, ftp or file URL"
   )
-  if url.exists(c -> int(c) <= 32 || int(c) == 127) then return Err(
+  if url.exists(c -> int(c) <= 32 or int(c) == 127) then return Err(
     s"the URL `$url` holds a space or a control character"
   )
   Ok(url)
@@ -323,7 +323,7 @@ private wantedHash(node: Node, ctx: Context) -> Result[(string, Option[string]),
 
 // Whether the host can fetch: the probe found `curl` or `wget`.
 private fetchable(fetcher: string) -> Result[string, string] =
-  if fetcher == "curl" || fetcher == "wget" then Ok(fetcher) else Err(
+  if fetcher == "curl" or fetcher == "wget" then Ok(fetcher) else Err(
     "the host has neither `curl` nor `wget` to fetch with"
   )
 
@@ -371,7 +371,7 @@ class DownloadProvider(): Provider
           words += s"fetch $url (sha256 ${shortHash(f.sha256)} -> ${shortHash(sha)})"
         val attrs = attributeChanges(node, f)
         changes ++= attrs
-        if !attrs.isEmpty then words += changesText(attrs)
+        if not attrs.isEmpty then words += changesText(attrs)
         if changes.isEmpty then Ok(Delta(InSync, "", [], None, p))
         else Ok(Delta(Modify, words.mkString(", "), changes.toVector, None, p))
       k -> Err(s"the path is ${kindWords(k)}, not a file")
@@ -381,9 +381,9 @@ class DownloadProvider(): Provider
     val p = quote(path)?
     val f = foundIn(delta.current)?
     val fetch = delta.op == Create
-      || f.kind == "link"
-      || delta.changes.exists(c -> c.field == "sha256")
-    if !fetch
+      or f.kind == "link"
+      or delta.changes.exists(c -> c.field == "sha256")
+    if not fetch
       val lines = changedAttributeLines(node, p, delta.changes)?
       return Ok([Step(script(lines), Array.empty[byte](), lines.trim)])
     val url = quote(urlOf(node)?)?

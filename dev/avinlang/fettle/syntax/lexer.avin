@@ -90,9 +90,9 @@ private encodedLength(c: char) -> int
   if code < 0x800 then return 2
   if code < 0x10000 then 3 else 4
 
-private isNameStart(c: char) -> bool = c.isLetter || c == '_'
+private isNameStart(c: char) -> bool = c.isLetter or c == '_'
 
-private isNameChar(c: char) -> bool = c.isLetterOrDigit || c == '_'
+private isNameChar(c: char) -> bool = c.isLetterOrDigit or c == '_'
 
 // The operators of two and three characters, longest first; any other punctuation is one character.
 private val longSymbols: Vector[string] = ["..<", "->", "==", "!=", "<=", ">=", "&&", "||", ".."]
@@ -155,27 +155,27 @@ class Lexer(val file: string, val text: string)
   run()
     levels += 0
     var first = true
-    while !atEnd
+    while not atEnd
       // At the start of a line, outside brackets.
       val start = pos()
       var width = 0
       var tab = false
-      while !atEnd && (peek() == ' ' || peek() == '\t')
+      while not atEnd and (peek() == ' ' or peek() == '\t')
         if peek() == '\t' then tab = true
         width += 1
         advance()
       if atEnd then break
       var c = peek()
-      if c == '\n' || c == '\r'
+      if c == '\n' or c == '\r'
         blankLines += line
         skipLineEnd()
         continue
-      if c == '/' && peekAt(1) == '/'
+      if c == '/' and peekAt(1) == '/'
         skipComment(true)
         continue
       // The indentation is the blanks before any comment; a line holding only comments does not count.
       val indentation = spanFrom(start)
-      if c == '/' && peekAt(1) == '*'
+      if c == '/' and peekAt(1) == '*'
         if skipLeadingComments() then continue
         c = peek()
       if tab
@@ -188,15 +188,15 @@ class Lexer(val file: string, val text: string)
         )
         // Read as one level in where it is indented at all, so the one mistake is reported once.
         width = if width > levels.last then levels.last + 2 else levels.last
-      if !first && (c == '.' && peekAt(1) != '.' || leadingOperator()) && width > levels.last
+      if not first and (c == '.' and peekAt(1) != '.' or leadingOperator()) and width > levels.last
         // A continuation: the line carries on the statement before.
         lexLine()
         continue
-      if !first then emitNewline()
+      if not first then emitNewline()
       indentTo(width, indentation)
       first = false
       lexLine()
-    if !first then emitNewline()
+    if not first then emitNewline()
     val end = pos()
     while levels.length > 1
       levels.remove(levels.length - 1)
@@ -207,24 +207,24 @@ class Lexer(val file: string, val text: string)
   // `-` alone is a negation too, and `-1` a pattern, so only the spaced form continues a line.
   private leadingOperator() -> bool
     // Every operator begins with one of these, each a byte long, so what follows is a character.
-    if !"|&=!<>+-*/%".contains(s"${peek()}") then return false
+    if not "|&=!<>+-*/%".contains(s"${peek()}") then return false
     val two = s"${peek()}${peekAt(1)}"
     val k = if continuingOperators.contains(two) then 2 else if continuingOperators.contains(
       s"${peek()}"
     ) then 1 else 0
     if k == 0 then return false
     val after = peekAt(k)
-    after == ' ' || after == '\n' || after == '\r' || after == '\u{0}'
+    after == ' ' or after == '\n' or after == '\r' or after == '\u{0}'
 
   private skipLineEnd()
     if peek() == '\r' then advance()
-    if !atEnd && peek() == '\n' then advance()
+    if not atEnd and peek() == '\n' then advance()
 
   // Reads a comment up to its line end, keeping it for the formatter.
   private skipComment(ownLine: bool)
     val start = pos()
     val from = at
-    while !atEnd && peek() != '\n' && peek() != '\r'
+    while not atEnd and peek() != '\n' and peek() != '\r'
       advance()
     comments += Comment(text.slice(from, at).trim, spanFrom(start), ownLine, ownLine)
 
@@ -235,14 +235,14 @@ class Lexer(val file: string, val text: string)
   private skipBlockComment(ownLine: bool)
     val start = pos()
     val from = at
-    val stopAtLineEnd = inTemplate && open.isEmpty
+    val stopAtLineEnd = inTemplate and open.isEmpty
     advance()
     advance()
     var depth = 1
     while depth > 0
-      if atEnd || (stopAtLineEnd && (peek() == '\n' || peek() == '\r'))
+      if atEnd or (stopAtLineEnd and (peek() == '\n' or peek() == '\r'))
         val opening = Span(file, start, Pos(start.offset + 2, start.line, start.column + 2))
-        if stopAtLineEnd && !atEnd
+        if stopAtLineEnd and not atEnd
           error(
             "E0115",
             "this block comment is not closed on its line",
@@ -259,11 +259,11 @@ class Lexer(val file: string, val text: string)
             "close it with `*/`",
           )
         break
-      if peek() == '/' && peekAt(1) == '*'
+      if peek() == '/' and peekAt(1) == '*'
         advance()
         advance()
         depth += 1
-      else if peek() == '*' && peekAt(1) == '/'
+      else if peek() == '*' and peekAt(1) == '/'
         advance()
         advance()
         depth -= 1
@@ -276,16 +276,16 @@ class Lexer(val file: string, val text: string)
   private skipLeadingComments() -> bool
     val first = comments.length
     while true
-      if peek() == '/' && peekAt(1) == '*'
+      if peek() == '/' and peekAt(1) == '*'
         skipBlockComment(true)
-      else if peek() == '/' && peekAt(1) == '/'
+      else if peek() == '/' and peekAt(1) == '/'
         skipComment(true)
       else
         return false
-      while !atEnd && (peek() == ' ' || peek() == '\t')
+      while not atEnd and (peek() == ' ' or peek() == '\t')
         advance()
-      if atEnd || peek() == '\n' || peek() == '\r'
-        if !atEnd then skipLineEnd()
+      if atEnd or peek() == '\n' or peek() == '\r'
+        if not atEnd then skipLineEnd()
         for i in first ..< comments.length
           val c = comments(i)
           comments(i) = Comment(c.text, c.span, c.ownLine, true)
@@ -304,17 +304,17 @@ class Lexer(val file: string, val text: string)
     val buf = StringWriter()
     var chunkStart = pos()
     var lineStart = true
-    while !atEnd
+    while not atEnd
       if lineStart
         lineStart = false
         var blanks = 0
-        while peekAt(blanks) == ' ' || peekAt(blanks) == '\t'
+        while peekAt(blanks) == ' ' or peekAt(blanks) == '\t'
           blanks += 1
-        if peekAt(blanks) == '@' && peekAt(blanks + 1) == '/' && peekAt(blanks + 2) == '*'
+        if peekAt(blanks) == '@' and peekAt(blanks + 1) == '/' and peekAt(blanks + 2) == '*'
           if skipCommentLines(blanks)
             lineStart = true
             continue
-        if peekAt(blanks) == '@' && peekAt(blanks + 1) == '@' && !atCommentEscape(blanks)
+        if peekAt(blanks) == '@' and peekAt(blanks + 1) == '@' and not atCommentEscape(blanks)
           for _ in 0 ..< blanks
             buf.writeChar(peek())
             advance()
@@ -322,7 +322,7 @@ class Lexer(val file: string, val text: string)
           continue
         if isDirectiveAt(blanks)
           flushChunk(parts, buf, chunkStart)
-          if !parts.isEmpty
+          if not parts.isEmpty
             items += TextT(parts.toList)
             parts.clear()
           for _ in 0 ..< blanks
@@ -343,8 +343,8 @@ class Lexer(val file: string, val text: string)
         advance()
         advance()
         buf.write("@/*")
-      else if c == '@' && peekAt(1) == '/' && peekAt(2) == '*'
-        if !skipTemplateComment() then break
+      else if c == '@' and peekAt(1) == '/' and peekAt(2) == '*'
+        if not skipTemplateComment() then break
       else if c == '$'
         val hole = lexDollar(parts, buf, chunkStart, true)
         if hole.isDefined
@@ -355,12 +355,12 @@ class Lexer(val file: string, val text: string)
         if c == '\n' then lineStart = true
         advance()
     flushChunk(parts, buf, chunkStart)
-    if !parts.isEmpty then items += TextT(parts.toList)
+    if not parts.isEmpty then items += TextT(parts.toList)
     (header, items.toList)
 
   // Whether the text `k` bytes on is `@@/*`, which writes `@/*`.
   private atCommentEscape(k: int) -> bool =
-    peekAt(k) == '@' && peekAt(k + 1) == '@' && peekAt(k + 2) == '/' && peekAt(k + 3) == '*'
+    peekAt(k) == '@' and peekAt(k + 1) == '@' and peekAt(k + 2) == '/' and peekAt(k + 3) == '*'
 
   // Reads a template comment from its `@/*` to the `*/` that closes it; whether it was closed. It runs
   // over lines and nests as a block comment does, an inner one opening with `/*`. One never closed is
@@ -381,11 +381,11 @@ class Lexer(val file: string, val text: string)
           "close it with `*/`",
         )
         return false
-      if peek() == '/' && peekAt(1) == '*'
+      if peek() == '/' and peekAt(1) == '*'
         advance()
         advance()
         depth += 1
-      else if peek() == '*' && peekAt(1) == '/'
+      else if peek() == '*' and peekAt(1) == '/'
         advance()
         advance()
         depth -= 1
@@ -403,13 +403,13 @@ class Lexer(val file: string, val text: string)
     for _ in 0 ..< blanks
       advance()
     while true
-      if !skipTemplateComment() then return true
-      while !atEnd && (peek() == ' ' || peek() == '\t')
+      if not skipTemplateComment() then return true
+      while not atEnd and (peek() == ' ' or peek() == '\t')
         advance()
-      if peekAt(0) == '@' && peekAt(1) == '/' && peekAt(2) == '*'
+      if peekAt(0) == '@' and peekAt(1) == '/' and peekAt(2) == '*'
         continue
-      if atEnd || peek() == '\n' || peek() == '\r'
-        if !atEnd then skipLineEnd()
+      if atEnd or peek() == '\n' or peek() == '\r'
+        if not atEnd then skipLineEnd()
         return true
       at = savedAt
       line = savedLine
@@ -421,7 +421,7 @@ class Lexer(val file: string, val text: string)
   private isDirectiveAt(blanks: int) -> bool
     if peekAt(blanks) != '@' then return false
     directiveWords.exists(
-      w -> text.startsWith(w, at + blanks + 1) && !isNameChar(peekAt(blanks + 1 + w.byteLength))
+      w -> text.startsWith(w, at + blanks + 1) and not isNameChar(peekAt(blanks + 1 + w.byteLength))
     )
 
   private emitNewline()
@@ -447,7 +447,7 @@ class Lexer(val file: string, val text: string)
       levels += width
       tokens += Indent(here)
     else if width < top
-      while levels.length > 1 && levels.last > width
+      while levels.length > 1 and levels.last > width
         // A line between this block's indentation and the one outside it belongs to this block,
         // misaligned: the block stays open, at the line's indentation, so its statements stay in it.
         if levels(levels.length - 2) < width
@@ -465,20 +465,20 @@ class Lexer(val file: string, val text: string)
 
   // Lexes the tokens of one line; brackets left open carry it on over the line ends that follow.
   private lexLine()
-    while !atEnd
+    while not atEnd
       val c = peek()
-      if c == ' ' || c == '\t'
+      if c == ' ' or c == '\t'
         advance()
-      else if c == '\r' || c == '\n'
+      else if c == '\r' or c == '\n'
         if open.isEmpty
           skipLineEnd()
           return
         skipLineEnd()
-      else if c == '/' && peekAt(1) == '/'
+      else if c == '/' and peekAt(1) == '/'
         skipComment(false)
-      else if c == '/' && peekAt(1) == '*'
+      else if c == '/' and peekAt(1) == '*'
         skipBlockComment(false)
-      else if c == '*' && peekAt(1) == '/' && peekAt(2) != '*'
+      else if c == '*' and peekAt(1) == '/' and peekAt(2) != '*'
         val start = pos()
         advance()
         advance()
@@ -501,24 +501,24 @@ class Lexer(val file: string, val text: string)
   private lexToken(out: Buffer[Token], brackets: Buffer[(char, Span)])
     val start = pos()
     val c = peek()
-    if c == 's' && peekAt(1) == 'h' && peekAt(2) == '"'
+    if c == 's' and peekAt(1) == 'h' and peekAt(2) == '"'
       advance()
       advance()
       val (parts, multi) = lexString(start, true)
       out += ShellLit(parts, multi, spanFrom(start))
-    else if c == 'c' && peekAt(1) == 'm' && peekAt(2) == 'd' && peekAt(3) == '"'
+    else if c == 'c' and peekAt(1) == 'm' and peekAt(2) == 'd' and peekAt(3) == '"'
       advance()
       advance()
       advance()
       val (parts, multi) = lexString(start, true)
       out += CmdLit(parts, multi, spanFrom(start))
-    else if c == 'r' && peekAt(1) == 'e' && peekAt(2) == '"'
+    else if c == 'r' and peekAt(1) == 'e' and peekAt(2) == '"'
       advance()
       advance()
       out += RegexLit(lexRegex(start), spanFrom(start))
     else if isNameStart(c)
       val from = at
-      while !atEnd && isNameChar(peek())
+      while not atEnd and isNameChar(peek())
         advance()
       out += Word(text.slice(from, at), spanFrom(start))
     else if c.isDigit
@@ -540,9 +540,9 @@ class Lexer(val file: string, val text: string)
     if singleSymbols.contains(s"$c")
       advance()
       val here = spanFrom(start)
-      if c == '(' || c == '[' || c == '{'
+      if c == '(' or c == '[' or c == '{'
         brackets += (c, here)
-      else if c == ')' || c == ']' || c == '}'
+      else if c == ')' or c == ']' or c == '}'
         if brackets.isEmpty
           error("E0105", s"`$c` closes nothing", here, "no bracket is open here", "remove it")
         else
@@ -558,7 +558,7 @@ class Lexer(val file: string, val text: string)
               false,
               [(opened, "opened here")],
             )
-          val afterComma = !out.isEmpty && (out.last match
+          val afterComma = not out.isEmpty and (out.last match
             Symbol(",", _) -> true
             _ -> false)
           if afterComma then trailingCommas += (opened.start.offset, here.start.offset)
@@ -570,13 +570,13 @@ class Lexer(val file: string, val text: string)
 
   // Lexes a number: decimal, `0o` octal (a mode), or decimal with a duration or size unit.
   private lexNumber(out: Buffer[Token], start: Pos)
-    if peek() == '0' && peekAt(1) == 'o'
+    if peek() == '0' and peekAt(1) == 'o'
       advance()
       advance()
       var value: long = 0
       var digits = 0
       var tooLarge = false
-      while !atEnd && (('0' <= peek() <= '9') || peek() == '_' || peek().isLetter)
+      while not atEnd and (('0' <= peek() <= '9') or peek() == '_' or peek().isLetter)
         val d = peek()
         if '0' <= d <= '7'
           if value > (maxLong - 7) / 8 then tooLarge = true else value = value * 8 + long(
@@ -609,15 +609,15 @@ class Lexer(val file: string, val text: string)
       return
     var value: long = 0
     var tooLarge = false
-    while !atEnd && (peek().isDigit || peek() == '_')
+    while not atEnd and (peek().isDigit or peek() == '_')
       val d = peek()
       if d != '_'
         val digit = long(int(d) - int('0'))
         if value > (maxLong - digit) / 10 then tooLarge = true else value = value * 10 + digit
       advance()
-    if !atEnd && peek().isLetter
+    if not atEnd and peek().isLetter
       val unitStart = at
-      while !atEnd && peek().isLetter
+      while not atEnd and peek().isLetter
         advance()
       val u = text.slice(unitStart, at)
       val here = spanFrom(start)
@@ -625,13 +625,13 @@ class Lexer(val file: string, val text: string)
       val ms = durationUnit(u)
       val bytes = sizeUnit(u)
       if ms > 0
-        if tooLarge || value > maxLong / ms
+        if tooLarge or value > maxLong / ms
           error("E0109", s"the duration `$written` is too large", here, "does not fit 64 bits")
           out += DurationLit(0, written, here)
         else
           out += DurationLit(value * ms, written, here)
       else if bytes > 0
-        if tooLarge || value > maxLong / bytes
+        if tooLarge or value > maxLong / bytes
           error("E0109", s"the size `$written` is too large", here, "does not fit 64 bits")
           out += SizeLit(0, written, here)
         else
@@ -661,14 +661,14 @@ class Lexer(val file: string, val text: string)
   // Lexes a string whose opening quote is at `at` (after any `sh` or `cmd`), answering its pieces and
   // whether it was `"""…"""`; `continues` where a backslash may end a line of it (`lexMultiline`).
   private lexString(start: Pos, continues: bool) -> (List[Piece], bool)
-    if peek() == '"' && peekAt(1) == '"' && peekAt(2) == '"'
+    if peek() == '"' and peekAt(1) == '"' and peekAt(2) == '"'
       return (lexMultiline(start, continues), true)
     advance()
     val parts = Buffer[Piece]()
     val buf = StringWriter()
     var chunkStart = pos()
     while true
-      if atEnd || peek() == '\n' || peek() == '\r'
+      if atEnd or peek() == '\n' or peek() == '\r'
         error(
           "E0111",
           "this string is not closed on its line",
@@ -700,7 +700,7 @@ class Lexer(val file: string, val text: string)
   // doubling. `$name`, `${expr}` and `$$` are as in any string; any other `$` is the regex's anchor.
   private lexRegex(start: Pos) -> List[Piece]
     val parts = Buffer[Piece]()
-    if peekAt(1) == '"' && peekAt(2) == '"'
+    if peekAt(1) == '"' and peekAt(2) == '"'
       advance()
       advance()
       advance()
@@ -712,16 +712,16 @@ class Lexer(val file: string, val text: string)
         "a regex has no `\"\"\"…\"\"\"` form",
       )
       // The text up to its closing quotes is passed over, so it adds no errors of its own.
-      while !atEnd && !(peek() == '"' && peekAt(1) == '"' && peekAt(2) == '"')
+      while not atEnd and not (peek() == '"' and peekAt(1) == '"' and peekAt(2) == '"')
         advance()
       for _ in 0 ..< 3
-        if !atEnd then advance()
+        if not atEnd then advance()
       return []
     advance()
     val buf = StringWriter()
     var chunkStart = pos()
     while true
-      if atEnd || peek() == '\n' || peek() == '\r'
+      if atEnd or peek() == '\n' or peek() == '\r'
         error(
           "E0111",
           "this regex is not closed on its line",
@@ -737,10 +737,10 @@ class Lexer(val file: string, val text: string)
       if c == '\\'
         buf.writeChar(c)
         advance()
-        if !atEnd && peek() != '\n' && peek() != '\r'
+        if not atEnd and peek() != '\n' and peek() != '\r'
           buf.writeChar(peek())
           advance()
-      else if c == '$' && (peekAt(1) == '$' || peekAt(1) == '{' || isNameStart(peekAt(1)))
+      else if c == '$' and (peekAt(1) == '$' or peekAt(1) == '{' or isNameStart(peekAt(1)))
         val hole = lexDollar(parts, buf, chunkStart, false)
         if hole.isDefined
           chunkStart = pos()
@@ -753,7 +753,7 @@ class Lexer(val file: string, val text: string)
 
   private flushChunk(parts: Buffer[Piece], buf: StringWriter, chunkStart: Pos)
     val t = buf.text
-    if !t.isEmpty
+    if not t.isEmpty
       parts += Chunk(t, spanFrom(chunkStart))
     buf.clear()
 
@@ -761,7 +761,7 @@ class Lexer(val file: string, val text: string)
   private readEscape(buf: StringWriter)
     val start = pos()
     advance()
-    if atEnd || peek() == '\n'
+    if atEnd or peek() == '\n'
       error("E0112", "a backslash ends the line", spanFrom(start), "nothing to escape")
       return
     val e = peek()
@@ -781,27 +781,27 @@ class Lexer(val file: string, val text: string)
         "write `$$` for a `$` that is text",
       )
       'u' ->
-        if atEnd || peek() != '{'
+        if atEnd or peek() != '{'
           error("E0112", "`\\u` needs a code point in braces", spanFrom(start), "as `\\u{1F600}`")
           return
         advance()
         var code = 0
         var digits = 0
-        while !atEnd && peek() != '}' && peek() != '"' && peek() != '\n'
+        while not atEnd and peek() != '}' and peek() != '"' and peek() != '\n'
           val h = peek()
           val d = if '0' <= h <= '9' then int(h) - int(
             '0'
           ) else if 'a' <= h <= 'f' then int(h) - int(
             'a'
           ) + 10 else if 'A' <= h <= 'F' then int(h) - int('A') + 10 else -1
-          if d < 0 || digits >= 6
+          if d < 0 or digits >= 6
             code = -1
           else if code >= 0
             code = code * 16 + d
           digits += 1
           advance()
-        if !atEnd && peek() == '}' then advance()
-        if code < 0 || digits == 0 || code > 0x10ffff || (0xd800 <= code <= 0xdfff)
+        if not atEnd and peek() == '}' then advance()
+        if code < 0 or digits == 0 or code > 0x10ffff or (0xd800 <= code <= 0xdfff)
           error(
             "E0112",
             "this is not a Unicode code point",
@@ -842,7 +842,7 @@ class Lexer(val file: string, val text: string)
       val (hole, closed) = lexHole(multiline)
       parts += hole
       return Some(closed)
-    if !isNameStart(next)
+    if not isNameStart(next)
       advance()
       error(
         "E0118",
@@ -856,7 +856,7 @@ class Lexer(val file: string, val text: string)
     advance()
     val nameStart = pos()
     val from = at
-    while !atEnd && isNameChar(peek())
+    while not atEnd and isNameChar(peek())
       advance()
     val name = text.slice(from, at)
     if keywords.contains(name)
@@ -881,7 +881,7 @@ class Lexer(val file: string, val text: string)
     val brackets = Buffer[(char, Span)]()
     var closed = false
     while true
-      if atEnd || (!multiline && (peek() == '\n' || peek() == '\r'))
+      if atEnd or (not multiline and (peek() == '\n' or peek() == '\r'))
         error(
           "E0113",
           "`${` is never closed",
@@ -891,16 +891,16 @@ class Lexer(val file: string, val text: string)
         )
         break
       val c = peek()
-      if c == ' ' || c == '\t' || c == '\n' || c == '\r'
+      if c == ' ' or c == '\t' or c == '\n' or c == '\r'
         advance()
-      else if c == '}' && brackets.isEmpty
+      else if c == '}' and brackets.isEmpty
         advance()
         closed = true
         break
       else
         lexToken(inner, brackets)
     val here = spanFrom(start)
-    if closed && inner.isEmpty
+    if closed and inner.isEmpty
       error("E0114", "`${}` holds no expression", here, "empty interpolation")
     (Hole(inner.toList, here), closed)
 
@@ -915,8 +915,8 @@ class Lexer(val file: string, val text: string)
       val b = text.byteAt(k)
       if b == byte(int('\\'))
         k += 2
-      else if b == quote && text.byteAt(k + 1) == quote && text.byteAt(k + 2) == quote
-        while k + 3 < text.byteLength && text.byteAt(k + 3) == quote
+      else if b == quote and text.byteAt(k + 1) == quote and text.byteAt(k + 2) == quote
+        while k + 3 < text.byteLength and text.byteAt(k + 3) == quote
           k += 1
         return k
       else
@@ -937,13 +937,13 @@ class Lexer(val file: string, val text: string)
     var stripLast = false
     if close >= 0
       var k = close - 1
-      while k >= at && text.byteAt(k) == byte(int(' '))
+      while k >= at and text.byteAt(k) == byte(int(' '))
         k -= 1
-      if k >= at && text.byteAt(k) == byte(int('\n'))
+      if k >= at and text.byteAt(k) == byte(int('\n'))
         margin = close - k - 1
         stripLast = true
-    if !atEnd && peek() == '\n' then advance()
-    else if !atEnd && peek() == '\r' && peekAt(1) == '\n'
+    if not atEnd and peek() == '\n' then advance()
+    else if not atEnd and peek() == '\r' and peekAt(1) == '\n'
       advance()
       advance()
     val parts = Buffer[Piece]()
@@ -967,18 +967,18 @@ class Lexer(val file: string, val text: string)
         break
       if lineStart
         var k = 0
-        while k < margin && !atEnd && peek() == ' ' && at < close
+        while k < margin and not atEnd and peek() == ' ' and at < close
           advance()
           k += 1
         lineStart = false
         continue
       val c = peek()
-      if c == '\\' && continues && (peekAt(1) == '\n' || peekAt(1) == '\r' && peekAt(2) == '\n')
+      if c == '\\' and continues and (peekAt(1) == '\n' or peekAt(1) == '\r' and peekAt(2) == '\n')
         val from = pos()
         advance()
         if peek() == '\r' then advance()
         // The line end before the closing line is the layout's: nothing follows to continue onto.
-        if stripLast && onlySpacesUntil(at + 1, close)
+        if stripLast and onlySpacesUntil(at + 1, close)
           error(
             "E0112",
             "a backslash ends the text",
@@ -1002,7 +1002,7 @@ class Lexer(val file: string, val text: string)
         if c == '\n'
           lineStart = true
           // The line end before the closing line belongs to the layout, not the text.
-          if !(stripLast && onlySpacesUntil(at + 1, close))
+          if not (stripLast and onlySpacesUntil(at + 1, close))
             buf.writeChar(c)
         else if c != '\r'
           buf.writeChar(c)

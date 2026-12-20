@@ -88,22 +88,22 @@ private keyChange(w: WantedKey, text: string) -> (Vector[Swap], string)
     keyLineOf(lines(i).text) match
       Some(k) if k.sameKey(w.line) -> found += i
       _ -> ()
-  if !w.present
+  if not w.present
     val gone = found.toVector.map(i -> Swap(lines(i).start, lines(i).next, ""))
     if gone.isEmpty then return ([], "")
     return (gone, if gone.length == 1 then "key removed" else s"key removed (${gone.length} lines)")
   if found.nonEmpty
     val first = lines(found(0))
     val held = keyLineOf(first.text).exists(
-      k -> k.options == w.line.options && k.comment == w.line.comment
+      k -> k.options == w.line.options and k.comment == w.line.comment
     )
     val out = Buffer[Swap]()
-    if !held then out += Swap(first.start, first.start + first.text.byteLength, w.line.text)
+    if not held then out += Swap(first.start, first.start + first.text.byteLength, w.line.text)
     for i in found.toVector.drop(1)
       out += Swap(lines(i).start, lines(i).next, "")
     val extra = found.length - 1
     val words = Buffer[string]()
-    if !held then words += "key changed"
+    if not held then words += "key changed"
     if extra == 1 then words += "1 duplicate removed"
     if extra > 1 then words += s"$extra duplicates removed"
     return (out.toVector, words.mkString(", "))
@@ -112,7 +112,7 @@ private keyChange(w: WantedKey, text: string) -> (Vector[Swap], string)
   for l in lines
     if l.ended then eol = if text.slice(l.start, l.next).endsWith("\r\n") then "\r\n" else "\n"
   val end = text.byteLength
-  if lines.isEmpty || lines(lines.length - 1).ended then return (
+  if lines.isEmpty or lines(lines.length - 1).ended then return (
     [Swap(end, end, w.line.text + eol)],
     "key added",
   )
@@ -142,7 +142,7 @@ class AuthorizedKeyProvider(): Provider
     val name = node.id.title
     val entry = p.value("passwd")
     if entry.isEmpty
-      if !w.present then return Ok(Delta(InSync, "", [], None, p))
+      if not w.present then return Ok(Delta(InSync, "", [], None, p))
       val none = s"there is no user `$name` on the host, and an `authorizedKey` does not create one"
       leftToEarlier(node, ctx, userLack(name), none)?
       return Ok(
@@ -166,11 +166,11 @@ class AuthorizedKeyProvider(): Provider
     if dirAttrs == "other" then return Err(s"`$dir` is not a directory")
     if keys == "link" then return Err(s"`$file` is a symlink, which fettle does not write through")
     if keys == "other" then return Err(s"`$file` is not a file")
-    if !w.present && keys == "absent" then return Ok(Delta(InSync, "", [], None, p))
-    if w.present && dirAttrs == "absent" && !own
+    if not w.present and keys == "absent" then return Ok(Delta(InSync, "", [], None, p))
+    if w.present and dirAttrs == "absent" and not own
       val lack = Lack(
         s"there is no directory `$dir`",
-        n -> n.id == ResourceId("directory", dir) && !removal(n),
+        n -> n.id == ResourceId("directory", dir) and not removal(n),
       )
       leftToEarlier(
         node,
@@ -181,13 +181,13 @@ class AuthorizedKeyProvider(): Provider
     val text = keysText(p)?
     val (swaps, words) = keyChange(w, text)
     val attrsWrong = w.present
-      && (
+      and (
         (
-          own && dirAttrs != "absent" && !ownedAs(dirAttrs, "700", user.name)
+          own and dirAttrs != "absent" and not ownedAs(dirAttrs, "700", user.name)
         )
-          || (keys != "absent" && !ownedAs(keys, "600", user.name))
+          or (keys != "absent" and not ownedAs(keys, "600", user.name))
       )
-    if swaps.isEmpty && !attrsWrong then return Ok(Delta(InSync, "", [], None, p))
+    if swaps.isEmpty and not attrsWrong then return Ok(Delta(InSync, "", [], None, p))
     val changes = Buffer[FieldChange]()
     var hunks: Vector[string] = []
     if swaps.nonEmpty

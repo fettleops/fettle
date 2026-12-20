@@ -22,7 +22,7 @@ impl Made
   named(dir: string) -> string = before + dir + after
 
 // Whether `dir` is a directory every host has: the root, the login's home, or nothing named.
-private given(dir: string) -> bool = dir == "/" || dir == "~" || dir.isEmpty
+private given(dir: string) -> bool = dir == "/" or dir == "~" or dir.isEmpty
 
 // Whether `node` is declared removed.
 private removed(node: Node) -> bool = node.field("present") == Some(BoolV(false))
@@ -52,9 +52,9 @@ private madeNow(
   for (m, i) in mayMake(node).zipWithIndex
     if i == 0
       if d.op == Create then out += m
-    else if d.op != InSync && d.current.value("into") == "absent"
+    else if d.op != InSync and d.current.value("into") == "absent"
       declared.get(ResourceId("directory", m.file)) match
-        Some(n) if !removed(n) && !ctx.left.contains(n.id) -> ()
+        Some(n) if not removed(n) and not ctx.left.contains(n.id) -> ()
         _ -> out += m
   out.toVector
 
@@ -68,7 +68,7 @@ declaredIn(graph: Graph) -> Table[ResourceId, Node]
 // Whether a `directory` of the graph (its resources `declared`) declares `dir` and this run applies it.
 private appliesDirectory(declared: Table[ResourceId, Node], dir: string, ctx: Context) -> bool
   val id = ResourceId("directory", dir)
-  declared.contains(id) && !ctx.left.contains(id)
+  declared.contains(id) and not ctx.left.contains(id)
 
 // The directories the plan of `graph` probes on the host, each with its shell word: the directory of
 // every path a resource may make, unless every host has it or a `directory` of the graph declares
@@ -82,7 +82,7 @@ parentsToProbe(graph: Graph, ctx: Context) -> Vector[(string, string)]
     if ctx.left.contains(node.id) then continue
     for m in mayMake(node)
       val dir = parentOf(m.file)
-      if !given(dir) && !appliesDirectory(declared, dir, ctx) && !out.exists((d, _) -> d == dir)
+      if not given(dir) and not appliesDirectory(declared, dir, ctx) and not out.exists((d, _) -> d == dir)
         hostPath(dir) match
           Ok(word) -> out += (dir, word)
           Err(_) -> ()
@@ -98,7 +98,7 @@ parentsProbe(dirs: Vector[(string, string)]) -> Command
 // What the probe of `dirs` found of each, by directory; an error is a probe that failed or printed
 // other than one line for each.
 readParents(dirs: Vector[(string, string)], o: Output) -> Result[Table[string, string], string]
-  if !o.succeeded then return Err(
+  if not o.succeeded then return Err(
     s"the directories paths are created in cannot be probed: ${o.stderr.trim}"
   )
   val lines = o.stdout.lines
@@ -150,14 +150,14 @@ makesDirectory(
   if removed(n) then return false
   n.id.kind match
     "package" | "command" | "archive" -> true
-    "gitCheckout" -> n.id.title == dir || dir.startsWith(
+    "gitCheckout" -> n.id.title == dir or dir.startsWith(
       n.id.title + "/"
-    ) || n.id.title.startsWith(dir + "/")
-    "venv" -> n.id.title == dir || dir.startsWith(n.id.title + "/")
+    ) or n.id.title.startsWith(dir + "/")
+    "venv" -> n.id.title == dir or dir.startsWith(n.id.title + "/")
     "user" ->
       val home = text(n, "home").getOrElse(s"/home/${n.id.title}")
-      home == dir && (
-        !isTrue(n, "system") || n.field("home").isDefined || n.field("keys").isDefined
+      home == dir and (
+        not isTrue(n, "system") or n.field("home").isDefined or n.field("keys").isDefined
       )
     k -> providers(k).exists(p -> p.mayMakeDirectory(n, dir))
 
@@ -168,11 +168,11 @@ makesDirectory(
 // `certbot` does not name /etc/letsencrypt, nor `phpmyadmin` /etc/php.
 namesDirectory(name: string, dir: string) -> bool =
   dir.split("/").exists(c ->
-    c.nonEmpty && (
+    c.nonEmpty and (
       name == c
-        || name.charCount > c.charCount
-          && name.startsWith(c)
-          && "0123456789-.".contains(
+        or name.charCount > c.charCount
+          and name.startsWith(c)
+          and "0123456789-.".contains(
             name.drop(c.charCount).take(1)
           )
     )
@@ -200,7 +200,7 @@ private earlierMakers(
     val at = g.nodes.indexWhere(n -> n.id == node.id)
     if at <= 0 then []
     else g.nodes.slice(0, at).filter(
-      n -> makesDirectory(n, dir, providers) && ctx.toApply.contains(n.id)
+      n -> makesDirectory(n, dir, providers) and ctx.toApply.contains(n.id)
     )
   None -> []
 
@@ -216,7 +216,7 @@ private leftMakers(
   if ctx.left.contains(declared) then return [declared]
   val before = ctx.graph.map(g -> g.nodes.takeWhile(n -> n.id != node.id)).getOrElse([])
   before.filter(
-    n -> ctx.left.contains(n.id) && likelyMaker(n, dir) && makesDirectory(n, dir, providers)
+    n -> ctx.left.contains(n.id) and likelyMaker(n, dir) and makesDirectory(n, dir, providers)
   ).map(n -> n.id)
 
 // What `node`, whose plan is `d`, needs of the directories its paths are in: an error when it cannot
@@ -234,12 +234,12 @@ parentCheck(
     ctx: Context,
     providers: (string) -> Option[Provider] = k -> builtinProvider(k),
 ) -> Result[Vector[Awaited], string]
-  if removed(node) || d.op == Remove then return Ok([])
+  if removed(node) or d.op == Remove then return Ok([])
   val place = node.span.place
   val awaited = Buffer[Awaited]()
   for m in mayMake(node)
     var dir = parentOf(m.file)
-    while !given(dir)
+    while not given(dir)
       declared.get(ResourceId("directory", dir)) match
         Some(n) if removed(n) -> return Err(
           s"${m.inside} is in $dir, which `${n.id.shown}` declares removed at ${n.span.place} ($place)"
@@ -249,10 +249,10 @@ parentCheck(
       dir = if up == dir then "" else up
   for m in madeNow(node, d, declared, ctx)
     val dir = parentOf(m.file)
-    if given(dir) || appliesDirectory(declared, dir, ctx) then continue
+    if given(dir) or appliesDirectory(declared, dir, ctx) then continue
     for k in ["file", "download", "archive"]
       declared.get(ResourceId(k, dir)) match
-        Some(n) if !removed(n) -> return Err(
+        Some(n) if not removed(n) -> return Err(
           s"${m.named(dir)} is declared as `${n.id.shown}` at ${n.span.place}, not as a directory ($place)"
         )
         _ -> ()

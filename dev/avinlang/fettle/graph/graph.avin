@@ -108,14 +108,14 @@ impl Graph
     val out = nodes.map(_ -> false).toBuffer()
     val left = Buffer[int]()
     for k in of
-      if !out(k)
+      if not out(k)
         out(k) = true
         left += k
-    while !left.isEmpty
+    while not left.isEmpty
       val k = left.remove(left.length - 1)
       for e in edges
         val before = earlier(e)
-        if later(e) == k && !out(before)
+        if later(e) == k and not out(before)
           out(before) = true
           left += before
     out.toVector
@@ -123,7 +123,7 @@ impl Graph
 // Whether applying `n` removes: it is declared absent (`present = false`), or it is a directory's
 // `purge` (decision 168). What must exist before a resource to create it is removed after it, so an
 // edge out of a resource being removed runs the other way round.
-removal(n: Node) -> bool = n.id.kind == "purge" || n.field("present") == Some(BoolV(false))
+removal(n: Node) -> bool = n.id.kind == "purge" or n.field("present") == Some(BoolV(false))
 
 impl Why
   shown -> string = self match
@@ -164,13 +164,13 @@ showGraph(g: Graph) -> string
     for (k, v) in n.fields
       out.write(s"     $k = ${v.shown}\n")
     i += 1
-  if !g.edges.isEmpty
+  if not g.edges.isEmpty
     out.write("edges:\n")
     for e in g.edges
       val (from, to) = (g.nodes(e.from).id.shown, g.nodes(e.to).id.shown)
       val turned = if g.reversed(e) then s"; removed, so `$from` goes after `$to`" else ""
       out.write(s"  $from -> $to: ${e.why.shown}$turned\n")
-  if !g.triggers.isEmpty
+  if not g.triggers.isEmpty
     out.write("triggers:\n")
     for t in g.triggers
       val sources = t.sources.map(s -> g.nodes(s).id.shown).mkString(", ")
@@ -199,7 +199,7 @@ class GraphBuilder
       Some(i) ->
         val earlier = nodes(i)
         val differing = differences(earlier, node)
-        if !differing.isEmpty
+        if not differing.isEmpty
           diagnostics += Diagnostic(
             "E0401",
             s"`${node.id.shown}` is declared twice with different fields",
@@ -213,7 +213,7 @@ class GraphBuilder
             [(earlier.span, "first declared here")],
           )
         nodes(i) = earlier with {
-          calls = earlier.calls ++ node.calls.filter(c -> !earlier.calls.contains(c)),
+          calls = earlier.calls ++ node.calls.filter(c -> not earlier.calls.contains(c)),
         }
         i
       None ->
@@ -230,7 +230,7 @@ class GraphBuilder
 
   // Orders `to` after `from`.
   order(from: int, to: int, why: Why, span: Span)
-    if from != to && !edges.exists(e -> e.from == from && e.to == to && e.why == why)
+    if from != to and not edges.exists(e -> e.from == from and e.to == to and e.why == why)
       edges += Edge(from, to, why, span)
 
   // Records that the parameter `field` of the resource `to`, of a type `ref <kind>`, names `title`:
@@ -248,7 +248,7 @@ class GraphBuilder
     for (to, field, kind, title, span) in named
       var i = 0
       for n in nodes
-        if n.id.kind == kind && n.id.title == title then order(i, to, NamedBy(field), span)
+        if n.id.kind == kind and n.id.title == title then order(i, to, NamedBy(field), span)
         i += 1
     named.clear()
 
@@ -266,8 +266,8 @@ class GraphBuilder
       var i = 0
       for n in nodes
         val stops = n.field("running") == Some(BoolV(false))
-          || n.field("masked") == Some(BoolV(true))
-        if n.id.kind == "service" && n.id.title == title && !stops && !after(i) then order(
+          or n.field("masked") == Some(BoolV(true))
+        if n.id.kind == "service" and n.id.title == title and not stops and not after(i) then order(
           i,
           to,
           Needs,
@@ -312,13 +312,13 @@ class GraphBuilder
       if pathKinds.contains(node.id.kind) then claimed(node.id.title) = node
     for k in 0 ..< declared
       val root = nodes(k)
-      if root.id.kind != "directory" || removal(root) then continue
+      if root.id.kind != "directory" or removal(root) then continue
       val fresh = Buffer[int]()
       root.field("source") match
         Some(PathV(source)) -> list(source) match
           Ok(entries) -> for entry in entries
             val path = if root.id.title == "/" then s"/${entry.rel}" else s"${root.id.title}/${entry.rel}"
-            if !standsElsewhere(path, root.id.title, claimed)
+            if not standsElsewhere(path, root.id.title, claimed)
               fresh += add(copied(root, s"$source/${entry.rel}", path, entry))
           Err(_) -> ()
         _ -> ()
@@ -355,11 +355,11 @@ class GraphBuilder
       if fresh.isEmpty then continue
       made(k) = fresh.toVector
       for e in edges.toVector
-        if e.from == k && followsTree(e.why) && !fresh.contains(e.to)
+        if e.from == k and followsTree(e.why) and not fresh.contains(e.to)
           for m in fresh
             val follows = nodes(m).id.kind match
               "purge" -> false
-              "recurse" -> !putsIn(nodes(e.to), root.id.title)
+              "recurse" -> not putsIn(nodes(e.to), root.id.title)
               _ -> true
             if follows then order(m, e.to, e.why, e.span)
       for t in 0 ..< triggers.length
@@ -401,7 +401,7 @@ class GraphBuilder
     val placed = Table[int, bool]()
     var d = 0
     for k in 0 ..< n
-      if !placed.contains(k)
+      if not placed.contains(k)
         declaredAt(k) = d
         placed(k) = true
         d += 1
@@ -437,7 +437,7 @@ class GraphBuilder
   private credentialsFirst()
     for k in 0 ..< nodes.length
       val node = nodes(k)
-      if node.id.kind != "gitCheckout" || removal(node) then continue
+      if node.id.kind != "gitCheckout" or removal(node) then continue
       val home = node.field("owner") match
         Some(StrV(o)) -> find(
           ResourceId("user", o)
@@ -449,17 +449,17 @@ class GraphBuilder
         _ -> None
       for j in 0 ..< nodes.length
         val n = nodes(j)
-        val writes = n.id.kind == "file" || n.id.kind == "download" || editsLines(n.id.kind)
+        val writes = n.id.kind == "file" or n.id.kind == "download" or editsLines(n.id.kind)
         if (writes
-            && !removal(n)
-            && !after(j)
-            && gitCredential(n.id.title, [home])
-            && !within(
+            and not removal(n)
+            and not after(j)
+            and gitCredential(n.id.title, [home])
+            and not within(
               n.id.title,
               node.id.title,
             ))
           order(j, k, Credential, node.span)
-        else if n.id.kind == "knownHost" && !removal(n) && !after(j) && server.isDefined && server == Some(
+        else if n.id.kind == "knownHost" and not removal(n) and not after(j) and server.isDefined and server == Some(
           knownHostName(n.id.title, intField(n, "port").getOrElse(22))
         )
           order(j, k, Credential, node.span)
@@ -474,7 +474,7 @@ class GraphBuilder
       val after = reachedFrom(t)
       for k in 0 ..< nodes.length
         val n = nodes(k)
-        if !after(k) && !removal(n) && putsIn(n, top.id.title) then order(k, t, Held, top.span)
+        if not after(k) and not removal(n) and putsIn(n, top.id.title) then order(k, t, Held, top.span)
 
   // For each resource, whether it is the one at `start` or ordered after it, at any remove.
   private reachedFrom(start: int) -> Buffer[bool]
@@ -482,10 +482,10 @@ class GraphBuilder
     out(start) = true
     val left = Buffer[int]()
     left += start
-    while !left.isEmpty
+    while not left.isEmpty
       val k = left.remove(left.length - 1)
       for e in edges
-        if e.from == k && !out(e.to)
+        if e.from == k and not out(e.to)
           out(e.to) = true
           left += e.to
     out
@@ -528,7 +528,7 @@ class GraphBuilder
       progress = false
       var best = -1
       for k in 0 ..< n
-        if !placed(k) && incoming(k) == 0 && (best < 0 || rank(k) < rank(best)) then best = k
+        if not placed(k) and incoming(k) == 0 and (best < 0 or rank(k) < rank(best)) then best = k
       if best >= 0
         placed(best) = true
         order += best
@@ -538,7 +538,7 @@ class GraphBuilder
     if order.length < n
       reportCycle(placed, runs)
       for k in 0 ..< n
-        if !placed(k) then order += k
+        if not placed(k) then order += k
     order.toVector
 
   // How a cycle report shows the edge `e`.
@@ -557,10 +557,10 @@ class GraphBuilder
     val path = Buffer[int]()
     val seen = Table[int, int]()
     var at = start
-    while !seen.contains(at)
+    while not seen.contains(at)
       seen(at) = path.length
       path += at
-      at = edges.find(e -> e.to == at && !placed(e.from)).map(e -> e.from).getOrElse(at)
+      at = edges.find(e -> e.to == at and not placed(e.from)).map(e -> e.from).getOrElse(at)
     val found = path.slice(seen(at), path.length).reverse
     // Begin the cycle at its earliest declared resource, so a report is the same however it is found.
     val least = found.indexOf(found.min)
@@ -568,8 +568,8 @@ class GraphBuilder
     val links = Buffer[Edge]()
     for i in 0 ..< cycle.length
       val from = cycle(i)
-      val to = cycle((i + 1) % cycle.length)
-      edges.find(e -> e.from == from && e.to == to) match
+      val to = cycle((i + 1) rem cycle.length)
+      edges.find(e -> e.from == from and e.to == to) match
         Some(r) -> links += r
         None -> ()
     val first = links.headOption.map(e -> e.span).getOrElse(nodes(start).span)
@@ -600,17 +600,17 @@ class GraphBuilder
     var k = 0
     for node in nodes
       val kind = node.id.kind
-      if kind == "package" || kind == "upgrade"
+      if kind == "package" or kind == "upgrade"
         var r = 0
         for other in nodes
-          if other.id.kind == "aptRepository" || other.id.kind == "rpmRepository"
+          if other.id.kind == "aptRepository" or other.id.kind == "rpmRepository"
             order(r, k, Repository, node.span)
           if (kind == "upgrade"
-              && other.id.kind == "package"
-              && other.field("hold") == Some(BoolV(true)))
+              and other.id.kind == "package"
+              and other.field("hold") == Some(BoolV(true)))
             order(r, k, Holds, node.span)
           r += 1
-      if kind == "package" && node.field("hold") == Some(BoolV(true))
+      if kind == "package" and node.field("hold") == Some(BoolV(true))
         find(ResourceId("package", "python3-dnf-plugin-versionlock")) match
           Some(i) -> order(i, k, Tool, node.span)
           None -> ()
@@ -621,19 +621,19 @@ class GraphBuilder
         find(ResourceId("package", owner)) match
           Some(i) -> order(k, i, Answers, node.span)
           None -> ()
-      if kind == "file" || kind == "directory" || kind == "symlink" || kind == "download"
+      if kind == "file" or kind == "directory" or kind == "symlink" or kind == "download"
         parentDirectory(node.id.title) match
           Some(i) -> order(i, k, Parent, node.span)
           None -> ()
       if (kind == "file"
-          || kind == "directory"
-          || kind == "symlink"
-          || kind == "download"
-          || kind == "archive"
-          || kind == "gitCheckout"
-          || kind == "recurse"
-          || kind == "venv"
-          || kind == "nodeModules")
+          or kind == "directory"
+          or kind == "symlink"
+          or kind == "download"
+          or kind == "archive"
+          or kind == "gitCheckout"
+          or kind == "recurse"
+          or kind == "venv"
+          or kind == "nodeModules")
         for f in ["owner", "group"]
           node.field(f) match
             Some(StrV(name)) ->
@@ -670,7 +670,7 @@ class GraphBuilder
           _ -> ("the text", "the replaced text")
         for owner in ["file", "download", "symlink", "directory", "archive"]
           find(ResourceId(owner, node.id.title)) match
-            Some(i) -> if owner == "file" && attributesOnly(nodes(i)) then order(
+            Some(i) -> if owner == "file" and attributesOnly(nodes(i)) then order(
               i,
               k,
               Edited,
@@ -688,12 +688,12 @@ class GraphBuilder
                 [(nodes(i).span, s"`${nodes(i).id.shown}` declared here")],
               )
             None -> ()
-      if kind == "venv" || kind == "nodeModules" || kind == "npmPackage" then installOrder(k)
+      if kind == "venv" or kind == "nodeModules" or kind == "npmPackage" then installOrder(k)
       if (pathKinds.contains(kind)
-          || kind == "gitCheckout"
-          || kind == "mount"
-          || kind == "venv"
-          || editsLines(kind))
+          or kind == "gitCheckout"
+          or kind == "mount"
+          or kind == "venv"
+          or editsLines(kind))
         mountAbove(node.id.title, kind == "directory") match
           Some(i) if i != k -> order(i, k, Mounted, node.span)
           _ -> ()
@@ -757,15 +757,15 @@ class GraphBuilder
       val title = other.id.title
       val unpacked = if other.id.kind == "archive" then pathField(other, "into") else None
       other.id.kind match
-        "package" -> if tools.contains(title) || node.id.kind != "venv" && title.startsWith("nodejs") then order(
+        "package" -> if tools.contains(title) or node.id.kind != "venv" and title.startsWith("nodejs") then order(
           j,
           k,
           Tool,
           node.span,
         )
         "npmPackage" -> ()
-        _ if files.contains(title) && (
-          editsLines(other.id.kind) || pathKinds.contains(other.id.kind)
+        _ if files.contains(title) and (
+          editsLines(other.id.kind) or pathKinds.contains(other.id.kind)
         ) ->
           order(j, k, Listed, node.span)
         "gitCheckout" | "archive" if node.id.kind != "npmPackage" ->
@@ -792,9 +792,9 @@ class GraphBuilder
         order(i, k, Owner("user"), node.span)
         val user = nodes(i)
         val owned = path.isEmpty
-          || path == ".ssh/authorized_keys"
-          || path == "~/.ssh/authorized_keys"
-        if owned && user.field("authorizedKeys").isDefined && !removal(user)
+          or path == ".ssh/authorized_keys"
+          or path == "~/.ssh/authorized_keys"
+        if owned and user.field("authorizedKeys").isDefined and not removal(user)
           diagnostics += Diagnostic(
             "E0464",
             s"`${node.id.shown}` adds a key to the `authorized_keys` that `${user.id.shown}` declares whole with `authorizedKeys`",
@@ -827,7 +827,7 @@ class GraphBuilder
       None -> ()
     find(ResourceId("file", file)) match
       Some(i) if attributesOnly(nodes(i)) -> order(i, k, Edited, node.span)
-      Some(i) if !removal(nodes(i)) ->
+      Some(i) if not removal(nodes(i)) ->
         diagnostics += Diagnostic(
           "E0364",
           s"`${node.id.shown}` edits the keys of a host in $file, which `${nodes(i).id.shown}` declares whole",
@@ -853,7 +853,7 @@ class GraphBuilder
         Some(i) ->
           order(i, k, Owner("user"), node.span)
           val user = nodes(i)
-          if user.field("groups").isDefined && !removal(user)
+          if user.field("groups").isDefined and not removal(user)
             diagnostics += Diagnostic(
               "E0465",
               s"`${node.id.shown}` puts `$name` in a group, and `${user.id.shown}` declares all its groups with `groups`",
@@ -882,9 +882,9 @@ class GraphBuilder
     var replaced = false
     for j in 0 ..< k
       val other = nodes(j)
-      if editsLines(other.id.kind) && other.id.title == node.id.title
+      if editsLines(other.id.kind) and other.id.title == node.id.title
         previous = j
-        if editsOnControl(other.id.kind) && !editsOnControl(node.id.kind) && !replaced
+        if editsOnControl(other.id.kind) and not editsOnControl(node.id.kind) and not replaced
           replaced = true
           val later = other.id.kind
           val a = if later == "iniSetting" then "an" else "a"
@@ -917,12 +917,12 @@ class GraphBuilder
   // The `mount` whose mount point holds `path`, the deepest of them, if one does: at `path` itself
   // as well when `inclusive` (a directory at a mount point is the mounted file system's top).
   private mountAbove(path: string, inclusive: bool) -> Option[int]
-    var dir = if inclusive || path == "/" then path else upOf(path)
+    var dir = if inclusive or path == "/" then path else upOf(path)
     while true
       find(ResourceId("mount", if dir.isEmpty then "/" else dir)) match
         Some(i) -> return Some(i)
         None -> ()
-      if dir.isEmpty || dir == "/" then return None
+      if dir.isEmpty or dir == "/" then return None
       dir = upOf(dir)
     None
 
@@ -957,17 +957,17 @@ private standsElsewhere(path: string, top: string, claimed: Table[string, Node])
     val slash = dir.lastIndexOf("/")
     if slash <= 0 then return false
     dir = dir.slice(0, slash)
-    if dir == top || dir.byteLength < top.byteLength then return false
+    if dir == top or dir.byteLength < top.byteLength then return false
     claimed.get(dir) match
-      Some(n) if n.id.kind != "directory" || n.field("source").isDefined -> return true
+      Some(n) if n.id.kind != "directory" or n.field("source").isDefined -> return true
       _ -> ()
   false
 
 // Whether `path` is `dir` or below it.
-within(path: string, dir: string) -> bool = path == dir || below(path, dir)
+within(path: string, dir: string) -> bool = path == dir or below(path, dir)
 
 // Whether `path` is below `dir`.
-below(path: string, dir: string) -> bool = path != dir && path.startsWith(
+below(path: string, dir: string) -> bool = path != dir and path.startsWith(
   if dir == "/" then "/" else dir + "/"
 )
 
@@ -981,8 +981,8 @@ homeOf(n: Node) -> string = pathField(n, "home").getOrElse(usualHome(n.id.title)
 // of `homes`: anything in `~/.ssh` but the keys that let others in, git's configuration and stored
 // credentials, `~/.netrc`, or the host's own `ssh_known_hosts` (decisions 174 and 259).
 gitCredential(path: string, homes: Vector[string]) -> bool =
-  path == "/etc/ssh/ssh_known_hosts" || homes.exists(h ->
-    below(path, h) && credentialFile(path.drop(if h == "/" then 1 else h.charCount + 1))
+  path == "/etc/ssh/ssh_known_hosts" or homes.exists(h ->
+    below(path, h) and credentialFile(path.drop(if h == "/" then 1 else h.charCount + 1))
   )
 
 // The path of the host's own `known_hosts`, which every account's `ssh` reads.
@@ -1016,10 +1016,10 @@ repoServer(repo: string) -> Option[string]
         n -> knownHostName(place.slice(0, colon).toLower, n)
       )
     None ->
-      if repo.contains("://") || repo.startsWith("/") then return None
+      if repo.contains("://") or repo.startsWith("/") then return None
       val colon = repo.indexOf(":")
       val slash = repo.indexOf("/")
-      if colon <= 0 || slash >= 0 && slash < colon then return None
+      if colon <= 0 or slash >= 0 and slash < colon then return None
       val authority = repo.slice(0, colon)
       val at = authority.lastIndexOf("@")
       val host = if at < 0 then authority else authority.slice(at + 1, authority.byteLength)
@@ -1035,7 +1035,7 @@ private credentialFile(rel: string) -> bool =
   [
     ".gitconfig", ".git-credentials", ".netrc", ".config/git/config", ".config/git/credentials"
   ].contains(rel)
-    || rel.startsWith(".ssh/") && !rel.startsWith(".ssh/authorized_keys")
+    or rel.startsWith(".ssh/") and not rel.startsWith(".ssh/authorized_keys")
 
 // The absolute path the field `name` of `n` holds, if it holds one.
 pathField(n: Node, name: string) -> Option[string] = n.field(name) match
@@ -1048,16 +1048,16 @@ pathField(n: Node, name: string) -> Option[string] = n.field(name) match
 private putsIn(n: Node, top: string) -> bool
   val held = (f: string) -> pathField(n, f).exists(p -> below(p, top))
   n.id.kind match
-    "archive" -> below(n.id.title, top) || held("creates") || pathField(n, "into").exists(
-      p -> within(p, top) || within(top, p)
+    "archive" -> below(n.id.title, top) or held("creates") or pathField(n, "into").exists(
+      p -> within(p, top) or within(top, p)
     )
     "command" -> held("creates")
     "user" -> held("home")
     "authorizedKey" -> held("path")
-    "knownHost" -> n.field("user").isEmpty && below(systemKnownHosts, top)
+    "knownHost" -> n.field("user").isEmpty and below(systemKnownHosts, top)
     k -> (
-      pathKinds.contains(k) || k == "gitCheckout" || k == "mount" || editsLines(k)
-    ) && below(n.id.title, top)
+      pathKinds.contains(k) or k == "gitCheckout" or k == "mount" or editsLines(k)
+    ) and below(n.id.title, top)
 
 // Whether an edge out of a tree's directory, of the kind `why`, holds for every resource the tree
 // made too: one the program wrote (a reference, an `after`), not a known relationship.
@@ -1070,7 +1070,7 @@ private followsTree(why: Why) -> bool = why match
 // Whether the `file` `n` declares only attributes: present, with neither `content` nor `source`, so
 // its lines are not the program's and a `lineInFile` may edit them.
 private attributesOnly(n: Node) -> bool =
-  n.field("content").isEmpty && n.field("source").isEmpty && n.field("present") != Some(
+  n.field("content").isEmpty and n.field("source").isEmpty and n.field("present") != Some(
     BoolV(false)
   )
 
@@ -1083,11 +1083,11 @@ private upOf(path: string) -> string
 // Whether `kind` edits some lines of a file whose other lines are not the program's.
 editsLines(
     kind: string
-) -> bool = kind == "lineInFile" || kind == "blockInFile" || editsOnControl(kind)
+) -> bool = kind == "lineInFile" or kind == "blockInFile" or editsOnControl(kind)
 
 // Whether `kind` edits a file's text on the control machine, from the text the probe sends, rather
 // than with the host's `awk`: a `replaceInFile` (decision 239) or an `iniSetting` (decision 242).
-editsOnControl(kind: string) -> bool = kind == "replaceInFile" || kind == "iniSetting"
+editsOnControl(kind: string) -> bool = kind == "replaceInFile" or kind == "iniSetting"
 
 // How the `lineInFile` `a` undoes `b`, a present `lineInFile` or `blockInFile` of its path, and what
 // to do about it, if it does: its `replaces`, as written, is `b`'s line, or a line of `b`'s block or
@@ -1095,7 +1095,7 @@ editsOnControl(kind: string) -> bool = kind == "replaceInFile" || kind == "iniSe
 // `b`'s block. A pattern with none of the characters special to a POSIX extended regular expression
 // matches only the line it spells.
 private undoes(a: Node, b: Node) -> Option[(string, string)]
-  if a.id.kind != "lineInFile" || editsOnControl(b.id.kind) || b.field("present") == Some(
+  if a.id.kind != "lineInFile" or editsOnControl(b.id.kind) or b.field("present") == Some(
     BoolV(false)
   ) then
     return None
@@ -1103,7 +1103,7 @@ private undoes(a: Node, b: Node) -> Option[(string, string)]
     Some(StrV(l)) -> l
     _ -> return None
   val pattern = a.field("replaces") match
-    Some(StrV(p)) if !p.exists(c -> "\\.[]()*+?{}|^$".exists(m -> m == c)) -> Some(p)
+    Some(StrV(p)) if not p.exists(c -> "\\.[]()*+?{}|^$".exists(m -> m == c)) -> Some(p)
     _ -> None
   if b.id.kind == "lineInFile"
     return b.field("line") match
@@ -1117,11 +1117,11 @@ private undoes(a: Node, b: Node) -> Option[(string, string)]
       _ -> None
   val lines = blockAndMarkers(b)
   val help = "keep that line out of the block, or the `lineInFile` off it"
-  if a.field("present") == Some(BoolV(false)) && lines.contains(line) then return Some(
+  if a.field("present") == Some(BoolV(false)) and lines.contains(line) then return Some(
     ("removes a line of the block", help)
   )
   pattern match
-    Some(p) if lines.contains(p) && (p != line || a.field("present") == Some(BoolV(false))) ->
+    Some(p) if lines.contains(p) and (p != line or a.field("present") == Some(BoolV(false))) ->
       Some(("replaces a line of the block", help))
     _ -> None
 

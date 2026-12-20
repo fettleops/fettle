@@ -93,7 +93,7 @@ private val asking: Mutex[unit] = Mutex(())
 
 // `~/` at the start of `p` read as the home directory.
 expandHome(p: string) -> string =
-  if p == "~" || p.startsWith("~/")
+  if p == "~" or p.startsWith("~/")
     process.homeDir() match
       Some(home) -> home + p.drop(1)
       None -> p
@@ -115,9 +115,9 @@ planFor(target: SshTarget, config: ssh.SshConfig) -> Result[SshPlan, TransportEr
       hostName = h.hostName,
       port = target.port.getOrElse(h.port),
       user = target.user.getOrElse(h.user),
-      keys = named ++ fromConfig.filter(k -> !named.contains(k)),
+      keys = named ++ fromConfig.filter(k -> not named.contains(k)),
       named = named,
-      useAgent = !h.identitiesOnly,
+      useAgent = not h.identitiesOnly,
       proxyJump = h.proxyJump,
       hostKeys = hostKeys,
       knownHosts = target.knownHosts.map(k -> expandHome(k)).orElse(h.knownHosts).getOrElse(
@@ -186,7 +186,7 @@ private openSession(
       val session = ssh.Session.connect(plan.hostName, plan.port, options).mapErr(
         e -> sshFailure(e, plan.where, true)
       )?
-      if !login then return Ok(session)
+      if not login then return Ok(session)
       logIn(session, plan, target) match
         Ok(_) -> Ok(session)
         Err(e) ->
@@ -228,7 +228,7 @@ jumpConfigText(plan: SshPlan, jump: string, userConfig: string, include: bool) -
 
 // `w` as one word of an SSH configuration line: in double quotes where it holds a space.
 private configWord(w: string) -> string = if w.exists(
-  c -> c == ' ' || c == '\t'
+  c -> c == ' ' or c == '\t'
 ) then s"\"$w\"" else w
 
 // Logs in to `session` as `plan.user`: the SSH agent first (where `SSH_AUTH_SOCK` is set and the
@@ -237,7 +237,7 @@ private configWord(w: string) -> string = if w.exists(
 // the last one met.
 private logIn(session: ssh.Session, plan: SshPlan, target: SshTarget) -> Result[unit, ssh.SshError]
   var last: Option[ssh.SshError] = None
-  if plan.useAgent && process.env("SSH_AUTH_SOCK").isDefined
+  if plan.useAgent and process.env("SSH_AUTH_SOCK").isDefined
     session.authAgent(plan.user) match
       Ok(_) -> return Ok(())
       Err(e) -> last = Some(e)
@@ -245,9 +245,9 @@ private logIn(session: ssh.Session, plan: SshPlan, target: SshTarget) -> Result[
   // reported, whatever failed after it.
   var missing: Option[ssh.SshError] = None
   for k in plan.keys
-    if !session.isOpen then break
-    if !fs.exists(k)
-      if plan.named.contains(k) && missing.isEmpty then missing = Some(
+    if not session.isOpen then break
+    if not fs.exists(k)
+      if plan.named.contains(k) and missing.isEmpty then missing = Some(
         ssh.KeyFile(k, "there is no such file")
       )
       continue
@@ -330,7 +330,7 @@ class SshTransport(private val session: ssh.Session, val where: string): Transpo
       e -> TransportError(s"ssh $where: the script cannot be sent: $e")
     )?
     // A terminal passes its input line by line, so a script read through it would not arrive whole.
-    if pty.isDefined && ahead.length > 0 then
+    if pty.isDefined and ahead.length > 0 then
       return Err(
         TransportError(
           s"ssh $where: a script of ${ahead.length} bytes is too long to run on a terminal"
@@ -377,7 +377,7 @@ class SshTransport(private val session: ssh.Session, val where: string): Transpo
     val (line, ahead) = execRequest(script).mapErr(
       e -> TransportError(s"ssh $where: the script cannot be sent: $e")
     )?
-    if pty.isDefined && ahead.length > 0 then
+    if pty.isDefined and ahead.length > 0 then
       return Err(
         TransportError(
           s"ssh $where: a script of ${ahead.length} bytes is too long to run on a terminal"
@@ -412,7 +412,7 @@ private class SshHolding(private val running: ssh.Exec, private val where: strin
         val text = string.fromUtf8Lossy(pending.slice(0, end).toArray())
         pending.trimStart(end + 1)
         return Ok(Some(text.stripSuffix("\r")))
-      if ended || closed
+      if ended or closed
         if pending.isEmpty then return Ok(None)
         val text = string.fromUtf8Lossy(pending.toArray())
         pending.clear()
@@ -478,10 +478,10 @@ hostKeyOf(target: SshTarget, config: ssh.SshConfig) -> Result[HostKeyState, Tran
       _ = session.close()
       Ok(KnownKey(fp?))
     // A jump host's own key is refused under its own name, and is not the target's to record.
-    Err(ssh.UnknownHostKey(h, p, fp)) if h == plan.hostName && p == plan.port -> Ok(
+    Err(ssh.UnknownHostKey(h, p, fp)) if h == plan.hostName and p == plan.port -> Ok(
       UnknownKey(fp, plan.knownHosts)
     )
-    Err(ssh.ChangedHostKey(h, p, fp)) if h == plan.hostName && p == plan.port -> Ok(
+    Err(ssh.ChangedHostKey(h, p, fp)) if h == plan.hostName and p == plan.port -> Ok(
       ChangedKey(fp, plan.knownHosts)
     )
     Err(e) -> Err(sshFailure(e, plan.where, true))
@@ -514,11 +514,11 @@ trustHostKey(
   val line = fs.readText(scratch).mapErr(e -> TransportError(s"trust: ${e.message}"))?
   val file = plan.knownHosts
   val slash = file.lastIndexOf('/')
-  if slash > 0 && !fs.exists(file.slice(0, slash))
+  if slash > 0 and not fs.exists(file.slice(0, slash))
     fs.createDirAll(file.slice(0, slash)).mapErr(e -> TransportError(s"trust: ${e.message}"))?
   val before =
     if fs.exists(file)
       val text = localfile.readText(file).mapErr(e -> TransportError(s"trust: ${e.message}"))?
-      if text.nonEmpty && !text.endsWith("\n") then "\n" else ""
+      if text.nonEmpty and not text.endsWith("\n") then "\n" else ""
     else ""
   fs.appendText(file, before + line).mapErr(e -> TransportError(s"trust: ${e.message}"))

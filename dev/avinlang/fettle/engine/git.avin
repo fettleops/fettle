@@ -144,7 +144,7 @@ private val notHeld: string = "--not --remotes --tags --glob='refs/fettle/*'"
 private repoOf(node: Node) -> Result[string, string]
   val u = text(node, "repo").getOrElse("")
   if u.isEmpty then return Err("a `gitCheckout` needs a `repo`")
-  if u.exists(c -> int(c) <= 32 || int(c) == 127) then return Err(
+  if u.exists(c -> int(c) <= 32 or int(c) == 127) then return Err(
     s"the repo `$u` holds a space or a control character"
   )
   if u.startsWith("-") then return Err(
@@ -258,7 +258,7 @@ private val noGitError: string =
 
 // The lack of `git`, which a package applied before a checkout may bring.
 private gitLack() -> Lack =
-  Lack("git is not installed", n -> n.id.kind == "package" && !removal(n), titled(["git"]))
+  Lack("git is not installed", n -> n.id.kind == "package" and not removal(n), titled(["git"]))
 
 // The lack of the owner `name` on the host: a `user` of that name makes it, and a `package` or a
 // `command` may, as their scripts make accounts fettle cannot see in advance. The package `git`,
@@ -266,8 +266,8 @@ private gitLack() -> Lack =
 private ownerLack(name: string) -> Lack = Lack(
   s"there is no user `$name` on the host",
   n ->
-    !removal(n) && (
-      n.id.kind == "user" && n.id.title == name || n.id.kind == "package" && n.id.title != "git" || n.id.kind == "command"
+    not removal(n) and (
+      n.id.kind == "user" and n.id.title == name or n.id.kind == "package" and n.id.title != "git" or n.id.kind == "command"
     ),
   n -> n.id == ResourceId("user", name)
 )
@@ -283,7 +283,7 @@ private credentialLack(node: Node, p: Probed, ctx: Context, said: string) -> Lac
     Some(o) -> homes += declaredHome(o, ctx)
     None -> ()
   val all = homes.toVector
-  Lack(said, n -> !removal(n) && writtenPath(n).exists(f -> gitCredential(f, all)))
+  Lack(said, n -> not removal(n) and writtenPath(n).exists(f -> gitCredential(f, all)))
 
 // The file the resource `n` writes, links or edits, or the path a `command` says it `creates`.
 private writtenPath(n: Node) -> Option[string] = n.id.kind match
@@ -303,7 +303,7 @@ private declaredHome(name: string, ctx: Context) -> string =
 private filledBefore(node: Node, ctx: Context) -> Option[string]
   val d = node.id.title
   val fills = (n: Node) -> n.id.kind match
-    "user" -> homeOf(n) == d && (
+    "user" -> homeOf(n) == d and (
       n.field("authorizedKeys") match
         Some(ListV(keys)) -> keys.nonEmpty
         _ -> false
@@ -318,8 +318,8 @@ private filledBefore(node: Node, ctx: Context) -> Option[string]
       n.id.title,
       d,
     )
-    k -> editsLines(k) && below(n.id.title, d)
-  before(node, ctx).find(n -> !removal(n) && ctx.toApply.contains(n.id) && fills(n)).map(
+    k -> editsLines(k) and below(n.id.title, d)
+  before(node, ctx).find(n -> not removal(n) and ctx.toApply.contains(n.id) and fills(n)).map(
     n ->
       s"`${n.id.shown}`, applied before this checkout, puts files in $d, and fettle never checks out over files: check out into a directory of its own, or declare that one `after` the checkout"
   )
@@ -332,7 +332,7 @@ private runAs(
     ctx: Context,
 ) -> Result[Option[string], string] = text(node, "owner") match
   Some(o) if o != login ->
-    if !ctx.root then return Err(
+    if not ctx.root then return Err(
       s"running git as the owner `$o` needs a root login, and the login is `$login`"
     )
     Ok(Some(accountName(o)?))
@@ -362,7 +362,7 @@ class GitCheckoutProvider(): Provider
     val spec = gitSpecOf(node)?
     if outputs.length != 1 then return Err("the probe gave no output")
     val o = outputs(0)
-    if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+    if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(o.stdout)
     val d = node.id.title
     val kind = p.value("type")
@@ -372,9 +372,9 @@ class GitCheckoutProvider(): Provider
     // What the checkout waits for, and whether it waits for the files git reads `repo` with.
     val noteOf = (c: string) ->
       val waits = Buffer[string]()
-      if !hasGit then waits += "git is not installed yet"
-      if present(node) && userMissing then waits += "user not created yet"
-      if c.isEmpty && p.get("unread").isDefined then waits += notAppliedYet(
+      if not hasGit then waits += "git is not installed yet"
+      if present(node) and userMissing then waits += "user not created yet"
+      if c.isEmpty and p.get("unread").isDefined then waits += notAppliedYet(
         node,
         ctx,
         credentialLack(node, p, ctx, ""),
@@ -387,10 +387,10 @@ class GitCheckoutProvider(): Provider
       gitLack(),
       noGitError,
     )
-    if present(node) || kind == "repo" then _ = runAs(node, p.value("login"), ctx)?
+    if present(node) or kind == "repo" then _ = runAs(node, p.value("login"), ctx)?
     // Without its owner on the host, it goes on only when something still to apply may make the account.
     val ownerMissing = () ->
-      if !present(node) || !userMissing then Ok(())
+      if not present(node) or not userMissing then Ok(())
       else
         val why = s"there is no user `$owner` on the host, and a `gitCheckout` does not create its owner: declare `user \"$owner\"`"
         leftToEarlier(node, ctx, ownerLack(owner), why)
@@ -402,7 +402,7 @@ class GitCheckoutProvider(): Provider
     val wanted = () -> if present(node) then wantedCommit(node, spec, p, ctx) else Ok("")
     kind match
       "absent" ->
-        if !present(node) then return Ok(Delta(InSync, "", [], None, p))
+        if not present(node) then return Ok(Delta(InSync, "", [], None, p))
         gitMissing()?
         ownerMissing()?
         staysEmpty()?
@@ -411,7 +411,7 @@ class GitCheckoutProvider(): Provider
         val more = if owned.isEmpty then "" else s", ${owned.mkString(", ")}"
         Ok(Delta(Create, s"from ${spec.repo} ${atText(spec, c)}$more${noteOf(c)}", [], None, p))
       "empty" ->
-        if !present(node) then return Err(
+        if not present(node) then return Err(
           s"$d is an empty directory, not a checkout, and fettle removes only a checkout"
         )
         gitMissing()?
@@ -430,14 +430,14 @@ class GitCheckoutProvider(): Provider
         )
       "repo" ->
         ownerMissing()?
-        if present(node) && !spec.update then return keptDelta(
+        if present(node) and not spec.update then return keptDelta(
           node,
           p,
           if userMissing then " (user not created yet)" else "",
         )
-        if !hasGit
+        if not hasGit
           gitMissing()?
-          if !present(node) then return Ok(
+          if not present(node) then return Ok(
             Delta(
               Remove,
               s"at an unknown commit${noteOf("")}",
@@ -473,13 +473,13 @@ class GitCheckoutProvider(): Provider
     val d = node.id.title
     val q = quote(d)?
     // A checkout whose owner is gone is looked at and removed by the login itself.
-    val gone = delta.op == Remove && p.value("account") == "missing"
-    val user = runAs(node, p.value("login"), ctx)?.filter(_ -> !gone)
+    val gone = delta.op == Remove and p.value("account") == "missing"
+    val user = runAs(node, p.value("login"), ctx)?.filter(_ -> not gone)
     val body = StringWriter()
     body.write(s"d=$q\n")
     val ownerFixed = ownerChanges(node, p.value("owner")).exists(c -> c.field == "owner")
     val kind = p.value("type")
-    if kind == "repo" && delta.op != Remove && !spec.update
+    if kind == "repo" and delta.op != Remove and not spec.update
       // A checkout kept at its commit: only its owner and group change.
       if ownerFixed then body.write(ownerTreeLines(node, "-hR ", "\"$d\"", true)?)
       body.write(groupTreeLines(node, "\"$d\"")?)
@@ -539,7 +539,7 @@ class GitCheckoutProvider(): Provider
 // What a checkout made with `update = false` needs: its owner and group alone, as it stays at its
 // commit with its own work, and `repo` is not read (decision 244). `note` ends the plan's line.
 private keptDelta(node: Node, p: Probed, note: string) -> Result[Delta, string]
-  if p.value("git") == "yes" && p.value("checkout") != "yes" then return Err(
+  if p.value("git") == "yes" and p.value("checkout") != "yes" then return Err(
     s"${node.id.title} holds a `.git` that git does not read as the top of a checkout"
   )
   val owned = ownerChanges(node, p.value("owner"))
@@ -559,9 +559,9 @@ private gitRepoDelta(
   val head = p.value("head")
   val changed = p.value("changed")
   if changed == "?" then return Err(s"git cannot read the state of $d")
-  if changed != "0" && changed.nonEmpty then return Err(localChangesError(d))
-  if !present(node)
-    if p.value("untracked") != "0" && p.value("untracked").nonEmpty then return Err(
+  if changed != "0" and changed.nonEmpty then return Err(localChangesError(d))
+  if not present(node)
+    if p.value("untracked") != "0" and p.value("untracked").nonEmpty then return Err(
       s"$d holds untracked files, which removing the checkout would discard; fettle never discards them"
     )
     if p.value("local").nonEmpty then return Err(localCommitsError(d, p.value("local")))
@@ -576,8 +576,8 @@ private gitRepoDelta(
     )
   val changes = Buffer[FieldChange]()
   val words = Buffer[string]()
-  if head != wanted || wanted.isEmpty
-    if wanted.nonEmpty && p.value("local").nonEmpty then return Err(
+  if head != wanted or wanted.isEmpty
+    if wanted.nonEmpty and p.value("local").nonEmpty then return Err(
       localCommitsError(d, p.value("local"))
     )
     changes += FieldChange("revision", head, wanted)

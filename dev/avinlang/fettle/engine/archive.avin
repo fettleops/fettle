@@ -84,10 +84,10 @@ private originOf(node: Node, ctx: Context) -> Result[Origin, string] = (
   (Some(_), Some(_)) -> Err("an archive takes `url` or `source`, not both")
   (Some(url), None) ->
     val schemes = ["https://", "http://", "ftp://", "file://"]
-    if !schemes.exists(s -> url.startsWith(s)) then return Err(
+    if not schemes.exists(s -> url.startsWith(s)) then return Err(
       s"`$url` is not an https, http, ftp or file URL"
     )
-    if url.exists(c -> int(c) <= 32 || int(c) == 127) then return Err(
+    if url.exists(c -> int(c) <= 32 or int(c) == 127) then return Err(
       s"the URL `$url` holds a space or a control character"
     )
     Ok(FromUrl(url))
@@ -213,7 +213,7 @@ class ArchiveProvider(): Provider
       FromSource(_, _) -> false
     if outputs.length != (if url then 3 else 2) then return Err("the probe gave no output")
     val (f, probed) = found([outputs(0)])?
-    if !outputs(1).succeeded then return Err(
+    if not outputs(1).succeeded then return Err(
       s"the probe failed with status ${outputs(1).code}: ${outputs(1).stderr.trim}"
     )
     val state = readProbed(outputs(1).stdout)
@@ -269,7 +269,7 @@ class ArchiveProvider(): Provider
           // kept archive, given them last, records.
           val changes = Buffer[FieldChange]()
           val why = Buffer[string]()
-          if into == "absent" || into == "empty"
+          if into == "absent" or into == "empty"
             changes += FieldChange("into", into, "unpacked")
             why += s"${spec.into} ${if into == "absent" then "is missing" else "is empty"}"
           else if creates == "no"
@@ -312,16 +312,16 @@ class ArchiveProvider(): Provider
     val a = quote(path)?
     val f = foundIn(delta.current)?
     val fetch = delta.op == Create
-      || f.kind == "link"
-      || delta.changes.exists(c -> c.field == "sha256")
-    val staged = spec.strip > 0 || text(node, "owner").isDefined || text(node, "group").isDefined
+      or f.kind == "link"
+      or delta.changes.exists(c -> c.field == "sha256")
+    val staged = spec.strip > 0 or text(node, "owner").isDefined or text(node, "group").isDefined
     val marker = markerLines(path, spec.strip, recordedStrip(delta.current.value("strip")))?
     val fetcher = delta.current.value("fetcher")
     if staged then return stagedSteps(node, spec, fetch, fetcher, f, marker, ctx)
     val body = StringWriter()
     body.write(toolLines(spec.format))
     body.write(s"d=${quote(spec.into)?}\n")
-    if !fetch
+    if not fetch
       if delta.current.value("into") == "absent" then body.write("mkdir \"$d\"\n")
       body.write(unpackLines(spec.format, a, a))
       body.write(marker)

@@ -195,7 +195,7 @@ private needsOf(p: Probed) -> Vector[Need] = p.entries.filter((k, _) -> k == "ne
 // most `namedPackages` of them, `pin` between a name and the version installed.
 private needsText(needs: Vector[Need], pin: string = "") -> string
   val one = (n: Need) ->
-    val to = if n.wanted.startsWith("==") && !n.wanted.contains(",") then n.wanted.replace(
+    val to = if n.wanted.startsWith("==") and not n.wanted.contains(",") then n.wanted.replace(
       "=", ""
     ) else n.wanted
     if n.lacks.nonEmpty then s"${n.name} needs ${n.lacks}"
@@ -207,7 +207,7 @@ private needsText(needs: Vector[Need], pin: string = "") -> string
 // The package of the host's distribution that brings what the interpreter `python` lacks to make an
 // environment, where fettle can tell.
 private pythonPackage(python: string, ctx: Context) -> Option[string]
-  if python.startsWith("/") && !python.startsWith("/usr/bin/") then return None
+  if python.startsWith("/") and not python.startsWith("/usr/bin/") then return None
   managerOf(ctx) match
     Ok(Apt) -> Some(s"${lastPart(python)}-venv")
     Ok(Dnf) -> Some(lastPart(python))
@@ -217,7 +217,7 @@ private pythonPackage(python: string, ctx: Context) -> Option[string]
 // What the host lacks to make an environment with the declared interpreter, and how the error says
 // it; `None` when it lacks nothing.
 private pythonLack(spec: VenvSpec, p: Probed, ctx: Context) -> Option[(Lack, string)]
-  if p.value("tool").nonEmpty && p.value("ensure") == "yes" then return None
+  if p.value("tool").nonEmpty and p.value("ensure") == "yes" then return None
   val needed = pythonPackage(spec.python, ctx)
   val what =
     if p.value("tool").isEmpty then s"${spec.python} is not installed"
@@ -241,11 +241,11 @@ private installAs(
 ) -> Result[Option[string], string]
   val login = p.value("login")
   val who = text(node, "owner").getOrElse(found)
-  if who.isEmpty || who == login || !ctx.root && text(node, "owner").isEmpty then return Ok(None)
+  if who.isEmpty or who == login or not ctx.root and text(node, "owner").isEmpty then return Ok(None)
   if who == "UNKNOWN" then return Err(
     s"${node.id.title} belongs to an account the host does not have: declare its `owner`"
   )
-  if !ctx.root then return Err(
+  if not ctx.root then return Err(
     s"installing as `$who` needs a root login, and the login is `$login`"
   )
   Ok(Some(accountName(who)?))
@@ -282,8 +282,8 @@ private rebuildWhy(spec: VenvSpec, p: Probed) -> Option[string]
   else if runs.isEmpty then Some(
     s"rebuild: its Python${if made.isEmpty then "" else s" $made"} is gone"
   )
-  else if made.nonEmpty && made != runs then Some(s"rebuild: Python $made -> $runs")
-  else if spec.chosen && p.value("tool").nonEmpty && p.value("tool") != runs then Some(
+  else if made.nonEmpty and made != runs then Some(s"rebuild: Python $made -> $runs")
+  else if spec.chosen and p.value("tool").nonEmpty and p.value("tool") != runs then Some(
     s"rebuild: Python $runs -> ${p.value("tool")}"
   )
   else None
@@ -311,7 +311,7 @@ class VenvProvider(): Provider
       )
       "absent" | "empty" | "venv" -> ()
       _ -> return Err("the probe printed no type")
-    if !present(node)
+    if not present(node)
       if kind == "absent" then return Ok(Delta(InSync, "", [], None, p))
       if kind == "empty" then return Err(
         s"$d is an empty directory, not a virtual environment, and fettle removes only an environment"
@@ -320,7 +320,7 @@ class VenvProvider(): Provider
     _ = installAs(node, venvAccount(p), p, ctx)?
     val rebuild = if kind == "venv" then rebuildWhy(spec, p) else None
     var note = ""
-    if kind != "venv" || rebuild.isDefined
+    if kind != "venv" or rebuild.isDefined
       pythonLack(spec, p, ctx) match
         Some((lack, why)) ->
           leftToEarlier(node, ctx, lack, why)?
@@ -383,7 +383,7 @@ class VenvProvider(): Provider
     if state(0) == "installing"
       words += "finish an interrupted install"
       changes += FieldChange("install", "interrupted", "done")
-    else if spec.requirements.nonEmpty && p.value("hash") != (
+    else if spec.requirements.nonEmpty and p.value("hash") != (
       if state.length > 1 then state(1) else ""
     )
       val file = lastPart(spec.requirements)
@@ -417,10 +417,10 @@ class VenvProvider(): Provider
     else user match
       Some(u) -> body.write(s"chown ${quote(u)?} \"$$d\"\n")
       None -> ()
-    if delta.changes.length > owned.length || kind != "venv"
+    if delta.changes.length > owned.length or kind != "venv"
       val lines = StringWriter()
       lines.write(s"d=$q\n")
-      if kind != "venv" || rebuildWhy(spec, p).isDefined
+      if kind != "venv" or rebuildWhy(spec, p).isDefined
         lines.write("echo making >\"$d/.fettle\"\n")
         lines.write("find \"$d\" -mindepth 1 -maxdepth 1 ! -name .fettle -exec rm -rf {} +\n")
         lines.write(s"${quote(spec.python)?} -m venv \"$$d\"\n")
@@ -432,7 +432,7 @@ class VenvProvider(): Provider
       if spec.requirements.nonEmpty
         val alone = VenvSpec([], spec.requirements, spec.python, spec.chosen)
         lines.write(s"h=$$(${reportLine(alone)?} | sed -n 's/^hash=//p')\n")
-      if spec.requirements.nonEmpty || spec.packages.nonEmpty
+      if spec.requirements.nonEmpty or spec.packages.nonEmpty
         // A path in a requirements file is relative to the directory pip runs in.
         if spec.requirements.nonEmpty then lines.write(
           s"cd ${quote(parentOf(spec.requirements))?}\n"
@@ -450,7 +450,7 @@ class VenvProvider(): Provider
 // Refuses the Python `version` of the environment `d` when it is older than fettle reads packages with.
 private tooOld(d: string, version: string) -> Result[unit, string]
   val minor = version.split(".")
-  if minor.length == 2 && minor(0) == "3" && minor(1).toIntOption().exists(n -> n < 8) then Err(
+  if minor.length == 2 and minor(0) == "3" and minor(1).toIntOption().exists(n -> n < 8) then Err(
     s"the Python of $d is $version, and a `venv` needs 3.8 or later: name a newer one with `python`"
   )
   else Ok(())

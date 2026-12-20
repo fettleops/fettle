@@ -30,8 +30,8 @@ private initOf(ctx: Context) -> Result[string, string] = ctx.facts match
 // Whether `name` may be a service's name: not empty, not starting with `-`, and no white space or
 // control character or `/`.
 validServiceName(name: string) -> bool =
-  name.nonEmpty && !name.startsWith("-") && !name.exists(
-    c -> int(c) <= 32 || int(c) == 127 || c == '/'
+  name.nonEmpty and not name.startsWith("-") and not name.exists(
+    c -> int(c) <= 32 or int(c) == 127 or c == '/'
   )
 
 // The user whose own manager runs the service `node`, or `None` for the system's manager.
@@ -55,7 +55,7 @@ val userUnitDirs: Vector[string] = [
 // Whether the path `file` is a unit file, a drop-in or anything else a manager reads its units from:
 // the system's when `user` is false, the users' when it is true.
 unitFile(file: string, user: bool) -> bool =
-  if user then userUnitDirs.exists(d -> file.startsWith(d)) || file.contains(
+  if user then userUnitDirs.exists(d -> file.startsWith(d)) or file.contains(
     "/.config/systemd/user/"
   )
   else systemUnitDirs.exists(d -> file.startsWith(d))
@@ -83,7 +83,7 @@ private unitsChanged(ctx: Context, user: Option[string]) -> bool
   var i = ctx.toApply.length - 1
   while i >= 0
     val id = ctx.toApply(i)
-    if id.kind == "service" && id.key == user then return false
+    if id.kind == "service" and id.key == user then return false
     if which(id) then return true
     i -= 1
   false
@@ -149,18 +149,18 @@ data ServiceState(
 // The state of a service in what its probe printed.
 serviceState(p: Probed) -> ServiceState
   val load = p.value("load")
-  val known = load == "loaded" || load == "masked"
+  val known = load == "loaded" or load == "masked"
   val word = p.value("enabled")
-  val masked = load == "masked" || word == "masked" || word == "masked-runtime"
+  val masked = load == "masked" or word == "masked" or word == "masked-runtime"
   val enabled = word match
     "enabled" | "enabled-runtime" | "alias" | "linked" | "linked-runtime" -> Some(true)
     "static" | "indirect" | "generated" | "transient" -> None
     _ -> Some(false)
   val active = p.value("active")
   val running = active == "active"
-    || active == "reloading"
-    || active == "activating"
-    || active == "refreshing"
+    or active == "reloading"
+    or active == "activating"
+    or active == "refreshing"
   ServiceState(
     known,
     masked,
@@ -186,7 +186,7 @@ serviceFieldsError(node: Node) -> Option[string]
 // Whether `delta`, the plan's change of `node`, starts a service: what a kind's `needs` waits for
 // (decision 296).
 startsService(node: Node, delta: Delta) -> bool =
-  node.id.kind == "service" && delta.changes.exists(c -> c.field == "running" && c.after == "true")
+  node.id.kind == "service" and delta.changes.exists(c -> c.field == "running" and c.after == "true")
 
 // The words of the plan's line that change `field` to `to`.
 private serviceWord(field: string, to: bool) -> string = (field, to) match
@@ -230,7 +230,7 @@ private linesFor(user: Option[string]) -> Result[(Lines, string), string] = user
 // The provider of `service`; a user's lingering is recorded in `lingerDir`, as logind keeps it.
 class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    if !validServiceName(node.id.title) then return Err(s"`${node.id.title}` is not a service name")
+    if not validServiceName(node.id.title) then return Err(s"`${node.id.title}` is not a service name")
     val s = quote(node.id.title)?
     val user = serviceUser(node)?
     initOf(ctx)? match
@@ -242,7 +242,7 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
     val o = outputs(0)
-    if !o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+    if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(o.stdout)
     val init = initOf(ctx)?
     val user = serviceUser(node)?
@@ -273,7 +273,7 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
         note = " (user not created yet)"
       Some(who) ->
         val lingers = p.value("linger") == "yes"
-        if !lingers
+        if not lingers
           changes += FieldChange("linger", "false", "true")
           words += "linger"
         if p.value("manager") != "active"
@@ -298,7 +298,7 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
         None -> ()
       return Ok(Delta(Modify, words.mkString(", ") + note, changes.toVector, None, p))
     val state = serviceState(p)
-    if masked.isEmpty && state.masked && (running == Some(true) || enabled == Some(true))
+    if masked.isEmpty and state.masked and (running == Some(true) or enabled == Some(true))
       return Err(
         s"`$name` is masked, so it cannot be started or enabled; declare `masked = false` to unmask it"
       )
@@ -306,10 +306,10 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
     // reload (systemd 252 says `NeedDaemonReload=yes` of a masked unit with a drop-in directory,
     // after a reload too).
     if (init == "Systemd"
-        && ((state.known && !state.masked && state.reload) || unitsChanged(ctx, user)))
+        and ((state.known and not state.masked and state.reload) or unitsChanged(ctx, user)))
       changes += FieldChange("units", "changed on disk", "reloaded")
       words += "daemon-reload"
-    val unmask = masked == Some(false) && state.masked
+    val unmask = masked == Some(false) and state.masked
     if unmask
       changes += FieldChange("masked", if state.runtime then "runtime" else "true", "false")
       words += "unmask"
@@ -329,11 +329,11 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
         changes += FieldChange("enabled", "masked", s"$e")
         words += serviceWord("enabled", e)
       _ -> ()
-    if masked == Some(true) && !state.masked
+    if masked == Some(true) and not state.masked
       changes += FieldChange("masked", "false", "true")
       words += "mask"
     if changes.isEmpty then return Ok(Delta(InSync, "", [], None, p))
-    if !state.known then note = " (not installed yet)"
+    if not state.known then note = " (not installed yet)"
     Ok(Delta(Modify, words.mkString(", ") + note, changes.toVector, None, p))
 
   // The user whose manager runs the service, else the service itself, when the manager that would
@@ -341,7 +341,7 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
   override lacks(node: Node, found: Probed, ctx: Context) -> Vector[Lack] = serviceUser(node) match
     Ok(Some(who)) if found.value("account") == "missing" -> [userLack(who)]
     Ok(Some(_)) if found.value("manager") != "active" -> []
-    Ok(_) if !serviceState(found).known ->
+    Ok(_) if not serviceState(found).known ->
       val title = node.id.title
       [Lack(s"there is no service `$title`", n -> mayInstall(n), titled([title]))]
     _ -> []
@@ -355,7 +355,7 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
     val (lines, prelude) = linesFor(user)?
     if change("linger").isDefined
       lines.add(s"loginctl enable-linger ${quote(user.getOrElse(""))?}")
-    if change("linger").isDefined || change("manager").isDefined
+    if change("linger").isDefined or change("manager").isDefined
       lines.add("systemctl start \"user@$uid.service\"")
       // A manager that starts reads every unit afresh.
       ctx.mark(reloadMark(user))
@@ -387,7 +387,7 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
   // `start`, `stop`, `restart` or `reload`, after the manager reloads its units when a unit file
   // changed in the run since it last did.
   override action(node: Node, action: string, ctx: Context) -> Result[Vector[Step], string]
-    if !(action == "start" || action == "stop" || action == "restart" || action == "reload")
+    if not (action == "start" or action == "stop" or action == "restart" or action == "reload")
       return Err(s"`service` has no action `$action`")
     val s = quote(node.id.title)?
     val user = serviceUser(node)?
@@ -402,14 +402,14 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
 
   // A restart does what a reload or a start would.
   override subsumes(action: string, other: string) -> bool =
-    action == "restart" && (other == "reload" || other == "start")
+    action == "restart" and (other == "reload" or other == "start")
 
   // A change that starts the service does what a start, a restart or a reload would: the service
   // reads its configuration as it starts. A service not installed when it was probed may be started
   // by its package's install, so only a start found to be needed once it is known counts.
   override changeDoes(node: Node, delta: Delta, action: string, ctx: Context) -> bool =
-    (action == "start" || action == "restart" || action == "reload") && serviceState(
+    (action == "start" or action == "restart" or action == "reload") and serviceState(
       delta.current
-    ).known && delta.changes.exists(
-      c -> c.field == "running" && c.after == "true"
-    ) && !delta.changes.exists(c -> c.field == "masked" && c.after == "true")
+    ).known and delta.changes.exists(
+      c -> c.field == "running" and c.after == "true"
+    ) and not delta.changes.exists(c -> c.field == "masked" and c.after == "true")

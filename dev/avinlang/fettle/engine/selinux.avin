@@ -48,7 +48,7 @@ selinuxRebootNote(detail: string) -> string
 // Whether SELinux turns on or off only at the next boot, with `mode` the configured mode and
 // `running` what `getenforce` says.
 private selinuxWaitsForBoot(mode: string, running: string) -> bool =
-  running.nonEmpty && mode.nonEmpty && (mode == "disabled") != (running == "Disabled")
+  running.nonEmpty and mode.nonEmpty and (mode == "disabled") != (running == "Disabled")
 
 // Why a host with no SELinux cannot plan a resource of SELinux's.
 private val noSelinux: string =
@@ -117,15 +117,15 @@ class SelinuxProvider(val root: string = ""): Provider
     )
     // The mode SELinux runs in until the next boot, where `setenforce` can set it.
     val now = if want == "disabled" then "Permissive" else if want == "enforcing" then "Enforcing" else "Permissive"
-    val settable = running == "Enforcing" || running == "Permissive"
-    if settable && running != now && !(want == "disabled" && running == "Permissive")
+    val settable = running == "Enforcing" or running == "Permissive"
+    if settable and running != now and not (want == "disabled" and running == "Permissive")
       changes += FieldChange("running", running, now)
     if changes.isEmpty then return Ok(Delta(InSync, "", [], None, p))
     val boot = selinuxWaitsForBoot(want, running)
     val words = Buffer[string]()
     for c in changes
       if c.field == "mode" then words += s"${c.before} -> $want" + (
-        if !boot then "" else if want == "disabled" then " (from the next boot; permissive until then)" else " (from the next boot)"
+        if not boot then "" else if want == "disabled" then " (from the next boot; permissive until then)" else " (from the next boot)"
       )
       else if c.field == "policy" then words += s"policy ${if c.before.isEmpty then "none" else c.before} -> ${c.after}"
     if words.isEmpty then words += s"${running.toLower} -> $want now"
@@ -138,7 +138,7 @@ class SelinuxProvider(val root: string = ""): Provider
     val script = StringWriter()
     val shown = Buffer[string]()
     script.write("set -e\n")
-    if delta.changes.exists(ch -> ch.field == "mode" || ch.field == "policy")
+    if delta.changes.exists(ch -> ch.field == "mode" or ch.field == "policy")
       script.write(
         s"c=$c\n" + "[ -f \"$c\" ] || { echo \"there is no $c\" >&2; exit 1; }\n"
           + "s=$(mktemp \"${c%/*}/.fettle.XXXXXX\")\n"
@@ -216,7 +216,7 @@ class SebooleanProvider(val root: string = ""): Provider
     if p.value("running") == "Disabled"
       val lack = Lack(
         "SELinux is disabled",
-        n -> n.id.kind == "selinux" && n.id.title != "disabled" || n.id.kind == "reboot",
+        n -> n.id.kind == "selinux" and n.id.title != "disabled" or n.id.kind == "reboot",
       )
       leftToEarlier(node, ctx, lack, seboolDisabled)?
       return Ok(
@@ -257,7 +257,7 @@ class SebooleanProvider(val root: string = ""): Provider
     val bit = if want == "on" then "1" else "0"
     val changes = Buffer[FieldChange]()
     if running != want then changes += FieldChange("value", running, want)
-    if persistent && saved != bit then changes += FieldChange(
+    if persistent and saved != bit then changes += FieldChange(
       "persistent",
       if saved == "1" then "on" else if saved == "0" then "off" else "default",
       want,
