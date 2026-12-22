@@ -34,8 +34,8 @@ import dev.avinlang.fettle.syntax.{
   CmdE, ConnectD, commandWords, DataD, DataDecl, Decl, FnDecl, GroupDecl, HostDecl, RoleDecl,
   ValDecl, Diagnostic, DurationE, Expr, ExprP, LineP, FailE, FieldE, FieldS, FnD, ForE, ForS,
   GroupD, IfE, IfS, Import, IntE, IsE, KindD, KindDecl, LambdaE, ListE, LitP, MapE, MatchE, MatchS,
-  ModeE, NameE, NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OptionalT, Param, Pattern, ReE, RefT,
-  ResourceDecl, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, subExprs,
+  ModeE, NameE, NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, ReE,
+  RefT, ResourceDecl, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, subExprs,
   Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValS, Variant, VariantP, WildP,
   WithE, lambdaNames, mentions, patternNames, ProgramKinds, ProgramTypes, Scopes, qualified,
   shellHoles, shownType
@@ -164,8 +164,9 @@ class Module(val name: string)
 
   kindOf(name: string) -> string = kinds.getOrElse(name, "a name")
 
-// What a statement may hold where it stands.
-data Where(role: string, inKind: string)
+// What a statement may hold where it stands: the role around it, the kind of the resource whose block
+// it is in (empty for none), and whether a `once` block is written around it.
+data Where(role: string, inKind: string, inOnce: bool = false)
 
 class Checker(
     val files: List[SourceFile],
@@ -1261,6 +1262,7 @@ class Checker(
     ForS(_, _, _, x) -> x
     MatchS(_, _, x) -> x
     AsS(_, _, x) -> x
+    OnceS(_, _, x) -> x
     OnS(_, _, x) -> x
     AfterS(_, x) -> x
     FieldS(_, _, x) -> x
@@ -1333,6 +1335,19 @@ class Checker(
       mismatch(expr(user, env, Some(StrTy)), StrTy, user, "`as`")
       block(body, env, where)
       []
+    OnceS(body, name, sp) ->
+      if not where.inKind.isEmpty
+        error("E0234", "a `once` block cannot stand in a resource's block", sp, "inside a resource")
+      if where.inOnce
+        error(
+          "E0473",
+          "a `once` block cannot stand inside another",
+          sp,
+          "inside a `once` block",
+          "drop the inner `once`: one host does the whole of the outer block already",
+        )
+      block(body, env, where with {inOnce = true})
+      if name.isEmpty then [] else [Local(name, GroupTy, sp, true)]
     OnS(_, _, sp) ->
       error("E0234", "`on` belongs in a resource's block", sp, "outside a resource")
       []
@@ -2629,16 +2644,11 @@ class Checker(
       or findRole(n).isDefined
       or findFn(n).isDefined
 
-  // An expression `on` or `after` names: a resource reference, or for `after` a role's group.
+  // An expression `on` or `after` names: a resource reference, or the group of a role call's or a
+  // `once` block's resources.
   private refExpr(e: Expr, env: List[Local], what: string)
     expr(e, env, None) match
-      RefTy(_) | ErrTy -> ()
-      GroupTy -> if what == "on" then error(
-        "E0213",
-        "`on` names resources, and this is a role's group",
-        e.extent,
-        "a group",
-      )
+      RefTy(_) | GroupTy | ErrTy -> ()
       t -> error(
         "E0213",
         s"`$what` names resources, and this is ${quotedWithArticle(t.shown)}",
@@ -2899,7 +2909,9 @@ class Checker(
   // of them has matched `none`, so a binding arm after `none -> …` binds the present value. `Some(…)`
   // matches the optional itself wherever it stands.
   private armType(t: Ty, before: List[Pattern], p: Pattern) -> Ty = t match
-    OptTy(inner) if not somePattern(p) and before.exists(b -> coveredBy(b, t).contains("none")) -> inner
+    OptTy(inner) if not somePattern(p) and before.exists(
+      b -> coveredBy(b, t).contains("none")
+    ) -> inner
     _ -> t
 
   private somePattern(p: Pattern) -> bool = p match
@@ -2945,7 +2957,9 @@ class Checker(
             "remove it",
           )
         covered ++= fresh
-        all = (not optional or covered.contains("none")) and presentCovered(inner, variants, covered)
+        all = (
+          not optional or covered.contains("none")
+        ) and presentCovered(inner, variants, covered)
     if not all and t != ErrTy
       if optional
         val present = if presentCovered(inner, variants, covered) then [] else ["`Some(_)`"]
@@ -4107,7 +4121,7 @@ class Checker(
           )
           ErrTy
         else if groups == 1 then OptTy(StrTy)
-        else if groups > 1 then OptTy(TupleTy((1 .. groups).map(_ -> StrTy).toList))
+        else if groups > 1 then OptTy(TupleTy((1..groups).map(_ -> StrTy).toList))
         else ErrTy
       (StrTy, "replaceAll") -> args match
         [pattern, Arg(name, LambdaE(ps, body, ls), fs)] ->

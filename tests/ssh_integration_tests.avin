@@ -2555,6 +2555,104 @@ applyFourAtOnce()
     _ = r.close()
   _ = fs.removeDirAll(dir)
 
+// What the `once` test keeps on its targets: a file each host has, the record of its migration, and
+// the log of its service's restarts.
+private val onceFile: string = named("/root/fettle-it-once")
+
+// Writes into `dir` a project whose group `pair` holds a host for each of `targets` (`h0` …): a file
+// on each, a migration done once for a change of it, and a service made of a command that runs again
+// on every host when the migration did. A migration on a host where `onceFile.fail` exists fails.
+private writeOnceProject(dir: string, targets: Vector[SshTarget])
+  val hosts = Buffer[string]()
+  for (t, i) in targets.zipWithIndex
+    hosts ++= [
+      s"  host h$i at \"${t.host}\"",
+      s"    port = ${t.port.get}",
+      s"    user = \"${t.user.get}\"",
+      s"    key = \"${t.keys(0)}\"",
+    ]
+  val lines = [
+    "role r()",
+    s"  val app = file \"$onceFile\"",
+    "    content = \"v1\\n\"",
+    "  val migrated = once",
+    "    command \"migrate\"",
+    s"      run = sh\"sleep 2; test ! -e ${onceFile}.fail && date +%s >>${onceFile}.db\"",
+    "      on app -> run",
+    s"  command \"mark\"",
+    s"    run = sh\"date +%s >${onceFile}.after\"",
+    s"    creates = \"${onceFile}.after\"",
+    "  command \"restart\"",
+    s"    run = sh\"date +%s >>${onceFile}.restarts\"",
+    "    on migrated -> run",
+    "",
+    "connect all",
+    "  become = Sudo",
+    "",
+    "group pair",
+  ] ++ hosts.toVector ++ ["", "apply pair -> r()", ""]
+  _ = fs.writeText(dir + "/main.fettle", lines.mkString("\n"))
+
+@test(
+  "ssh target: once: a migration on debian12 and alpine3 runs on the first only, and both restart after it; one that fails holds both back"
+)
+onceOnTwoTargets()
+  val two = ["fettle-debian12", "fettle-alpine3"]
+  val roots = Buffer[Transport]()
+  for alias in two
+    onTarget(alias) match
+      Some(t) -> roots += BecomeTransport(t, Sudo)
+      None ->
+        for r in roots
+          _ = r.close()
+        return
+  val (dir, kh) = scratchKnownHosts()
+  writeOnceProject(dir, two.map(a -> direct(a, kh).get))
+  val options = ["--dir", dir, "--ssh-config", "/dev/null", "--known-hosts", kh, "--accept-new"]
+  val clear = () ->
+    for r in roots
+      _ = r.run(
+        s"rm -f $onceFile ${onceFile}.db ${onceFile}.after ${onceFile}.restarts ${onceFile}.fail ${pendingRecord(true)}",
+        Array.empty[byte](),
+      )
+  // The seconds the log `suffix` holds on each host.
+  val times = (suffix: string) -> roots.toVector.map(
+    r -> outOf(r, s"cat ${onceFile}.$suffix 2>/dev/null || true").lines.map(
+      l -> l.trim.toLongOption().getOrElse(-1)
+    )
+  )
+  clear()
+  // One host does it, whichever of the two the run starts with.
+  for (words, first) in [(["pair"], 0), (["h1"], 1)]
+    clear()
+    assertEq(applyCommand(words ++ ["--yes", "--host-timeout", "1m"] ++ options), 0)
+    val db = times("db")
+    assertEq(db(first).length, 1)
+    assertEq(db(1 - first), [])
+    val restarts = times("restarts")
+    assertEq(restarts(first).length, 1)
+    assert(times("after")(first)(0) >= db(first)(0))
+    if words == ["pair"]
+      assertEq(restarts(1).length, 1)
+      assert(times("after")(1)(0) >= db(0)(0))
+      // Nothing is left to do: the plan is clean and nothing runs again.
+      assertEq(planCommand(["pair"] ++ options), 0)
+      assertEq(applyCommand(["pair", "--yes", "--parallel", "1"] ++ options), 0)
+      assertEq(times("restarts").map(ls -> ls.length), [1, 1])
+  // The migration fails on the first host: neither restarts, and both do once it is mended.
+  clear()
+  _ = roots(0).run(s"touch ${onceFile}.fail", Array.empty[byte]())
+  assertEq(applyCommand(["pair", "--yes"] ++ options), 1)
+  assertEq(times("restarts"), [[], []])
+  _ = roots(0).run(s"rm ${onceFile}.fail", Array.empty[byte]())
+  assertEq(applyCommand(["pair", "--yes"] ++ options), 0)
+  assertEq(times("db").map(ls -> ls.length), [1, 0])
+  assertEq(times("restarts").map(ls -> ls.length), [1, 1])
+  clear()
+  for r in roots
+    _ = r.close()
+  _ = fs.removeDirAll(dir)
+
 // Writes into `dir` a project whose group `four` holds a host for each of `targets` (`h0` …) and
 // is rolled out two at a time, no failure allowed: a file `rollFile` whose change runs a
 // command that writes the second it starts, sleeps two seconds, writes the second it ends, and fails

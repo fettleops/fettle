@@ -106,7 +106,9 @@ runs(op: Op) -> bool = op match
 // as it is (`standing`) needs nothing done; its `delta` still says what is out of date about it when
 // a selected resource comes after it, and is `InSync` when none does, as it was not `probed`.
 // `follows` are the resources applied before it that change what it reads (decision 260): with them,
-// one found in sync may change, and one that needs a change needs it for them.
+// one found in sync may change, and one that needs a change needs it for them. A resource of a `once`
+// block has the `claim` of the host of the run that does it (decision 343), which is another host than
+// the plan's where `elsewhere`: then it needs nothing done here, and its `delta` is `InSync`.
 data Entry(
     node: Node,
     delta: Result[Delta, string],
@@ -115,6 +117,8 @@ data Entry(
     probed: bool = true,
     follows: Vector[Follow] = [],
     guarded: Guarded = Unguarded,
+    claim: Option[Claim] = None,
+    elsewhere: bool = false,
 )
 
 impl Entry
@@ -144,6 +148,16 @@ impl Entry
     Some(o) -> o != InSync
     None -> false
 
+  // Whether the plan changes the resource, here or on the host that does it for the run, so that what
+  // it triggers here runs.
+  fires -> bool = changing or elsewhere and claim.exists(c -> c.changes)
+
+  // Whether the resource may change, here or on the host that does it for the run.
+  mayFire -> bool = may or elsewhere and claim.exists(c -> c.may)
+
+  // Whether no action of this host's runs on it: its guards leave it alone, or another host does it.
+  letBe -> bool = guardedOff or elsewhere
+
 // An action the plan runs: `action` on the resource at `target`, because the resources at
 // `sources` change, or because an earlier run left it pending; it runs right after the resource at
 // `after`, the last of its target and every source of a trigger of it (decision 233). One that runs
@@ -157,7 +171,8 @@ data PlannedAction(
     may: bool = false,
 )
 
-// What a run of part of the program leaves undone that bears on what it does (decision 248).
+// What a run leaves undone that bears on what it does: in a run of part of the program (decision 248),
+// or because another host does it (decision 343).
 data Aside
   // The resource at `target` is not selected and is out of date, and something the plan does comes
   // after it or acts on it.
@@ -166,6 +181,28 @@ data Aside
   Held(action: PlannedAction)
   // An action an earlier run left pending on a resource that is not selected: it stays pending.
   Kept(pending: Pending)
+  // An action an earlier run left pending here on a resource of a `once` block that `host` does in
+  // this run: it stays pending here unless `host` runs it.
+  Owed(pending: Pending, host: string)
+
+// A host as `Engine.draft` found it: its graph, how each resource stands in the run, what each
+// needs of itself, and what the host's pending record holds.
+data Draft(
+    host: string,
+    facts: Facts,
+    graph: Graph,
+    selection: Selection,
+    standings: Vector[Standing],
+    entries: Vector[Entry],
+    recorded: Vector[Pending],
+    boots: Boots,
+)
+
+impl Draft
+  // The resources of `once` blocks the run applies here, unless another host does.
+  onceKeys -> Vector[OnceKey] = entries.filter(e -> e.selected).flatMap(
+    e -> onceKey(e.node).toVector
+  )
 
 // A host's plan: its graph, what each resource needs (one entry per node, in the graph's order), the
 // actions to run, what the host's pending record holds, and the pending actions the kind of a resource
@@ -311,13 +348,25 @@ data Outcome
   Failed(failure: Failure)
   // A resource it depends on, the one at `because`, failed or was skipped.
   Skipped(because: int)
+  // Another host did it for the run, as a `once` block's: it changed there, or was as declared.
+  Elsewhere(changed: bool)
+  // `host`, which was to do it for the run, did not.
+  NotDone(host: string)
 
 impl Outcome
   // Whether the resource failed or was skipped, which skips what depends on it.
   blocks -> bool = self match
     Failed(_) -> true
+    _ -> skipped
+
+  // Whether the resource was skipped, because of another or of the host that was to do it.
+  skipped -> bool = self match
     Skipped(_) -> true
+    NotDone(_) -> true
     _ -> false
+
+  // Whether the resource changed, here or on the host that did it for the run.
+  didChange -> bool = self == Changed or self == Elsewhere(true)
 
 // An action that ran: on the resource at `target`, `Changed` when it succeeded.
 data ActionRun(target: int, action: string, outcome: Outcome)
@@ -341,11 +390,33 @@ impl Applied
     _ -> false
   )
 
-  // The resources skipped because one they depend on failed.
-  skipped -> int = outcomes.count(o -> o match
-    Skipped(_) -> true
-    _ -> false
-  )
+  // The resources skipped because one they depend on failed, or the host that was to do them did not.
+  skipped -> int = outcomes.count(o -> o.skipped)
+
+// An apply under way (`Engine.begin`): the plan, what has come of it so far, and the resource whose
+// turn is next.
+private class Course(val plan: Plan)
+  val outcomes: Buffer[Outcome] = plan.graph.nodes.map(_ -> unchanged).toBuffer()
+  val runs = Buffer[ActionRun]()
+  // What the host's pending record holds.
+  val record: Buffer[Pending] = plan.recorded.toBuffer()
+  val fired = Buffer[(int, string)]()
+  // Outcomes of resources applied together with an earlier one, by their index.
+  val decided = Table[int, Outcome]()
+  // The resource whose failure stopped the host, after which nothing more is applied.
+  var stopped: Option[int] = None
+  var next = 0
+  // Whether the pending record has been rid of what the plan drops.
+  var dropped = false
+  // Whether the host waits for another's answer for the resource whose turn it is, and what it
+  // recorded as pending for that resource's change before.
+  var waiting = false
+  val owed = Buffer[Pending]()
+  // The resources of `once` blocks this host does, each with the resource after which it answers for
+  // it: the last an action on it runs after.
+  val answers = Buffer[(int, int)]()
+
+private val unchanged: Outcome = Unchanged
 
 // The last `n` lines of `text`.
 lastLines(text: string, n: int) -> Vector[string]
@@ -373,7 +444,8 @@ private hostPath(file: string) -> Result[string, string] =
 // in one script may take `aheadSeconds` in all (decision 253). A `reboot` restarts the host and makes
 // `transport`'s connection again (decision 255): `onReboot` hears of each restart, with the resource and
 // how long the host may take to come back, and `ownBoot` answers the boot of the machine fettle runs
-// on, which is never restarted.
+// on, which is never restarted. The hosts of a run share `board`, for their `once` blocks (decision 343),
+// this one being the host at `place` in the run's order.
 class Engine(
     val transport: Transport,
     val ctx: Context,
@@ -386,7 +458,12 @@ class Engine(
     val aheadSeconds: int = 5,
     val onReboot: (Node, long) -> unit = (_, _) -> (),
     val ownBoot: () -> string = () -> "",
+    val board: OnceBoard = OnceBoard(),
+    val place: int = 0,
 )
+  // The apply under way, or the last one.
+  private var course: Option[Course] = None
+
   // Whether the host was told to restart and has not come back yet.
   private var away = false
 
@@ -434,7 +511,8 @@ class Engine(
   private val barred = Table[int, int]()
 
   // While a plan is applied, the resources whose guards leave them alone (decision 303), in the plan
-  // or when run again at their turn: no action runs on them, and none is recorded pending for them.
+  // or when run again at their turn, and those another host does (decision 343): no action runs on them,
+  // and none is recorded pending for them.
   private val leftAlone = Buffer[int]()
 
   // While a plan is applied, the change each resource changed so far was given, by its index, and
@@ -449,13 +527,29 @@ class Engine(
   // nor possibly made by a resource that applies before it, cannot be planned (`parentCheck`). An
   // error is a host that could not be probed. Only what `selection` selects is planned; of the rest,
   // only what goes before a selected resource, or before one a selected resource triggers an action
-  // on, is probed, to say what is out of date there.
+  // on, is probed, to say what is out of date there. Waits for the hosts before this one in the run
+  // to say what they do for all, where the program has a `once` block.
   plan(
       host: string,
       facts: Facts,
       graph: Graph,
       selection: Selection = Selection(),
   ) -> Result[Plan, string]
+    val d = draft(host, facts, graph, selection)?
+    awaitClaims(d)
+    Ok(planOf(d))
+
+  // Waits until it is known which of the resources of `d`'s `once` blocks other hosts of the run do.
+  awaitClaims(d: Draft) = board.awaitClaims(place, d.onceKeys)
+
+  // The host as it stands: `plan`'s probes and what each resource needs of itself, before it is known
+  // what other hosts do for it and what follows from that (`planOf`).
+  draft(
+      host: string,
+      facts: Facts,
+      graph: Graph,
+      selection: Selection = Selection(),
+  ) -> Result[Draft, string]
     ctx.facts = Some(facts)
     ctx.graph = Some(graph)
     setReach(graph)
@@ -597,8 +691,29 @@ class Engine(
           if startsService(node, d) then ctx.starting += node.id
         _ -> ctx.toApply += node.id
       i += 1
+    Ok(Draft(host, facts, graph, selection, standings, entries.toVector, recorded, now))
+
+  // The plan of the host `d` describes. Once `awaitClaims` has returned, a resource of a `once` block
+  // that a host before this one does is left to it, and this host takes the others, unless its plan
+  // has a resource that cannot be planned: such a host is not applied, so it does nothing for others.
+  planOf(d: Draft) -> Plan
+    val graph = d.graph
+    val selection = d.selection
+    val standings = d.standings
+    val recorded = d.recorded
+    val entries = d.entries.map(e ->
+      onceKey(e.node).filter(_ -> e.selected).flatMap(k -> board.claimed(k, place)) match
+        Some(c) -> Entry(
+          e.node,
+          Ok(Delta(InSync, "", [], None, Probed([], None))),
+          probed = false,
+          claim = Some(c),
+          elsewhere = true,
+        )
+        None -> e
+    )
     // What reads a path a resource before it changes may change too, or does (decision 260).
-    val planned = follow(entries.toVector)
+    val planned = follow(entries)
     // A pending action of a resource the program does not declare stays in the record and is neither
     // run nor shown: another program may apply to this host too and owe it (decision 247). One of a
     // declared resource whose kind no longer offers the action is dropped.
@@ -614,7 +729,12 @@ class Engine(
     val declared = ours.filter(offered)
     val dropped = ours.filter(r -> not offered(r) and inPart(r))
     val all = actionsOf(graph, planned, declared.filter(inPart)).filter(
-      a -> not planned(a.target).guardedOff
+      a -> not planned(a.target).letBe
+    )
+    val owed = declared.flatMap(
+      p -> planned.find(e -> e.elsewhere and e.node.id == p.id).flatMap(
+        e -> e.claim
+      ).map(c -> Owed(p, c.host)).toVector
     )
     val actions = all.filter(a -> standings(a.target) != SetAside)
     val kept = declared.filter(
@@ -624,23 +744,36 @@ class Engine(
             and (a.action == p.action or subsumes(a.target, graph, a.action, p.action))
         )
     )
-    val maybe = mayActionsOf(graph, planned, all).filter(a -> not planned(a.target).guardedOff)
+    val maybe = mayActionsOf(graph, planned, all).filter(a -> not planned(a.target).letBe)
     val asides = neededFor(graph, planned, actions) ++ (all ++ maybe).filter(
       a -> standings(a.target) == SetAside
-    ).map(a -> Held(a)) ++ kept.map(p -> Kept(p))
-    Ok(
-      Plan(
-        host,
-        facts,
-        graph,
-        planned,
-        actions,
-        recorded,
-        dropped,
-        asides,
-        now,
-        maybe.filter(a -> standings(a.target) != SetAside),
-      )
+    ).map(a -> Held(a)) ++ kept.map(p -> Kept(p)) ++ owed
+    val taken = if planned.exists(e -> e.op.isEmpty) then planned
+    else planned.zipWithIndex.map((e, k) ->
+      if not e.selected or e.elsewhere or onceKey(e.node).isEmpty then e
+      else e with {
+        claim = Some(
+          Claim(d.host, e.changing, e.may, (actions ++ maybe).exists(a -> a.target == k))
+        ),
+      }
+    )
+    board.settle(
+      place,
+      taken.filter(e -> not e.elsewhere).flatMap(
+        e -> onceKey(e.node).flatMap(k -> e.claim.map(c -> (k, c))).toVector
+      ),
+    )
+    Plan(
+      d.host,
+      d.facts,
+      graph,
+      taken,
+      actions,
+      recorded,
+      dropped,
+      asides,
+      d.boots,
+      maybe.filter(a -> standings(a.target) != SetAside),
     )
 
   // The actions that run only if a resource that may change does (decision 260): each trigger none of
@@ -653,8 +786,8 @@ class Engine(
   ) -> Vector[PlannedAction]
     val out = Buffer[PlannedAction]()
     for t in graph.triggers
-      val maybe = t.sources.filter(s -> entries(s).may).toVector
-      if maybe.isEmpty or t.sources.exists(s -> entries(s).changing) then continue
+      val maybe = t.sources.filter(s -> entries(s).mayFire).toVector
+      if maybe.isEmpty or t.sources.exists(s -> entries(s).fires) then continue
       if certain.exists(
         a -> a.target == t.target
           and (a.action == t.action or subsumes(t.target, graph, a.action, t.action))
@@ -682,7 +815,9 @@ class Engine(
             }
         kept += merged
     val n = graph.nodes.length
-    kept.toVector.filter(a -> not changeCovers(graph, entries, a)).sortBy(a -> a.after * n + a.target)
+    kept.toVector.filter(
+      a -> not changeCovers(graph, entries, a)
+    ).sortBy(a -> a.after * n + a.target)
 
   // Tells the providers whether the host can be restarted from here, where a resource of `graph` asks.
   private setReach(graph: Graph)
@@ -718,7 +853,7 @@ class Engine(
   ) -> Vector[PlannedAction]
     val out = Buffer[PlannedAction]()
     for t in graph.triggers
-      val changing = t.sources.filter(s -> entries(s).changing).toVector
+      val changing = t.sources.filter(s -> entries(s).fires).toVector
       val left = pending.contains(Pending(graph.nodes(t.target).id, t.action))
       if not changing.isEmpty or left
         val at = out.indexWhere(a -> a.target == t.target and a.action == t.action)
@@ -753,7 +888,9 @@ class Engine(
             }
         kept += merged
     val n = graph.nodes.length
-    kept.toVector.filter(a -> not changeCovers(graph, entries, a)).sortBy(a -> a.after * n + a.target)
+    kept.toVector.filter(
+      a -> not changeCovers(graph, entries, a)
+    ).sortBy(a -> a.after * n + a.target)
 
   // Whether the planned change of the action's resource does the action's work, so the action is not
   // run as well: the resource changes after every source that changes, and its provider says the
@@ -789,7 +926,9 @@ class Engine(
 
   // Whether the action `action` on the resource at `target` also does what `other` would.
   private subsumes(target: int, graph: Graph, action: string, other: string) -> bool =
-    action != other and providers(graph.nodes(target).id.kind).exists(p -> p.subsumes(action, other))
+    action != other and providers(graph.nodes(target).id.kind).exists(
+      p -> p.subsumes(action, other)
+    )
 
   // The resource after which the action `action` on the resource at `target` runs: the last of the
   // target and the sources of every trigger on it of that action, or of an action that does its
@@ -879,7 +1018,10 @@ class Engine(
       j += 1
       val node = plan.graph.nodes(j)
       providers(node.id.kind) match
-        Some(p) if plan.entries(j).selected and steady(p, node) -> p.probes(node, ctx) match
+        Some(p) if plan.entries(j).selected and not plan.entries(j).elsewhere and steady(
+          p,
+          node,
+        ) -> p.probes(node, ctx) match
           Ok(cs) if not cs.isEmpty and cs.forall(c -> c.render.isOk) ->
             val k = keyOf(cs)
             val known = k == key or probed.contains(k) or held.contains(k) or slow.contains(k)
@@ -980,6 +1122,15 @@ class Engine(
   // Applies `plan`: each resource in the graph's order, each followed by the actions that run after
   // it (`actionAfter`).
   apply(plan: Plan) -> Applied
+    begin(plan)
+    var wait = proceed()
+    while wait.isDefined
+      wait.get()
+      wait = proceed()
+    applied
+
+  // Makes ready to apply `plan`, which `proceed` does; nothing is done on the host yet.
+  begin(plan: Plan)
     touched = false
     forget()
     slow.clear()
@@ -987,7 +1138,7 @@ class Engine(
     span = plan.entries.length.max(1)
     ends.clear()
     for (e, k) in plan.entries.zipWithIndex
-      ends += e.changing or e.op.isEmpty or e.node.id.kind == "waitFor" or plan.actions.exists(
+      ends += e.fires or e.mayFire and e.elsewhere or e.op.isEmpty or e.node.id.kind == "waitFor" or plan.actions.exists(
         a -> a.after == k
       )
     noted.clear()
@@ -1008,41 +1159,64 @@ class Engine(
     barred.clear()
     leftAlone.clear()
     for (e, k) in plan.entries.zipWithIndex
-      if e.guardedOff then leftAlone += k
+      if e.letBe then leftAlone += k
     changes.clear()
     firedLater.clear()
-    val outcomes = Buffer[Outcome]()
-    for _ in 0 ..< g.nodes.length
-      outcomes += Unchanged
-    val runs = Buffer[ActionRun]()
-    val record = Buffer[Pending]()
-    record ++= plan.recorded
-    val fired = Buffer[(int, string)]()
-    // Outcomes of resources applied together with an earlier one, by their index.
-    val decided = Table[int, Outcome]()
-    if not plan.dropped.isEmpty
-      record.filterInPlace(p -> not plan.dropped.contains(p))
-      _ = writeRecord(record)
-    // The resource whose failure stopped the host, after which nothing more is applied.
-    var stopped: Option[int] = None
-    for i in 0 ..< g.nodes.length
+    val c = Course(plan)
+    for (e, k) in plan.entries.zipWithIndex
+      if e.claim.isDefined and not e.elsewhere
+        val asked = g.triggers.filter(t -> t.target == k).map(t -> t.action)
+          ++ plan.recorded.filter(p -> p.id == e.node.id).map(p -> p.action)
+        c.answers += (k, asked.map(a -> actionAfter(g, k, a)).maxOption.getOrElse(k))
+    course = Some(c)
+
+  // What the apply that has ended did.
+  applied -> Applied
+    val c = course.get
+    Applied(c.plan, c.outcomes.toVector, c.runs.toVector, noted.toVector)
+
+  // Goes on with the apply `begin` made ready, to its end, answering `None`; or to a resource that
+  // another host of the run does and has not answered for yet, answering what waits for that answer:
+  // once it has returned, `proceed` goes on from there. The host does nothing while it waits, so a
+  // limit on its time need not count it.
+  proceed() -> Option[() -> unit]
+    val c = course.get
+    val plan = c.plan
+    val g = plan.graph
+    val outcomes = c.outcomes
+    val runs = c.runs
+    val record = c.record
+    val fired = c.fired
+    if not c.dropped
+      c.dropped = true
+      if not plan.dropped.isEmpty
+        record.filterInPlace(p -> not plan.dropped.contains(p))
+        _ = writeRecord(record)
+    while c.next < g.nodes.length
+      val i = c.next
       val node = g.nodes(i)
       val blocker = g.edges.find(e -> g.later(e) == i and blocked(outcomes, g.earlier(e)))
         .map(e -> barred.get(g.earlier(e)).getOrElse(g.earlier(e)))
       if plan.entries(i).selected
-        outcomes(i) = (decided.get(i), stopped, blocker) match
+        outcomes(i) = (c.decided.get(i), c.stopped, blocker) match
           (Some(o), _, _) -> o
           (None, Some(k), _) -> Skipped(k)
           (None, None, Some(k)) -> Skipped(k)
           (None, None, None) ->
             work = Some(Working(node))
-            resource(plan, i, outcomes, record, fired, decided)
+            if plan.entries(i).elsewhere
+              otherHosts(c, i) match
+                Some(o) -> o
+                None ->
+                  val key = onceKey(node).get
+                  return Some(() -> board.awaitAnswer(key))
+            else resource(plan, i, outcomes, record, fired, c.decided)
         recordBlocked(node, outcomes(i))
         listener(node, "", outcomes(i))
       else blocker.foreach(k -> barred(i) = k)
-      if stopped.isEmpty and halts(outcomes(i)) then stopped = Some(i)
+      if c.stopped.isEmpty and halts(outcomes(i)) then c.stopped = Some(i)
       reportFolded(runs)
-      if stopped.isEmpty
+      if c.stopped.isEmpty
         for (j, a) in actionsAfter(plan, i, record, fired)
           // An action on a resource that failed, or whose run failed, does not run.
           if blocked(outcomes, j) then continue
@@ -1061,7 +1235,9 @@ class Engine(
             Some(k) -> Skipped(k)
             None if isReboot(target.id) ->
               // One restart does the work of every `restart` asked for before it.
-              if not fired.contains((j, a)) and not record.contains(Pending(target.id, a)) then continue
+              if not fired.contains((j, a)) and not record.contains(
+                Pending(target.id, a)
+              ) then continue
               work = Some(Working(target, a))
               restartAction(plan, j, outcomes, record, fired)
             None ->
@@ -1082,15 +1258,87 @@ class Engine(
               recordBlocked(target, outcome)
             _ -> ()
           if halts(outcome)
-            stopped = Some(j)
+            c.stopped = Some(j)
             break
+      for (k, last) in c.answers
+        if last == i then board.tell(onceKey(g.nodes(k)).get, answerFor(c, k))
+      c.next = i + 1
     work = None
-    Applied(plan, outcomes.toVector, runs.toVector, noted.toVector)
+    None
+
+  // What this host made of the resource at `k`, which it does for the run, now that no action on it
+  // is left to run. One called for that did not run, as what it waited for failed or the host was
+  // stopped, leaves the resource not done.
+  private answerFor(c: Course, k: int) -> OnceAnswer
+    val id = c.plan.graph.nodes(k).id
+    c.outcomes(k) match
+      Failed(_) -> DidNot(true)
+      o if o.skipped -> DidNot(false)
+      o if not leftAlone.contains(k) and c.record.exists(p -> p.id == id) -> DidNot(o == Changed)
+      o -> Did(
+        o == Changed,
+        c.runs.filter(r -> r.target == k and not r.outcome.blocks).map(r -> r.action).toVector,
+      )
+
+  // The outcome of the resource at `i`, which another host does for the run, once that host has
+  // answered for it; `None` before. What its change calls for here is recorded as pending before the
+  // wait where the plan expects it, as before a change of this host's own, and is taken back where
+  // the resource is known not to have changed. After it the host is probed again, as the change may
+  // be to something it shares with the other.
+  private otherHosts(c: Course, i: int) -> Option[Outcome]
+    val g = c.plan.graph
+    val node = g.nodes(i)
+    val claim = c.plan.entries(i).claim.get
+    val triggers = g.triggers.filter(t -> t.sources.contains(i))
+    if claim.changes and not c.waiting
+      val had = c.record.toVector
+      recordTriggers(g, triggers, c.record) match
+        Some(f) -> return Some(Failed(f))
+        None -> ()
+      c.owed ++= c.record.filter(p -> not had.contains(p))
+    c.waiting = true
+    val answer = board.answered(onceKey(node).get) match
+      Some(a) -> a
+      None -> return None
+    c.waiting = false
+    val owed = c.owed.toVector
+    c.owed.clear()
+    val outcome = answer match
+      Did(true, _) ->
+        fire(i, triggers, c.fired)
+        Elsewhere(true)
+      Did(false, _) -> Elsewhere(false)
+      DidNot(_) -> NotDone(claim.host)
+    val failure = answer match
+      Did(true, _) -> recordTriggers(g, triggers, c.record)
+      Did(false, _) | DidNot(false) -> takeBack(owed, c.record)
+      DidNot(true) -> None
+    if failure.isDefined then return Some(Failed(failure.get))
+    answer match
+      Did(changed, actions) ->
+        for a in actions
+          clearDone(node, a, c.record) match
+            Some(f) -> return Some(Failed(f))
+            None -> ()
+        if changed or not actions.isEmpty
+          touched = true
+          forget()
+      DidNot(_) -> ()
+    Some(outcome)
+
+  // Takes the pending actions `owed` out of the record again; why it could not be written, if it
+  // could not.
+  private takeBack(owed: Vector[Pending], record: Buffer[Pending]) -> Option[Failure]
+    if owed.isEmpty then return None
+    record.filterInPlace(p -> not owed.contains(p))
+    writeRecord(record)
 
   // Adds the actions a restart of the host did the work of to `runs`, as having changed nothing more.
   private reportFolded(runs: Buffer[ActionRun])
     for (j, a) in folded
-      if not runs.exists(r -> r.target == j and r.action == a) then runs += ActionRun(j, a, Unchanged)
+      if not runs.exists(
+        r -> r.target == j and r.action == a
+      ) then runs += ActionRun(j, a, Unchanged)
     folded.clear()
 
   // The resource that failed in this run, if one did. A host is not restarted after that: what failed
@@ -1304,7 +1552,7 @@ class Engine(
     Failed(_) ->
       ctx.blocked(node.id) = true
       held.clear()
-    Skipped(_) -> ctx.blocked(node.id) = false
+    _ if o.skipped -> ctx.blocked(node.id) = false
     _ -> ()
 
   // The failure `f` of `node`, which `needed` before its steps: the resource that failed or was
@@ -1471,7 +1719,7 @@ class Engine(
             e -> g.later(e) == j and (g.earlier(e) >= i or blocked(outcomes, g.earlier(e)))
           ))
         // Guards that waited for their program are run at the resource's own turn.
-        if plan.entries(j).guarded is GuardsDeferred(_) then break
+        if plan.entries(j).guarded is GuardsDeferred(_) or plan.entries(j).elsewhere then break
         if plan.entries(j).selected then current(plan, provider, j) match
           Ok(d) if d.waits -> break
           Ok(d) -> if not d.inSync then group += (j, d)
@@ -1479,7 +1727,7 @@ class Engine(
         j += 1
     work = Some(Working(node, "", group.length - 1))
     val ended = together(g, provider, group.toVector, record, fired)
-    for k in 1 ..< group.length
+    for k in 1..<group.length
       val (at, _) = group(k)
       decided(at) = ended(k)
     ended(0)
@@ -1688,11 +1936,15 @@ class Engine(
   ) -> Outcome
     if after.inSync then note(k, g.nodes(k), provider, after)
     ctx.changed += g.nodes(k).id
+    fire(k, triggers, fired)
+    Changed
+
+  // Fires the actions of `triggers` that the resource at `k`, which changed, is a source of.
+  private fire(k: int, triggers: Vector[TriggerEdge], fired: Buffer[(int, string)])
     for t in triggers
       if t.sources.contains(k)
         if not fired.contains((t.target, t.action)) then fired += (t.target, t.action)
         if changes.contains(t.target) then firedLater += (t.target, t.action)
-    Changed
 
   // Keeps the notes `provider` has of `node`, the resource at `k`, from the probe that found it as
   // declared (`d`).

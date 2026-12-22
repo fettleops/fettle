@@ -5308,29 +5308,33 @@ behind a load balancer, with a database migration run once before the servers re
 
 ```fettle
 role release(version: string, balancer: string)
-  val app = package "app"
-    version = version
   val server = "web/${host.name}"
-  at balancer
-    command "take $server out"
-      run = cmd"lb disable $server"
-      before app -> run
-  once
-    command "migrate the database"
-      run = cmd"app migrate"
-      on app -> run
-  service "app"
-    running = true
-    on app -> restart
-  waitFor "http://localhost:8000/health"
-  at balancer
-    command "put $server back"
-      run = cmd"lb enable $server"
-      on app -> run
+  before
+    at balancer
+      command "take $server out"
+        run = cmd"lb disable $server"
+  try
+    val app = package "app"
+      version = version
+    once
+      command "migrate the database"
+        run = cmd"app migrate"
+        on app -> run
+    service "app"
+      running = true
+      on app -> restart
+    waitFor "http://localhost:8000/health"
+  always
+    at balancer
+      command "put $server back"
+        run = cmd"lb enable $server"
 ```
 
-Where `app` changes, the order is: out, upgrade, migrate (one host), restart, health check, back.
-Where it does not, nothing runs and the plan is clean.
+`before`, `try` and `always` are the recovery blocks of decisions 360 to 362. `before` runs only when
+`try` has something to do, so where `app` changes the order is: out, upgrade, migrate (one host),
+restart, health check, back. Where nothing in `try` has anything to do, nothing runs and the plan is
+clean. `always` puts the server back after a failure too, and is owed until it has: the balancer's own
+health check then keeps a broken server from its users.
 
 340. **`at <host>` holds resources that belong to another host, in this host's order.** Review with
     the user. (a) **The target** is an expression giving the name of an inventory host or group: a
@@ -5396,7 +5400,8 @@ Where it does not, nothing runs and the plan is clean.
     the target's probes changed, as for a host.
 343. **`once` runs its block on one host of the run, and the others wait for it.** Review with the
     user. (a) **Which host**: the first, in the run's order, that declares the block's resource,
-    selects it and could be planned; exclusions and `--only` are applied first. It is settled while
+    selects it and could be planned, which is that nothing in its plan cannot be: a host with such a
+    resource is not applied. Exclusions and `--only` are applied first. It is settled while
     planning, the plan names it (`once, on web1`), and it does not move afterwards: if that host
     then fails, times out or is held back before doing it, the others skip what comes after the
     block, saying which host did not do it. Starting a half-run migration again on a second host is
@@ -5404,20 +5409,23 @@ Where it does not, nothing runs and the plan is clean.
     a host of a later batch finds the answer already there. (c) **No deadlock**: a host waits only
     for one earlier in the run's order, which was started before it and is told to go before it, at
     any `--parallel` and in any batch; a host that ends for any reason answers for all it had not
-    done. Waiting counts in the waiting host's `--host-timeout`. (d) **What is shared** is each
-    resource's outcome, by the block's place in the program and the resource's identity, so a loop
-    whose hosts differ runs each title once. The host that does it uses its own fields, triggers and
-    pending record; the others neither change the resource nor run its actions, and their own
-    triggers from it fire if it changed. (e) The resources are the host's own, with
-    references and known relationships as anywhere, and the block is a barrier (340d). A resource
-    declared both inside a `once` and outside it on one host is E0474. (f) There is no form that
-    waits for *every* host first: with batches it could never be reached.
-344. **`before a, b -> action` runs an action before its sources change.** Review with the user. The
-    counterpart of `on`, needed because a drain declared as a plain `command` runs at every apply,
-    so the plan is never clean and every apply takes each server out for nothing. The plan knows
-    what will change, so the action runs once, before the first of its sources, if one of them
-    changes or may change (260). It orders its resource before the sources (E0475 where the program
-    orders it after one) and, unlike `on`, a failure of the action skips them. It leaves nothing
-    pending: a source that did not change is still to change at the next run, which runs the action
-    again. With `on app -> run` on the opposite command, a failure between the two leaves the server
-    out and its return pending, and the next run that passes the health check puts it back.
+    done. Waiting does not count in the waiting host's `--host-timeout`, planning or applying: if it
+    did, one host that hangs until its own limit would run every host behind it out of time too.
+    The wait still ends, since the host waited for has the limit itself. (d) **What is shared** is
+    each resource's outcome, by the block's place in the program and the resource's identity, so a
+    loop whose hosts differ runs each title once. The host that does it uses its own fields, triggers
+    and pending record; the others neither change the resource nor run its actions, and their own
+    triggers from it fire if it changed. An action of the resource that ran is no change of it, as
+    on one host. Each of the others records what the change will call for before it waits, so a run
+    cut off there still owes it, and probes again after it, as a migration may alter what its own
+    probes read. An action it has pending itself on the resource, from a run in which it was the one
+    to do it, stays pending, the plan saying so, unless the host that does it runs that action. (e)
+    The resources are the host's own, with references and known relationships as anywhere, and the
+    block is a barrier (340d), in which a removal keeps its place too: one declared before the block
+    is done before it, not with the host's other removals (135). A resource declared both inside a
+    `once` and outside it on one host, or in two of them, is E0474. A `once` written inside another
+    is E0473; a role called in a `once` may hold one, which is then part of the outer block. (f)
+    There is no form that waits for *every* host first: with batches it could never be reached. (g)
+    `once` is a word of the language only alone on its line, so a name or a field keeps it. A
+    block's group, and with it a role call's, may be a source of `on` (342b). (h) A host that is not
+    in the run, or that the run holds back, does not learn that the resource changed.

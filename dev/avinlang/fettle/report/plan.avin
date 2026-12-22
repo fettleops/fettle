@@ -3,8 +3,9 @@ module dev.avinlang.fettle.report
 import avin.diff.{diffLines, renderUnified}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Aside, Changed, Create, Entry, Failed, Held, Kept, Modify, Needed, Op, Outcome, Plan,
-  PlannedAction, Reboot, Remove, Retry, Run, Skipped, Unchanged, Wait, Waited, Working
+  Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Held, Kept, Modify, Needed, NotDone,
+  Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Retry, Run, Skipped, Unchanged, Wait,
+  Waited, Working
 }
 
 import dev.avinlang.fettle.facts.{Facts}
@@ -104,8 +105,20 @@ private asideLine(p: Plan, a: Aside) -> string = a match
     x.id,
     s"${x.action} (pending from an earlier run): not selected, so it stays pending",
   )
+  Owed(x, host) -> planLine(
+    "?",
+    x.id,
+    s"${x.action} (pending from an earlier run): once, on $host, so it stays pending here unless it runs there",
+  )
 
-// One host's part of the plan text.
+// What a plan says of the resource of `e`, `text`, and for one of a `once` block the host that does it
+// (decision 343).
+private withHost(e: Entry, text: string) -> string = e.claim match
+  Some(c) -> if text.isEmpty then s"once, on ${c.host}" else s"$text; once, on ${c.host}"
+  None -> text
+
+// One host's part of the plan text. A resource of a `once` block that another host does is shown, with
+// no mark, where that host has something to do for it.
 showHostPlan(p: Plan) -> string
   val out = StringWriter()
   out.write(hostHeading(p.host, p.facts) + "\n")
@@ -114,11 +127,15 @@ showHostPlan(p: Plan) -> string
   for e in p.entries
     e.delta match
       _ if not e.selected -> ()
+      _ if e.elsewhere ->
+        if e.claim.exists(c -> c.works)
+          out.write(planLine(" ", e.node.id, withHost(e, "")))
+          lines += 1
       Err(why) ->
         out.write(planLine("x", e.node.id, s"cannot be planned: $why"))
         lines += 1
       Ok(d) if not d.inSync ->
-        out.write(planLine(mark(d.op), e.node.id, d.summary))
+        out.write(planLine(mark(d.op), e.node.id, withHost(e, d.summary)))
         d.textDiff match
           Some((before, after)) -> for h in diffHunks(before, after)
             out.write(s"      $h\n")
@@ -131,7 +148,7 @@ showHostPlan(p: Plan) -> string
           planLine(
             "*",
             e.node.id,
-            s"${mayWord(e.node.id)}: ${e.follows.map(f -> f.why).mkString("; ")}",
+            withHost(e, s"${mayWord(e.node.id)}: ${e.follows.map(f -> f.why).mkString("; ")}"),
           )
         )
         lines += 1
@@ -143,7 +160,10 @@ showHostPlan(p: Plan) -> string
           planLine(
             ">",
             id,
-            actionText(p, a) + (if id.kind == "reboot" then ": the host will reboot" else ""),
+            withHost(
+              p.entries(a.target),
+              actionText(p, a) + (if id.kind == "reboot" then ": the host will reboot" else ""),
+            ),
           )
         )
         lines += 1
@@ -154,7 +174,10 @@ showHostPlan(p: Plan) -> string
           planLine(
             "*",
             id,
-            actionText(p, a) + (if id.kind == "reboot" then ": the host may reboot" else ""),
+            withHost(
+              p.entries(a.target),
+              actionText(p, a) + (if id.kind == "reboot" then ": the host may reboot" else ""),
+            ),
           )
         )
         lines += 1
@@ -263,8 +286,8 @@ planStatus(plans: Vector[Plan]) -> int = runPlanStatus(allPlanned(plans))
 // `ok`.
 outcomeWord(o: Outcome) -> string = o match
   Failed(f) -> if f.timedOut then "timed out" else "failed"
-  Skipped(_) -> "skipped"
-  Unchanged -> "ok"
+  _ if o.skipped -> "skipped"
+  Unchanged | Elsewhere(_) -> "ok"
   Waited -> "waited"
   _ -> "changed"
 
@@ -287,9 +310,10 @@ private outcomeColumn(o: Outcome) -> string
   if w.charCount < 8 then w.padEnd(8) else w + " "
 
 // The progress line of a resource, or of the action `action` on it (empty for the resource itself),
-// that ended `o` on `host`; nothing for a resource that was already as declared.
+// that ended `o` on `host`; nothing for a resource that was already as declared, or that another host
+// did, whose own line says so.
 progressLine(host: string, node: Node, action: string, o: Outcome) -> string = o match
-  Unchanged -> ""
+  Unchanged | Elsewhere(_) -> ""
   _ if action.nonEmpty -> s"$host  ${outcomeColumn(o)}${resourceLabel(node.id)}: $action\n"
   _ -> s"$host  ${outcomeColumn(o)}${resourceLabel(node.id)}\n"
 
@@ -310,7 +334,10 @@ progress(a: Applied) -> (int, int)
   var done = 0
   var i = 0
   for e in a.plan.entries
-    val skipped = isSkipped(a.outcomes(i))
+    val skipped = a.outcomes(i).skipped
+    if e.elsewhere
+      i += 1
+      continue
     if e.changing or e.op.isEmpty or e.may
       total += 1
       if not skipped then done += 1
@@ -326,7 +353,7 @@ progress(a: Applied) -> (int, int)
     val key = (r.target, r.action)
     if seen.contains(key) then continue
     seen += key
-    if isSkipped(r.outcome) then continue
+    if r.outcome.skipped then continue
     if planned.contains(key) and not met.contains(key)
       met += key
       done += 1
@@ -347,14 +374,9 @@ progress(a: Applied) -> (int, int)
   // An action that may run and did not, as nothing that would start it changed, was got to.
   for x in a.plan.mayActions
     if not met.contains((x.target, x.action)) and x.sources.forall(
-      s -> a.outcomes(s) == Unchanged
+      s -> a.outcomes(s) == Unchanged or a.outcomes(s) == Elsewhere(false)
     ) then done += 1
   (done, total)
-
-// Whether `o` is a resource or an action skipped because of a failure.
-private isSkipped(o: Outcome) -> bool = o match
-  Skipped(_) -> true
-  _ -> false
 
 // What of a host's apply did not come about: each failure, and each resource and action skipped
 // because of one.
@@ -375,6 +397,10 @@ private unapplied(a: Applied) -> string
       Skipped(k) ->
         out.write(
           s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: `${resourceLabel(a.plan.graph.nodes(k).id)}` did not apply\n"
+        )
+      NotDone(host) ->
+        out.write(
+          s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: it is done once a run, on $host, which did not do it\n"
         )
       _ -> ()
     i += 1
@@ -454,7 +480,7 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
       out.write(s"\nnote: ${a.plan.host} ${resourceLabel(a.plan.graph.nodes(k).id)}: $n\n")
     for x in a.plan.asides
       x match
-        Held(h) if h.sources.exists(s -> a.outcomes(s) == Changed) ->
+        Held(h) if h.sources.exists(s -> a.outcomes(s).didChange) ->
           val on = resourceLabel(a.plan.graph.nodes(h.target).id)
           out.write(s"\nnote: ${a.plan.host} $on: ${h.action}: skipped, so it stays pending\n")
         _ -> ()

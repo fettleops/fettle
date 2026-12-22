@@ -1,0 +1,501 @@
+module tests
+
+import avin.fs
+import avin.threads.{withTimeout}
+import avin.time.{Duration, seconds}
+
+import dev.avinlang.fettle.cli.{HostApplied, HostPlan, hostStages}
+
+import dev.avinlang.fettle.engine.{
+  Claim, Did, DidNot, Draft, Engine, NotDone, OnceBoard, OnceKey, builtinProvider
+}
+
+import dev.avinlang.fettle.eval.{evaluate}
+import dev.avinlang.fettle.graph.{ResourceId}
+import dev.avinlang.fettle.project.{Project, checkProject}
+
+import dev.avinlang.fettle.report.{
+  NotPlanned, TimedOut, Unplanned, Unreached, showApplied, showHostPlan
+}
+
+import dev.avinlang.fettle.runner.{HostWork, Rollout, fanOut}
+import dev.avinlang.fettle.transport.{LocalTransport, Ran, Transport, TransportError}
+
+// The `once` block (decision 343): its checks, its place in the graph, and runs of several hosts, each
+// an engine on this machine with a pending record of its own. Every run is cut off after a minute, so
+// a host left waiting for another fails its test and does not hang it.
+
+// What a run of `hosts` over a program came to.
+private data Fleet(plans: Vector[HostPlan], applied: Vector[HostApplied])
+
+// A transport to this machine that breaks at the first script holding `word`.
+private class Breaking(word: string): Transport
+  private val inner = LocalTransport()
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if script.contains(word) then Err(TransportError("the connection was lost"))
+    else inner.run(script, input)
+
+  override close() -> Result[unit, TransportError] = inner.close()
+
+// How a run of several hosts goes: how many are at work at once, the rollout, the time each may take,
+// the hosts that have no plan and why, and the word in a script that breaks a host's connection.
+private data Setting(
+    parallel: int = 8,
+    rollout: Rollout = Rollout(),
+    limit: Option[Duration] = None,
+    down: Map[string, Unplanned] = {},
+    breaks: Map[string, string] = {},
+)
+
+// The program `lines`, `/T` in them written for `dir`, with an inventory applying its role `r` to
+// `hosts`, run over them as `fettle apply` does. `host.name` tells them apart.
+private fleet(
+    dir: string,
+    hosts: Vector[string],
+    lines: Vector[string],
+    setting: Setting = Setting(),
+) -> Fleet
+  val inventory = ["", "group web"] ++ hosts.map(h -> s"  host $h at \"203.0.113.10\"") ++ [
+    "",
+    "apply web -> r()",
+  ]
+  val p = projectOf([("main.fettle", src(lines.map(l -> l.replace("/T", dir)) ++ inventory))])
+  assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
+  val board = OnceBoard()
+  val work = hosts.zipWithIndex.map(
+    (name, place) -> hostOf(p, dir, name, place, board, setting)
+  )
+  val ran = withTimeout(
+    60.seconds,
+    _ -> fanOut(
+      setting.parallel,
+      work,
+      (plans: Vector[HostPlan]) -> plans.map(h -> h.exists(x -> x.errors == 0)),
+      (_, _) -> (),
+      setting.rollout,
+      (h: HostPlan) -> h.isErr or h.exists(x -> x.errors > 0),
+      (h: HostApplied) -> h.exists(r -> r.isErr or r.exists(a -> a.failed > 0)),
+    ),
+  )
+  ran match
+    Some((plans, applied)) -> Fleet(plans, applied)
+    None -> fail("the run did not end: a host was left waiting")
+
+// The work of the host `name` of a run over `p`, at `place` in its order.
+private hostOf(
+    p: Project,
+    dir: string,
+    name: string,
+    place: int,
+    board: OnceBoard,
+    setting: Setting,
+) -> HostWork[HostPlan, HostApplied] = _ ->
+  val t: Transport = setting.breaks.get(name) match
+    Some(word) -> Breaking(word)
+    None -> LocalTransport()
+  val draft: () -> Result[(Engine, Draft), Unplanned] = () -> setting.down.get(name) match
+    Some(u) -> Err(u)
+    None ->
+      val e = evaluate(p.files, name, facts("debian12"), x -> p.read(x), p.templates)
+      val engine = Engine(
+        t,
+        testContext(),
+        s"$dir/state-$name/pending",
+        k -> builtinProvider(k),
+        board = board,
+        place = place,
+      )
+      engine.draft(name, facts("debian12"), e.graph).map(d -> (engine, d)).mapErr(
+        why -> Unplanned(name, NotPlanned, why)
+      )
+  hostStages(name, setting.limit, board, place, draft, () -> _ = t.close())
+
+// What the run says became of each host: its resources' outcomes, why it was cut off, or `-`.
+private ends(f: Fleet) -> Vector[string] = f.applied.map(h -> h match
+  Some(Ok(a)) -> outcomesOf(a)
+  Some(Err(u)) -> s"${u.trouble}"
+  None -> "-")
+
+// The plan lines of the host at `k`, `dir` written `/T`.
+private planOfHost(f: Fleet, k: int, dir: string) -> Vector[string] = f.plans(k) match
+  Ok(p) -> squeeze(showHostPlan(p).replace(dir, "/T")).lines.drop(1)
+  Err(u) -> [u.why]
+
+// A migration done once, and a restart on every host when it ran.
+private val migration: Vector[string] = [
+  "role r()",
+  "  val done = once",
+  "    command \"migrate\"",
+  "      run = sh\"echo ${host.name} >> /T/migrated\"",
+  "      unless = sh\"test -s /T/migrated\"",
+  "  command \"restart\"",
+  "    run = sh\"echo ${host.name} >> /T/restarted\"",
+  "    on done -> run",
+]
+
+private sortedAt(file: string) -> Vector[string] = textAt(file).lines.sorted
+
+@test(
+  "once: the first host does it, every host's service hears of the change, and a replan is clean"
+)
+onceFirstHost()
+  val dir = scratchDir("once")
+  val f = fleet(dir, ["a", "b", "c"], migration)
+  assertEq(textAt(s"$dir/migrated"), "a\n")
+  assertEq(sortedAt(s"$dir/restarted"), ["a", "b", "c"])
+  assertEq(
+    planOfHost(f, 0, dir),
+    [
+      " > command migrate `unless` failed with status 1; once, on a",
+      " > command restart run (command migrate)",
+    ],
+  )
+  assertEq(
+    planOfHost(f, 1, dir),
+    [" command migrate once, on a", " > command restart run (command migrate)"],
+  )
+  assertEq(f.applied.forall(h -> h.exists(x -> x.exists(a -> a.failed + a.skipped == 0))), true)
+  val again = fleet(dir, ["a", "b", "c"], migration)
+  for k in 0..<3
+    assertEq(planOfHost(again, k, dir), [" no changes"])
+  assertEq(textAt(s"$dir/migrated"), "a\n")
+  assertEq(sortedAt(s"$dir/restarted"), ["a", "b", "c"])
+  _ = fs.removeDirAll(dir)
+
+@test("once: under --parallel 1 the hosts do not wait for each other for ever")
+onceParallelOne()
+  val dir = scratchDir("once-one")
+  _ = fleet(dir, ["a", "b", "c"], migration, Setting(parallel = 1))
+  assertEq(textAt(s"$dir/migrated"), "a\n")
+  assertEq(textAt(s"$dir/restarted"), "a\nb\nc\n")
+  _ = fs.removeDirAll(dir)
+
+@test("once: a run limited to some hosts has the first of them do it")
+onceLimited()
+  val dir = scratchDir("once-limit")
+  _ = fleet(dir, ["b", "c"], migration)
+  assertEq(textAt(s"$dir/migrated"), "b\n")
+  assertEq(sortedAt(s"$dir/restarted"), ["b", "c"])
+  _ = fs.removeDirAll(dir)
+
+@test("once: in a rollout the first batch's first host does it, for the later batches too")
+onceRollout()
+  for size in [1, 2]
+    val dir = scratchDir("once-rollout")
+    _ = fleet(dir, ["a", "b", "c"], migration, Setting(rollout = Rollout(size, Some(0))))
+    assertEq(textAt(s"$dir/migrated"), "a\n")
+    assertEq(sortedAt(s"$dir/restarted"), ["a", "b", "c"])
+    _ = fs.removeDirAll(dir)
+
+@test("once: the first host unreached, or its lock held by another run, leaves it to the next")
+onceFirstDown()
+  for (trouble, why) in [
+    (Unreached, "it cannot be reached"),
+    (NotPlanned, "another run holds its apply lock"),
+  ]
+    val dir = scratchDir("once-down")
+    val down = {"a": Unplanned("a", trouble, why)}
+    val f = fleet(dir, ["a", "b", "c"], migration, Setting(down = down))
+    assertEq(f.applied(0).isEmpty, true)
+    assertEq(textAt(s"$dir/migrated"), "b\n")
+    assertEq(sortedAt(s"$dir/restarted"), ["b", "c"])
+    _ = fs.removeDirAll(dir)
+
+@test("once: a host with a resource that cannot be planned is not applied, so the next does it")
+onceFirstUnplannable()
+  val dir = scratchDir("once-unplannable")
+  val lines = [
+    "role r()", "  if host.name == \"a\"", "    file \"/T/gone/x\"", "      content = \"x\"",
+  ] ++ migration.drop(1)
+  val f = fleet(dir, ["a", "b"], lines)
+  assertEq(f.applied(0).isEmpty, true)
+  assertEq(textAt(s"$dir/migrated"), "b\n")
+  assertEq(textAt(s"$dir/restarted"), "b\n")
+  _ = fs.removeDirAll(dir)
+
+// A migration that fails while `/T/broken` exists.
+private val fragile: Vector[string] = [
+  "role r()",
+  "  val done = once",
+  "    command \"migrate\"",
+  "      run = sh\"test ! -e /T/broken && echo ${host.name} >> /T/migrated\"",
+  "      unless = sh\"test -s /T/migrated\"",
+  "  command \"restart\"",
+  "    run = sh\"echo ${host.name} >> /T/restarted\"",
+  "    on done -> run",
+  "  command \"later\"",
+  "    run = sh\"echo ${host.name} >> /T/later\"",
+  "    unless = sh\"grep -q ${host.name} /T/later\"",
+  "    after done",
+]
+
+@test("once: where it fails the others skip it and what depends on it, and still owe the restart")
+onceFails()
+  val dir = scratchDir("once-fails")
+  _ = fs.writeText(s"$dir/broken", "")
+  val f = fleet(dir, ["a", "b", "c"], fragile)
+  for k in 1..<3
+    f.applied(k) match
+      Some(Ok(a)) ->
+        assertEq(a.outcomes(0), NotDone("a"))
+        assertEq(a.failed, 0)
+        assertEq(a.outcomes.forall(o -> o.skipped), true)
+        assert(
+          showApplied([a], 1).contains(
+            "command migrate: it is done once a run, on a, which did not do it"
+          )
+        )
+      _ -> fail("the host was not applied")
+  assertEq(fs.exists(s"$dir/restarted"), false)
+  assertEq(fs.exists(s"$dir/later"), false)
+  // The migration may have been done in part, so each host keeps its restart pending, and makes it in
+  // the run in which the migration succeeds.
+  assert(textAt(s"$dir/state-b/pending").contains("restart"))
+  _ = fs.remove(s"$dir/broken")
+  _ = fleet(dir, ["a", "b", "c"], fragile)
+  assertEq(textAt(s"$dir/migrated"), "a\n")
+  assertEq(sortedAt(s"$dir/restarted"), ["a", "b", "c"])
+  assertEq(sortedAt(s"$dir/later"), ["a", "b", "c"])
+  _ = fs.removeDirAll(dir)
+
+@test("once: a host that never got to it leaves the others with nothing owed")
+onceNeverTried()
+  val dir = scratchDir("once-never")
+  val lines = [
+    "role r()",
+    "  val first = command \"first\"",
+    "    run = sh\"test ${host.name} != a\"",
+    "    always = true",
+    "  val done = once",
+    "    command \"migrate\"",
+    "      run = sh\"echo ${host.name} >> /T/migrated\"",
+    "      always = true",
+    "      after first",
+  ] ++ migration.drop(5)
+  val f = fleet(dir, ["a", "b"], lines)
+  assertEq(fs.exists(s"$dir/migrated"), false)
+  assertEq(fs.exists(s"$dir/restarted"), false)
+  f.applied(1) match
+    Some(Ok(a)) -> assertEq(a.outcomes(1), NotDone("a"))
+    _ -> fail("the host was not applied")
+  assertEq(textAt(s"$dir/state-b/pending").contains("restart"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("once: a host cut off at its time limit, or whose connection is lost, ends the others' wait")
+onceDoerCutOff()
+  val lines = fragile.map(
+    l -> l.replace("test ! -e /T/broken", "sleep ${if host.name == \"a\" then 30 else 0}")
+  )
+  val late = scratchDir("once-late")
+  val f = fleet(late, ["a", "b"], lines, Setting(limit = Some(4.seconds)))
+  assertEq(ends(f)(0), "TimedOut")
+  f.applied(1) match
+    Some(Ok(a)) -> assertEq(a.outcomes(0), NotDone("a"))
+    _ -> fail("the host was not applied")
+  _ = fs.removeDirAll(late)
+  val lost = scratchDir("once-lost")
+  val g = fleet(lost, ["a", "b"], migration, Setting(breaks = {"a": ">> "}))
+  g.applied(1) match
+    Some(Ok(a)) -> assertEq(a.outcomes(0), NotDone("a"))
+    _ -> fail("the host was not applied")
+  assertEq(fs.exists(s"$lost/restarted"), false)
+  _ = fs.removeDirAll(lost)
+
+@test("once: the time a host waits for another does not count in its own limit")
+onceWaitUncounted()
+  val dir = scratchDir("once-uncounted")
+  val lines = [
+    "role r()",
+    "  once",
+    "    command \"slow\"",
+    "      run = sh\"sleep 3; echo ${host.name} >> /T/slow\"",
+    "      always = true",
+    "  command \"own\"",
+    "    run = sh\"sleep ${if host.name == \"a\" then 0 else 3}; echo ${host.name} >> /T/own\"",
+    "    always = true",
+  ]
+  val f = fleet(dir, ["a", "b"], lines, Setting(limit = Some(5.seconds)))
+  assertEq(ends(f).contains("TimedOut"), false)
+  assertEq(textAt(s"$dir/slow"), "a\n")
+  assertEq(textAt(s"$dir/own"), "a\nb\n")
+  _ = fs.removeDirAll(dir)
+
+@test("once: a resource after the block waits for it on every host, whether or not it names it")
+onceBarrierAcrossHosts()
+  val dir = scratchDir("once-order")
+  val lines = [
+    "role r()",
+    "  command \"before\"",
+    "    run = sh\"echo before ${host.name} >> /T/log\"",
+    "    always = true",
+    "  once",
+    "    command \"block\"",
+    "      run = sh\"sleep 1; echo block >> /T/log\"",
+    "      always = true",
+    "  command \"next\"",
+    "    run = sh\"echo next ${host.name} >> /T/log\"",
+    "    always = true",
+  ]
+  _ = fleet(dir, ["a", "b", "c"], lines)
+  val log = textAt(s"$dir/log").lines
+  assertEq(log.length, 7)
+  assertEq(log.count(l -> l == "block"), 1)
+  assert(log.indexOf("before a") < log.indexOf("block"))
+  assertEq(
+    log.drop(log.indexOf("block") + 1).filter(l -> l.startsWith("next")).sorted,
+    ["next a", "next b", "next c"],
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("once: where the hosts' blocks differ, each resource is done by the first host that has it")
+onceContentsDiffer()
+  val dir = scratchDir("once-differ")
+  val lines = [
+    "role r()",
+    "  once",
+    "    for t in if host.name == \"a\" then [\"x\"] else [\"x\", \"y\"]",
+    "      command \"make $t\"",
+    "        run = sh\"echo ${host.name} >> /T/$t\"",
+    "        always = true",
+    "    if host.name == \"c\"",
+    "      command \"make z\"",
+    "        run = sh\"echo ${host.name} >> /T/z\"",
+    "        always = true",
+  ]
+  _ = fleet(dir, ["a", "b", "c"], lines)
+  assertEq(
+    [textAt(s"$dir/x"), textAt(s"$dir/y"), textAt(s"$dir/z")],
+    ["a\n", "b\n", "c\n"],
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("once: an action another host does for the run stays pending here, and the plan says so")
+onceOwed()
+  val dir = scratchDir("once-owed")
+  val lines = [
+    "role r()",
+    "  once",
+    "    val f = file \"/T/conf\"",
+    "      content = \"x\\n\"",
+    "    command \"load\"",
+    "      run = sh\"test ! -e /T/broken && echo ${host.name} >> /T/loaded\"",
+    "      on f -> run",
+  ]
+  _ = fs.writeText(s"$dir/broken", "")
+  _ = fleet(dir, ["b"], lines)
+  assert(textAt(s"$dir/state-b/pending").contains("load"))
+  _ = fs.remove(s"$dir/broken")
+  val f = fleet(dir, ["a", "b"], lines)
+  assertEq(planOfHost(f, 0, dir), [" no changes"])
+  assertEq(
+    planOfHost(f, 1, dir),
+    [
+      " no changes",
+      " ? command load run (pending from an earlier run): once, on a, so it stays pending here unless it runs there",
+    ],
+  )
+  assert(textAt(s"$dir/state-b/pending").contains("load"))
+  // The host that owes it makes it once it is the one that does the block.
+  _ = fleet(dir, ["b"], lines)
+  assertEq(textAt(s"$dir/loaded"), "b\n")
+  _ = fs.removeDirAll(dir)
+
+@test("once: the board gives a resource to one host, and answers for one that has left")
+onceBoardAnswers()
+  val key = OnceKey("main.fettle:2:3", ResourceId("command", "migrate"))
+  val other = OnceKey("main.fettle:9:3", ResourceId("command", "migrate"))
+  val board = OnceBoard()
+  board.settle(0, [(key, Claim("a", changes = true))])
+  board.settle(1, [(key, Claim("b")), (other, Claim("b"))])
+  assertEq(board.claimed(key, 1).map(c -> c.host), Some("a"))
+  assertEq(board.claimed(key, 0).isEmpty, true)
+  assertEq(board.claimed(other, 0).map(c -> c.host), Some("b"))
+  assertEq(board.answered(key).isEmpty, true)
+  board.tell(key, Did(true, []))
+  board.leave(0)
+  assertEq(board.answered(key), Some(Did(true, [])))
+  assertEq(board.answered(other).isEmpty, true)
+  board.leave(1)
+  assertEq(board.answered(other), Some(DidNot(true)))
+  // Every wait that can be over is.
+  val over = withTimeout(
+    20.seconds,
+    _ ->
+      board.awaitClaims(2, [key, OnceKey("x", ResourceId("command", "none"))])
+      board.awaitAnswer(other),
+  )
+  assertEq(over.isDefined, true)
+
+@test("once: what the checker refuses of a `once` block")
+onceChecked()
+  assertEq(
+    diagsOf(["role r()", "  once", "    once", "      package \"curl\""]),
+    "main.fettle:3:5 E0473 a `once` block cannot stand inside another",
+  )
+  assert(
+    diagsOf(
+      ["role r()", "  package \"curl\"", "    once", "      package \"jq\""]
+    ).contains("E0234")
+  )
+  assertEq(
+    diagsOf(
+      ["role r()", "  val x = once", "    package \"curl\"", "  package \"jq\"", "    after x"]
+    ),
+    "",
+  )
+
+@test("once: a resource in a `once` block and outside it, or in two of them, is E0474")
+onceDeclaredTwice()
+  assert(
+    graphText(["role r()", "  once", "    package \"curl\"", "  package \"curl\""]).contains(
+      "main.fettle:4:3 E0474 `package curl` is declared both inside a `once` block and outside it"
+    )
+  )
+  assert(
+    graphText(
+      ["role r()", "  once", "    package \"curl\"", "  once", "    package \"curl\""]
+    ).contains("E0474 `package curl` is declared in two `once` blocks")
+  )
+
+@test("once: a role called in a `once` block may hold one, which is part of the outer block")
+onceThroughRole()
+  val text = graphText(
+    [
+      "role inner()", "  once", "    package \"curl\"", "", "role r()", "  once",
+      "    package \"curl\"", "    inner()",
+    ]
+  )
+  assertEq(text.contains("E0474"), false)
+  assert(text.contains("package \"curl\""))
+  assert(text.contains("(once)"))
+
+@test("once: the block is a barrier, for removals too, and nothing else is reordered")
+onceOrder()
+  val text = graphText(
+    [
+      "role r()", "  package \"old\"", "    present = false", "  package \"p1\"", "  once",
+      "    package \"q1\"", "    package \"q2\"", "  package \"p2\"",
+    ]
+  )
+  val order = text.lines.takeWhile(l -> l != "edges:").filter(l -> l.contains(". package")).map(
+    l -> l.split("\"")(1)
+  )
+  assertEq(order.take(2).sorted, ["old", "p1"])
+  assertEq(order.drop(2), ["q1", "q2", "p2"])
+
+@test("once: the word is a keyword only alone on its line")
+onceContextual()
+  assertEq(
+    syntaxOf(
+      "role r(once: string)\n  val x = once\n  package once\n  file \"/a\"\n    content = once\n"
+    ),
+    "",
+  )
+  assertEq(diagsOf(["role r()", "  val once = \"curl\"", "  package once"]), "")
+
+@test("once: fmt prints the block and its binding as written")
+onceFormatted()
+  val text = "role r()\n  val done = once\n    package \"curl\"\n  once\n    package \"jq\"\n    package \"git\"\n      after done\n"
+  assertEq(reformat(text), text)
+  assertEq(reformat(text.replace("= once", "=   once")), text)
