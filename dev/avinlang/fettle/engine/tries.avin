@@ -49,6 +49,7 @@ tryPlans(p: Plan) -> Vector[TryPlan]
     val owed = p.owed.contains(t.debt)
       and not t.always.nodes.isEmpty
       and not claimed.contains(t.debt)
+      and not p.leaves(t)
     if owed then claimed += t.debt
     TryPlan(
       t,
@@ -59,6 +60,17 @@ tryPlans(p: Plan) -> Vector[TryPlan]
       t.endsAfter(p.graph),
     )
   ).toVector
+
+// The blocks of `p` whose owed `always` it leaves owed, as none of their resources is selected; one of
+// those that have one `always` between them.
+leftOwed(p: Plan) -> Vector[TryBlock]
+  val claimed = tryPlans(p).filter(t -> t.owed).map(t -> t.block.debt).toBuffer()
+  val out = Buffer[TryBlock]()
+  for t in p.graph.tries
+    if p.owed.contains(t.debt) and not t.always.nodes.isEmpty and not claimed.contains(t.debt)
+      claimed += t.debt
+      out += t
+  out.toVector
 
 // A section that was to run: the block it belongs to, its word, and what applying it did, or why it
 // could not be applied at all.
@@ -81,13 +93,15 @@ impl SectionRun
 
 // The `try` blocks of `graph` while it is applied. `owed` is what the pending record owes, which
 // `save` writes, answering why it could not; `run` applies a section of a block, given its word and why
-// it runs. With `stopOnFailure`, a section that fails stops the host as any failure does.
+// it runs. With `stopOnFailure`, a section that fails stops the host as any failure does. `left` tells
+// a block the run leaves alone (`Plan.leaves`), whose owed `always` stays owed.
 class TryRuns(
     val graph: Graph,
     val owed: Buffer[string],
     val save: () -> Option[Failure],
     val run: (TryBlock, string, string) -> SectionRun,
     val stopOnFailure: bool,
+    val left: (TryBlock) -> bool,
 )
   // The sections run, in order.
   val runs = Buffer[SectionRun]()
@@ -102,8 +116,6 @@ class TryRuns(
 
   // The blocks a section of which failed.
   private val broken = Buffer[int]()
-
-  private val ends = graph.tries.map(t -> t.endsAfter(graph))
 
   // Whether the resources at `i` and `j` stand in the same blocks, so that they may change together.
   alike(i: int, j: int) -> bool =
@@ -144,12 +156,12 @@ class TryRuns(
   // `rescue` where something in it failed, then its `always` where it began, failed or owes it.
   end(i: int, outcomes: Buffer[Outcome])
     for k in (0..<graph.tries.length).reverse
-      if ends(k) != i then continue
       val t = graph.tries(k)
+      if t.endsAfter(graph) != i then continue
       val why = failure(k, outcomes)
       if why.isDefined and not t.rescue.nodes.isEmpty then _ = ranSection(k, "rescue", why.get)
       if t.always.nodes.isEmpty then continue
-      if why.isDefined or begun.contains(k) or owed.contains(t.debt)
+      if why.isDefined or begun.contains(k) or owed.contains(t.debt) and not left(t)
         if not ranSection(k, "always", "").broke and owed.contains(t.debt)
           owed.filterInPlace(d -> d != t.debt)
           save() match

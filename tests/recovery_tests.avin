@@ -11,6 +11,7 @@ import dev.avinlang.fettle.report.{
   applyStatus, planStatus, progressLine, sectionLine, showApplied, showPlan
 }
 
+import dev.avinlang.fettle.select.{Selection, termsOf}
 import dev.avinlang.fettle.transport.{LocalTransport, Ran, Transport, TransportError}
 
 // Recovery (decisions 360 to 364): `before`, `try`, `rescue` and `always`, and `mayFail`. The programs
@@ -242,7 +243,7 @@ maintenanceFails()
 
 // A deploy: the release named in `D/current`, a restart, a health check that fails, and the rescue.
 private deploy(check: string, rescueContent: string = "v1") -> string =
-  s"  try\n    val release = file \"D/current\"\n      content = \"v2\"\n    command \"restart\"\n      run = sh\"echo restart-$$(cat D/current) >>D/log\"\n      on release -> run\n    command \"health\"\n      run = sh\"echo health >>D/log; $check\"\n      always = true\n  rescue\n    val back = file \"D/current\"\n      content = \"$rescueContent\"\n    command \"restart\"\n      run = sh\"echo restart-$$(cat D/current) >>D/log\"\n      on back -> run\n"
+  s"  try\n    val release = file \"D/current\"\n      content = \"v2\"\n    command \"restart\"\n      run = sh\"echo restart-$$$$(cat D/current) >>D/log\"\n      on release -> run\n    command \"health\"\n      run = sh\"echo health >>D/log; $check\"\n      always = true\n  rescue\n    val back = file \"D/current\"\n      content = \"$rescueContent\"\n    command \"restart\"\n      run = sh\"echo restart-$$$$(cat D/current) >>D/log\"\n      on back -> run\n"
 
 @test("a failed health check puts the previous release back, and the deploy is reported as failed")
 deployRescued()
@@ -362,7 +363,7 @@ owedElsewhere()
   _ = fs.removeDirAll(dir)
 
 @test("blocks nest: the inner one ends first, and its failure is the outer one's too")
-nested()
+nestedTries()
   val dir = scratchDir("nested")
   val inner = "    try\n      command \"work\"\n        run = sh\"echo work >>D/log; exit 1\"\n        always = true\n    rescue\n      command \"undo\"\n        run = sh\"echo undo >>D/log\"\n    always\n      command \"close\"\n        run = sh\"echo close >>D/log\"\n"
   val r = tryRun(
@@ -437,7 +438,67 @@ planShows()
   assert(text.contains(" 3 steps around a `try`, 1 only if it fails."))
   _ = fs.removeDirAll(dir)
 
-// --- A lost connection -------------------------------------------------------------------------
+@test("a removal in `try` belongs to its block: `always` runs after it, once the rest is applied")
+removalInTry()
+  val dir = scratchDir("removal-in-try")
+  _ = fs.writeText(s"$dir/old", "x")
+  val r = tryRun(
+    dir,
+    "  before\n" + step("on")
+      + "  try\n    file \"D/old\"\n      present = false\n  always\n"
+      + step("off")
+      + "  command \"next\"\n    run = sh\"echo next-$$$$(ls D/old) >>D/log\"\n    always = true\n",
+  )
+  // The removal waits for everything else, and its block begins only then.
+  assertEq(logged(dir), s"next-$dir/old on off")
+  assertEq(fs.exists(s"$dir/old"), false)
+  assertEq(applyStatus([r.applied]), 0)
+  _ = fs.removeDirAll(dir)
+
+@test("a rescue does the action the failed run left pending on a resource it declares too, once")
+pendingInRescue()
+  val dir = scratchDir("pending-in-rescue")
+  // `release` changes, `broken` fails before `restart` runs, which the failure then leaves pending.
+  val restart = (on: string) ->
+    s"    command \"restart\"\n      run = sh\"echo restart >>D/log\"\n      on $on -> run\n"
+  val body = "  try\n    val release = file \"D/current\"\n      content = \"v2\"\n    val broken = command \"broken\"\n      run = sh\"exit 1\"\n      always = true\n"
+    + restart("release, broken")
+    + "  rescue\n    val back = file \"D/current\"\n      content = \"v1\"\n"
+    + restart("back")
+  _ = fs.writeText(s"$dir/current", "v1")
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "restart")
+  assertEq(textAt(s"$dir/current"), "v1")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+@test("`--skip` of every resource of a block leaves its owed `always` owed, and the plan says so")
+skippedBlock()
+  val dir = scratchDir("skipped-block")
+  _ = fs.createDirAll(s"$dir/state")
+  _ = fs.writeText(pendingIn(dir), "{\"always\":\"command off\"}\n")
+  val g = programGraph(dir, maintenance("touch D/migrated"))
+  val part = Selection([], termsOf("command migrate").getOrElse([]))
+  val e = engineIn(dir)
+  val p = e.plan("web1", facts("debian12"), g, part) match
+    Ok(p) -> p
+    Err(m) -> fail(m)
+  assert(
+    planText(p, dir).contains(
+      "? command off always after the `try` at main.fettle:2 (pending from an earlier run): not selected, so it stays pending"
+    )
+  )
+  assertEq(planStatus([p]), 0)
+  _ = e.apply(p)
+  assertEq(logged(dir), "")
+  assertEq(record(dir), "{\"always\":\"command off\"}")
+  // Selected again, it runs.
+  _ = tryRun(dir, maintenance("touch D/migrated"))
+  assertEq(logged(dir), "on migrate off")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+// --- A lost connection-------------------------------------------------------------------------
 
 // This machine, over a connection that drops at the first script holding `at`; `back` says whether
 // it can be made again.
@@ -547,6 +608,33 @@ mayFailTriggers()
   assertEq(applyStatus([r.applied]), 0)
   assert(showApplied([r.applied], 0).contains("failed, as `mayFail` allows: web1 command b"))
   _ = fs.removeDirAll(dir)
+
+@test(
+  "a `mayFail` change cut off at its timeout goes on over a new connection, or fails without one"
+)
+mayFailTimeout()
+  for back in [true, false]
+    val dir = scratchDir("may-fail-timeout")
+    val t = Dropping("never", back)
+    val r = tryRun(
+      dir,
+      "  command \"slow\"\n    run = sh\"sleep 5\"\n    always = true\n    timeout = 1s\n    mayFail = true\n  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n",
+      t,
+    )
+    assertEq(t.renewed, 1)
+    assertEq(logged(dir), if back then "next" else "")
+    assertEq(applyStatus([r.applied]), if back then 0 else 1)
+    _ = fs.removeDirAll(dir)
+
+@test("a directory hands `mayFail` to what its `recurse` and its `purge` manage")
+mayFailHandedDown()
+  val g = graphText(
+    [
+      "role r()", "  directory \"/srv/a\"", "    mode = 0o755", "    recurse = true",
+      "    fileMode = 0o644", "    mayFail = true"
+    ]
+  )
+  assertEq(g.split("mayFail = true").length - 1, 2)
 
 @test("a `mayFail` `waitFor` that does not hold does not stop the host")
 mayFailWait()

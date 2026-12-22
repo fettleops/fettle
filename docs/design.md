@@ -671,7 +671,8 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `sefcontext` | path expression | `type`, `restore`, `present`; `semanage fcontext`, then `restorecon -R` (301) |
 
 Every kind also has `timeout`, `retries` (`0`) and `delay` (`5s`): a change or an action that fails
-is tried again `retries` more times, `delay` apart (decision 235).
+is tried again `retries` more times, `delay` apart (decision 235). `unless` and `onlyIf` guard any
+resource (303), and `mayFail = true` reports its failure without failing the host (364).
 
 `render(template, args…)` makes a `file`'s `content`. Templates are text files whose first line
 declares typed parameters (`@params(site: Site)`); the body uses `${expr}` and `@for`/`@if` lines.
@@ -701,7 +702,8 @@ beginning with `@` is text. `@/* … */` is a template comment (decision 209): i
 and writes nothing, and a line holding only comments writes no line.
 
 A `command` with no guard and no trigger is a checker error; `always = true` makes it legal and the
-plan shows it as `! runs every time`. A command succeeds when it exits with a status `okStatus`
+plan shows it as `! runs every time`. In a `before`, `rescue` or `always` it needs neither, as its
+block says when it runs (decision 360). A command succeeds when it exits with a status `okStatus`
 lists (`[0]` when not given) and, with `failIfOutputHas`, neither its standard output nor its
 standard error holds that text (decision 226).
 
@@ -733,6 +735,10 @@ text files under 256 KiB whose content is not a secret; otherwise sizes and `cha
 
 A trigger is no ordering: it orders only its action, never the resource the action runs on (4.6,
 decision 233).
+
+The resources of a `try` are ordered with all the others. Its `before`, `rescue` and `always` are
+not: each is a small program with an ordering of its own, run just before the first resource of
+`try` that has something to do, or after its last (decision 360).
 
 A cycle is a checker error (or an evaluation error when it depends on host values) printing each edge
 with its source span and why it exists.
@@ -782,6 +788,7 @@ handler leaves the service on the old config, and the next run sees no change. F
 before applying a change that triggers an action, the engine records the pending action on the host
 (`/var/lib/fettle/pending`, or `~/.local/state/fettle/pending` for a non-root login), and clears it when
 the action has run. The next run starts by running anything still pending, which the plan shows.
+The record also holds the `always` of each `try` that has begun, until it has run (decision 362).
 One apply at a time works on a host: an apply holds a lock beside the record for its whole run,
 and a second one waits for it (decision 294).
 
@@ -854,7 +861,7 @@ and the language server use. Custom facts (a typed probe) come later.
 
 Text as in section 2.7: per host, one line per resource that is not `ok` (`+` create, `~` change,
 `-` remove, `>` action, `!` command that always runs, `*` a resource or action that may change or run
-by what is applied before it, decision 260), unified diffs under changed text, secrets as
+by what is applied before it, decision 260, or a step of a `rescue`, 363), unified diffs under changed text, secrets as
 `(secret)`, then a summary line. `--json` writes the same plan for machines. `fettle plan -o plan.fettle-plan`
 saves it; `fettle apply plan.fettle-plan` applies exactly that, refusing any host whose probes no longer
 match what the plan saw (Terraform's saved plan). Exit status: 0 no changes, 2 changes, 1 error.
@@ -884,6 +891,9 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 - **Within a host:** a failed resource skips everything that depends on it (by any edge in 4.4,
   including triggers), and independent resources continue (Puppet's behaviour).
   `--stop-on-failure` stops the host at its first failure.
+- **Recovery:** a failure in a `try` runs its `rescue`, then its `always`, and the host has still
+  failed (decisions 360, 361). A failure of a resource with `mayFail = true` is reported and
+  nothing else (364).
 - **Across hosts:** other hosts continue; `--max-failures N` stops starting new hosts.
 - **Unreachable** (connection, handshake, host key, authentication) is its own outcome, so a summary
   separates "the network is wrong" from "the program is wrong".
@@ -5381,7 +5391,8 @@ user.
     sections. The apply prints a line as each section starts (`web1  rescue  the `try` at
     deploy.fettle:12: `waitFor …` failed`) and its steps as any resource's; what they changed and
     what failed in them count in the ending. `--only` and `--skip` choose among the resources of
-    `try`; a section follows its block. `plan` and `apply` have no `--json` yet, so nothing is added.
+    `try`; a section follows its block, so where none of a block's resources is selected its owed
+    `always` stays owed, as a `?` line says. `plan` and `apply` have no `--json` yet, so nothing is added.
 364. **`mayFail = true` on any resource** (Ansible's `ignore_errors`). Review with the user. A
     failure of its change, or of an action on it, is reported in full, `failed, as `mayFail`
     allows`, and counted apart; it does not fail the host or the exit status, skips nothing that depends on

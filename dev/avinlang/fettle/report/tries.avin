@@ -1,6 +1,6 @@
 module dev.avinlang.fettle.report
 
-import dev.avinlang.fettle.engine.{Plan, SectionRun, TryPlan, tryPlans}
+import dev.avinlang.fettle.engine.{Plan, SectionRun, TryPlan, leftOwed, tryPlans}
 import dev.avinlang.fettle.graph.{Graph, TryBlock}
 
 // The sections of `try` blocks in the plan, the progress lines and the apply's ending (decision 363).
@@ -32,6 +32,17 @@ afterLines(p: Plan, i: int) -> string = tryPlans(p).filter(t -> t.until == i and
     else if t.begins then s"always after the $name"
     else s"always after the $name, if it begins"
   rescue + stepLines(t.block.always, t.begins or t.owed, always)
+).mkString("")
+
+// The lines of the owed `always` sections a run of part of the program leaves owed.
+leftLines(p: Plan) -> string = leftOwed(p).flatMap(
+  t -> t.always.nodes.map(
+    n -> planLine(
+      "?",
+      n.id,
+      s"always after the ${t.shown} (pending from an earlier run): not selected, so it stays pending",
+    )
+  )
 ).mkString("")
 
 // What the plans' summary says of the steps of sections: ` 2 steps around a `try`, 1 only if it

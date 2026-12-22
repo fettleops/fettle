@@ -2,14 +2,15 @@ module tests
 
 import avin.fs
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+import dev.avinlang.fettle.engine.{pendingRecord, stateDir}
 import dev.avinlang.fettle.transport.{BecomeTransport, Doas, Sudo}
 
-// Recovery over SSH (decisions 360 to 362), under `/opt/fettle-recovery` on a shared target: a deploy
+// Recovery over SSH (decisions 360 to 362), under a directory of its own on a shared target: a deploy
 // whose health check fails puts the previous release's link back and fails; a maintenance block
 // ends maintenance mode when its migration fails, plans nothing once it has worked, and pays an
 // `always` an apply that was cut off left owed.
 
-private val root_: string = "/opt/fettle-recovery"
+private val root_: string = s"/opt/${named("fettle-recovery")}"
 
 // The role's body deploying `v2` where `v1` runs, its health check the shell line `check`.
 private deployBody(check: string) -> Vector[string] = [
@@ -83,7 +84,7 @@ private recoversOn(name: string, become: string)
   val owed = s"{\\\"always\\\":\\\"file $root_/maintenance\\\"}"
   _ = outOf(
     root,
-    s"touch $root_/maintenance; mkdir -p /var/lib/fettle; echo \"$owed\" >>/var/lib/fettle/pending",
+    s"touch $root_/maintenance; mkdir -p ${stateDir(true)}; echo \"$owed\" >>${pendingRecord(true)}",
   )
   assertEq(planCommand(args), 2)
   assertEq(applyCommand(args ++ ["--yes"]), 0)

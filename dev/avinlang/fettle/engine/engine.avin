@@ -192,6 +192,10 @@ impl Plan
   // The number of resources the run leaves as they are.
   unselected -> int = entries.count(e -> not e.selected)
 
+  // Whether the run leaves `t` alone: it holds resources, and none of them is selected.
+  leaves(t: TryBlock) -> bool = not t.members.isEmpty
+    and not t.members.exists(m -> entries(m).selected)
+
   // The number of resources that need `op`.
   count(op: Op) -> int = entries.count(e -> e.op == Some(op))
 
@@ -420,7 +424,7 @@ class Engine(
   // The `try` blocks of the plan being applied, and what the pending record owes of them.
   private var tries = TryRuns(Graph([], [], []), Buffer[string](), () -> None, (t, w, _) ->
     SectionRun(t, w, Err(Failure("nothing is being applied", "", "", [])))
-  , false)
+  , false, _ -> false)
 
   // The engine of the section at work, if one is.
   private var inSection: Option[Engine] = None
@@ -1075,6 +1079,7 @@ class Engine(
       () -> writeRecord(record),
       (t, word, why) -> section(plan, t, word, why, record),
       stopOnFailure,
+      t -> plan.leaves(t),
     )
     // Outcomes of resources applied together with an earlier one, by their index.
     val decided = Table[int, Outcome]()

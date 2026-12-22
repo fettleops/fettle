@@ -203,7 +203,7 @@ class Checker(
   // there. A value the block binds later is what such a name means (decision 233).
   private var laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
   // What was in scope where the section of a `try` being checked begins; `None` outside one.
-  private var outside: Option[List[Local]] = None
+  private var around: Option[List[Local]] = None
   // The calls each fn and role makes, for the cycle check, by their qualified names.
   private val calls = Table[string, Buffer[(string, Span)]]()
   // The names the `val`s of the kind being checked bind after the line being checked.
@@ -1365,7 +1365,7 @@ class Checker(
           sp,
           "inside a resource",
         )
-      if outside.isDefined then error("E0494", nestedTry, sp, "a `try` in a section")
+      if around.isDefined then error("E0494", nestedTry, sp, "a `try` in a section")
       for s in sections
         if s.word == "try" then block(s.body, env, where) else section(s, env, where)
       []
@@ -1386,15 +1386,15 @@ class Checker(
 
   // Checks the section `s` of a `try`, whose `on` and `after` name only what it declares itself.
   private section(s: Section, env: List[Local], where: Where)
-    val (before, ons) = (outside, laterOns)
-    outside = Some(env)
+    val (before, ons) = (around, laterOns)
+    around = Some(env)
     laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
     block(s.body, env, where)
-    outside = before
+    around = before
     laterOns = ons
 
   // Reports `e`, which `what` of a section names, when it is a value bound outside the section.
-  private inSection(e: Expr, env: List[Local], what: string) -> unit = (e, outside) match
+  private inSection(e: Expr, env: List[Local], what: string) -> unit = (e, around) match
     (NameE(n, s), Some(outer)) -> lookupLocal(n, env) match
       Some(l) if (l.ty is RefTy(_)) and outer.exists(o -> o.name == n and o.span == l.span) ->
         error("E0493", outsideSection(what, n), s, "declared outside the section")
@@ -1418,7 +1418,7 @@ class Checker(
 
   // Checks a resource declaration, answering its reference type.
   private resource(r: ResourceDecl, env: List[Local], where: Where) -> Ty
-    if r.kind == "reboot" and outside.isDefined then error(
+    if r.kind == "reboot" and around.isDefined then error(
       "E0494",
       sectionReboot(""),
       r.span,
@@ -1507,7 +1507,7 @@ class Checker(
         other -> stmt(other, env, Where(where.role, r.kind))
     if (r.kind == "command"
         and not triggered
-        and outside.isEmpty
+        and around.isEmpty
         and not commandGuards.exists(
           f -> set.contains(f)
         ))
