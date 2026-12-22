@@ -1,0 +1,75 @@
+module tests
+
+import dev.avinlang.fettle.project.{filesUnder}
+
+// tests/golden/codes.txt is every diagnostic code fettle can print, one a line in order, each with
+// the title of its entry in the documentation site's error index. The site's build checks that page
+// against the file, so a code added to or removed from the source fails here until the file says so,
+// and then the site until the page does.
+
+private val codesFile: string = "tests/golden/codes.txt"
+
+// Whether `s` is a code: `E` or `W`, then four digits.
+private isCode(s: string) -> bool =
+  s.byteLength == 5 and (s.startsWith("E") or s.startsWith("W")) and s.slice(1, 5).forall(
+    c -> c.isDigit
+  )
+
+// The codes `text`, a source file, writes as string literals outside its `//` comment lines.
+private codesOf(text: string) -> Vector[string] =
+  text.split("\n").filter(l -> not l.trim.startsWith("//")).flatMap(
+    l -> l.split("\"").filter(s -> isCode(s))
+  )
+
+// What differs between the codes of the source and `lines`, the file's, each with what to do.
+private drift(source: Vector[string], lines: Vector[string]) -> Vector[string]
+  val listed = lines.map(l -> l.split(" ")(0))
+  val page = "docs/content/reference/errors.md of fettleops/fettleops.sh"
+  val lacking = source.filter(c -> not listed.contains(c)).map(
+    c -> s"$codesFile lacks $c: add the line `$c <title>` in the order of the codes, and the entry `### $c: <title>` to $page"
+  )
+  val gone = listed.filter(c -> not source.contains(c)).map(
+    c -> s"$codesFile has $c, which no source file holds: remove its line, and its entry from $page"
+  )
+  val untitled = lines.filter(l -> l.trim.byteLength <= 6).map(
+    l -> s"$codesFile gives `$l` no title"
+  )
+  val order = if listed == listed.distinct.sorted then [] else [
+    s"$codesFile is not in the order of the codes, each once",
+  ]
+  lacking ++ gone ++ untitled ++ order
+
+@test("the codes file holds every diagnostic code of the source, in order and titled")
+codesFileHoldsEveryCode()
+  val source = filesUnder(".", "dev", ".avin").flatMap(f -> codesOf(textAt(f))).distinct.sorted
+  assert(source.length > 200)
+  val lines = textAt(codesFile).stripSuffix("\n").split("\n").toVector
+  assertEq(drift(source, lines).mkString("\n"), "")
+
+@test("a code is read from string literals, not from comments or longer text")
+codesRead()
+  val text = "  // \"E0001\" is in a comment\n  error(\"E0002\", s\"not E0003\")\n  f(\"W0004\", \"E00055\", \"E000x\")"
+  assertEq(codesOf(text).mkString(" "), "E0002 W0004")
+
+@test(
+  "a code missing from the file, one no longer in the source, one with no title and a wrong order are each said"
+)
+codesDrift()
+  val page = "docs/content/reference/errors.md of fettleops/fettleops.sh"
+  assertEq(drift(["E0001", "E0002"], ["E0001 a", "E0002 b"]).mkString("\n"), "")
+  assertEq(
+    drift(["E0001", "E0002"], ["E0001 a"]).mkString("\n"),
+    s"tests/golden/codes.txt lacks E0002: add the line `E0002 <title>` in the order of the codes, and the entry `### E0002: <title>` to $page",
+  )
+  assertEq(
+    drift(["E0001"], ["E0001 a", "E0002 b"]).mkString("\n"),
+    s"tests/golden/codes.txt has E0002, which no source file holds: remove its line, and its entry from $page",
+  )
+  assertEq(
+    drift(["E0001"], ["E0001"]).mkString("\n"),
+    "tests/golden/codes.txt gives `E0001` no title",
+  )
+  assertEq(
+    drift(["E0001", "E0002"], ["E0002 b", "E0001 a"]).mkString("\n"),
+    "tests/golden/codes.txt is not in the order of the codes, each once",
+  )
