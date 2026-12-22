@@ -5655,3 +5655,17 @@ health check then keeps a broken server from its users.
     writes the same characters as JSON's own escapes** (`\u009b`), so it is the same value to what
     reads it. (e) **`vault view` is a document asked for by name**: to a file or a pipe it writes the
     exact bytes, as `fettle vault view x.vault > plain` needs, and to a terminal it is made visible.
+396. **`vault decrypt` writes the plaintext 0600** (found 2026-12-22 writing the Security page: it
+    was written at the umask's mode, 0644 as a rule). Review with the user. (a) The new file beside
+    the vault is made 0600, given that mode again before anything is in it, written, synced to the
+    device and only then renamed over the vault (19), so no one else can read the plaintext at any
+    moment, and the vault is there until the plaintext is whole. The vault's own mode is not taken
+    over: a vault may be anyone's to read, its plaintext not. (b) **What an interrupted write left**
+    at `<file>.fettle-new` is removed first, by every command that writes: writing into it would
+    keep its mode, or go through a link. A directory there is an error. A write that fails removes what
+    it made. A decrypt that is killed can leave a partial plaintext there, readable by its owner only.
+    (c) **A link is written through**: `decrypt`, `encrypt`, `edit` and `rekey` replace the file the
+    link leads to and leave the link. They replaced the link, so `encrypt` through one left the
+    plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
+    keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
+    `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.

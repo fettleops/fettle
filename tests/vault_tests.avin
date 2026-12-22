@@ -3,7 +3,8 @@ module tests
 import avin.c.{ByteBlock}
 import avin.encoding.{fromBase64, toBase64, toHex}
 import avin.fs
-import avin.threads.{Atomic}
+import avin.threads.{Atomic, sleep, spawn}
+import avin.time
 import dev.avinlang.fettle.check.{Names, Unopened, Unreadable}
 import dev.avinlang.fettle.eval.{evaluate}
 import dev.avinlang.fettle.graph.{showGraph}
@@ -672,3 +673,109 @@ vaultPlaintextBlockComments()
     plainOf("a = \"1\"\n/* open\n"),
     "a=1\ns.vault:2:1 E0115 this block comment is never closed",
   )
+
+// What `decrypt` leaves on the disk (decision 396).
+
+private val twoSecrets: string = "db = \"hunter2\"\napi = \"k\"\n"
+
+// A vault at `file`, sealed under `pw`, of the mode `mode`.
+private vaultAt(file: string, mode: int = 0o644)
+  fs.writeText(file, sealed(twoSecrets, "pw")).getOrElse(())
+  fs.setPermissions(file, mode).getOrElse(())
+
+@test(
+  "decrypt writes the plaintext 0600, whatever the vault's mode was, and leaves nothing beside it"
+)
+decryptMode()
+  val dir = scratch()
+  val file = s"$dir/s.vault"
+  for mode in [0o644, 0o666, 0o600, 0o400]
+    vaultAt(file, mode)
+    assertEq(decrypt(file, envSource("pw")), Ok(()))
+    assertEq((modeOf(file), textAt(file)), ("600", twoSecrets))
+    assertEq(entriesOf(dir), "s.vault\n")
+    fs.remove(file).getOrElse(())
+  fs.removeDirAll(dir).getOrElse(())
+
+@test("decrypt through a symlink replaces the vault it leads to and leaves the link")
+decryptThroughLink()
+  val dir = scratch()
+  fs.createDir(s"$dir/real").getOrElse(())
+  val vaultFile = s"$dir/real/s.vault"
+  val link = s"$dir/link.vault"
+  vaultAt(vaultFile)
+  _ = shOut(s"ln -s real/s.vault ${sq(link)}")
+  assertEq(decrypt(link, envSource("pw")), Ok(()))
+  assertEq(linkOf(link), "real/s.vault")
+  assertEq((modeOf(vaultFile), textAt(vaultFile)), ("600", twoSecrets))
+  assertEq((entriesOf(dir), entriesOf(s"$dir/real")), ("link.vault\nreal\n", "s.vault\n"))
+  // Sealed again through the link, no plaintext stays where it leads.
+  assertEq(encrypt(link, envSource("pw"), fast()), Ok(()))
+  assertEq(linkOf(link), "real/s.vault")
+  assertEq(opened(textAt(vaultFile), "pw"), twoSecrets)
+  // An edit through it, too, changes the vault and not the link.
+  val ed = editor(dir, "printf 'db = \"new\"\\n' > \"$1\"")
+  assertEq(edit(link, envSource("pw"), ed, fast()), Ok(()))
+  assertEq((linkOf(link), opened(textAt(vaultFile), "pw")), ("real/s.vault", "db = \"new\"\n"))
+  fs.removeDirAll(dir).getOrElse(())
+
+@test("a decrypt after an interrupted one is 0600, whatever the first left beside the vault")
+decryptInterrupted()
+  val dir = scratch()
+  val file = s"$dir/s.vault"
+  val left = s"$file.fettle-new"
+  vaultAt(file)
+  // A half-written plaintext anyone can read, as an interrupted run left it.
+  fs.writeText(left, "db = \"hun").getOrElse(())
+  fs.setPermissions(left, 0o666).getOrElse(())
+  assertEq(decrypt(file, envSource("pw")), Ok(()))
+  assertEq((modeOf(file), textAt(file)), ("600", twoSecrets))
+  assertEq(entriesOf(dir), "s.vault\n")
+  // A link there is not written through.
+  vaultAt(file)
+  fs.writeText(s"$dir/other", "other\n").getOrElse(())
+  _ = shOut(s"ln -s other ${sq(left)}")
+  assertEq(decrypt(file, envSource("pw")), Ok(()))
+  assertEq((modeOf(file), textAt(file), textAt(s"$dir/other")), ("600", twoSecrets, "other\n"))
+  assertEq(entriesOf(dir), "other\ns.vault\n")
+  fs.removeDirAll(dir).getOrElse(())
+
+@test("a decrypt that cannot write leaves the vault as it was, and no plaintext")
+decryptFails()
+  val dir = scratch()
+  val file = s"$dir/s.vault"
+  vaultAt(file)
+  val before = textAt(file)
+  // Its place beside the vault is taken by a directory, which it does not remove.
+  fs.createDir(s"$file.fettle-new").getOrElse(())
+  assertEq(decrypt(file, envSource("pw")).isErr, true)
+  assertEq((textAt(file), modeOf(file)), (before, "644"))
+  fs.removeDir(s"$file.fettle-new").getOrElse(())
+  // The directory takes no new file.
+  fs.setPermissions(dir, 0o500).getOrElse(())
+  val refused = decrypt(file, envSource("pw"))
+  fs.setPermissions(dir, 0o700).getOrElse(())
+  assertEq((refused.isErr, textAt(file), entriesOf(dir)), (true, before, "s.vault\n"))
+  // The wrong passphrase writes nothing.
+  assertEq(decrypt(file, envSource("nope")).isErr, true)
+  assertEq((textAt(file), entriesOf(dir)), (before, "s.vault\n"))
+  fs.removeDirAll(dir).getOrElse(())
+
+@test("the plaintext is at 0600 all the while decrypt writes it")
+decryptWhileWritten()
+  val dir = scratch()
+  val file = s"$dir/s.vault"
+  // Long enough to be seen on its way, as a watcher notes each mode the new file has.
+  val plain = s"db = \"${"x".repeat(8000000)}\"\n"
+  fs.writeText(file, sealed(plain, "pw")).getOrElse(())
+  val watching = spawn(() ->
+    val seen = Buffer[int]()
+    while not fs.exists(s"$dir/stop")
+      fs.permissions(s"$file.fettle-new").toOption.foreach(m -> seen += m)
+      sleep(100.micros)
+    seen.toVector.distinct)
+  assertEq(decrypt(file, envSource("pw")), Ok(()))
+  fs.writeText(s"$dir/stop", "").getOrElse(())
+  assertEq(watching.join(), [0o600])
+  assertEq((modeOf(file), textAt(file) == plain), ("600", true))
+  fs.removeDirAll(dir).getOrElse(())
