@@ -556,6 +556,11 @@ private isName(t: Token) -> bool = t match
   Word(x, _) -> not keywords.contains(x)
   _ -> false
 
+// Whether `t` may begin the target of an `at` block: a name or a string.
+private isTargetStart(t: Token) -> bool = t match
+  StringLit(_, _, _) -> true
+  _ -> isName(t)
+
 private textOf(t: Token) -> string = t match
   Word(x, _) -> x
   Symbol(x, _) -> x
@@ -920,6 +925,7 @@ object Grammar: TokenParsers[Token]
     | matchStmt
     | asStmt
     | onceStmt
+    | atStmt
     | onStmt
     | afterStmt
     | assertStmt
@@ -973,6 +979,7 @@ object Grammar: TokenParsers[Token]
     ResourceS(r, n, x) -> ResourceS(r, n, v.extent.through(x))
     CallS(c, after, n, x) -> CallS(c, after, n, v.extent.through(x))
     OnceS(b, n, x) -> OnceS(b, n, v.extent.through(x))
+    AtS(t, a, b, n, x) -> AtS(t, a, b, n, v.extent.through(x))
     ValS(p, t, e, x) -> ValS(p, t, e, v.extent.through(x))
     other -> other)
 
@@ -984,8 +991,8 @@ object Grammar: TokenParsers[Token]
       match ((p, t), e) -> ValS(p, Some(t), e, e.extent)
     )
 
-  // `pattern = value`, after a `val`: a value, a resource, a role call or a `once` block.
-  lazy val untypedVal: P[Stmt] = pattern ~ (sym("=") ~> (valResource | valOnce | valBlock | valValue)) ^^ (match (p, rhs) ->
+  // `pattern = value`, after a `val`: a value, a resource, a role call, or a `once` or `at` block.
+  lazy val untypedVal: P[Stmt] = pattern ~ (sym("=") ~> (valOnce | atStmt | valResource | valBlock | valValue)) ^^ (match (p, rhs) ->
     val bound = p match
       BindP(n, _) -> n
       _ -> ""
@@ -993,6 +1000,7 @@ object Grammar: TokenParsers[Token]
       ResourceS(r, _, s) -> ResourceS(r, bound, s)
       CallS(c, after, _, s) -> CallS(c, after, bound, s)
       OnceS(b, _, s) -> OnceS(b, bound, s)
+      AtS(t, a, b, _, s) -> AtS(t, a, b, bound, s)
       ValS(_, _, e, s) -> ValS(p, None, e, s)
       other -> other)
 
@@ -1056,6 +1064,23 @@ object Grammar: TokenParsers[Token]
   lazy val onceBlock: P[Stmt] = kw("once") ~! (newline ~> block)
     ^^ (
       match (o, body) -> OnceS(body, "", blockSpan(o.extent, body))
+    )
+
+  // `at lb1`, `at "web-1" as web`, and its block, as a statement or a `val`'s value. The word is no
+  // keyword: it starts a block only before a name or a string, which nothing follows a value, a field
+  // or a role called `at` with.
+  lazy val atStmt: P[Stmt] = guard(
+    kw("at") ~ token("a host", t -> isTargetStart(t))
+  ) ~> kw("at") ~! (expr ~ opt(kw("as") ~> name) ~ (newline ~> block))
+    ^^ (
+      match (a, ((target, alias), body)) ->
+        AtS(
+          target,
+          alias.map((n, _) -> n).getOrElse(""),
+          body,
+          "",
+          blockSpan(a.extent.through(target.extent), body),
+        )
     )
 
   lazy val onStmt: P[Stmt] = kw("on") ~! (refs ~ (sym("->") ~> name) <~ newline)

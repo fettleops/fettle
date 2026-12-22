@@ -1,0 +1,190 @@
+module tests
+
+import dev.avinlang.fettle.eval.{Evaluated, evaluate}
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.graph.{ResourceId, actionLine, readAction, showGraph}
+import dev.avinlang.fettle.project.{checkProject}
+
+// The `at` block (decisions 340 to 342): its syntax, its checks, and the graph it makes.
+
+// An inventory of a balancer and two web servers, each web server given the role `r`.
+private val fleetOfThree: Vector[string] = [
+  "",
+  "group lb",
+  "  host lb1 at \"203.0.113.10\"",
+  "group web",
+  "  host web1 at \"203.0.113.11\"",
+  "  host web2 at \"203.0.113.12\"",
+  "apply web -> r()",
+]
+
+// `lines` over that inventory, evaluated for web1.
+private onWeb1(
+    lines: Vector[string],
+    targets: List[(string, Facts)] = [],
+    offline: bool = true,
+) -> Evaluated
+  val p = projectOf([("main.fettle", src(lines ++ fleetOfThree))])
+  assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
+  evaluate(
+    p.files,
+    "web1",
+    facts("debian12"),
+    x -> p.read(x),
+    p.templates,
+    offline = offline,
+    targets = targets,
+  )
+
+// The graph of `lines` for web1, one line a resource, those of an `at` block indented under it.
+private order(lines: Vector[string]) -> Vector[string]
+  val e = onWeb1(lines)
+  assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
+  showGraph(e.graph).lines.filter(l -> l.contains(". "))
+
+// The codes of the errors of checking `lines` over that inventory.
+private codes(lines: Vector[string]) -> Vector[string] = checkProject(
+  projectOf([("main.fettle", src(lines ++ fleetOfThree))])
+).filter(d -> not d.warning).map(d -> d.code).toVector
+
+@test("at: a block stands between what is declared before it and what is declared after it")
+atBarrier()
+  assertEq(
+    order(
+      [
+        "role r()", "  file \"/etc/z\"", "    content = \"z\"", "  at lb1", "    file \"/etc/m\"",
+        "      content = host.name", "  file \"/etc/a\"", "    content = \"a\"",
+      ]
+    ),
+    ["1. file \"/etc/z\"", "2. at \"lb1\"", "     1. file \"/etc/m\"", "3. file \"/etc/a\""],
+  )
+
+@test("at: `host` in the block is the declaring host, and in a role called there the target")
+atHost()
+  val lines = [
+    "role there()",
+    "  file \"/etc/there\"",
+    "    content = host.name",
+    "role r()",
+    "  at lb1 as target",
+    "    file \"/etc/here\"",
+    "      content = \"${host.name} ${target.name}\"",
+    "    there()",
+    "  file \"/etc/after\"",
+    "    content = host.name",
+  ]
+  val e = onWeb1(lines, [("lb1", facts("alpine3"))])
+  assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
+  val text = showGraph(e.graph)
+  assert(text.contains("content = \"web1 lb1\""), text)
+  assert(text.contains("content = \"lb1\""), text)
+  assert(text.contains("content = \"web1\""), text)
+
+@test("at: a target's facts are asked for only where the program reads them")
+atFactsWanted()
+  val plain = ["role r()", "  at lb1", "    file \"/etc/m\"", "      content = \"m\""]
+  assertEq(onWeb1(plain, offline = false).wanted, [])
+  val named = [
+    "role r()", "  at lb1 as target", "    file \"/etc/m\"", "      content = target.name"
+  ]
+  val e = onWeb1(named, offline = false)
+  assertEq(e.wanted, [("lb1", "")])
+  assertEq(e.diagnostics.length, 0)
+  assertEq(onWeb1(named).diagnostics.map(d -> d.code), ["E0506"])
+
+@test("at: a group makes a block for each of its hosts, the declaring host's own resources its own")
+atGroup()
+  assertEq(
+    order(["role r()", "  at web", "    file \"/etc/m\"", "      content = \"m\""]),
+    ["1. file \"/etc/m\"", "2. at \"web2\"", "     1. file \"/etc/m\""],
+  )
+
+@test("at: a block in `once` at the declaring host is a block still, so every host knows it alike")
+atInOnce()
+  assertEq(
+    order(["role r()", "  once", "    at web", "      file \"/etc/m\"", "        content = \"m\""]),
+    [
+      "1. at \"web1\" (once)", "     1. file \"/etc/m\"", "2. at \"web2\" (once)",
+      "     1. file \"/etc/m\"",
+    ],
+  )
+
+@test("at: two blocks at one target stay two")
+atTwice()
+  assertEq(
+    order(
+      [
+        "role r()", "  at lb1", "    file \"/etc/out\"", "      content = \"m\"", "  at lb1",
+        "    file \"/etc/back\"", "      content = \"m\"",
+      ]
+    ),
+    ["1. at \"lb1\"", "     1. file \"/etc/out\"", "2. at \"lb1 #2\"", "     1. file \"/etc/back\""],
+  )
+
+@test("at: a trigger names a resource of the declaring host, though the target has one alike")
+atTriggers()
+  val e = onWeb1(
+    [
+      "role r()", "  val app = package \"app\"", "  val moved = at lb1",
+      "    val app2 = package \"app\"", "    service \"app\"", "      running = true",
+      "      on app -> restart", "      on app2 -> reload", "  service \"web\"",
+      "    running = true", "    on moved -> restart",
+    ]
+  )
+  assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
+  val call = actionLine(ResourceId("service", "app"), "restart")
+  assertEq(
+    e.graph.triggers.map(t -> (t.sources, t.target, t.action)),
+    [
+      ([0], 1, call),
+      ([1], 2, "restart"),
+    ],
+  )
+  val within = e.graph.nodes(1).block.get
+  assertEq(within.triggers.map(t -> (t.sources, t.target, t.action)), [([0], 1, "reload")])
+
+@test("at: an action's line reads back, with its resource's key")
+atActionLine()
+  for id in [ResourceId("service", "a \"b\""), ResourceId("service", "a", Some("deploy"))]
+    assertEq(readAction(actionLine(id, "restart")), Some((id, "restart")))
+  assertEq(readAction("restart"), None)
+
+@test("at: an unknown target is E0472, a nested block E0473, a kind called `at` E0505")
+atErrors()
+  val body = ["    file \"/etc/m\"", "      content = \"m\""]
+  assertEq(codes(["role r()", "  at lb9"] ++ body), ["E0472"])
+  assertEq(codes(["role r()", "  at \"lb9\""] ++ body), ["E0472"])
+  assertEq(codes(["role r()", "  at localhost"] ++ body), [])
+  val nested = ["      file \"/etc/m\"", "        content = \"m\""]
+  assertEq(codes(["role r()", "  at lb1", "    at web1"] ++ nested), ["E0473"])
+  assertEq(codes(["role r()", "  at lb1", "    once"] ++ nested), ["E0473"])
+  assertEq(codes(["role r()", "  once", "    at lb1"] ++ nested), [])
+  val computed = ["role r()", "  val t = \"lb${8 + 1}\"", "  at t"] ++ body
+  assertEq(onWeb1(computed).diagnostics.map(d -> d.code), ["E0472"])
+  val called = ["role inner()", "  at web2"] ++ body ++ ["role r()", "  at lb1", "    inner()"]
+  assertEq(
+    onWeb1(called, [("lb1", facts("debian12"))]).diagnostics.map(d -> d.code),
+    ["E0473"],
+  )
+
+@test("at: `at` stays an ordinary name for a value and a field")
+atName()
+  assertEq(
+    order(["role r()", "  val at = \"/etc/m\"", "  file at", "    content = at"]),
+    ["1. file \"/etc/m\""],
+  )
+
+@test("at: the formatter keeps a block, its alias and its name")
+atFormatted()
+  val text = src(
+    [
+      "role r(balancer: string)",
+      "  val out = at balancer as lb",
+      "    command \"out of ${lb.name}\"",
+      "      run = cmd\"true\"",
+      "  at \"lb1\"",
+      "    command \"x\"",
+      "      run = cmd\"true\"",
+    ]
+  )
+  assertEq(reformat(text), text)

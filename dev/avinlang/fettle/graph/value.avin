@@ -35,10 +35,12 @@ data Value
   // decision 239): its parameters, and its text's parts in order, a string for its own text and an
   // int for the place of a parameter (1 for the first).
   FunctionV(params: List[string], parts: List[Value])
-  // A reference to a resource of the graph.
-  RefV(id: ResourceId)
-  // A group of resources a role call made: what `after` on it orders after.
-  GroupV(ids: List[ResourceId])
+  // A reference to a resource of the graph: the host's own, or the one of its `at` block numbered
+  // `block`, from 1 (decision 340).
+  RefV(id: ResourceId, block: int = 0)
+  // A group of resources a role call or a block made, all in the one graph: what `after` on it orders
+  // after.
+  GroupV(ids: List[ResourceId], block: int = 0)
 
 // A resource's identity on a host: its kind and title (`package nginx`; a declared kind's is its
 // program-wide name, `a.mark` where two modules declare a `mark`), and, for a kind of which
@@ -53,15 +55,18 @@ data ResourceId(
 )
 
 impl Eq for ResourceId
-  equals(other: ResourceId) -> bool = kind == other.kind and title == other.title and key == other.key
+  equals(
+      other: ResourceId
+  ) -> bool = kind == other.kind and title == other.title and key == other.key
 
 impl Hash for ResourceId
   hash() -> long = (kind, title, key).hash()
 
 impl ResourceId
   // As messages name it: `package nginx`, `lineInFile /etc/conf "a = 1"`, a long key cut short,
-  // `authorizedKey deploy SHA256:… (ci@build)`.
+  // `authorizedKey deploy SHA256:… (ci@build)`. An empty label shows no key.
   shown -> string = key match
+    Some(_) if label == Some("") -> s"$kind $title"
     Some(k) -> s"$kind $title ${label.getOrElse(shownKey(k))}"
     None -> s"$kind $title"
 
@@ -256,8 +261,8 @@ impl Value
         None -> ""
       s"$head(${(StrV(p) :: args).map(a -> a.shown).mkString(", ")})$input"
     FunctionV(ps, parts) -> functionText(ps, parts)
-    RefV(id) -> s"<${id.shown}>"
-    GroupV(ids) -> s"<${ids.map(i -> i.shown).mkString(", ")}>"
+    RefV(id, _) -> s"<${id.shown}>"
+    GroupV(ids, _) -> s"<${ids.map(i -> i.shown).mkString(", ")}>"
 
   // Whether the value holds a secret anywhere in it.
   holdsSecret -> bool = self match

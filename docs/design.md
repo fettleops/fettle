@@ -5301,7 +5301,7 @@ user.
     literals, in a template too, and at evaluation for computed ones. More than two arguments, a
     non-string or a named argument is E0267, as any built-in function's.
 
-### Work on other hosts (decided 2026-12-22, not built yet)
+### Work on other hosts (decided 2026-12-22; `once` is built, `at` up to its graph)
 
 Ansible's `delegate_to`, `run_once` and `local_action`. The use it must serve is a rolling upgrade
 behind a load balancer, with a database migration run once before the servers restart:
@@ -5344,7 +5344,8 @@ health check then keeps a broken server from its users.
     where the name is written out and at evaluation where it is computed. `at localhost` is the
     machine fettle runs on, as the account running it, with no `become`: this is `local_action`, so
     there is no third form; an inventory host named `localhost` hides it. A block whose target is
-    the declaring host is its body, as if written without `at`. (b) **`host` in the block is
+    the declaring host holds that host's own resources, in its own graph, and is a barrier (d) like
+    any other: the order does not change when the balancer moves to the server itself. (b) **`host` in the block is
     still the declaring host**, as Ansible's `inventory_hostname` is under `delegate_to`: `host` is
     the host the role is applied to, and a `"take ${host.name} out"` that named the balancer would
     take the wrong server out. A role *called* in the block is applied to the target, so its `host`
@@ -5357,7 +5358,7 @@ health check then keeps a broken server from its users.
     departs from 4.4's rule that only an edge skips: nothing in an upgrade refers to the drain it
     relies on, so fettle cannot see the dependency, and upgrading a server still in rotation is the
     worse mistake. (e) **Nesting**: `at` or `once` inside `at`, a role called there included, is
-    E0473. `at` inside `once` is allowed (`once` around `at localhost`: one announcement a run).
+    E0473, at the declaring host too, so a program is not wrong on some hosts only. `at` inside `once` is allowed (`once` around `at localhost`: one announcement a run).
 341. **How a block runs, and why it cannot deadlock.** Review with the user. (a) **Sessions**: the
     block is planned and applied on the declaring host's own thread (112), over a session to the
     target opened for each use and closed after it, so none goes stale during an upgrade or a
@@ -5429,3 +5430,16 @@ health check then keeps a broken server from its users.
     `once` is a word of the language only alone on its line, so a name or a field keeps it. A
     block's group, and with it a role call's, may be a source of `on` (342b). (h) A host that is not
     in the run, or that the run holds back, does not learn that the resource changed.
+345. **What `at` is in the language and in a host's graph.** Review with the user. (a) **The word**
+    begins a block only before a name or a string, so a value or a field may be called `at`; a kind
+    may not (E0505), since `at "x"` would then be two things. (b) **A block is one node** of the
+    declaring host's graph, of the kind `at` and titled by its target, holding the target's graph;
+    `fettle graph` prints that under it. Blocks at one target are told apart by their order (`at
+    lb1`, `at lb1 #2`), counted within a `once` block, so all hosts of a run name such a block alike.
+    For the same reason a block in a `once` at the declaring host is a block at that host, not its
+    body. (c) **A value names a resource and its graph**: where both hosts have a `package app`, `on
+    app` is the one the name was bound to. (d) **An `on` in a block that names the declaring host's
+    resource** is a trigger of the block in that host's graph, whose action names the target's
+    resource and its action, and orders the block after the source. (e) **Facts of a target** are
+    asked for only where the program reads them, by `as` or by a role called in the block; where
+    they are not given, `fettle graph` answers E0506.
