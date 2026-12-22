@@ -3,9 +3,9 @@ module tests
 import avin.fs
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 import dev.avinlang.fettle.engine.{pendingRecord, stateDir}
-import dev.avinlang.fettle.transport.{BecomeTransport, Doas, Sudo}
+import dev.avinlang.fettle.transport.{BecomeTransport, Doas, Sudo, Transport}
 
-// Recovery over SSH (decisions 360 to 362), under a directory of its own on a shared target: a deploy
+// Recovery over SSH (decisions 360 to 362, 365), under a directory of its own on a shared target: a deploy
 // whose health check fails puts the previous release's link back and fails; a maintenance block
 // ends maintenance mode when its migration fails, plans nothing once it has worked, and pays an
 // `always` an apply that was cut off left owed.
@@ -98,3 +98,62 @@ recoveryOnDebian()
 @test("ssh target: a deploy is rescued and maintenance mode ended on alpine3", timeout: 300)
 recoveryOnAlpine()
   recoversOn("alpine3", "Doas")
+
+// Two hosts of one run, a migration done once in the `try` of both: where it fails on the host that
+// does it, each host rescues its own release and ends its own maintenance; once it works, both go on.
+@test("ssh target: a `once` that fails in a `try` is rescued on debian12 and alpine3", timeout: 300)
+onceRescuedOnBoth()
+  val names = [("debian12", "Sudo"), ("alpine3", "Doas")]
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val base = s"/opt/${named("fettle-once-try")}"
+  val roots = Buffer[Transport]()
+  val inventory = Buffer[string]()
+  for (name, become) in names
+    val t = onTarget(s"fettle-$name") match
+      Some(x) -> x
+      None -> return
+    roots += BecomeTransport(t, if become == "Doas" then Doas else Sudo)
+    val target = direct(s"fettle-$name", kh).get
+    inventory ++= [
+      s"  host $name at \"${target.host}\"",
+      s"    port = ${target.port.get}",
+      s"    user = \"${target.user.get}\"",
+      s"    key = \"${target.keys(0)}\"",
+      s"    become = $become",
+    ]
+  defer roots.foreach(r -> _ = outOf(r, s"rm -rf $base"))
+  roots.foreach(r -> _ = outOf(r, s"rm -rf $base; mkdir -p $base"))
+  val says = (word: string, then_: string) -> [
+    s"command \"$word\"",
+    s"  run = sh\"echo $word >>$base/log; $then_\"",
+  ].toVector
+  val body = ["try", "  once"].toVector
+    ++ says("migrate", s"test -e $base/ready && touch $base/migrated").map(l -> s"    $l")
+    ++ [s"      creates = \"$base/migrated\""]
+    ++ says("health", s"touch $base/well").map(l -> s"  $l")
+    ++ [s"    creates = \"$base/well\"", "rescue"]
+    ++ says("undo", "true").map(l -> s"  $l")
+    ++ ["always"]
+    ++ says("back", "true").map(l -> s"  $l")
+  val lines = ["role r()"].toVector ++ body.map(l -> s"  $l") ++ ["", "group it"]
+    ++ inventory.toVector
+    ++ ["", "apply it -> r()", ""]
+  _ = fs.writeText(s"$dir/main.fettle", lines.mkString("\n"))
+  val args: Vector[string] = [
+    "it", "--dir", dir, "--ssh-config", "/dev/null", "--known-hosts", kh, "--accept-new"
+  ]
+  // What each host logged since it was last asked.
+  val heardOn = () -> roots.map(
+    r -> outOf(r, s"cat $base/log 2>/dev/null; rm -f $base/log").lines.mkString(" ")
+  ).toVector
+  assertEq(applyCommand(args ++ ["--yes"]), 1)
+  assertEq(heardOn(), ["migrate undo back", "undo back"])
+  _ = outOf(roots(0), s"touch $base/ready")
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(heardOn(), ["migrate health back", "health back"])
+  assertEq(
+    roots.map(r -> outOf(r, s"test -e $base/migrated && echo yes || echo no").trim).toVector,
+    ["yes", "no"],
+  )
+  assertEq(planCommand(args), 0)

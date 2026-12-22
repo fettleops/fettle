@@ -555,6 +555,34 @@ staysOwed()
   assertEq(record(dir), "")
   _ = fs.removeDirAll(dir)
 
+@test("a block whose `always` cannot be recorded as owed does not begin, and the host fails")
+cannotBegin()
+  val dir = scratchDir("cannot-begin")
+  // A directory stands where the new record is written.
+  _ = fs.createDirAll(s"${pendingIn(dir)}.new")
+  val body = maintenance("touch D/migrated")
+  val r = tryRun(dir, body)
+  assertEq(logged(dir), "off")
+  assertEq(fs.exists(s"$dir/migrated"), false)
+  assertEq(applyStatus([r.applied]), 1)
+  val text = showApplied([r.applied], 0)
+  assert(
+    text.contains(
+      "failed: web1 the `before` of the `try` at main.fettle:2: the pending record cannot be written"
+    )
+  )
+  assert(
+    text.contains(
+      "skipped: web1 command migrate: the `try` at main.fettle:2 could not begin: the pending record cannot be written"
+    )
+  )
+  // With the record writable again, nothing is owed and the block runs whole.
+  _ = fs.removeDirAll(s"${pendingIn(dir)}.new")
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "off on migrate off")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
 @test("a change cut off at its timeout is rescued over a new connection")
 timeoutRescued()
   val dir = scratchDir("timeout-rescued")
@@ -650,7 +678,7 @@ private withOld(name: string) -> string
   dir
 
 @test("a failure holds the purge back, rescued or not, in a section or allowed by `mayFail`")
-purgeHeld()
+purgeHeldInBlocks()
   val off = "  always\n" + step("off")
   for (body, why, code) in [
     (
@@ -729,9 +757,8 @@ purgeActsAgain()
   assertEq(logged(dir), "on reload new old off reload new")
   assertEq(record(dir), "")
   assertEq(applyStatus([r.applied]), 0)
-  assert(
-    showApplied([r.applied], 0).contains("[3/3]") or showApplied([r.applied], 0).contains("[4/4]")
-  )
+  // The file, the purge, and the action, which counts once though it ran twice.
+  assert(showApplied([r.applied], 0).contains("[3/3]"))
   // Where only the purge has something to remove, the action runs after it, and no block begins.
   _ = fs.remove(s"$dir/log")
   _ = fs.writeText(s"$dir/conf/old", "x")
