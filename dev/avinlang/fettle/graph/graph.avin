@@ -307,10 +307,10 @@ class GraphBuilder
     resolveNames()
     val declared = nodes.length
     val claimed = Table[string, Node]()
-    for k in 0 ..< declared
+    for k in 0..<declared
       val node = nodes(k)
       if pathKinds.contains(node.id.kind) then claimed(node.id.title) = node
-    for k in 0 ..< declared
+    for k in 0..<declared
       val root = nodes(k)
       if root.id.kind != "directory" or removal(root) then continue
       val fresh = Buffer[int]()
@@ -362,7 +362,7 @@ class GraphBuilder
               "recurse" -> not putsIn(nodes(e.to), root.id.title)
               _ -> true
             if follows then order(m, e.to, e.why, e.span)
-      for t in 0 ..< triggers.length
+      for t in 0..<triggers.length
         val tr = triggers(t)
         if tr.sources.contains(k)
           triggers(t) = TriggerEdge(tr.sources ++ fresh.toList, tr.target, tr.action, tr.span)
@@ -396,11 +396,11 @@ class GraphBuilder
     val reported = diagnostics.length
     // Where each resource stands in declaration order.
     val declaredAt = Buffer[int]()
-    for _ in 0 ..< n
+    for _ in 0..<n
       declaredAt += 0
     val placed = Table[int, bool]()
     var d = 0
-    for k in 0 ..< n
+    for k in 0..<n
       if not placed.contains(k)
         declaredAt(k) = d
         placed(k) = true
@@ -414,7 +414,7 @@ class GraphBuilder
     val order = if diagnostics.length > reported then forward else removalsReversed(forward)
     // Renumber everything by the order.
     val position = Buffer[int]()
-    for _ in 0 ..< n
+    for _ in 0..<n
       position += 0
     var p = 0
     for k in order
@@ -435,7 +435,7 @@ class GraphBuilder
   // login, taken to be root, as no other login's home is known here. One the program orders after
   // the checkout, at any remove, stays after it, and so does one inside the checkout.
   private credentialsFirst()
-    for k in 0 ..< nodes.length
+    for k in 0..<nodes.length
       val node = nodes(k)
       if node.id.kind != "gitCheckout" or removal(node) then continue
       val home = node.field("owner") match
@@ -447,7 +447,7 @@ class GraphBuilder
       val server = node.field("repo") match
         Some(StrV(r)) -> repoServer(r)
         _ -> None
-      for j in 0 ..< nodes.length
+      for j in 0..<nodes.length
         val n = nodes(j)
         val writes = n.id.kind == "file" or n.id.kind == "download" or editsLines(n.id.kind)
         if (writes
@@ -468,13 +468,18 @@ class GraphBuilder
   // that one apply hands over what it made there too (decision 252). One the program orders after the
   // `recurse`, at any remove, stays after it.
   private recursesLast()
-    for t in 0 ..< nodes.length
+    for t in 0..<nodes.length
       val top = nodes(t)
       if top.id.kind != "recurse" then continue
       val after = reachedFrom(t)
-      for k in 0 ..< nodes.length
+      for k in 0..<nodes.length
         val n = nodes(k)
-        if not after(k) and not removal(n) and putsIn(n, top.id.title) then order(k, t, Held, top.span)
+        if not after(k) and not removal(n) and putsIn(n, top.id.title) then order(
+          k,
+          t,
+          Held,
+          top.span,
+        )
 
   // For each resource, whether it is the one at `start` or ordered after it, at any remove.
   private reachedFrom(start: int) -> Buffer[bool]
@@ -498,7 +503,7 @@ class GraphBuilder
   private removalsReversed(forward: Vector[int]) -> Vector[int]
     val n = nodes.length
     val at = Buffer[int]()
-    for _ in 0 ..< n
+    for _ in 0..<n
       at += 0
     var p = 0
     for k in forward
@@ -515,19 +520,19 @@ class GraphBuilder
   private arrange(runs: Vector[Edge], rank: (int) -> int) -> Vector[int]
     val n = nodes.length
     val incoming = Buffer[int]()
-    for _ in 0 ..< n
+    for _ in 0..<n
       incoming += 0
     for e in runs
       incoming(e.to) = incoming(e.to) + 1
     val placed = Buffer[bool]()
-    for _ in 0 ..< n
+    for _ in 0..<n
       placed += false
     val order = Buffer[int]()
     var progress = true
     while progress
       progress = false
       var best = -1
-      for k in 0 ..< n
+      for k in 0..<n
         if not placed(k) and incoming(k) == 0 and (best < 0 or rank(k) < rank(best)) then best = k
       if best >= 0
         placed(best) = true
@@ -537,7 +542,7 @@ class GraphBuilder
         progress = true
     if order.length < n
       reportCycle(placed, runs)
-      for k in 0 ..< n
+      for k in 0..<n
         if not placed(k) then order += k
     order.toVector
 
@@ -566,7 +571,7 @@ class GraphBuilder
     val least = found.indexOf(found.min)
     val cycle = found.slice(least, found.length) ++ found.slice(0, least)
     val links = Buffer[Edge]()
-    for i in 0 ..< cycle.length
+    for i in 0..<cycle.length
       val from = cycle(i)
       val to = cycle((i + 1) rem cycle.length)
       edges.find(e -> e.from == from and e.to == to) match
@@ -880,7 +885,7 @@ class GraphBuilder
     val node = nodes(k)
     var previous = -1
     var replaced = false
-    for j in 0 ..< k
+    for j in 0..<k
       val other = nodes(j)
       if editsLines(other.id.kind) and other.id.title == node.id.title
         previous = j

@@ -1,6 +1,7 @@
 module dev.avinlang.fettle.fmt
 
 import avin.regex.{Regex}
+
 import dev.avinlang.fettle.syntax.{
   ActionS, AfterS, AltP, ApplyD, Arg, AscribeE, Arm, AsS, AssertS, BinaryE, BindP, BoolE, CallE,
   CallS, CmdE, Comment, ConnectD, DataD, Decl, DurationE, Expr, ExprP, LineP, FailE, FieldE, FieldS,
@@ -436,7 +437,9 @@ class Printer(
               val head = s"${showPattern(a.pattern)} ->"
               val shown = showExpr(f)
               val free = not commentWithin(a.span.start.line, f.extent.end.line)
-              if not (fits(level + 1, s"$head $shown") and free) and oneLine(level + 2, shown) and free
+              if (not (fits(level + 1, s"$head $shown") and free)
+                  and oneLine(level + 2, shown)
+                  and free)
                 line(level + 1, head, a.span.start.line)
                 line(level + 2, shown, f.extent.start.line)
               else
@@ -483,7 +486,7 @@ class Printer(
     while (not pending.isEmpty
         and pending(0).alone
         and pending(0).span.start.column > column
-        and (lastLine + 1 ..< pending(0).span.start.line).forall(l -> blankLines.contains(l)))
+        and (lastLine + 1..<pending(0).span.start.line).forall(l -> blankLines.contains(l)))
       val c = pending.remove(0)
       if blankBetween(lastLine, c.span.start.line) then out.write("\n")
       out.write(s"${pad(level)}${placed(c, 2 * level)}\n")
@@ -553,7 +556,13 @@ class Printer(
             line(level, s"}$tail", close.end.line)
           FailE(m, _) -> value(s"${head}fail ", m, level, at, tail)
           ForE(_, _, _, body, _) -> value(s"$head${forHead(v)}", body, level, at, tail)
-          _ if methodCalls(v) >= 2 and not fits(level, whole) -> chainLines(head, v, level, at, tail)
+          _ if methodCalls(v) >= 2 and not fits(level, whole) -> chainLines(
+            head,
+            v,
+            level,
+            at,
+            tail,
+          )
           CallE(FieldE(target, n, _), args, _) if breaksAtBracket(head, target, level, at) ->
             value(head, target, level, at, s".$n(${args.map(a -> showArg(a)).mkString(", ")})$tail")
           CallE(FieldE(target, n, s), args, close) if chained(head, target, n, level) ->
@@ -740,7 +749,8 @@ class Printer(
   // followed by a comma, and `)tail` on a line of its own.
   private callLines(open: string, args: List[Arg], close: Span, level: int, at: int, tail: string)
     val whole = s"$open(${args.map(a -> showArg(a)).mkString(", ")})$tail"
-    val kept = not args.isEmpty and commaBefore(close.end.offset) or args.exists(a -> forced(a.value))
+    val kept = not args.isEmpty and commaBefore(close.end.offset)
+      or args.exists(a -> forced(a.value))
     if args.isEmpty or fits(level, whole) and not kept and not commentWithin(at, close.end.line)
       line(level, whole, at)
       return
@@ -779,7 +789,9 @@ class Printer(
         FieldE(t, _, _) if tightness(t) >= 7 -> forced(t)
         _ -> false
       target or not args.isEmpty and commaBefore(s.end.offset) or args.exists(a -> forced(a.value))
-    ListE(items, s) -> not items.isEmpty and commaBefore(s.end.offset) or items.exists(x -> forced(x))
+    ListE(items, s) -> not items.isEmpty and commaBefore(s.end.offset) or items.exists(
+      x -> forced(x)
+    )
     MapE(entries, s) -> not entries.isEmpty and commaBefore(s.end.offset) or entries.exists(
       (_, x) -> forced(x)
     )
@@ -1074,6 +1086,6 @@ private nameCharFollows(parts: Vector[StrPart], i: int) -> bool
 // text just before its closing quotes (`last`); else every third escaped, so no three close it.
 private quoteRun(n: int, last: bool) -> string
   val out = StringWriter()
-  for k in 0 ..< n
+  for k in 0..<n
     out.write(if not last and n >= 3 and k rem 3 == 2 then "\\\"" else "\"")
   out.text
