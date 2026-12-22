@@ -453,3 +453,22 @@ positionsAfterBlockComment()
   val r = lex("f.fettle", "/* a\n  é */ val b = 1\n")
   val b = r.tokens.filter(t -> t.shown == "b").head
   assertEq(b.extent.place, "f.fettle:2:12")
+
+@test("an unclosed block comment holding a `/*` points at it too, one inside a word before others")
+unclosedNestedComment()
+  // Each diagnostic's place, the inner places it points at, and its help.
+  val told = (text: string) -> lex("t.fettle", text).diagnostics.map(d ->
+    s"${d.span.start.line}:${d.span.start.column} ${d.secondary.map((s, _) -> s"${s.start.line}:${s.start.column}").mkString(",")}"
+  ).mkString("; ")
+  assertEq(told("/* as /api/* is served. */\nval x = 1\n"), "1:1 1:11")
+  assertEq(told("/* one\n/* two */\nval x = \"/etc/*\"\n"), "1:1 3:14")
+  assertEq(told("/* one\n/* two */\n"), "1:1 2:1")
+  assertEq(told("/* one\n"), "1:1 ")
+  assertEq(told("/* as /api/* is */ served. */ val x = 1\n"), "")
+  val d = lex("t.fettle", "/* as /api/* is served. */\n").diagnostics(0)
+  assertEq(
+    d.help,
+    "comments nest, so each `/*` needs a `*/` of its own; write a path or a pattern that holds `/*`, such as `/api/*`, in a `//` comment",
+  )
+  assertEq(d.secondary(0).1, "this `/*` opens a comment inside it")
+  assertEq(lex("t.fettle", "/*").diagnostics(0).help, "close it with `*/`")

@@ -37,7 +37,7 @@ import dev.avinlang.fettle.syntax.{
   ModeE, NameE, NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OptionalT, Param, Pattern, ReE, RefT,
   ResourceDecl, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, subExprs,
   Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValS, Variant, VariantP, WildP,
-  WithE, lambdaNames, mentions, patternNames, ProgramKinds, ProgramTypes, Scopes, qualified,
+  WithE, ValE, resultOf, lambdaNames, mentions, patternNames, ProgramKinds, ProgramTypes, Scopes, qualified,
   shellHoles, shownType
 }
 
@@ -1060,15 +1060,7 @@ class Checker(
           "not a part",
         )
     laterVals = []
-    for l in vals
-      if not l.used and l.warnUnused
-        warn(
-          "W0216",
-          s"`${l.name}` is never used",
-          l.span,
-          "unused value",
-          "remove it, or name it `_`",
-        )
+    unusedVals(vals.toList)
     for part in kindParts
       if not seen.contains(part)
         error(
@@ -1284,7 +1276,11 @@ class Checker(
       if lookupLocal(n, env).isDefined then refExpr(src, env, "on")
       else if laterOns.isEmpty then refExpr(src, at, "on")
       else laterOns.last += (n, src, at)
-    for l in mine
+    unusedVals(mine.toList)
+
+  // Warns of each of `bound`, what a block's `val`s bind, that nothing read.
+  private unusedVals(bound: List[Local])
+    for l in bound
       if not l.used and l.warnUnused
         warn(
           "W0216",
@@ -2514,6 +2510,9 @@ class Checker(
       BinaryE("+", l, r, _) ->
         splicedOnly(l, ps, spliced)
         splicedOnly(r, ps, spliced)
+      ValE(_, _, value, body, _) ->
+        splicedOnly(value, ps, false)
+        splicedOnly(body, ps, spliced)
       other -> for c in subExprs(other)
         splicedOnly(c, ps, false)
 
@@ -3028,8 +3027,10 @@ class Checker(
   // --- Expressions --------------------------------------------------------------------------
 
   // Reports a type mismatch of `e`, whose type is `actual`, where `expected` is wanted by `what`.
-  private mismatch(actual: Ty, expected: Ty, e: Expr, what: string)
+  private mismatch(actual: Ty, expected: Ty, given: Expr, what: string)
     if fits(actual, expected) then return
+    // The value after a block's `val`s is the one that is wrong.
+    val e = resultOf(given)
     if holdsJson(expected) and holdsSecret(actual)
       error(
         "E0210",
@@ -3081,8 +3082,9 @@ class Checker(
     if actual.shown != expected.shown then ""
     else s"fettle has a `${actual.shown}` of its own, and the program declares another: give the program's another name"
 
-  private fieldMismatch(actual: Ty, expected: Ty, e: Expr, kind: string, field: string)
+  private fieldMismatch(actual: Ty, expected: Ty, given: Expr, kind: string, field: string)
     if fits(actual, expected) then return
+    val e = resultOf(given)
     val help = (expected, e) match
       (ModeTy, StrE(_, _, _)) -> "a mode is written as an octal literal: `mode = 0o600`"
       (ModeTy, IntE(v, _)) -> s"a mode is written in octal: `0o…`"
@@ -3233,10 +3235,10 @@ class Checker(
       mismatch(expr(c, env, Some(BoolTy)), BoolTy, c, "an `if` condition")
       val a = expr(t, env, expected)
       val b = expr(f, env, expected.orElse(Some(asText(a))))
-      val one = if t is FailE(
-        _,
-        _,
-      ) then Some(b) else if f is FailE(_, _) then Some(a) else joinedFor(expected, a, b)
+      val one =
+        if resultOf(t) is FailE(_, _) then Some(b)
+        else if resultOf(f) is FailE(_, _) then Some(a)
+        else joinedFor(expected, a, b)
       one match
         Some(j) -> j
         None ->
@@ -3261,7 +3263,7 @@ class Checker(
           scoped(bound, env),
           expected.orElse(if result == NothingTy then None else Some(asText(result))),
         )
-        if a.body is FailE(_, _) then continue
+        if resultOf(a.body) is FailE(_, _) then continue
         val first = not seen
         seen = true
         if result == ErrTy or first then result = bt
@@ -3334,6 +3336,11 @@ class Checker(
     FailE(m, _) ->
       mismatch(expr(m, env, Some(StrTy)), StrTy, m, "`fail`'s message")
       NothingTy
+    ValE(p, declared, value, body, _) ->
+      val bound = bindPattern(p, valValue(p, declared, value, env), true)
+      val t = expr(body, scoped(bound, env), expected)
+      unusedVals(bound)
+      t
     IsE(x, p, _) ->
       val t = expr(x, env, None)
       for l in bindPattern(p, t, false)
@@ -3837,12 +3844,20 @@ class Checker(
         "concat" ->
           for a in args
             val t = expr(a.value, env, None)
-            if not (t == StrTy or t == SecretTy or t == ErrTy)
+            val part = t match
+              ListTy(e) -> e
+              _ -> t
+            if not (
+              part == StrTy
+                or part == SecretTy
+                or part == ErrTy
+                or (t != part and part == NothingTy)
+            )
               error(
                 "E0203",
-                s"`secret.concat` joins strings and secrets, not ${quotedWithArticle(t.shown)}",
+                s"`secret.concat` joins strings and secrets, or lists of them, not ${quotedWithArticle(t.shown)}",
                 a.value.extent,
-                s"a ${t.shown}",
+                s"${article(t.shown)} ${t.shown}",
               )
           SecretTy
         "vault" ->

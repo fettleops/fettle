@@ -236,40 +236,80 @@ class Lexer(val file: string, val text: string)
     val start = pos()
     val from = at
     val stopAtLineEnd = inTemplate and open.isEmpty
-    advance()
-    advance()
+    val (closed, inner) = skipNested(2, stopAtLineEnd)
+    if not closed
+      val opening = Span(file, start, Pos(start.offset + 2, start.line, start.column + 2))
+      if stopAtLineEnd and not atEnd
+        unclosedComment(
+          "E0115",
+          "this block comment is not closed on its line",
+          opening,
+          inner,
+          "close it with `*/` before the line ends; a template's text holds no comments",
+        )
+      else
+        unclosedComment(
+          "E0115",
+          "this block comment is never closed",
+          opening,
+          inner,
+          "close it with `*/`",
+        )
+    comments += Comment(text.slice(from, at).trim, spanFrom(start), ownLine, false)
+
+  // Reads a comment from its opening, `opening` characters, to the `*/` that closes it, each `/*` in
+  // it opening one inside it; up to the end of the line where `stopAtLineEnd`. Answers whether it was
+  // closed, and the `/*` inside it likeliest to have been meant as text: the first written against
+  // what stands before it, as in the path `/api/*`, else the first.
+  private skipNested(opening: int, stopAtLineEnd: bool) -> (bool, Option[Span])
+    for _ in 0 ..< opening
+      advance()
+    var inner: Option[Span] = None
+    var innerInWord = false
+    var before = ' '
     var depth = 1
     while depth > 0
-      if atEnd or (stopAtLineEnd and (peek() == '\n' or peek() == '\r'))
-        val opening = Span(file, start, Pos(start.offset + 2, start.line, start.column + 2))
-        if stopAtLineEnd and not atEnd
-          error(
-            "E0115",
-            "this block comment is not closed on its line",
-            opening,
-            "opened here",
-            "close it with `*/` before the line ends; a template's text holds no comments",
-          )
-        else
-          error(
-            "E0115",
-            "this block comment is never closed",
-            opening,
-            "opened here",
-            "close it with `*/`",
-          )
-        break
+      if atEnd or (stopAtLineEnd and (peek() == '\n' or peek() == '\r')) then return (false, inner)
       if peek() == '/' and peekAt(1) == '*'
+        val start = pos()
         advance()
         advance()
+        val inWord = not before.isWhitespace
+        if inner.isEmpty or (inWord and not innerInWord)
+          inner = Some(spanFrom(start))
+          innerInWord = inWord
+        before = ' '
         depth += 1
       else if peek() == '*' and peekAt(1) == '/'
         advance()
         advance()
+        before = ' '
         depth -= 1
       else
+        before = peek()
         advance()
-    comments += Comment(text.slice(from, at).trim, spanFrom(start), ownLine, false)
+    (true, None)
+
+  // Reports a comment opened at `opening` and never closed. Where a `/*` stands inside it, `inner`, a
+  // `*/` meant for the comment closed that one, so the message points there too.
+  private unclosedComment(
+      code: string,
+      message: string,
+      opening: Span,
+      inner: Option[Span],
+      help: string,
+  )
+    diagnostics += (inner match
+      None -> Diagnostic(code, message, opening, "opened here", [], help)
+      Some(s) -> Diagnostic(
+        code,
+        message,
+        opening,
+        "opened here",
+        [],
+        "comments nest, so each `/*` needs a `*/` of its own; write a path or a pattern that holds `/*`, such as `/api/*`, in a `//` comment",
+        secondary = [(s, "this `/*` opens a comment inside it")],
+      ))
 
   // Reads the block comments that begin a line, after its indentation, with the blanks and any `//`
   // comment after them; whether the line held nothing else, so it does not count and they stand alone.
@@ -367,31 +407,16 @@ class Lexer(val file: string, val text: string)
   // an error at its `@/*`.
   private skipTemplateComment() -> bool
     val start = pos()
-    for _ in 0 ..< 3
-      advance()
-    var depth = 1
-    while depth > 0
-      if atEnd
-        val opening = Span(file, start, Pos(start.offset + 3, start.line, start.column + 3))
-        error(
-          "E0117",
-          "this template comment is never closed",
-          opening,
-          "opened here",
-          "close it with `*/`",
-        )
-        return false
-      if peek() == '/' and peekAt(1) == '*'
-        advance()
-        advance()
-        depth += 1
-      else if peek() == '*' and peekAt(1) == '/'
-        advance()
-        advance()
-        depth -= 1
-      else
-        advance()
-    true
+    val (closed, inner) = skipNested(3, false)
+    if not closed
+      unclosedComment(
+        "E0117",
+        "this template comment is never closed",
+        Span(file, start, Pos(start.offset + 3, start.line, start.column + 3)),
+        inner,
+        "close it with `*/`",
+      )
+    closed
 
   // At the start of a line holding blanks, then `@/*`: reads the line away, blanks, comments and
   // line end, if nothing but comments and blanks is on it where the last one closes; whether it did.
