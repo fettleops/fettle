@@ -270,11 +270,22 @@ outcomeWord(o: Outcome) -> string = o match
 
 // The progress line of a change, or of the action `r.action` on a resource, that failed and is about
 // to be tried again on `host`: `web1  retry   command migrate: try 1 of 4 failed (a command failed,
-// exited with status 1); again in 5s` (decision 235).
+// exited with status 1); again in 5s` (decision 235). Where fettle tries again by itself (decision
+// 350): `web1  retry   package nginx: the server answered 503; again in 2s`.
 retryLine(host: string, r: Retry) -> string
   val what = if r.action.nonEmpty then s"${resourceLabel(r.node.id)}: ${r.action}" else resourceLabel(r.node.id)
+  val again = if r.delay == 0 then "again now" else s"again in ${durationText(r.delay)}"
+  if r.attempts == 0
+    if r.failure.lost then return s"$host  retry   $what: ${r.failure.reason}; checking what it did\n"
+    val passing = r.failure.passing.map(p -> p.why).getOrElse(r.failure.reason)
+    return s"$host  retry   $what: $passing; $again\n"
   val why = if r.failure.ending.nonEmpty then s"${r.failure.reason}, ${r.failure.ending}" else r.failure.reason
   s"$host  retry   $what: try ${r.attempt} of ${r.attempts} failed ($why); again in ${durationText(r.delay)}\n"
+
+// The progress line of a connection to `host` that was lost and has been made again (decision 351).
+reconnectedLine(
+    host: string
+) -> string = s"$host  retry   the connection was lost; connected again\n"
 
 // The progress line of a restart of `host` for `node`, a `reboot`, as it begins: `web1  reboot  reboot
 // if needed: waiting up to 10m for the host to come back` (decision 255).
@@ -426,6 +437,8 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
         counts += s"changed ${a.changed}"
         if a.failed > 0 then counts += s"failed ${a.failed}"
         if a.skipped > 0 then counts += s"skipped ${a.skipped}"
+        if a.retried > 0 then counts += s"retried ${a.retried}"
+        if a.reconnected > 0 then counts += s"reconnected ${a.reconnected}"
         out.write(s"${a.plan.host.padEnd(width)}  [$done/$total]  ${counts.mkString(", ")}\n")
       Err(u) -> out.write(s"${u.host.padEnd(width)}  ${troubleWord(u.trouble)}\n")
   val results = hosts.flatMap(h -> h.toOption.toVector)

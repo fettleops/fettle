@@ -1,0 +1,226 @@
+module dev.avinlang.fettle.engine
+
+// What a run does about a failure that passes by itself (decisions 350 to 353): which failures those
+// are, how long is waited before the next try, and how a script cut off from fettle is found again and
+// waited for. Everything else a step fails with is reported as it is.
+
+import dev.avinlang.fettle.graph.{Node}
+import dev.avinlang.fettle.shell.{quote}
+
+// A failure that is likely to pass: why, in words for the report; whether it is another program
+// holding a lock, which is waited for longer; and the command that puts right what an interrupted
+// run left behind (empty for none), run before the next try.
+data Passing(why: string, lock: bool = false, repair: string = "")
+
+// The built-in kinds whose steps fetch something or take a lock of the system's, so that a failure
+// of theirs may pass. A `command` and a declared kind are never among them: what their programs do
+// when run twice is not fettle's to know.
+private val passingKinds: Vector[string] = [
+  "download", "archive", "package", "upgrade", "aptRepository", "rpmRepository", "gitCheckout",
+  "venv", "nodeModules", "npmPackage", "user", "group", "groupMember"
+]
+
+// Whether the change of `node`, or an action on it, may be made again when the connection was lost
+// while it ran: a built-in kind's, which brings the host to one state however often it runs, and not
+// a `command`'s.
+repeatable(node: Node) -> bool = node.id.kind != "command" and builtinProvider(
+  node.id.kind
+).isDefined
+
+// What programs say of a lock another process holds.
+private val lockWords: Vector[string] = [
+  "could not get lock",
+  "unable to acquire the dpkg frontend lock",
+  "unable to lock database",
+  "unable to lock the administration directory",
+  "lock was locked by another process",
+  "cannot lock /etc/",
+  "unable to lock directory /var/lib/apt",
+]
+
+// What curl, wget, apt, dnf, apk, git, pip and npm say of a connection that was not made or did not
+// last. A name that does not resolve is among them, as they say the same of a resolver that is down
+// and of a name that does not exist.
+private val networkWords: Vector[string] = [
+  "curl: (5)",
+  "curl: (6)",
+  "curl: (7)",
+  "curl: (18)",
+  "curl: (28)",
+  "curl: (35)",
+  "curl: (52)",
+  "curl: (55)",
+  "curl: (56)",
+  "curl: (92)",
+  "curl error (6)",
+  "curl error (7)",
+  "curl error (18)",
+  "curl error (28)",
+  "curl error (35)",
+  "curl error (52)",
+  "curl error (56)",
+  "could not resolve",
+  "temporary failure in name resolution",
+  "temporary failure resolving",
+  "bad address '",
+  "connection timed out",
+  "connection refused",
+  "connection reset",
+  "operation timed out",
+  "download timed out",
+  "network failure",
+  "network is unreachable",
+  "no route to host",
+  "temporary error (try again later)",
+  "network error (check internet",
+  "hash sum mismatch",
+  "mirror sync in progress",
+  "early eof",
+  "unexpected disconnect while reading",
+  "after connection broken by",
+  "read timed out",
+  "etimedout",
+  "econnreset",
+  "econnrefused",
+  "eai_again",
+  "enotfound",
+]
+
+// The statuses a server answers with when the same request may succeed later, with their names.
+private val passingStatuses: Vector[(string, Vector[string])] = [
+  ("408", ["request time"]),
+  ("429", ["too many requests"]),
+  ("500", ["internal server error"]),
+  ("502", ["bad gateway"]),
+  ("503", ["service unavailable", "service temporarily unavailable"]),
+  ("504", ["gateway time"]),
+]
+
+// Whether the line `l`, in lower case, reports the HTTP status `code`, named `names`: after the words
+// the programs put before a status, or before its name.
+private reportsStatus(l: string, code: string, names: Vector[string]) -> bool =
+  ["returned error: ", "http/1.0 ", "http/1.1 ", "status code: ", "http error ", "npm error code e", "npm err! code e"].exists(
+    w -> l.contains(w + code)
+  ) or names.exists(n -> l.contains(s"$code $n") or l.contains(s"$code  $n"))
+
+// Why what a failed step printed says it is likely to pass, if it does. A missing file (`404`), a
+// package no repository has, a refused login and a wrong checksum say nothing of the kind.
+passingOf(printed: string) -> Option[Passing]
+  val lines = printed.toLower.lines
+  if lines.exists(l -> l.contains("dpkg was interrupted"))
+    return Some(
+      Passing(
+        "an earlier run of dpkg was interrupted",
+        repair = "DEBIAN_FRONTEND=noninteractive dpkg --force-confold --configure -a",
+      )
+    )
+  if lines.exists(l -> lockWords.exists(w -> l.contains(w)))
+    return Some(Passing("another program holds the lock it needs", true))
+  for (code, names) in passingStatuses
+    if lines.exists(l -> reportsStatus(l, code, names)) then return Some(
+      Passing(s"the server answered $code")
+    )
+  if lines.exists(l -> networkWords.exists(w -> l.contains(w))) then return Some(
+    Passing("the network failed")
+  )
+  None
+
+// The pauses before each automatic try after a failure of the network or a server.
+private val networkPauses: Vector[long] = [2000, 8000, 30000]
+
+// How many times one change is made again because the connection was lost while it ran.
+private val lostTries: int = 3
+
+// How long is waited before the change of `node`, or an action on it, which failed with `f`, is made
+// again without the program asking for it, or `None` where it is not. `tries` is how many times it was
+// so far, and `spent` how long its tries have taken in all. A lock is waited for until half of the
+// resource's timeout is spent, as the package managers themselves are told to (`lockWait`). Where the
+// program gives `retries`, that decides alone, but for a lost connection.
+automaticPause(node: Node, f: Failure, tries: int, spent: long) -> Option[long]
+  if f.timedOut or f.stops then return None
+  if f.lost then return if repeatable(node) and tries < lostTries then Some(0) else None
+  if node.field("retries").isDefined or not passingKinds.contains(node.id.kind) then return None
+  f.passing match
+    Some(p) if p.lock -> if spent < lockWait(resourceTimeout(node)) * 1000 then Some(
+      (5000 * long(tries + 1)).min(15000)
+    )
+    else None
+    Some(p) if p.repair.nonEmpty -> if tries == 0 then Some(0) else None
+    Some(_) if tries < networkPauses.length -> Some(networkPauses(tries))
+    _ -> None
+
+// The pauses before each try to connect again once the connection is lost: about a minute in all.
+val connectPauses: Vector[long] = [1000, 2000, 4000, 8000, 15000, 30000]
+
+// The reason of the failure of a step whose connection was lost, once connected again.
+val lostWhile: string = "the connection was lost while it ran"
+
+// The reason where such a step may not be run again to find out how it ended.
+val lostUnknown: string =
+  "the connection was lost while it ran, so how it ended is not known, and fettle does not run it again by itself"
+
+// The file beside fettle's state `beside` (the pending record or the lock) that names the step at
+// work, as the same kind of path.
+stepFileBeside(beside: string) -> string = beside.slice(0, beside.lastIndexOf('/') + 1) + "step"
+
+// The lines put before the script of a step: they write in `file`, a shell word, the process that
+// runs it and when that started (`-` where the system does not tell), and, where `scratch`, make
+// `mktemp` add each path it makes. A later run, or this one connected again, then waits for the step to
+// end and removes what it left (`leftoverLines`). `input` is the length of the step's input, in bytes
+// (`takeInput`). Where the file cannot be written nothing is.
+stepPrologue(file: string, scratch: bool, input: int) -> string
+  val begun =
+    s"fettle_input=$input\nfettle_step=$file\n{ fettle_l=; IFS= read -r fettle_l </proc/$$$$/stat; } 2>/dev/null || :\n"
+      + "( umask 077; set -f; set -- $fettle_l; b=-; if [ $# -ge 22 ]; then shift 21; b=$1; fi; "
+      + "printf '%s %s\\n' $$ \"$b\" >\"$fettle_step\" ) 2>/dev/null || :\n"
+  if not scratch then begun
+  else begun
+    + "mktemp() { fettle_t=$(command mktemp \"$@\") || return; "
+    + "{ printf '%s\\n' \"$fettle_t\" >>\"$fettle_step\"; } 2>/dev/null || :; printf '%s\\n' \"$fettle_t\"; }\n"
+
+// The lines that deal with a step an earlier connection left on the host, `file` (a shell word)
+// naming it: while its process runs, `busy` is run once and then a second is waited at a time, until
+// `$n` of them are spent, when `held` is run; then the scratch files it made are removed.
+leftoverLines(file: string, busy: string, held: string) -> string =
+  [
+    s"s=$file",
+    "live() {",
+    "  kill -0 \"$p\" 2>/dev/null || return 1",
+    "  [ \"$b\" = - ] && return 0",
+    "  { IFS= read -r l <\"/proc/$p/stat\"; } 2>/dev/null || return 1",
+    "  set -f; set -- $l; set +f",
+    "  [ \"$3\" != Z ] && [ \"${22}\" = \"$b\" ]",
+    "}",
+    "if [ -s \"$s\" ]; then",
+    "  p=; b=-",
+    "  read -r p b <\"$s\" || :",
+    "  if live; then",
+    s"    $busy",
+    "    while live; do",
+    s"      if [ \"$$n\" -le 0 ]; then $held; fi",
+    "      sleep 1",
+    "      n=$((n - 1))",
+    "    done",
+    "  fi",
+    "  while IFS= read -r t; do",
+    "    case ${t##*/} in .fettle.??????|fettle.??????) rm -rf \"$t\" ;; esac",
+    "  done <\"$s\"",
+    "  rm -f \"$s\"",
+    "fi",
+  ].mkString("\n")
+
+// The lines that write a step's input to the file in the shell variable `name`, and fail unless all of
+// it came: a connection lost while the input is sent ends it early, as its end does. `fettle_input`
+// is the input's length, which the engine sets (`stepPrologue`).
+takeInput(name: string) -> string =
+  s"cat >\"$$$name\"\nif [ $$(wc -c <\"$$$name\") -ne \"$${fettle_input:-$$(wc -c <\"$$$name\")}\" ]; then echo 'fettle: the input was cut short' >&2; exit 1; fi\n"
+
+// The command that fetches `url`, a shell word, into the file `"$t"` with `fetcher`. A server that
+// stops sending is given up on after a minute, so it is tried again and not waited for until the
+// resource's timeout. GNU wget says nothing under `-q`, so its status for a network failure is put in
+// words.
+fetchLine(fetcher: string, url: string) -> string =
+  if fetcher == "curl"
+    s"curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 -o \"$$t\" $url"
+  else
+    s"wget -q -T 60 -O \"$$t\" $url || { r=$$?; if [ $$r = 4 ]; then echo 'wget: network failure' >&2; fi; exit $$r; }"

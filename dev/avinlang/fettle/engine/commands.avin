@@ -204,7 +204,9 @@ private runStep(node: Node, guarded: bool, ctx: Context) -> Result[Step, string]
 class CommandProvider(): Provider
   // `creates` and `removes` look for a path; `unless` and `onlyIf` run a command of the user's, whose
   // answer may change by itself.
-  override steady(node: Node) -> bool = node.field("unless").isEmpty and node.field("onlyIf").isEmpty
+  override steady(
+      node: Node
+  ) -> bool = node.field("unless").isEmpty and node.field("onlyIf").isEmpty
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     _ = commandLine(runOf(node)?, node.user)?
@@ -388,9 +390,7 @@ class DownloadProvider(): Provider
       return Ok([Step(script(lines), Array.empty[byte](), lines.trim)])
     val url = quote(urlOf(node)?)?
     val (sha, _) = wantedHash(node, ctx)?
-    val get = if delta.current.value(
-      "fetcher"
-    ) == "curl" then s"curl -fsSL -o \"$$t\" $url" else s"wget -q -O \"$$t\" $url"
+    val get = fetchLine(delta.current.value("fetcher"), url)
     val body = StringWriter()
     body.write(s"t=$$(mktemp ${quote(parentOf(path) + "/.fettle.XXXXXX")?})\n")
     body.write("trap 'rm -f \"$t\"' EXIT\n")

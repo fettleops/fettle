@@ -72,6 +72,9 @@ private gitProbe(node: Node, spec: GitSpec) -> Result[Command, string]
     "  if [ \"$(g rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] && [ -z \"$(g rev-parse --show-cdup 2>/dev/null)\" ]; then\n"
   )
   out.write("    echo checkout=yes\n")
+  out.write(
+    "    if [ -e \"$(g rev-parse --absolute-git-dir)/fettle-checkout\" ]; then echo cut=yes; fi\n"
+  )
   out.write("    printf 'head=%s\\n' \"$(g rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)\"\n")
   out.write("    printf 'origin=%s\\n' \"$(g config --get remote.origin.url 2>/dev/null)\"\n")
   out.write("    if s=$(g status --porcelain --untracked-files=normal 2>/dev/null); then\n")
@@ -557,7 +560,9 @@ private gitRepoDelta(
 ) -> Result[Delta, string]
   val d = node.id.title
   val head = p.value("head")
-  val changed = p.value("changed")
+  // The files an interrupted checkout moved are not local changes: it began with none.
+  val cut = p.value("cut") == "yes"
+  val changed = if cut then "0" else p.value("changed")
   if changed == "?" then return Err(s"git cannot read the state of $d")
   if changed != "0" and changed.nonEmpty then return Err(localChangesError(d))
   if not present(node)
@@ -582,6 +587,9 @@ private gitRepoDelta(
     )
     changes += FieldChange("revision", head, wanted)
     words += s"revision ${shortCommit(head)} -> ${shortWanted(wanted)}${followedText(spec)}"
+  if cut
+    changes += FieldChange("checkout", "interrupted", "done")
+    if words.isEmpty then words += "finish an interrupted checkout"
   val origin = p.value("origin")
   if origin != spec.repo
     changes += FieldChange("repo", origin, spec.repo)
@@ -619,7 +627,18 @@ private checkoutLines(spec: GitSpec, commit: string, existing: bool) -> Result[s
   out.write(s"r=${quote(commit)?}\n")
   out.write(s"u=${quote(spec.repo)?}\n")
   out.write("g() { git -c safe.directory='*' -C \"$w\" \"$@\"; }\n")
+  // The mark of a checkout at work, written while the work tree is clean. One found here is of a
+  // checkout that was cut off: git's own locks are its leavings, and the files it moved are put right.
+  out.write("k=$(g rev-parse --absolute-git-dir)/fettle-checkout\n")
   if existing
+    out.write("if [ -e \"$k\" ]; then\n")
+    out.write(
+      "  for l in index HEAD config shallow packed-refs; do rm -f \"${k%/*}/$l.lock\"; done\n"
+    )
+    out.write(
+      "  if c=$(cat \"$k\") && g cat-file -e \"$c^{commit}\" 2>/dev/null; then g reset -q --hard \"$c\"; fi\n"
+    )
+    out.write("  rm -f \"$k\"\nfi\n")
     out.write("if [ -n \"$(g status --porcelain --untracked-files=no)\" ]; then\n")
     out.write(
       "  printf 'fettle: %s has local changes to tracked files, which fettle never discards: commit, stash or undo them\\n' \"$w\" >&2\n"
@@ -632,6 +651,7 @@ private checkoutLines(spec: GitSpec, commit: string, existing: bool) -> Result[s
       "  printf 'fettle: %s has commits that no remote-tracking ref, tag or fettle record holds, which checking out another commit would leave behind\\n' \"$w\" >&2\n"
     )
     out.write("  exit 1\nfi\n")
+  out.write("printf '%s\\n' \"$r\" >\"$k\"\n")
   out.write("if [ \"$(g config --get remote.origin.url || true)\" != \"$u\" ]; then\n")
   out.write(
     "  if g config --get remote.origin.url >/dev/null; then g remote set-url origin \"$u\"; else g remote add origin \"$u\"; fi\n"
@@ -654,6 +674,7 @@ private checkoutLines(spec: GitSpec, commit: string, existing: bool) -> Result[s
   out.write("    exit 1\n  fi\nfi\n")
   out.write("g update-ref refs/fettle/revision \"$r\"\n")
   out.write("g -c advice.detachedHead=false checkout -q --detach \"$r\"\n")
+  out.write("rm -f \"$k\"\n")
   Ok(out.text)
 
 // The lines, run as the checkout's account with its work tree in `"$w"`, that refuse to remove a

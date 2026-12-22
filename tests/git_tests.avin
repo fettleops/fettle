@@ -30,7 +30,7 @@ private originIn(dir: string) -> Origin
   _ = gitIn(dir, "init -q --bare origin.git")
   _ = gitIn(src, "init -q")
   val commits = Buffer[string]()
-  for i in 1 ..< 4
+  for i in 1..<4
     _ = fs.writeText(s"$src/f", s"v$i\n")
     _ = gitIn(src, s"add f && git -c user.name=t -c user.email=t@example.com commit -q -m c$i")
     commits += gitIn(src, "rev-parse HEAD")
@@ -351,6 +351,30 @@ gitCheckoutMoved()
     assertEq(outcomesOf(gitApply(dir, g)), "changed")
     assertEq(headOf(app), to)
     assertEq(gitShown(dir, g), " no changes")
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a checkout cut off as it moved, its files changed and git's lock left, is finished by the next run"
+)
+gitCheckoutCutOff()
+  val (dir, o) = gitHost("git-cut")
+  val app = s"$dir/app"
+  _ = gitApply(dir, graphOf([checkout(app, o.url, o.commits(0))]))
+  assertEq(fs.exists(s"$app/.git/fettle-checkout"), false)
+  // What a kill in the middle of a checkout leaves.
+  _ = gitIn(app, "fetch -q origin")
+  _ = fs.writeText(s"$app/.git/fettle-checkout", o.commits(2) + "\n")
+  _ = fs.writeText(s"$app/.git/index.lock", "")
+  _ = fs.writeText(s"$app/f", "half")
+  val g = graphOf([checkout(app, o.url, o.commits(2))])
+  assertEq(outcomesOf(gitApply(dir, g)), "changed")
+  assertEq((headOf(app), textAt(s"$app/f")), (o.commits(2), "v3\n"))
+  assertEq(gitShown(dir, g), " no changes")
+  // Cut off after the last file, before the mark was removed: the plan says so, and the run clears it.
+  _ = fs.writeText(s"$app/.git/fettle-checkout", o.commits(2) + "\n")
+  assertEq(gitShown(dir, g), " ~ gitCheckout /T/app finish an interrupted checkout")
+  assertEq(outcomesOf(gitApply(dir, g)), "changed")
+  assertEq(gitShown(dir, g), " no changes")
   _ = fs.removeDirAll(dir)
 
 @test("changed tracked files cannot be planned, at the same revision too, and the apply keeps them")

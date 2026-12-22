@@ -5300,3 +5300,51 @@ user.
     comment early, is E0471; both at `fettle check` when the marker (and for E0471 the text) are
     literals, in a template too, and at evaluation for computed ones. More than two arguments, a
     non-string or a named argument is E0267, as any built-in function's.
+
+350. **A failure that passes is tried again without being asked** (2026-12-22; the user: "i should be
+    able to just try again with no harm done", "fettle should at least try to deal with failures").
+    Review with the user. (a) **Which**: a failed step of a built-in kind that fetches or takes a
+    system lock (`download`, `archive`, `package`, `upgrade`, the repositories, `gitCheckout`, `venv`,
+    `nodeModules`, `npmPackage`, the accounts) whose output says so in the words of curl, wget, apt,
+    dnf, apk, git, pip or npm: the network, or a status 408, 429, 500, 502, 503 or 504, tried again
+    after 2, 8 and 30 seconds; a lock another program holds, every 5 to 15 seconds until half the
+    resource's `timeout` (the managers' own wait, 235); an interrupted dpkg, once, after `dpkg
+    --configure -a`. Everything else fails at once, a 404 and an unknown package among them. A name
+    that does not resolve is tried again, as the tools do not tell a resolver that is down from a
+    name that does not exist. GNU wget reports every error status alike, so a 5xx is told only by curl
+    and busybox's wget. (b) **Never a `command`, nor a declared kind's scripts.** (c) **`retries`
+    decides alone where it is given**, 0 included, so tries never multiply. (d) curl gives up on
+    connecting after 30 seconds and curl and wget on a server that stops sending after 60, so a hung
+    download is tried again and does not use up the resource's timeout, which stops the host. (e)
+    Each try prints `web1  retry   download /opt/app: the server answered 503; again in 2s`, and the
+    ending counts them (`changed 3, retried 2`).
+
+351. **A lost connection is made again** (2026-12-22). Review with the user. (a) After 1, 2, 4, 8, 15
+    and 30 seconds; a refused host key or login ends it at once. One that cannot be made again fails
+    the resource and skips the rest of the host. The first connection of a run is not tried again:
+    a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
+    again. A step may have finished, so its resource is probed: as declared, it has changed and fires
+    its triggers; else a built-in kind's is run again, three times at most, and a `command` or
+    declared kind fails with "how it ended is not known" unless its `retries` allow another run. A
+    built-in kind's action (a restart) is run again. (c) The lock (294) is taken again with the
+    connection; its file's second line is the holder's process, so a run ends its own old holder,
+    which sshd may keep for hours after a network that went away. (d) `reconnected 1` in the ending.
+
+352. **A step left at work is waited for, and its scratch files removed** (2026-12-22). Review with
+    the user. sshd does not end a script when its connection goes, so a step could run beside the
+    probe or the apply that follows it. Every step writes its process and start time in `step` beside
+    the pending record, and each `.fettle.XXXXXX` a built-in kind's step makes is added to it; taking
+    the apply lock waits for that process, within the lock's own wait, then removes what is listed.
+    Nothing not listed is touched. Input is checked against its length before a staged file is moved
+    into place, as a lost connection ends the input the way its end does.
+
+353. **A `gitCheckout` records that it is at work** (2026-12-22): `.git/fettle-checkout` holds the
+    commit from before the origin is set until the checkout is done. It is written only over a clean
+    work tree, so one found later means the changed files are a cut-off checkout's: the plan says
+    `finish an interrupted checkout`, and the apply removes git's stale locks and resets to that
+    commit. Without it, the half-moved files read as local changes, which fettle refuses to touch, and
+    no rerun could go on. Edits made to a checkout between its interruption and the next run are lost.
+    Review with the user.
+
+354. **A `command` without a guard needs no new warning** (2026-12-22): the plan marks it `!`, "a
+    command that runs every time", and its legend says so.
