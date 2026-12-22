@@ -51,12 +51,13 @@ state_dir() {
 stdir=$(state_dir)
 profile=${FETTLE_COLIMA_PROFILE:-fettle}
 ctx=${FETTLE_DOCKER_CONTEXT:-colima-$profile}
-all_targets=(debian12 ubuntu2404 ubuntu2604 alpine3 fedora44 rocky9)
+all_targets=(debian12 ubuntu2404 ubuntu2604 alpine3 fedora44 rocky9 leap16 arch)
 prefix=fettle-target-
 
-# The targets built from `images/dnf`, each with its base image; another is built from the directory
-# of its own name.
-typeset -A dnf_base
+# The targets built from `images/dnf`, each with its base image, and the one built from a directory of
+# another name; any other is built from the directory of its own name.
+typeset -A dnf_base image_of
+image_of=(leap16 zypper)
 dnf_base=(fedora44 fedora:44 rocky9 rockylinux/rockylinux:9)
 
 dk() { docker --context $ctx "$@" }
@@ -139,7 +140,7 @@ ssh_config_block() {
 }
 
 start_one() {
-  local n=$1 p i image=$here/images/$1
+  local n=$1 p i image=$here/images/${image_of[$1]:-$1}
   local -a base
   if (( ${+dnf_base[$n]} )); then
     image=$here/images/dnf

@@ -134,15 +134,21 @@ feedLines(commands: Vector[Command]) -> string
   val out = StringWriter()
   for c in commands
     c match
-      Fed(_, input) ->
-        var i = 0
-        while i < input.byteLength
-          val b = int(input.byteAt(i)) & 255
-          if b >= 32 and b < 127 and b != 92 then out.writeChar(char(b))
-          else out.write(s"\\0${b / 64}${b / 8 rem 8}${b rem 8}")
-          i += 1
-        out.write("\n")
+      Fed(_, input) -> out.write(feedLine(input) + "\n")
       _ -> ()
+  out.text
+
+// `input` as one line, without its line end, that the shell reads with `IFS= read -r` and writes back
+// to its bytes with `printf '%b'`: printable ASCII but `\` as it is, every other byte as `\0` and
+// three octal digits.
+feedLine(input: string) -> string
+  val out = StringWriter()
+  var i = 0
+  while i < input.byteLength
+    val b = int(input.byteAt(i)) & 255
+    if b >= 32 and b < 127 and b != 92 then out.writeChar(char(b))
+    else out.write(s"\\0${b / 64}${b / 8 rem 8}${b rem 8}")
+    i += 1
   out.text
 
 // The lines of a probe script that read the inputs of the `Fed` commands among `commands` into
@@ -256,7 +262,7 @@ parseProbeAhead(
   if at < 0 then return Err("the probe script printed no begin line")
   at += begin.length
   val outputs = Buffer[Output]()
-  for i in 0 ..< count
+  for i in 0..<count
     val eol = indexOfByte(bytes, byte(int('\n')), at)
     if eol < 0 then return Err(s"the probe output ended before command $i of $count")
     val header = string.fromUtf8Lossy(bytes.slice(at, eol))
@@ -300,7 +306,7 @@ private indexOfByte(bytes: Array[byte], b: byte, from: int) -> int
 // Whether `part` occurs in `bytes` at `at`.
 private occursAt(bytes: Array[byte], part: Array[byte], at: int) -> bool
   if at < 0 or at + part.length > bytes.length then return false
-  for j in 0 ..< part.length
+  for j in 0..<part.length
     if bytes(at + j) != part(j) then return false
   true
 

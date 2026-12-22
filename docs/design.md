@@ -180,7 +180,7 @@ role timeSync(servers: [string])
 
 `host.distro` is a typed fact (section 5.1), an enum, so the `match` must be exhaustive: leaving out
 the last arm is a checker error naming the variants not covered (`Arch`, `Macos`, `Other(_)`, …). The
-package manager (apt, dnf, apk) and the service manager (systemd, openrc) are picked from facts; the
+package manager (apt, dnf, apk, pacman, zypper, pkg) and the service manager (systemd, openrc) are picked from facts; the
 program says `package "chrony"` once. `fail` stops evaluation for that host only, with this
 position, and that host is reported as failed before anything is applied to it. A role written for
 one distribution says so in one line, `assert host.distro is Ubuntu(_) else "…"`, which stops the
@@ -659,7 +659,7 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `venv` | path | `packages` (names for pip), `requirements` (a file on the host), `python`, `owner`, `group`, `present` (256) |
 | `nodeModules` | a Node.js project's directory | `dev`, `owner`, `present`; `npm ci` from the lock file (256) |
 | `npmPackage` | name | `version` (exact or `latest`), `present`; installed for the whole host (256) |
-| `command` | name | `run`, and one of `creates`, `removes`, `unless`, `onlyIf`, or `on … -> run`; `always = true` says so; `okStatus` (`[0]`), `failIfOutputHas` |
+| `command` | name | `run`, and one of `creates`, `removes`, `unless`, `onlyIf`, or `on … -> run`; `always = true` says so; `okStatus` (`[0]`), `failIfOutputHas`; `dir`, `environment` (string or secret values), `user` (311) |
 | `waitFor` | `port <n>`, an `http(s)://` URL, or a path | `address` (a port's host, `127.0.0.1`), `status` (a URL's, one or a list; any 2xx), `contains`, `insecure` (an `https` URL's certificate unverified, 286); `timeout` (`5m`) and `delay` (`1s`) bound and pace the wait (235) |
 | `sysctl` | key | `value`, `present`; the running value and a drop-in in `/etc/sysctl.d` (236) |
 | `hostname` | the name | the running name and `/etc/hostname` (236) |
@@ -795,8 +795,8 @@ Chosen from facts per host; a program can force one (`package "x"` with `provide
 
 | Kind | v1 providers | later |
 |---|---|---|
-| `package` | apt, dnf, apk | pacman, zypper, brew |
-| `upgrade` | apt, dnf, apk | pacman, zypper |
+| `package` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | brew |
+| `upgrade` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | |
 | `debconf` | debconf (Debian, Ubuntu) | |
 | `service` | systemd, openrc | launchd |
 | `user`/`group` | shadow utils (`useradd`…), busybox (`adduser`) | macOS `dscl` |
@@ -835,6 +835,7 @@ data Distro
   Fedora(version: int)
   Rhel(version: int)
   Alpine(version: string)
+  Suse(version: string)
   Arch
   Macos(version: string)
   Other(id: string)
@@ -5276,6 +5277,49 @@ user.
     every download naming it checks against the same text even if the file is republished during
     the run; a failed fetch stays failed for the run. It is fetched at every plan, the file in
     sync included, since a new release changes the line.
+311. **A `command` runs in `dir`, given `environment`, as `user`; so do its guards** (user,
+    2026-12-17; Ansible's `chdir`, `environment` and `become_user` on `command`/`shell`). (a)
+    **The fields**: `dir` is a path; `environment` is `{string: string or secret}`, `cron`'s field
+    name with values that may be secrets; `user` is an account name, cron's and service's word for
+    the same thing. `user` wins over an enclosing `as "…"`, the narrower scope, as a task's
+    `become_user` wins over its block's; without it the `as` user is the command's. (b) **Guards
+    see what the command sees**: `unless` and `onlyIf` run in the same directory, with the same
+    variables, as the same user, at plan and in the step, so a guard answers for the command it
+    guards. `creates` and `removes` stay absolute paths (E0220), checked as the login: every path
+    in a program begins with `/`, the plan names the exact path, and `"$appDir/done"` is as short
+    to write as Ansible's relative form. (c) **How each is done**: a bare command (no `dir`, no
+    variable) runs as before, `su -s /bin/sh <user> -c <line>` for a user. Otherwise the line is
+    `/bin/sh -c 'cd <dir> || exit 1; export N=<value> …; exec <command>'`, through the same `su`
+    for a user. `su` without `-l` loads no login files and sets `HOME`, `SHELL`, `USER` and
+    `LOGNAME` to the user's, on util-linux and BusyBox alike, so `HOME` is the user's home; a
+    variable the program names is exported after that, so it wins. As for `as`, a `user` needs
+    a root login. (d) **Secrets**: a secret value is never in a script's text, the plan, the
+    recorded command, or any process's arguments (`ps`). The step reads each one from its
+    standard input, one line each in the form a probe's fed input takes (269: printable ASCII as
+    it is, every other byte `\0` and three octal digits), decodes it with `printf '%b'` into a
+    carrier variable `fettle_v<k>`, and exports it; the command's shell exports the variable from
+    its carrier and unsets the carriers before `exec`. The command's own standard input follows
+    the secrets on the same stream. A guard's probe is a fed command (269) whose input is those
+    lines. A step or guard with a secret variable withholds its error output, as a command
+    reading a secret does; a value holding a NUL cannot be carried and fails the command. (e)
+    **Names**: a variable's name is a letter or `_`, then letters, digits and `_` (E0450), given
+    once (E0451), at `fettle check` where written out and in the same words at plan. A map
+    literal whose values may be strings or secrets mixes them. (f) **Missing user or
+    directory**: the probe asks whether the user and the directory exist, and whether the user can
+    enter the directory, before the guards run. A missing one where a resource before it is still to apply and may supply it (a `user` of
+    that name; a `directory` of that path or a resource that makes it, 220) defers the command
+    to the apply, as 229 defers a guard's program: `> command migrate (no user `app` yet)`,
+    `(no directory `/srv/app` yet)`. With none, the command cannot be planned: ``there is no
+    user `app` on the host``, ``there is no directory `/srv/app` on the host``; a deferred
+    command found still lacking at apply fails in those words, and its step checks again before
+    anything runs. A directory the command's user (the login, with no `user`) cannot enter is
+    refused the same way, `` `nobody` cannot enter `/srv/app` ``, as a guard run there would answer
+    with the failed `cd`; it defers, ``(`app` cannot enter `/srv/app` yet)``, where a resource
+    before it still to apply may open it: one that makes the directory, a `directory` or `recurse`
+    of it or of one above it (owner and mode), or a `user` or `groupMember` of that user (its
+    groups). A command is ordered after the `user` it runs as and the `directory` it runs
+    in. (g) **Plan**: the setting follows the reason, `> command migrate /srv/app/.done does not
+    exist (as app in /srv/app with RAILS_ENV=production, SECRET_KEY_BASE=(secret))`.
 
 320. **The managed-file header: `${managed.comment()}`, and a string's `comment(open, close)`**
     (user, 2026-12-17; Ansible's `{{ ansible_managed | comment }}`). (a) **`managed`** is a built-in
@@ -5302,6 +5346,95 @@ user.
     comment early, is E0471; both at `fettle check` when the marker (and for E0471 the text) are
     literals, in a template too, and at evaluation for computed ones. More than two arguments, a
     non-string or a named argument is E0267, as any built-in function's.
+
+330. **`package` and `upgrade` run pacman (Arch Linux), zypper (openSUSE, SLES) and FreeBSD's `pkg`**
+    (2026-12-22; Ansible's `community.general.pacman`, `zypper` and `pkgng`). (a) **Which host.**
+    `Distro` gains `Suse(version)`: `opensuse-leap`, `opensuse-tumbleweed`, `sles` and `sles_sap`,
+    one variant as `Rhel` is one for its rebuilds, the version `VERSION_ID` as it stands (`16.0`,
+    `15.7`, a Tumbleweed snapshot). MicroOS and SLE Micro stay `Other`: their root is read-only and
+    `zypper install` cannot change it. A `match` on `host.distro` with no `_` arm must now cover
+    `Suse(_)` (E0204). Arch Linux ARM (`archarm`) is `Arch`. FreeBSD stays `Other("freebsd")`, as
+    `FreeBsd` is already a variant of `Os`, by which a program tells it; `managerFor` reads the id.
+    The facts script asks FreeBSD's `hw.physmem` where macOS has `hw.memsize`, without which its
+    facts could not be read, and lists pkg's packages for `host.hasPackage`. Services need nothing
+    new on Arch and SUSE, which run systemd; FreeBSD's rc has no provider. (b) **Probes** are one
+    command a host, take no lock and need no root (one exception, 333), and ask the repositories only
+    what can change the plan, as dnf's do (251): `pacman -Q`, then `pacman -Si` for the names that
+    need it and `pacman -Sddp` for one it does not know, which finds a provider; `rpm -q
+    --whatprovides`, then `zypper info` (the version an install would choose, whatever the
+    repositories' priorities) or `zypper search -s` (every version held); `pkg query` and `pkg
+    rquery -U`. (c) **Provided names** are the package that provides them on pacman and zypper, as on
+    dnf; pkg has none. A pacman group (`xfce4`) is refused with the command that lists it, since it
+    is no package and `pacman -S` would install all of it. (d) **Versions.** zypper and pacman take a
+    version without its release, as dnf does; pkg's is whole, its port revision and epoch included
+    (`1.26.2_1,3`). A pacman or pkg repository holds one version of a package, so another one is an
+    error that names the one held. zypper goes back to an older one with `--oldpackage`. (e)
+    **Commands**: `pacman -S --needed`, `-R` (which refuses to remove what another package needs);
+    `zypper install --no-recommends --auto-agree-with-licenses`, `remove`; `pkg install -y`, `delete
+    -y`. Recommended packages are left out as they are on apt, and a licence is accepted since the
+    program declares the package and nobody is there to answer, both as Ansible's `zypper` does.
+    (f) **The lock** (231): zypper waits by `ZYPP_LOCK_TIMEOUT`, pkg by `LOCK_RETRIES` one a second;
+    pacman cannot wait, so its step waits while `db.lck` is there, and a lock left by a killed pacman
+    then fails with pacman's own words. zypper run by root takes its lock even to search, so the
+    probes set `ZYPP_READONLY_HACK`, libzypp's own switch, which was tried against a held lock. (g)
+    **FreeBSD has not been run**: it cannot be a container on Linux. Its output is read as its manual
+    pages and source give it, under stubs. An apply there also needs `flock` (294), which FreeBSD's
+    base system lacks. (h) **Tests** run on two new targets, `leap16` and `arch`. Arch Linux's image is
+    for amd64 only and the targets' machine is arm64, so `arch` is Arch Linux ARM, its root made by
+    Alpine's pacman from the project's signed packages rather than run under emulation. Review with the
+    user.
+
+331. **On pacman only `upgrade "full"` refreshes the index, in the command that upgrades** (2026-12-22).
+    Arch Linux supports a host upgraded as a whole and nothing between: `pacman -Sy`, then `-S` of one
+    package, installs it built against libraries newer than the host's. (a) A `package` therefore
+    installs from the index as it stands, however old, and never refreshes it; an `upgrade "full"`
+    runs `pacman -Syu` (`-Su` on an index still fresh), so that no command of fettle's leaves an index
+    newer than the host. `pacman -Syu nginx` for each install was rejected: a plan of one package
+    would upgrade the host. (b) A package the index lacks is an error that says only an `upgrade
+    "full"` refreshes it; with one declared before it and still to apply, the package waits for it as
+    for a new repository (232). A host with no index, as a new image is, says so. (c) A `package`'s
+    `refresh` is refused, as it could only be kept by a partial upgrade. (d) `version = "latest"` is the
+    newest version in the index, which nothing but an `upgrade "full"` moves, so it is refused in a
+    program that declares none rather than be in sync for ever. (e) The index's age is that of the
+    directory `/var/lib/pacman/sync`, which every refresh writes to; the databases keep their servers'
+    times. A repository with no database yet makes the age unknown, so the next upgrade fetches it.
+    Review with the user.
+
+332. **zypper's informational exit statuses: 102, 103 and 106 are success, 104, 105 and 107 failure**
+    (2026-12-22). 102 (a reboot is suggested) and 103 (zypper itself was updated) follow work that is
+    done, and the reboot is the `reboot` resource's to see. 106 says a repository could not be
+    refreshed and was left out: what was asked for was installed from the others, so it is a success
+    that says so, as `apt-get update` warns of one. 104 (a name nothing has) and 105 (interrupted) are
+    failures. 107 says a package was installed and its own script failed: rpm holds it installed, so
+    the next plan would be in sync, and only failing now shows it, as apt fails for the same. 100 and
+    101 come from `patch-check` alone, which fettle does not run. Review with the user.
+
+333. **`upgrade "safe"` is `zypper update --no-allow-name-change`, and pacman and pkg have only
+    `full`** (2026-12-22). (a) A plain `zypper update` replaces a package another one obsoletes, which
+    `safe` does not; without a change of name it leaves it, seen on Leap 16. `full` is `zypper
+    dist-upgrade`, the way Tumbleweed is upgraded. It may remove an installed package that no
+    repository holds; the plan lists it. (b) pacman and pkg remove what an upgrade replaces or
+    conflicts with and have no option not to, so `safe` cannot be planned there and the message says
+    to write `full`; a `safe` that sometimes removed packages would be a promise broken quietly. For
+    the same reason a `safe` upgrade whose simulation removes a package, on any manager, is refused.
+    (c) The probes are `pacman -Sup` with what each package replaces, `zypper --xmlout … --dry-run`,
+    which only root may run (another user's `safe` is planned from `list-updates`, and `full` says to
+    set `become`), and `pkg upgrade -n`. (d) A reboot is needed on Arch as on Alpine, when the running
+    kernel's modules are gone; on SUSE when `zypper needs-rebooting` exits 102; on FreeBSD when
+    `freebsd-version -k` is not `uname -r`. Review with the user.
+
+334. **A hold is pacman's `IgnorePkg`, zypper's lock and pkg's lock** (2026-12-22; extends 298). (a) On
+    pacman a hold adds an `IgnorePkg` line of its own to `[options]` in `/etc/pacman.conf`, and a
+    release takes the name out of every such line; pacman has no command for it. The probe reads
+    `pacman-conf IgnorePkg`, included files with it. A program that manages the whole of
+    `/etc/pacman.conf` as a `file` writes its holds there instead. (b) `zypper addlock` and
+    `removelock`, read from `/etc/zypp/locks`; a lock on some versions only is no hold. (c) `pkg lock`
+    and `unlock`, read by `pkg query`. (d) pacman asked for a held package by name installs it;
+    zypper and pkg refuse, so the lock is lifted for the change and laid again, as dnf's is, and
+    lifted for good before a removal. pacman removes a held package and keeps its `IgnorePkg`, as
+    dnf keeps its lock, unless the program says `hold = false`, which releases it first (298 (a)).
+    (e) A package held by a pattern (`linux*`) counts as held, but `hold = false` on it is refused,
+    naming the pattern, which may hold other packages. Review with the user.
 
 380. **`secret.concat` takes lists** (2026-12-22; a gap met writing the Caddy package). An argument
     may be a list of strings or of secrets, whose elements are joined where the list stands, as

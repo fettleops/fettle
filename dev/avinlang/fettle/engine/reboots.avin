@@ -57,7 +57,9 @@ rebootNeedProbe(m: Manager, root: string) -> string
   val mark = m match
     Apt -> s"ls -l $root/var/run/reboot-required"
     Dnf -> "rpm -qa --qf '%{INSTALLTIME}\\n' | sort -n | tail -n 1"
-    Apk -> s"ls $root/lib/modules"
+    Zypper -> "rpm -qa --qf '%{INSTALLTIME}\\n' | sort -n | tail -n 1"
+    Pkg -> "freebsd-version -k"
+    Apk | Pacman -> s"ls $root/lib/modules"
   "export LC_ALL=C\n"
     + "need() {\n" + rebootNeedLines(m, root) + "}\n"
     + "n=$(need)\n"
@@ -109,13 +111,19 @@ class RebootProvider(val root: string = ""): Provider
     if node.field("retries").isDefined then return Err(rebootRetriesError)
     if outputs.isEmpty then return Err("the probe gave no output")
     for o in outputs
-      if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+      if not o.succeeded then return Err(
+        s"the probe failed with status ${o.code}: ${o.stderr.trim}"
+      )
     val p = readProbed(outputs.map(o -> o.stdout).mkString("\n"))
     refusal(node, p, ctx) match
       Some(e) -> return Err(e)
       None -> ()
     val still = Ok(Delta(InSync, "", [], None, p))
     if node.id.title == rebootOnChange then return still
+    if p.get("reboot-unknown").isDefined and managerOf(ctx) == Ok(Zypper)
+      return Err(
+        "this host's zypper has no `needs-rebooting` to tell whether it needs a reboot (it came with zypper 1.14)"
+      )
     if p.get("reboot-unknown").isDefined
       val lack = Lack(
         "the host has no `needs-restarting` to tell whether it needs a reboot",
