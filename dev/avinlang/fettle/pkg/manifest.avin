@@ -41,7 +41,7 @@ parseVersion(text: string) -> Option[Version]
   val parts = bare.split(".")
   if parts.length != 3 then return None
   for p in parts
-    if p.isEmpty || !p.chars.forall(c -> c.isDigit) || p.byteLength > 6 then return None
+    if p.isEmpty or not p.chars.forall(c -> c.isDigit) or p.byteLength > 6 then return None
   Some(Version(parts(0).toInt(), parts(1).toInt(), parts(2).toInt()))
 
 // The version of the fettle that is running.
@@ -53,8 +53,8 @@ val moduleNameRule: string = "letters, digits and `_`, not starting with a digit
 // Whether `n` can name a module: a letter or `_`, then letters, digits and `_`, and no word the
 // language reserves, as an import could not name one.
 isModuleName(n: string) -> bool =
-  !n.isEmpty && !keywords.contains(n) && n.chars.zipWithIndex.forall(
-    (c, i) -> c == '_' || c.isLetter && int(c) < 128 || i > 0 && c.isDigit
+  not n.isEmpty and not keywords.contains(n) and n.chars.zipWithIndex.forall(
+    (c, i) -> c == '_' or c.isLetter and int(c) < 128 or i > 0 and c.isDigit
   )
 
 // The name a package's URL gives it: its last segment without `.git`.
@@ -99,10 +99,10 @@ private class Reader(val file: string, val text: string)
   private skip(lines: bool)
     while at < n
       val c = peek()
-      if c == ' ' || c == '\t' || c == '\r' || lines && (c == '\n' || c == ',')
+      if c == ' ' or c == '\t' or c == '\r' or lines and (c == '\n' or c == ',')
         advance()
-      else if c == '#' || c == '/' && at + 1 < n && text.charAt(at + 1) == '/'
-        while at < n && peek() != '\n'
+      else if c == '#' or c == '/' and at + 1 < n and text.charAt(at + 1) == '/'
+        while at < n and peek() != '\n'
           advance()
       else
         return
@@ -120,7 +120,7 @@ private class Reader(val file: string, val text: string)
         if inBraces then return Err(failure("a `{` is never closed"))
         return Ok(out.toList)
       if peek() == '}'
-        if !inBraces then return Err(failure("a `}` closes nothing"))
+        if not inBraces then return Err(failure("a `}` closes nothing"))
         return Ok(out.toList)
       val keyLine = line
       val key = word("a key")?
@@ -129,19 +129,19 @@ private class Reader(val file: string, val text: string)
       val value: HValue =
         if peek() == '{'
           obj(within)?
-        else if peek() == '=' || peek() == ':'
+        else if peek() == '=' or peek() == ':'
           advance()
           skip(false)
           valueAt(within)?
         else
           return Err(failure(s"`$key` needs a value: write `$key = \"…\"` or `$key { … }`"))
-      if within == "package.fettle" && fettle.isEmpty then fettle = Some(
+      if within == "package.fettle" and fettle.isEmpty then fettle = Some(
         HField(key, value, keyLine)
       )
       if out.exists(f -> f.key == key) then return Err(s"$file:$keyLine: `$key` is given twice")
       out += HField(key, value, keyLine)
       skip(false)
-      if at < n && peek() != '\n' && peek() != ',' && peek() != '}'
+      if at < n and peek() != '\n' and peek() != ',' and peek() != '}'
         return Err(
           failure(s"`${peek()}` cannot follow a value; a field ends with its line or a comma")
         )
@@ -181,7 +181,7 @@ private class Reader(val file: string, val text: string)
       advance()
       var out = ""
       while true
-        if at >= n || peek() == '\n' then return Err(failure("a string is never closed"))
+        if at >= n or peek() == '\n' then return Err(failure("a string is never closed"))
         val c = peek()
         advance()
         if c == '"' then return Ok(out)
@@ -201,26 +201,26 @@ private class Reader(val file: string, val text: string)
       Ok(out)
     else
       val start = at
-      while at < n && isBare(peek())
+      while at < n and isBare(peek())
         advance()
       if at == start then return Err(failure(s"expected $what, found `${peek()}`"))
       Ok(text.slice(start, at))
 
-  private isBare(c: char) -> bool = !(
+  private isBare(c: char) -> bool = not (
     c == ' '
-      || c == '\t'
-      || c == '\r'
-      || c == '\n'
-      || c == ','
-      || c == '{'
-      || c == '}'
-      || c == '='
-      || c == ':'
-      || c == '"'
-      || c == '#'
-      || c == '['
-      || c == ']'
-      || c == '/' && at + 1 < n && text.charAt(at + 1) == '/'
+      or c == '\t'
+      or c == '\r'
+      or c == '\n'
+      or c == ','
+      or c == '{'
+      or c == '}'
+      or c == '='
+      or c == ':'
+      or c == '"'
+      or c == '#'
+      or c == '['
+      or c == ']'
+      or c == '/' and at + 1 < n and text.charAt(at + 1) == '/'
   )
 
 // --- The manifest -----------------------------------------------------------------------------
@@ -292,13 +292,13 @@ parseManifest(
         )
   for (d, i) in deps.zipWithIndex
     for e in deps.toList.take(i)
-      if e.path.isEmpty && d.path.isEmpty && e.git == d.git || e.path.isDefined && e.path == d.path
+      if e.path.isEmpty and d.path.isEmpty and e.git == d.git or e.path.isDefined and e.path == d.path
         val what = d.path.getOrElse(d.git)
         return Err(
           s"$file:${d.line}: `$what` is a dependency twice, as `${e.label}` and as `${d.label}`"
         )
       // Names that no entry gives are the packages' own, known once those are fetched.
-      if e.name.isDefined && e.name == d.name
+      if e.name.isDefined and e.name == d.name
         return Err(
           s"$file:${d.line}: `${e.path.getOrElse(e.git)}` and `${d.path.getOrElse(d.git)}` are both named `${d.name.getOrElse("")}`; give one a `name` of its own"
         )
@@ -347,7 +347,7 @@ private aboutIn(file: string, f: HField, fettle: Option[Version]) -> Result[Abou
       "fettle" -> ()
       "name" ->
         val n = textOf(file, "package", x)?
-        if !isModuleName(n)
+        if not isModuleName(n)
           return Err(s"$file:${x.line}: `$n` is no module name, which `name` is: $moduleNameRule")
         about = about with {name = Some(n)}
       "description" -> about = about with {description = Some(textOf(file, "package", x)?)}
@@ -390,7 +390,7 @@ private dependency(file: string, f: HField) -> Result[Dep, string]
           s"$file:${x.line}: `$text` is not a version; a version is three numbers, `1.2.0`"
         )
       "name" ->
-        if !isModuleName(text)
+        if not isModuleName(text)
           return Err(
             s"$file:${x.line}: `$text` is no module name, which `name` is: $moduleNameRule"
           )
@@ -411,7 +411,7 @@ private dependency(file: string, f: HField) -> Result[Dep, string]
       return Ok(Dep(f.key, "", Version(0, 0, 0), name, (0, 0), f.line, Some(p)))
     None -> ()
   val url = git match
-    Some(u) if !u.isEmpty -> u
+    Some(u) if not u.isEmpty -> u
     _ -> return Err(
       s"$file:${f.line}: the dependency `${f.key}` needs its `git` URL, or the `path` of a package on this disk"
     )
@@ -441,7 +441,7 @@ withDependency(
   val named = name.map(n -> s", name = \"$n\"").getOrElse("")
   val entry = s"$label { git = \"$url\", version = $quoted$named }"
   if m.depsClose < 0
-    val sep = if m.text.isEmpty || m.text.endsWith("\n") then "" else "\n"
+    val sep = if m.text.isEmpty or m.text.endsWith("\n") then "" else "\n"
     return s"${m.text}${sep}dependencies {\n  $entry\n}\n"
   val lineStart = m.text.lastIndexOf("\n", m.depsClose) + 1
   val before = m.text.slice(lineStart, m.depsClose)
@@ -462,11 +462,11 @@ parseSum(file: string, text: string) -> Result[List[SumEntry], string]
   val out = Buffer[SumEntry]()
   for (l, i) in text.lines.zipWithIndex
     if l.trim.isEmpty then continue
-    val ws = l.trim.split(" ").filter(w -> !w.isEmpty)
+    val ws = l.trim.split(" ").filter(w -> not w.isEmpty)
     val bad = Err(
       s"$file:${i + 1}: a line is a URL, a version, a commit and a hash, `github.com/owner/pkg v1.0.0 <commit> sha256:<hex>`"
     )
-    if ws.length != 4 || !ws(1).startsWith("v") || !ws(3).startsWith("sha256:") then return bad
+    if ws.length != 4 or not ws(1).startsWith("v") or not ws(3).startsWith("sha256:") then return bad
     parseVersion(ws(1)) match
       Some(v) -> out += SumEntry(ws(0), v, ws(2), ws(3))
       None -> return bad

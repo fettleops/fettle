@@ -53,7 +53,7 @@ data ResourceId(
 )
 
 impl Eq for ResourceId
-  equals(other: ResourceId) -> bool = kind == other.kind && title == other.title && key == other.key
+  equals(other: ResourceId) -> bool = kind == other.kind and title == other.title and key == other.key
 
 impl Hash for ResourceId
   hash() -> long = (kind, title, key).hash()
@@ -88,7 +88,7 @@ private escapedCut(key: string, quotes: bool) -> (string, bool)
       '\t' -> out.write("\\t")
       '\r' -> out.write("\\r")
       _ ->
-        if int(c) < 32 || int(c) == 127 then out.write(
+        if int(c) < 32 or int(c) == 127 then out.write(
           s"\\x${hexByte(int(c))}"
         ) else out.writeChar(c)
   (out.text, cut)
@@ -96,7 +96,7 @@ private escapedCut(key: string, quotes: bool) -> (string, bool)
 // `b`, under 256, as two hexadecimal digits.
 private hexByte(b: int) -> string
   val digits = "0123456789abcdef"
-  digits.slice(b / 16, b / 16 + 1) + digits.slice(b % 16, b % 16 + 1)
+  digits.slice(b / 16, b / 16 + 1) + digits.slice(b rem 16, b rem 16 + 1)
 
 // The identity of a resource of `kind` titled `title` with `fields`: a `lineInFile` is its path and
 // its line, a `blockInFile` its path and its name, a `replaceInFile` its path and its pattern, and an
@@ -138,7 +138,7 @@ identityOf(
 // `groupMember`'s user is named unquoted where it reads unambiguously so, as the group is
 // (decision 266): `groupMember docker deploy`.
 keyedResource(kind: string, title: string, key: string) -> ResourceId =
-  if kind == "groupMember" && key.nonEmpty && plainPath(key) then ResourceId(
+  if kind == "groupMember" and key.nonEmpty and plainPath(key) then ResourceId(
     kind,
     title,
     Some(key),
@@ -154,10 +154,10 @@ keyedResource(kind: string, title: string, key: string) -> ResourceId =
 ownKeyResource(kind: string, title: string, keys: List[(string, string)]) -> ResourceId
   if keys.isEmpty then return ResourceId(kind, title)
   val key = keys.map(
-    (n, v) -> s"$n=${if v.nonEmpty && plainPath(v) then v else quote(v)}"
+    (n, v) -> s"$n=${if v.nonEmpty and plainPath(v) then v else quote(v)}"
   ).mkString(" ")
   val label = keys.map(
-    (n, v) -> s"$n=${if v.nonEmpty && plainPath(v) then cutPlain(v) else shownKey(v)}"
+    (n, v) -> s"$n=${if v.nonEmpty and plainPath(v) then cutPlain(v) else shownKey(v)}"
   ).mkString(" ")
   ResourceId(kind, title, Some(key), Some(label))
 
@@ -181,7 +181,7 @@ iniKey(section: Option[string], option: string) -> string = section match
 // quoted only when it holds a space, a quote, a backslash or a control character:
 // `authorizedKey deploy SHA256:… (ci@build)`.
 authorizedKeyResource(title: string, key: string, path: Option[string]) -> ResourceId
-  val file = path.filter(p -> p != ".ssh/authorized_keys" && p != "~/.ssh/authorized_keys")
+  val file = path.filter(p -> p != ".ssh/authorized_keys" and p != "~/.ssh/authorized_keys")
   val before = file.map(p -> p + " ").getOrElse("")
   val read = declaredKey(key) match
     Ok(k) -> k.fingerprint.map(f -> (f, k.comment))
@@ -209,8 +209,8 @@ knownHostResource(title: string, user: Option[string], port: long) -> ResourceId
 
 // Whether `p` reads unambiguously in a name without quotes: no space, quote, backslash or control
 // character.
-private plainPath(p: string) -> bool = !p.exists(
-  c -> int(c) <= 32 || int(c) == 127 || c == '"' || c == '\\'
+private plainPath(p: string) -> bool = not p.exists(
+  c -> int(c) <= 32 or int(c) == 127 or c == '"' or c == '\\'
 )
 
 // The field that, beside its title, tells apart the resources of `kind` one title holds.
@@ -264,12 +264,12 @@ impl Value
     SecretV(_, _) -> true
     ListV(items) -> items.exists(v -> v.holdsSecret)
     SetV(items) -> items.exists(v -> v.holdsSecret)
-    MapV(es) -> es.exists((k, v) -> k.holdsSecret || v.holdsSecret)
+    MapV(es) -> es.exists((k, v) -> k.holdsSecret or v.holdsSecret)
     RecordV(_, fs) -> fs.exists((_, v) -> v.holdsSecret)
     VariantV(_, _, fs) -> fs.exists((_, v) -> v.holdsSecret)
     CommandV(_, args, stdin, _) -> args.exists(
       v -> v.holdsSecret
-    ) || stdin.exists(v -> v.holdsSecret)
+    ) or stdin.exists(v -> v.holdsSecret)
     _ -> false
 
 // The function of `params` making the text of `parts`, as fettle writes it: `a -> "${a}b"`, each parameter in braces where what follows would read as part of its name, a literal `$` as `$$`.
@@ -280,7 +280,7 @@ private functionText(params: List[string], parts: List[Value]) -> string
     rest.head match
       IntV(i) ->
         val joined = rest.tail.headOption match
-          Some(StrV(t)) -> t.charIterator().take(1).exists(c -> c.isLetterOrDigit || c == '_')
+          Some(StrV(t)) -> t.charIterator().take(1).exists(c -> c.isLetterOrDigit or c == '_')
           _ -> false
         val name = params(int(i) - 1)
         out.write(if joined then "${" + name + "}" else "$" + name)
@@ -311,22 +311,22 @@ octalDigits(v: long) -> string
   var n = v
   var digits = ""
   while n > 0
-    digits = s"${n % 8}$digits"
+    digits = s"${n rem 8}$digits"
     n = n / 8
   digits
 
 // A duration in the largest unit that divides it: `30s`, `10m`, `250ms`.
 durationText(ms: long) -> string
   if ms == 0 then return "0s"
-  if ms % 86400000 == 0 then return s"${ms / 86400000}d"
-  if ms % 3600000 == 0 then return s"${ms / 3600000}h"
-  if ms % 60000 == 0 then return s"${ms / 60000}m"
-  if ms % 1000 == 0 then s"${ms / 1000}s" else s"${ms}ms"
+  if ms rem 86400000 == 0 then return s"${ms / 86400000}d"
+  if ms rem 3600000 == 0 then return s"${ms / 3600000}h"
+  if ms rem 60000 == 0 then return s"${ms / 60000}m"
+  if ms rem 1000 == 0 then s"${ms / 1000}s" else s"${ms}ms"
 
 // A size in the largest binary unit that divides it: `512MiB`, `3B`.
 sizeText(b: long) -> string
   if b == 0 then return "0B"
-  if b % 1099511627776 == 0 then return s"${b / 1099511627776}TiB"
-  if b % 1073741824 == 0 then return s"${b / 1073741824}GiB"
-  if b % 1048576 == 0 then return s"${b / 1048576}MiB"
-  if b % 1024 == 0 then s"${b / 1024}KiB" else s"${b}B"
+  if b rem 1099511627776 == 0 then return s"${b / 1099511627776}TiB"
+  if b rem 1073741824 == 0 then return s"${b / 1073741824}GiB"
+  if b rem 1048576 == 0 then return s"${b / 1048576}MiB"
+  if b rem 1024 == 0 then s"${b / 1024}KiB" else s"${b}B"

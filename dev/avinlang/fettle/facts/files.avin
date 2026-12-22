@@ -71,13 +71,13 @@ parseFiles(paths: List[string], text: string) -> Result[List[FileRead], string]
     val k = words(1).toIntOption() match
       Some(n) -> n
       None -> continue
-    if k < 0 || k >= paths.length then return Err(s"a read names no path: `$line`")
+    if k < 0 or k >= paths.length then return Err(s"a read names no path: `$line`")
     if words(0) == "link"
       targets(k) = words.drop(2).mkString(" ")
-    else if words(0) == "file" && words.length >= 4
+    else if words(0) == "file" and words.length >= 4
       val state = words(2)
       val hash = words(3)
-      if !states.contains(state) then return Err(s"a read has no state: `$line`")
+      if not states.contains(state) then return Err(s"a read has no state: `$line`")
       found(k) = if words.length == 8 then FileRead(
         paths(k),
         state,
@@ -107,7 +107,7 @@ private octal(m: string) -> string
 readFiles(t: Transport, paths: List[string]) -> Result[List[FileRead], string]
   if paths.isEmpty then return Ok([])
   val ran = t.run(filesScript(paths)?, Array.empty[byte]()).mapErr(e -> e.message)?
-  if !ran.succeeded then return Err(s"reading files ${ran.endingText}: ${ran.err.trim}")
+  if not ran.succeeded then return Err(s"reading files ${ran.endingText}: ${ran.err.trim}")
   parseFiles(paths, ran.out)
 
 // The most rounds of reads one evaluation may take: a path computed from what another read gave
@@ -127,7 +127,7 @@ withReads[T](
   var rounds = 0
   while true
     val e = evaluate(f)
-    val wanted = unread(e).filter(p -> !f.files.exists(r -> r.path == p))
+    val wanted = unread(e).filter(p -> not f.files.exists(r -> r.path == p))
     if wanted.isEmpty then return Ok((f, e))
     if rounds == readRounds then return Err(
       s"`host.file` still asks for new paths after $readRounds rounds of reads"
@@ -148,9 +148,9 @@ fileJson(r: FileRead) -> string
 // A read from the facts' JSON.
 fileIn(j: Json) -> Result[FileRead, string]
   val path = j.get("path").flatMap(v -> v.asString).getOrElse("")
-  if !path.startsWith("/") then return Err(s"the file `$path` of the facts is not an absolute path")
+  if not path.startsWith("/") then return Err(s"the file `$path` of the facts is not an absolute path")
   val state = j.get("state").flatMap(v -> v.asString).getOrElse("")
-  if !states.contains(state) then return Err(
+  if not states.contains(state) then return Err(
     s"the file `$path` of the facts has no state (${states.mkString(", ")})"
   )
   val text = (k: string) -> j.get(k).flatMap(v -> v.asString)

@@ -103,7 +103,7 @@ val localeKind: KindSpec = KindSpec(
 
 // Whether `c` may be in a sysctl key: a letter, a digit, or one of `_-.:/@+`.
 private sysctlKeyChar(c: char) -> bool =
-  'a' <= c <= 'z' || 'A' <= c <= 'Z' || '0' <= c <= '9' || "_-.:/@+".contains(s"$c")
+  'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or "_-.:/@+".contains(s"$c")
 
 // Why `key` is not a kernel setting's name written with dots (`net.ipv4.ip_forward`), or `None` when
 // it is one: words of letters, digits and `_-:@+` joined by single dots, a word after the first
@@ -112,12 +112,12 @@ private sysctlKeyChar(c: char) -> bool =
 sysctlKeyError(key: string) -> Option[string]
   val words = key.split(".")
   val good = key.nonEmpty
-    && !key.startsWith("-")
-    && key.forall(c -> sysctlKeyChar(c))
-    && words.forall(
-      w -> w.nonEmpty && !w.startsWith("/") && !w.endsWith("/") && !w.contains("//")
+    and not key.startsWith("-")
+    and key.forall(c -> sysctlKeyChar(c))
+    and words.forall(
+      w -> w.nonEmpty and not w.startsWith("/") and not w.endsWith("/") and not w.contains("//")
     )
-  if good && words(0).contains("/") then Some(
+  if good and words(0).contains("/") then Some(
     s"`$key` is written with slashes: write a sysctl key with dots, as `sysctl -a` lists it (`net.ipv4.ip_forward`)"
   )
   else if good then None
@@ -132,7 +132,7 @@ sysctlPath(key: string) -> string = key.split(".").map(w -> w.replace("/", "."))
 // Why a sysctl's `value` is refused, or `None`: it is one line, and not empty.
 sysctlValueError(value: string) -> Option[string] =
   if value.trim.isEmpty then Some("`value` is empty, and a kernel setting is set to a value")
-  else if value.exists(c -> int(c) < 32 && c != '\t' || int(c) == 127) then Some(
+  else if value.exists(c -> int(c) < 32 and c != '\t' or int(c) == 127) then Some(
     "`value` is one line of text, and this holds a line end or a control character"
   )
   else None
@@ -142,11 +142,11 @@ sysctlValueError(value: string) -> Option[string] =
 // in all, as the kernel keeps it.
 hostnameError(name: string) -> Option[string]
   val label = (l: string) ->
-    1 <= l.byteLength <= 63 && !l.startsWith("-") && !l.endsWith("-") && l.forall(
-      c -> 'a' <= c <= 'z' || 'A' <= c <= 'Z' || '0' <= c <= '9' || c == '-'
+    1 <= l.byteLength <= 63 and not l.startsWith("-") and not l.endsWith("-") and l.forall(
+      c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '-'
     )
   if name.byteLength > 64 then Some(s"`$name` is longer than a host name's 64 characters")
-  else if name.nonEmpty && name.split(".").forall(l -> label(l)) then None
+  else if name.nonEmpty and name.split(".").forall(l -> label(l)) then None
   else Some(
     s"`$name` is not a host name: labels of letters, digits and `-`, joined by dots, none beginning or ending with `-`"
   )
@@ -154,15 +154,15 @@ hostnameError(name: string) -> Option[string]
 // Why `zone` is not a time zone's name (`UTC`, `America/Montreal`, `Etc/GMT+5`), or `None` when it
 // is one: words of letters, digits and `_-+` joined by single slashes.
 timezoneError(zone: string) -> Option[string] =
-  if zone.nonEmpty && zone.split("/").forall(
+  if zone.nonEmpty and zone.split("/").forall(
     w -> w.nonEmpty
-      && w.forall(
+      and w.forall(
         c -> 'a' <= c <= 'z'
-          || 'A' <= c <= 'Z'
-          || '0' <= c <= '9'
-          || c == '_'
-          || c == '-'
-          || c == '+'
+          or 'A' <= c <= 'Z'
+          or '0' <= c <= '9'
+          or c == '_'
+          or c == '-'
+          or c == '+'
       )
   ) then None
   else Some(
@@ -173,7 +173,7 @@ timezoneError(zone: string) -> Option[string] =
 // word of `/etc/fstab`, not empty and holding no white space or `#`.
 mountWordError(field: string, text: string) -> Option[string] =
   if text.isEmpty then Some(s"`$field` is empty, and it is a field of the mount's /etc/fstab line")
-  else if text.exists(c -> int(c) <= 32 || int(c) == 127 || c == '#') then Some(
+  else if text.exists(c -> int(c) <= 32 or int(c) == 127 or c == '#') then Some(
     s"`$field` is one word of the mount's /etc/fstab line, and `$text` holds white space or a `#`"
   )
   else None
@@ -181,7 +181,7 @@ mountWordError(field: string, text: string) -> Option[string] =
 // Why the path `path` cannot be a mount point, or `None`: a word of an `/etc/fstab` line holds no
 // white space, `#` or `\`, which the file would need escaped.
 mountPointError(path: string) -> Option[string] =
-  if path.exists(c -> int(c) <= 32 || int(c) == 127 || c == '#' || c == '\\') then Some(
+  if path.exists(c -> int(c) <= 32 or int(c) == 127 or c == '#' or c == '\\') then Some(
     s"`$path` holds white space, a `#` or a `\\`, which a mount point's /etc/fstab line cannot hold as written"
   )
   else None
@@ -197,7 +197,7 @@ val mountedAbsent: string =
 
 // Whether the locale `name` is one the C library holds itself (`C`, `POSIX`, `C.UTF-8`), which no
 // package provides and nothing generates.
-localeBuiltin(name: string) -> bool = name == "C" || name == "POSIX" || name.startsWith("C.")
+localeBuiltin(name: string) -> bool = name == "C" or name == "POSIX" or name.startsWith("C.")
 
 // Why `name` is not a locale's name, or `None` when it is one: `C` or `POSIX`, or a language and
 // territory of letters, digits and `_` starting with a letter (`en_CA`), then a `.` and a character
@@ -205,17 +205,17 @@ localeBuiltin(name: string) -> bool = name == "C" || name == "POSIX" || name.sta
 // (`latin`), the last two each optional.
 localeError(name: string) -> Option[string]
   val word = (w: string, extra: string) -> w.nonEmpty
-    && w.forall(
-      c -> 'a' <= c <= 'z' || 'A' <= c <= 'Z' || '0' <= c <= '9' || extra.contains(s"$c")
+    and w.forall(
+      c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or extra.contains(s"$c")
     )
   val at = name.indexOf("@")
   val main = if at < 0 then name else name.slice(0, at)
-  val modifierOk = at < 0 || word(name.slice(at + 1, name.byteLength), "")
+  val modifierOk = at < 0 or word(name.slice(at + 1, name.byteLength), "")
   val dot = main.indexOf(".")
   val base = if dot < 0 then main else main.slice(0, dot)
-  val charsetOk = dot < 0 || word(main.slice(dot + 1, main.byteLength), "-")
-  val first = base.nonEmpty && base.slice(0, 1).forall(c -> 'a' <= c <= 'z' || 'A' <= c <= 'Z')
-  if first && word(base, "_") && charsetOk && modifierOk then None
+  val charsetOk = dot < 0 or word(main.slice(dot + 1, main.byteLength), "-")
+  val first = base.nonEmpty and base.slice(0, 1).forall(c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z')
+  if first and word(base, "_") and charsetOk and modifierOk then None
   else Some(
     s"`$name` is not a locale: a locale is named as `locale -a` and /usr/share/i18n/SUPPORTED name it (`en_US.UTF-8`, `C.UTF-8`)"
   )
@@ -301,8 +301,8 @@ debconfQuestionError(question: string) -> Option[string]
   val slash = question.indexOf("/")
   if (
     slash > 0
-      && slash < question.byteLength - 1
-      && !question.exists(c -> int(c) <= 32 || int(c) == 127)
+      and slash < question.byteLength - 1
+      and not question.exists(c -> int(c) <= 32 or int(c) == 127)
   ) then None
   else Some(
     s"`$question` is not a debconf question: one is named `<owner>/<name>`, as `debconf-show <package>` lists them (`tzdata/Areas`)"
@@ -311,10 +311,10 @@ debconfQuestionError(question: string) -> Option[string]
 // Why `value` is not an answer to a question of the type `kind`, or `None` when it is one: a
 // `boolean` is answered `true` or `false`, and no answer holds a line end.
 debconfValueError(kind: string, value: string) -> Option[string] =
-  if value.exists(c -> c == '\n' || c == '\r') then Some(
+  if value.exists(c -> c == '\n' or c == '\r') then Some(
     "a debconf answer is one line"
   )
-  else if kind == "boolean" && value != "true" && value != "false" then Some(
+  else if kind == "boolean" and value != "true" and value != "false" then Some(
     s"a `boolean` question is answered `\"true\"` or `\"false\"`, and this is `\"$value\"`"
   )
   else None
@@ -336,7 +336,7 @@ val upgradeKind: KindSpec = KindSpec(
 
 // Why `title` is not the mode of an `upgrade`, or `None` when it is one: `safe` or `full`.
 upgradeModeError(title: string) -> Option[string] =
-  if title == "safe" || title == "full" then None
+  if title == "safe" or title == "full" then None
   else Some(
     s"an `upgrade` is titled by its mode, `safe` (nothing is removed) or `full` (what the upgrade needs may be installed or removed), and `$title` is neither"
   )
@@ -353,7 +353,7 @@ val rebootOnChange: string = "on change"
 
 // Why `title` does not say when a `reboot` is made, or `None` when it does.
 rebootWhenError(title: string) -> Option[string] =
-  if title == rebootIfNeeded || title == rebootOnChange then None
+  if title == rebootIfNeeded or title == rebootOnChange then None
   else Some(
     s"a `reboot` is titled by when it is made, `if needed` (the system asks for one) or `on change` (an `on … -> restart` asks for one), and `$title` is neither"
   )
@@ -507,8 +507,8 @@ private val refusedUnderVar: List[string] = [
 normalAbsolute(p: string) -> string
   val parts = Buffer[string]()
   for seg in p.split("/")
-    if seg == ".." && !parts.isEmpty then parts.remove(parts.length - 1)
-    else if !(seg.isEmpty || seg == "." || seg == "..") then parts += seg
+    if seg == ".." and not parts.isEmpty then parts.remove(parts.length - 1)
+    else if not (seg.isEmpty or seg == "." or seg == "..") then parts += seg
   s"/${parts.mkString("/")}"
 
 // Why `purge` refuses the directory `path` (absolute and normal), or `None` where it may purge it.
@@ -551,11 +551,11 @@ private val refusedUnderEtc: List[string] = ["pam.d", "ssh", "sudoers.d"]
 refusedRecurse(path: string) -> Option[string]
   val all = path.split("/").filter(p -> p.nonEmpty)
   // macOS keeps `/etc`, `/tmp` and `/var` in `/private`.
-  val parts = if all.length > 1 && all(0) == "private" then all.drop(1) else all
+  val parts = if all.length > 1 and all(0) == "private" then all.drop(1) else all
   val refused =
     if parts.length == 0 then true
     else if systemTop.contains(parts(0)) then true
-    else if parts.length > 1 && parts(0) == "etc" then refusedUnderEtc.contains(parts(1))
+    else if parts.length > 1 and parts(0) == "etc" then refusedUnderEtc.contains(parts(1))
     else parts.length match
       1 -> sharedTop.contains(parts(0))
       2 -> parts(0) match
@@ -624,9 +624,9 @@ val commandKind: KindSpec = KindSpec(
 // Why `name` cannot be a variable of a command's `environment` (decision 311), if it cannot: a shell
 // variable's name, a letter or `_` and then letters, digits and `_`.
 variableNameError(name: string) -> Option[string]
-  val first = name.take(1).forall(c -> 'a' <= c <= 'z' || 'A' <= c <= 'Z' || c == '_')
-  val rest = name.forall(c -> 'a' <= c <= 'z' || 'A' <= c <= 'Z' || '0' <= c <= '9' || c == '_')
-  if name.isEmpty || !first || !rest then Some(
+  val first = name.take(1).forall(c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or c == '_')
+  val rest = name.forall(c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_')
+  if name.isEmpty or not first or not rest then Some(
     s"`$name` is not a variable's name: a letter or `_`, then letters, digits and `_`"
   ) else None
 
@@ -850,19 +850,19 @@ waitTargetOf(title: string) -> Result[WaitTarget, string]
   val refused = Err(
     s"a `waitFor` is titled by what it waits for, `port <number>`, an `http://` or `https://` URL, or an absolute path, and `$title` is none of them"
   )
-  if title.exists(c -> int(c) < 32 || int(c) == 127) then return refused
+  if title.exists(c -> int(c) < 32 or int(c) == 127) then return refused
   if title.startsWith("port ")
     val digits = title.slice(5, title.byteLength)
-    if digits.isEmpty || digits.byteLength > 5 || !digits.forall(
+    if digits.isEmpty or digits.byteLength > 5 or not digits.forall(
       c -> '0' <= c <= '9'
     ) then return refused
     val n = digits.toLongOption().getOrElse(0)
-    if n < 1 || n > 65535 then return Err(s"a port is 1 to 65535, and `$title` names $n")
+    if n < 1 or n > 65535 then return Err(s"a port is 1 to 65535, and `$title` names $n")
     return Ok(PortWait(int(n)))
-  if title.startsWith("http://") || title.startsWith("https://")
+  if title.startsWith("http://") or title.startsWith("https://")
     if title.exists(
       c -> c == ' '
-    ) || title.byteLength <= title.indexOf("//") + 2 then return refused
+    ) or title.byteLength <= title.indexOf("//") + 2 then return refused
     return Ok(UrlWait(title))
   if title.startsWith("/") then Ok(PathWait(title)) else refused
 
@@ -902,21 +902,21 @@ val waitStatusEmpty: string = "`status` lists the HTTP statuses that will do, an
 // Why a `waitFor`'s `contains` is refused: it is one line, and not empty.
 waitContainsError(text: string) -> Option[string] =
   if text.isEmpty then Some("`contains` is empty, and every answer holds the empty text")
-  else if text.contains("\n") || text.contains("\r") then Some(
+  else if text.contains("\n") or text.contains("\r") then Some(
     "`contains` is one line of text, and this holds a line end"
   )
   else None
 
 // Why a `waitFor`'s `address` is refused: a host name or an IP address, with no space in it.
 waitAddressError(text: string) -> Option[string] =
-  if text.nonEmpty && !text.exists(c -> int(c) <= 32 || int(c) == 127) then None
+  if text.nonEmpty and not text.exists(c -> int(c) <= 32 or int(c) == 127) then None
   else Some(s"`address` is a host name or an IP address, and `$text` is not one")
 
 // Why `revision` is not a commit's full SHA-1 (40 hexadecimal digits, in either case), or `None` when
 // it is one (decision 169).
 gitRevisionError(revision: string) -> Option[string] =
-  if revision.byteLength == 40 && revision.forall(
-    c -> '0' <= c <= '9' || 'a' <= c <= 'f' || 'A' <= c <= 'F'
+  if revision.byteLength == 40 and revision.forall(
+    c -> '0' <= c <= '9' or 'a' <= c <= 'f' or 'A' <= c <= 'F'
   ) then None
   else Some(
     s"`revision` is a commit's full SHA-1, 40 hexadecimal digits, and `$revision` is not one: a branch is followed with `branch`, a tag with `tag`"
@@ -932,13 +932,13 @@ val gitTargetFields: Vector[string] = ["revision", "branch", "tag"]
 gitRefNameError(field: string, name: string) -> Option[string]
   val parts = name.split('/')
   val refused =
-    name.isEmpty || name == "@" || name.startsWith(
+    name.isEmpty or name == "@" or name.startsWith(
       "-"
-    ) || name.startsWith("/") || name.endsWith("/")
-      || name.endsWith(".") || name.endsWith(".lock") || name.contains("..") || name.contains("//")
-      || name.contains("@{") || parts.exists(p -> p.startsWith(".") || p.endsWith(".lock"))
-      || name.exists(c -> int(c) <= 32 || int(c) == 127 || "~^:?*[\\".exists(x -> x == c))
-  if !refused then None
+    ) or name.startsWith("/") or name.endsWith("/")
+      or name.endsWith(".") or name.endsWith(".lock") or name.contains("..") or name.contains("//")
+      or name.contains("@{") or parts.exists(p -> p.startsWith(".") or p.endsWith(".lock"))
+      or name.exists(c -> int(c) <= 32 or int(c) == 127 or "~^:?*[\\".exists(x -> x == c))
+  if not refused then None
   else Some(
     s"`$field` is the name of a $field as git writes it (`main`, `release/1.4`, `v1.4.0`), and `$name` is not one"
   )
@@ -946,8 +946,8 @@ gitRefNameError(field: string, name: string) -> Option[string]
 // Why an `archive`'s or a `download`'s `sha256` is not a SHA-256 digest (64 hexadecimal digits, in
 // either case), or `None` when it is one (decision 196).
 sha256Error(hash: string) -> Option[string] =
-  if hash.byteLength == 64 && hash.forall(
-    c -> '0' <= c <= '9' || 'a' <= c <= 'f' || 'A' <= c <= 'F'
+  if hash.byteLength == 64 and hash.forall(
+    c -> '0' <= c <= '9' or 'a' <= c <= 'f' or 'A' <= c <= 'F'
   ) then None
   else Some(
     s"`sha256` is a SHA-256 digest, 64 hexadecimal digits, and `$hash` is not one: what is fetched is checked against it"
@@ -964,10 +964,10 @@ val sha256NeitherError: string = "a `download` needs the field `sha256` or `sha2
 // (decision 310): the checksum file is what the download is checked against, so it is fetched only
 // over TLS.
 sha256FromError(url: string) -> Option[string] =
-  if !url.startsWith("https://") || url.byteLength == 8 then Some(
+  if not url.startsWith("https://") or url.byteLength == 8 then Some(
     s"`sha256From` is the https URL of a checksum file, and `$url` is not one: the file says what the download must hash to, so it is fetched only over TLS"
   )
-  else if url.exists(c -> int(c) <= 32 || int(c) == 127) then Some(
+  else if url.exists(c -> int(c) <= 32 or int(c) == 127) then Some(
     s"the URL `$url` holds a space or a control character"
   )
   else None

@@ -24,7 +24,7 @@ providersWith(kinds: OwnKinds) -> (string) -> Option[Provider] = k -> builtinPro
   None -> if kinds.declares(k) then Some(OwnKindProvider(kinds)) else None
 
 // Exit statuses of a probe that say its command could not be run at all: not executable, not found.
-couldNotRun(code: int) -> bool = code == 126 || code == 127
+couldNotRun(code: int) -> bool = code == 126 or code == 127
 
 // The program a command that could not be run lacked: the one the shell names on standard error
 // (`sh: 1: ufw: not found`, `bash: line 1: ufw: command not found`), else the program of a `cmd(…)`
@@ -68,7 +68,7 @@ withheld(text: string, secret: Option[string]) -> string = secret match
 
 class OwnKindProvider(val kinds: OwnKinds): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    if node.user.nonEmpty && !ctx.root then return Err(
+    if node.user.nonEmpty and not ctx.root then return Err(
       s"running as `${node.user}` needs a root login"
     )
     val c = kinds.probe(node)?
@@ -132,21 +132,21 @@ class OwnKindProvider(val kinds: OwnKinds): Provider
   override changeDoes(node: Node, delta: Delta, action: string, ctx: Context) -> bool
     val p = delta.current
     val exit = p.value("exit").toIntOption().getOrElse(0)
-    if couldNotRun(exit) || !kinds.offers(node.id.kind, action) then return false
+    if couldNotRun(exit) or not kinds.offers(node.id.kind, action) then return false
     kinds.judge(node, p.rest.getOrElse(""), p.value("stderr"), exit) match
-      Ok(j) if !j.ok -> kinds.action(node, action).map(c -> c == j.apply).getOrElse(false)
+      Ok(j) if not j.ok -> kinds.action(node, action).map(c -> c == j.apply).getOrElse(false)
       _ -> false
 
   // A resource may make `dir` when its kind's `makes` names `dir` or a directory below it, as
   // `mkdir -p` makes every directory on the way to the one it names; a kind without `makes`, or whose
   // `makes` stops (its plan says why), makes none.
   override mayMakeDirectory(node: Node, dir: string) -> bool = kinds.makes(node) match
-    Ok(Some(dirs)) -> dirs.exists(m -> m == dir || m.startsWith(dir + "/"))
+    Ok(Some(dirs)) -> dirs.exists(m -> m == dir or m.startsWith(dir + "/"))
     _ -> false
 
   // An action the kind declares runs its command as one step, whatever the probe found.
   override action(node: Node, action: string, ctx: Context) -> Result[Vector[Step], string]
-    if node.user.nonEmpty && !ctx.root then return Err(
+    if node.user.nonEmpty and not ctx.root then return Err(
       s"running as `${node.user}` needs a root login"
     )
     commandStep(kinds.action(node, action)?, node, ctx)

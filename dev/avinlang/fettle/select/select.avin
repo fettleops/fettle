@@ -44,8 +44,8 @@ termsOf(value: string) -> Result[Vector[Term], string]
     val comma = rest.indexOf(",")
     val space = rest.indexOf(" ")
     if (space >= 0
-        && (comma < 0 || space < comma)
-        && !rest.slice(space, rest.byteLength).trim.startsWith(","))
+        and (comma < 0 or space < comma)
+        and not rest.slice(space, rest.byteLength).trim.startsWith(","))
       out += ResourceT(rest.slice(0, space), rest.slice(space, rest.byteLength).trim)
       return Ok(out.toVector)
     val word = (if comma < 0 then rest else rest.slice(0, comma)).trim
@@ -62,7 +62,7 @@ termsOf(value: string) -> Result[Vector[Term], string]
 namesRole(
     name: string,
     role: string,
-) -> bool = role == name || !name.contains(".") && role.endsWith(s".$name")
+) -> bool = role == name or not name.contains(".") and role.endsWith(s".$name")
 
 // Whether the kind `name` names the kind the program knows as `kind`: by that name, or, where two
 // modules declare a kind of one name (`a.mark` and `b.mark`), by their own (`mark`), which is both.
@@ -83,7 +83,7 @@ impl Term
       namesKind(
         k,
         n.id.kind,
-      ) && t == n.id.title || written == n.id.shown || k == "directory" && n.tree.nonEmpty && n.tree == t
+      ) and t == n.id.title or written == n.id.shown or k == "directory" and n.tree.nonEmpty and n.tree == t
 
   // Whether it names `n` where the roles `calls`, outermost first, declare it.
   names(n: Node, calls: List[string]) -> bool = self match
@@ -91,11 +91,11 @@ impl Term
     _ -> namesResource(n)
 
   // Whether it names any declaration of `n`.
-  namesAny(n: Node) -> bool = namesResource(n) || n.calls.exists(c -> names(n, c))
+  namesAny(n: Node) -> bool = namesResource(n) or n.calls.exists(c -> names(n, c))
 
 impl Selection
   // Whether it selects everything.
-  whole -> bool = only.isEmpty && skip.isEmpty
+  whole -> bool = only.isEmpty and skip.isEmpty
 
   // How `n` stands. Each call that declares a resource is judged by itself, and one that is wanted
   // and not skipped selects it: a package two roles declare is still planned when one is skipped.
@@ -104,7 +104,7 @@ impl Selection
     val calls: List[List[string]] = if n.calls.isEmpty then [[]] else n.calls
     val skipped = (c: List[string]) -> skip.exists(t -> t.names(n, c))
     if calls.exists(
-      c -> (only.isEmpty || only.exists(t -> t.names(n, c))) && !skipped(c)
+      c -> (only.isEmpty or only.exists(t -> t.names(n, c))) and not skipped(c)
     ) then Selected
     else if calls.exists(skipped) then SetAside
     else Unnamed
@@ -117,10 +117,10 @@ impl Selection
       graphs: Vector[Graph],
       near: (string, Vector[string]) -> Option[string],
   ) -> Option[string]
-    if whole || graphs.isEmpty then return None
+    if whole or graphs.isEmpty then return None
     val has = (t: Term) -> graphs.exists(g -> g.nodes.exists(n -> t.namesAny(n)))
     for t in only ++ skip.filter(x -> x.isResource)
-      if !has(t)
+      if not has(t)
         return Some(t match
           RoleT(r) -> s"the role `$r` declares nothing on the hosts planned"
           ResourceT(k, _) ->
@@ -130,7 +130,7 @@ impl Selection
                 if namesKind(
                   k,
                   n.id.kind,
-                ) && !known.contains(plainName(n)) then known += plainName(n)
+                ) and not known.contains(plainName(n)) then known += plainName(n)
             val hint = near(t.shown, known.toVector) match
               Some(x) -> s"; did you mean `$x`?"
               None if t.shown.contains(

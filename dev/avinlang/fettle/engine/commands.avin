@@ -51,7 +51,7 @@ private data Setting(dir: Option[string], env: Vector[(string, Value)], user: st
 
 impl Setting
   // Whether a command runs where the login's shell starts, with no variable added.
-  bare -> bool = dir.isEmpty && env.isEmpty
+  bare -> bool = dir.isEmpty and env.isEmpty
 
   // Whether a variable's value is a secret.
   secret -> bool = env.exists((_, v) -> v.holdsSecret)
@@ -127,7 +127,7 @@ private settledLine(c: Value, s: Setting) -> Result[string, string]
   s.dir match
     Some(d) -> inner.write(s"cd ${quote(d)?} || exit 1; ")
     None -> ()
-  if !s.env.isEmpty
+  if not s.env.isEmpty
     val words = Buffer[string]()
     val carriers = Buffer[string]()
     for ((n, v), k) in s.env.zipWithIndex
@@ -137,7 +137,7 @@ private settledLine(c: Value, s: Setting) -> Result[string, string]
           words += s"$n=\"$$${carrier(k)}\""
           carriers += carrier(k)
     inner.write(s"export ${words.mkString(" ")}; ")
-    if !carriers.isEmpty then inner.write(s"unset ${carriers.mkString(" ")}; ")
+    if not carriers.isEmpty then inner.write(s"unset ${carriers.mkString(" ")}; ")
   inner.write(s"exec ${bareLine(c)?}")
   val shell = quote(inner.text)?
   if s.user.isEmpty then Ok(s"/bin/sh -c $shell") else Ok(
@@ -179,8 +179,8 @@ private noDirectory(dir: string) -> string = s"there is no directory `$dir` on t
 // The lack of the directory `d`: a `directory` of it, or a resource that makes it, may supply it.
 private directoryLack(d: string) -> Lack = Lack(
   s"there is no directory `$d`",
-  n -> n.id == ResourceId("directory", d) && !removal(n) || makesDirectory(n, d),
-  n -> n.id.kind == "directory" || likelyMaker(n, d),
+  n -> n.id == ResourceId("directory", d) and not removal(n) or makesDirectory(n, d),
+  n -> n.id.kind == "directory" or likelyMaker(n, d),
 )
 
 // The setting of `s` as a plan shows it after a command's reason: `(as postgres in /srv/app with
@@ -191,7 +191,7 @@ private settingShown(s: Setting) -> string
   s.dir match
     Some(d) -> parts += s"in $d"
     None -> ()
-  if !s.env.isEmpty then parts += "with " + s.env.map(
+  if not s.env.isEmpty then parts += "with " + s.env.map(
     (n, v) -> s"$n=${valueShown(v)}"
   ).mkString(", ")
   if parts.isEmpty then "" else s"(${parts.mkString(" ")})"
@@ -234,7 +234,7 @@ private exists(p: string) -> string = s"[ -e $p ] || [ -L $p ]"
 
 impl Guards
   // Whether the command has no guard.
-  none -> bool = creates.isEmpty && removes.isEmpty && unless.isEmpty && onlyIf.isEmpty
+  none -> bool = creates.isEmpty and removes.isEmpty and unless.isEmpty and onlyIf.isEmpty
 
   // The probe commands of the guards, in the order `creates`, `removes`, `unless`, `onlyIf`.
   probes -> Vector[Command]
@@ -305,16 +305,16 @@ guardVerdict(
         if applying then return Err(lackCause(node, ctx, lack).getOrElse(why))
         leftToEarlier(node, ctx, lack, why)?
         return Ok(GuardsDeferred(program))
-      if name == "unless" && o.succeeded then return Ok(GuardedOff)
-      if name == "onlyIf" && !o.succeeded then return Ok(GuardedOff)
+      if name == "unless" and o.succeeded then return Ok(GuardedOff)
+      if name == "onlyIf" and not o.succeeded then return Ok(GuardedOff)
   Ok(Unguarded)
 
 // The guards of the command `node`, checked, in its setting `s`.
 private guardsOf(node: Node, s: Setting, ctx: Context) -> Result[Guards, string]
-  if s.user.nonEmpty && !ctx.root then return Err(s"running as `${s.user}` needs a root login")
+  if s.user.nonEmpty and not ctx.root then return Err(s"running as `${s.user}` needs a root login")
   val unless = guardLine(node, "unless", s)?
   val onlyIf = guardLine(node, "onlyIf", s)?
-  val fed = s.secret && (unless.isDefined || onlyIf.isDefined)
+  val fed = s.secret and (unless.isDefined or onlyIf.isDefined)
   Ok(
     Guards(
       guardPath(node, "creates")?,
@@ -391,7 +391,7 @@ private runStep(node: Node, guarded: bool, ctx: Context) -> Result[Step, string]
       secretReads(s) + settingChecks(s)? + before + line + "\n",
       input.toArray(),
       line,
-      secret || s.secret,
+      secret or s.secret,
       ok,
       failTextOf(node)?,
     )
@@ -405,7 +405,9 @@ private deferred(note: string, why: string) -> Delta =
 class CommandProvider(): Provider
   // `creates` and `removes` look for a path; `unless` and `onlyIf` run a command of the user's, whose
   // answer may change by itself.
-  override steady(node: Node) -> bool = node.field("unless").isEmpty && node.field("onlyIf").isEmpty
+  override steady(
+      node: Node
+  ) -> bool = node.field("unless").isEmpty and node.field("onlyIf").isEmpty
 
   // The probes of the setting, then of the guards.
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
@@ -421,7 +423,7 @@ class CommandProvider(): Provider
     val none = Probed([], None)
     val shown = settingShown(s)
     // A command only a trigger runs is judged when it is triggered.
-    if g.none && !isTrue(node, "always") then return Ok(Delta(InSync, "", [], None, none))
+    if g.none and not isTrue(node, "always") then return Ok(Delta(InSync, "", [], None, none))
     val setting = settingProbes(s)?.length
     if outputs.length != setting + g.probes.length then return Err("the probes gave no output")
     var at = 0
@@ -448,7 +450,7 @@ class CommandProvider(): Provider
       if path.isDefined
         val o = outputs(at)
         at += 1
-        if !o.succeeded then return Err(
+        if not o.succeeded then return Err(
           s"the `$name` probe failed with status ${o.code}: ${o.stderr.trim}"
         )
         val there = readProbed(o.stdout).value(name) == "yes"
@@ -513,10 +515,10 @@ private urlOf(node: Node) -> Result[string, string]
     Some(u) -> u
     None -> return Err("a download needs a `url`")
   val schemes = ["https://", "http://", "ftp://", "file://"]
-  if !schemes.exists(s -> url.startsWith(s)) then return Err(
+  if not schemes.exists(s -> url.startsWith(s)) then return Err(
     s"`$url` is not an https, http, ftp or file URL"
   )
-  if url.exists(c -> int(c) <= 32 || int(c) == 127) then return Err(
+  if url.exists(c -> int(c) <= 32 or int(c) == 127) then return Err(
     s"the URL `$url` holds a space or a control character"
   )
   Ok(url)
@@ -547,7 +549,7 @@ private wantedHash(node: Node, ctx: Context) -> Result[(string, Option[string]),
 
 // Whether the host can fetch: the probe found `curl` or `wget`.
 private fetchable(fetcher: string) -> Result[string, string] =
-  if fetcher == "curl" || fetcher == "wget" then Ok(fetcher) else Err(
+  if fetcher == "curl" or fetcher == "wget" then Ok(fetcher) else Err(
     "the host has neither `curl` nor `wget` to fetch with"
   )
 
@@ -595,7 +597,7 @@ class DownloadProvider(): Provider
           words += s"fetch $url (sha256 ${shortHash(f.sha256)} -> ${shortHash(sha)})"
         val attrs = attributeChanges(node, f)
         changes ++= attrs
-        if !attrs.isEmpty then words += changesText(attrs)
+        if not attrs.isEmpty then words += changesText(attrs)
         if changes.isEmpty then Ok(Delta(InSync, "", [], None, p))
         else Ok(Delta(Modify, words.mkString(", "), changes.toVector, None, p))
       k -> Err(s"the path is ${kindWords(k)}, not a file")
@@ -605,9 +607,9 @@ class DownloadProvider(): Provider
     val p = quote(path)?
     val f = foundIn(delta.current)?
     val fetch = delta.op == Create
-      || f.kind == "link"
-      || delta.changes.exists(c -> c.field == "sha256")
-    if !fetch
+      or f.kind == "link"
+      or delta.changes.exists(c -> c.field == "sha256")
+    if not fetch
       val lines = changedAttributeLines(node, p, delta.changes)?
       return Ok([Step(script(lines), Array.empty[byte](), lines.trim)])
     val url = quote(urlOf(node)?)?

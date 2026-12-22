@@ -56,9 +56,9 @@ private pad(level: int) -> string = "  ".repeat(level)
 // leading spaces, and never more than it has.
 private placed(c: Comment, col: int) -> string
   val shift = col - (c.span.start.column - 1)
-  if shift == 0 || !c.text.contains("\n") then return c.text
+  if shift == 0 or not c.text.contains("\n") then return c.text
   c.text.split("\n").zipWithIndex.map((l, i) ->
-    if i == 0 || l.isEmpty then l
+    if i == 0 or l.isEmpty then l
     else if shift > 0 then " ".repeat(shift) + l
     else dropSpaces(l, -shift)
   ).mkString("\n")
@@ -67,14 +67,14 @@ private placed(c: Comment, col: int) -> string
 private dropSpaces(l: string, n: int) -> string
   var s = l
   var left = n
-  while left > 0 && s.startsWith(" ")
+  while left > 0 and s.startsWith(" ")
     s = s.drop(1)
     left -= 1
   s
 
 // The column, counted from 0, after `written` is written from column `col`.
 private endColumn(col: int, written: string) -> int
-  if !written.contains("\n") then col + written.charCount else written.split("\n").last.charCount
+  if not written.contains("\n") then col + written.charCount else written.split("\n").last.charCount
 
 // The text of a file as it is written, with what it needs to place comments and blank lines and to
 // keep broken the bracketed lists written with a comma after their last item (`trailingCommas`, the
@@ -97,26 +97,26 @@ class Printer(
 
   file(f: SourceFile)
     pending ++= comments
-    if !f.moduleName.isEmpty
+    if not f.moduleName.isEmpty
       val at = firstCodeLine()
       gap(at, 0, false)
       line(0, s"module ${f.moduleName}", at)
     var first = true
     for i in f.imports
-      gap(i.span.start.line, 0, first && !f.moduleName.isEmpty)
+      gap(i.span.start.line, 0, first and not f.moduleName.isEmpty)
       first = false
       writeImport(i)
     var previous: Option[(Span, string)] = None
-    var start = f.moduleName.isEmpty && f.imports.isEmpty
+    var start = f.moduleName.isEmpty and f.imports.isEmpty
     for d in f.decls
       val s = d.extent
       // A declaration written directly under a one-line declaration of its sort stays with it.
       val together = previous match
         Some(
           (p, sort)
-        ) -> p.start.line == p.end.line && s.start.line == p.end.line + 1 && sort == sortOf(d)
+        ) -> p.start.line == p.end.line and s.start.line == p.end.line + 1 and sort == sortOf(d)
         None -> false
-      gap(s.start.line, 0, !start && !together)
+      gap(s.start.line, 0, not start and not together)
       start = false
       writeDecl(d)
       lastLine = max(lastLine, s.end.line)
@@ -125,7 +125,7 @@ class Printer(
   // The first line that is neither blank nor only comments: the module line's.
   private firstCodeLine() -> int
     var l = 1
-    while blankLines.contains(l) || comments.exists(c -> fills(c, l))
+    while blankLines.contains(l) or comments.exists(c -> fills(c, l))
       l += 1
     l
 
@@ -133,30 +133,30 @@ class Printer(
   // when nothing stands before it, its last when nothing comes after it.
   private fills(c: Comment, l: int) -> bool =
     c.span.start.line <= l <= c.span.end.line
-      && (c.ownLine || l > c.span.start.line)
-      && (c.alone || l < c.span.end.line)
+      and (c.ownLine or l > c.span.start.line)
+      and (c.alone or l < c.span.end.line)
 
   // Writes the comments standing before the source line `at`, at `level`, with a blank line where the
   // source had one; `blank` asks for one before them in any case, unless nothing is written yet.
   private gap(at: int, level: int, blank: bool)
     var wantBlank = blank
-    while !pending.isEmpty && pending(0).span.start.line < at
+    while not pending.isEmpty and pending(0).span.start.line < at
       val c = pending.remove(0)
       if blankBetween(lastLine, c.span.start.line) then wantBlank = true
-      if wantBlank && !out.text.isEmpty then out.write("\n")
+      if wantBlank and not out.text.isEmpty then out.write("\n")
       wantBlank = false
       out.write(s"${pad(level)}${placed(c, 2 * level)}\n")
       lastLine = max(lastLine, c.span.end.line)
     if blankBetween(lastLine, at) then wantBlank = true
-    if wantBlank && !out.text.isEmpty then out.write("\n")
+    if wantBlank and not out.text.isEmpty then out.write("\n")
     lastLine = max(lastLine, at)
 
   private blankBetween(from: int, until: int) -> bool = blankLines.exists(b -> from < b < until)
 
   private flushAll(level: int)
-    while !pending.isEmpty
+    while not pending.isEmpty
       val c = pending.remove(0)
-      if blankBetween(lastLine, c.span.start.line) && !out.text.isEmpty then out.write("\n")
+      if blankBetween(lastLine, c.span.start.line) and not out.text.isEmpty then out.write("\n")
       out.write(s"${pad(level)}${placed(c, 2 * level)}\n")
       lastLine = max(lastLine, c.span.end.line)
 
@@ -166,10 +166,10 @@ class Printer(
   private line(level: int, text: string, at: int)
     out.write(pad(level))
     var col = 2 * level
-    while (!pending.isEmpty
-        && pending(0).ownLine
-        && !pending(0).alone
-        && pending(0).span.start.line == at)
+    while (not pending.isEmpty
+        and pending(0).ownLine
+        and not pending(0).alone
+        and pending(0).span.start.line == at)
       val written = s"${placed(pending.remove(0), col)} "
       out.write(written)
       col = endColumn(col, written)
@@ -177,7 +177,7 @@ class Printer(
     val code = indented(text, level + 1)
     out.write(code)
     col = endColumn(col, code)
-    while !pending.isEmpty && !pending(0).ownLine && pending(0).span.start.line == at
+    while not pending.isEmpty and not pending(0).ownLine and pending(0).span.start.line == at
       val written = s" ${placed(pending.remove(0), col + 1)}"
       out.write(written)
       col = endColumn(col, written)
@@ -199,9 +199,9 @@ class Printer(
   // after its last parameter.
   private paramsWhole(level: int, whole: string, params: List[Param], at: int) -> bool =
     params.isEmpty
-      || fits(level, whole)
-        && !commentWithin(at, params.last.span.end.line)
-        && !commaAround(params.head.span.start.offset, params.last.span.end.offset)
+      or fits(level, whole)
+        and not commentWithin(at, params.last.span.end.line)
+        and not commaAround(params.head.span.start.offset, params.last.span.end.offset)
 
   // `head(` and the parameters, one a line, each with its comma.
   private openParams(level: int, head: string, params: List[Param], at: int)
@@ -222,7 +222,7 @@ class Printer(
   // Whether brackets around the offsets `from` to `until` were closed right after a comma: for a
   // header's parameters and an import's names, which no other bracket encloses.
   private commaAround(from: int, until: int) -> bool = trailingCommas.exists(
-    (o, c) -> o < from && until <= c
+    (o, c) -> o < from and until <= c
   )
 
   // An import on one line when it fits, holds no comment and was not written with a comma after its
@@ -231,9 +231,9 @@ class Printer(
     val at = i.span.start.line
     val whole = showImport(i)
     val keep = i.names.isEmpty
-      || fits(0, whole)
-        && !commentWithin(at, i.names.last.1.end.line)
-        && !commaAround(i.names.head.1.start.offset, i.names.last.1.end.offset)
+      or fits(0, whole)
+        and not commentWithin(at, i.names.last.1.end.line)
+        and not commaAround(i.names.head.1.start.offset, i.names.last.1.end.offset)
     if keep
       line(0, whole, at)
       return
@@ -248,7 +248,7 @@ class Printer(
     d match
       DataD(x) ->
         val head = s"${if x.isPrivate then "private " else ""}data ${x.name}"
-        if x.params.isEmpty && !x.variants.isEmpty then line(0, head, at)
+        if x.params.isEmpty and not x.variants.isEmpty then line(0, head, at)
         else paramLines(0, head, x.params, "", at)
         for v in x.variants
           gap(v.span.start.line, 1, false)
@@ -277,7 +277,7 @@ class Printer(
         val a = if x.alias.isEmpty then "" else s" as ${x.alias}"
         val head = s"apply ${x.target}$a ->"
         x.calls match
-          [c] if fits(0, s"$head ${showExpr(c)}") && !forced(c) -> line(
+          [c] if fits(0, s"$head ${showExpr(c)}") and not forced(c) -> line(
             0,
             s"$head ${showExpr(c)}",
             at,
@@ -293,9 +293,9 @@ class Printer(
         // Settings and hosts stay in the order written; settings first where the tree does not say.
         var fs = x.fields
         var hs = x.hosts
-        while !fs.isEmpty || !hs.isEmpty
-          val hostNext = !hs.isEmpty
-            && (fs.isEmpty || hs.head.span.start.offset < fs.head.extent.start.offset)
+        while not fs.isEmpty or not hs.isEmpty
+          val hostNext = not hs.isEmpty
+            and (fs.isEmpty or hs.head.span.start.offset < fs.head.extent.start.offset)
           if hostNext
             writeHost(hs.head)
             hs = hs.tail
@@ -311,11 +311,11 @@ class Printer(
   // whole; else broken as any value after an `=` is (`assigned`).
   private fnBody(head: string, body: Expr, at: int)
     val shown = showExpr(body)
-    val free = !forced(body) && !commentWithin(at, body.extent.end.line)
-    if (!(fits(0, s"$head $shown") && free)
-        && oneLine(1, shown)
-        && free
-        && !(body is MatchE(_, _, _)))
+    val free = not forced(body) and not commentWithin(at, body.extent.end.line)
+    if (not (fits(0, s"$head $shown") and free)
+        and oneLine(1, shown)
+        and free
+        and not (body is MatchE(_, _, _)))
       line(0, head, at)
       line(1, shown, body.extent.start.line)
     else
@@ -338,11 +338,11 @@ class Printer(
   // widest under it is narrower.
   private under(head: string, v: Expr, level: int, at: int) -> bool
     // A function value stays after its `=`: outside brackets no line end may follow the `=`.
-    val placed = (v is MatchE(_, _, _)) || (v is IfE(_, _, _, _)) || (v is LambdaE(_, _, _))
-    if placed || fits(level, s"$head${showExpr(v)}") then return false
+    val placed = (v is MatchE(_, _, _)) or (v is IfE(_, _, _, _)) or (v is LambdaE(_, _, _))
+    if placed or fits(level, s"$head${showExpr(v)}") then return false
     if firstOperandWholeUnder(head, v, level) then return true
     val after = measured(head, v, level, at)
-    after > width && measured("", v, level + 1, v.extent.start.line) < after
+    after > width and measured("", v, level + 1, v.extent.start.line) < after
 
   // Whether `v` is an operator chain whose first operand, which may break, does not fit after `head`
   // at `level` and fits whole a level in; or a chain of method calls whose first call, with what it
@@ -352,14 +352,14 @@ class Printer(
       val p = precedence(op)
       val x = chain(v, p).head.1
       val shown = showExpr(x)
-      tightness(x) >= leftLeast(x, p) && !forced(x) && !fits(
+      tightness(x) >= leftLeast(x, p) and not forced(x) and not fits(
         level,
         s"$head$shown",
-      ) && oneLine(level + 1, shown)
+      ) and oneLine(level + 1, shown)
     _ if methodCalls(v) >= 2 ->
       val x = firstLink(v)
       val shown = showExpr(x)
-      !forced(x) && !fits(level, s"$head$shown") && oneLine(level + 1, shown)
+      not forced(x) and not fits(level, s"$head$shown") and oneLine(level + 1, shown)
     _ -> false
 
   // The widest line of code `value` writes for `head`, `v` at `level`, written to a printer of its own
@@ -410,8 +410,8 @@ class Printer(
             [ValS(WildP(_), None, f, _)] if f is FailE(_, _) ->
               val head = s"${showPattern(a.pattern)} ->"
               val shown = showExpr(f)
-              val free = !commentWithin(a.span.start.line, f.extent.end.line)
-              if !(fits(level + 1, s"$head $shown") && free) && oneLine(level + 2, shown) && free
+              val free = not commentWithin(a.span.start.line, f.extent.end.line)
+              if not (fits(level + 1, s"$head $shown") and free) and oneLine(level + 2, shown) and free
                 line(level + 1, head, a.span.start.line)
                 line(level + 2, shown, f.extent.start.line)
               else
@@ -472,15 +472,15 @@ class Printer(
         val whole = s"$head${showExpr(v)}$tail"
         // An `if` that may go under its `=` does so where a branch holds a text over lines.
         val ifUnder = (v is IfE(_, _, _, _))
-          && tail.isEmpty
-          && (
-            head.isEmpty || head.endsWith("= ") || head.endsWith("-> ")
+          and tail.isEmpty
+          and (
+            head.isEmpty or head.endsWith("= ") or head.endsWith("-> ")
           )
         if (fits(level, whole)
-            && !forced(v)
-            && !commentWithin(at, v.extent.end.line)
-            && !(
-              ifUnder && whole.contains("\n")
+            and not forced(v)
+            and not commentWithin(at, v.extent.end.line)
+            and not (
+              ifUnder and whole.contains("\n")
             ))
           line(level, whole, at)
           return
@@ -491,22 +491,22 @@ class Printer(
             else
               line(level, head.trim, at)
               ifLines(v, level + 1, v.extent.start.line)
-          _ if methodCalls(v) >= 2 && !fits(level, whole) -> chainLines(head, v, level, at, tail)
+          _ if methodCalls(v) >= 2 and not fits(level, whole) -> chainLines(head, v, level, at, tail)
           CallE(FieldE(target, n, _), args, _) if breaksAtBracket(head, target, level, at) ->
             value(head, target, level, at, s".$n(${args.map(a -> showArg(a)).mkString(", ")})$tail")
           CallE(FieldE(target, n, s), args, close) if chained(head, target, n, level) ->
             value(head, target, level, at, "")
             gap(s.end.line, level + 1, false)
             callLines(s".$n", args, close, level + 1, s.end.line, tail)
-          CallE(callee, args, close) if !args.isEmpty ->
+          CallE(callee, args, close) if not args.isEmpty ->
             callLines(s"$head${showExpr(callee)}", args, close, level, at, tail)
-          ListE(items, close) if !items.isEmpty ->
+          ListE(items, close) if not items.isEmpty ->
             line(level, s"$head[", at)
             for x in items
               gap(x.extent.start.line, level + 1, false)
               value("", x, level + 1, x.extent.start.line, ",")
             line(level, s"]$tail", close.end.line)
-          MapE(entries, close) if !entries.isEmpty ->
+          MapE(entries, close) if not entries.isEmpty ->
             line(level, s"$head{", at)
             for (k, x) in entries
               gap(k.extent.start.line, level + 1, false)
@@ -518,7 +518,7 @@ class Printer(
               gap(x.extent.start.line, level + 1, false)
               value("", x, level + 1, x.extent.start.line, ",")
             line(level, s")$tail", close.end.line)
-          WithE(target, fields, close) if !fields.isEmpty ->
+          WithE(target, fields, close) if not fields.isEmpty ->
             line(level, s"$head${operand(target, 7)} with {", at)
             for f in fields
               gap(f.span.start.line, level + 1, false)
@@ -551,11 +551,11 @@ class Printer(
     val head = s"${showPattern(a.pattern)} ->"
     val at = a.span.start.line
     val shown = showExpr(a.body)
-    val free = !forced(a.body) && !commentWithin(at, a.body.extent.end.line)
-    if (!(fits(level, s"$head $shown") && free)
-        && oneLine(level + 1, shown)
-        && free
-        && !(a.body is MatchE(_, _, _)))
+    val free = not forced(a.body) and not commentWithin(at, a.body.extent.end.line)
+    if (not (fits(level, s"$head $shown") and free)
+        and oneLine(level + 1, shown)
+        and free
+        and not (a.body is MatchE(_, _, _)))
       line(level, head, at)
       line(level + 1, shown, a.body.extent.start.line)
     else
@@ -565,24 +565,24 @@ class Printer(
   // then carries on the line above a level in: where `target` is written without parentheses and
   // either the line up to the `(` does not fit or `target` itself may not stay on one line.
   private chained(head: string, target: Expr, n: string, level: int) -> bool =
-    tightness(target) >= 7 && (!fits(level, s"$head${showExpr(target)}.$n(") || forced(target))
+    tightness(target) >= 7 and (not fits(level, s"$head${showExpr(target)}.$n(") or forced(target))
 
   // Whether a method call on `target`, written after `head` at `level`, follows the bracket that
   // closes `target` on its line: where `target` is a bracketed list, a call or a `with` that itself
   // breaks.
   private breaksAtBracket(head: string, target: Expr, level: int, at: int) -> bool
     val bracketed = target match
-      ListE(items, _) -> !items.isEmpty
-      MapE(entries, _) -> !entries.isEmpty
+      ListE(items, _) -> not items.isEmpty
+      MapE(entries, _) -> not entries.isEmpty
       TupleE(items, _) -> items.length > 1
-      CallE(_, args, _) -> !args.isEmpty
-      WithE(_, fields, _) -> !fields.isEmpty
+      CallE(_, args, _) -> not args.isEmpty
+      WithE(_, fields, _) -> not fields.isEmpty
       _ -> false
     bracketed
-      && (
+      and (
         forced(target)
-          || !fits(level, s"$head${showExpr(target)}")
-          || commentWithin(at, target.extent.end.line)
+          or not fits(level, s"$head${showExpr(target)}")
+          or commentWithin(at, target.extent.end.line)
       )
 
   // `head`, the chain of method calls `v` and `tail` at `level`, broken before each method call after
@@ -596,7 +596,7 @@ class Printer(
     var cur = v
     var fields = ""
     var done = false
-    while !done
+    while not done
       cur match
         CallE(FieldE(t, n, s), args, close) if tightness(t) >= 7 ->
           calls += (n, args, s, close, fields)
@@ -625,7 +625,7 @@ class Printer(
     var short = oneLine(level, s"else ${showExpr(last)}")
     for (c, t) in arms
       heads += s"${if heads.isEmpty then "" else "else "}if ${showExpr(c)}"
-      short = short && oneLine(level, s"${heads.last} then ${showExpr(t)}")
+      short = short and oneLine(level, s"${heads.last} then ${showExpr(t)}")
     for ((c, t), i) in arms.zipWithIndex
       val from = if i == 0 then at else c.extent.start.line
       if i > 0 then gap(from, level, false)
@@ -647,8 +647,8 @@ class Printer(
   // followed by a comma, and `)tail` on a line of its own.
   private callLines(open: string, args: List[Arg], close: Span, level: int, at: int, tail: string)
     val whole = s"$open(${args.map(a -> showArg(a)).mkString(", ")})$tail"
-    val kept = !args.isEmpty && commaBefore(close.end.offset) || args.exists(a -> forced(a.value))
-    if args.isEmpty || fits(level, whole) && !kept && !commentWithin(at, close.end.line)
+    val kept = not args.isEmpty and commaBefore(close.end.offset) or args.exists(a -> forced(a.value))
+    if args.isEmpty or fits(level, whole) and not kept and not commentWithin(at, close.end.line)
       line(level, whole, at)
       return
     line(level, s"$open(", at)
@@ -671,15 +671,15 @@ class Printer(
       val target = callee match
         FieldE(t, _, _) if tightness(t) >= 7 -> forced(t)
         _ -> false
-      target || !args.isEmpty && commaBefore(s.end.offset) || args.exists(a -> forced(a.value))
-    ListE(items, s) -> !items.isEmpty && commaBefore(s.end.offset) || items.exists(x -> forced(x))
-    MapE(entries, s) -> !entries.isEmpty && commaBefore(s.end.offset) || entries.exists(
+      target or not args.isEmpty and commaBefore(s.end.offset) or args.exists(a -> forced(a.value))
+    ListE(items, s) -> not items.isEmpty and commaBefore(s.end.offset) or items.exists(x -> forced(x))
+    MapE(entries, s) -> not entries.isEmpty and commaBefore(s.end.offset) or entries.exists(
       (_, x) -> forced(x)
     )
-    TupleE(items, s) -> items.length > 1 && (
-      commaBefore(s.end.offset) || items.exists(x -> forced(x))
+    TupleE(items, s) -> items.length > 1 and (
+      commaBefore(s.end.offset) or items.exists(x -> forced(x))
     )
-    WithE(_, fields, s) -> !fields.isEmpty && commaBefore(s.end.offset) || fields.exists(
+    WithE(_, fields, s) -> not fields.isEmpty and commaBefore(s.end.offset) or fields.exists(
       f -> forced(f.value)
     )
     LambdaE(_, body, _) -> forced(body)
@@ -689,12 +689,12 @@ class Printer(
       forcedOperand(
         operands.head.1,
         leftLeast(operands.head.1, p),
-      ) || operands.tail.exists(o -> forcedOperand(o.1, p + 1))
+      ) or operands.tail.exists(o -> forcedOperand(o.1, p + 1))
     _ -> false
 
   // Whether the operand `x`, of an operator binding as tightly as `least`, is written as a value that
   // may not stay on one line; one in parentheses is always whole.
-  private forcedOperand(x: Expr, least: int) -> bool = tightness(x) >= least && forced(x)
+  private forcedOperand(x: Expr, least: int) -> bool = tightness(x) >= least and forced(x)
 
 // Whether `text` fits at `level`. Text holding a `"""…"""` text spans lines (`indented`): what
 // counts is its first line and its last, which carry the code around the text; the lines between
@@ -704,7 +704,7 @@ private fits(level: int, text: string) -> bool = codeWidth(level, text) <= width
 // How wide `text` written at `level` is, as `fits` counts: for a `"""…"""` text over lines, the wider
 // of its first line and its last.
 private codeWidth(level: int, text: string) -> int
-  if !text.contains("\n") then return level * 2 + text.charCount
+  if not text.contains("\n") then return level * 2 + text.charCount
   val lines = text.split("\n")
   max(level * 2 + lines.head.charCount, (level + 1) * 2 + lines.last.charCount)
 
@@ -712,13 +712,13 @@ private codeWidth(level: int, text: string) -> int
 // `"""…"""` text puts line ends in code, so its lines and its closing quotes line up one level past
 // the line it begins on, and the quotes' column is the margin taken off its lines.
 private indented(text: string, level: int) -> string
-  if !text.contains("\n") then return text
+  if not text.contains("\n") then return text
   text.split("\n").zipWithIndex.map(
-    (l, i) -> if i == 0 || l.isEmpty then l else pad(level) + l
+    (l, i) -> if i == 0 or l.isEmpty then l else pad(level) + l
   ).mkString("\n")
 
 // Whether `text` stays on one line at `level`: it fits and holds no line end.
-private oneLine(level: int, text: string) -> bool = !text.contains("\n") && fits(level, text)
+private oneLine(level: int, text: string) -> bool = not text.contains("\n") and fits(level, text)
 
 // The branches of the `if` expression `e` with a condition, in order, each `else if` among them, and
 // the last `else`'s value.
@@ -742,7 +742,7 @@ private firstLink(e: Expr) -> Expr = e match
   _ -> e
 
 // Whether a line may begin with `op` to carry on the line before, so a chain of it may be broken.
-private continuing(op: string) -> bool = op != ".." && op != "..<"
+private continuing(op: string) -> bool = op != ".." and op != "..<"
 
 // The operands of the chain `e` of operators binding as tightly as `p`, each after the operator
 // before it; the first after none.
@@ -793,9 +793,9 @@ precedence(op: string) -> int = op match
 // parentheses: as tightly as the operator, which reads left to right, except that a comparison keeps
 // parentheses around a comparison on its left (`(a == b) == c`), which reads to people as a chain of
 // comparisons otherwise. An `is` there needs none (`x is none == true`).
-private leftLeast(l: Expr, p: int) -> int = if p == 3 && (
+private leftLeast(l: Expr, p: int) -> int = if p == 3 and (
   l is BinaryE(_, _, _, _)
-) && tightness(l) == 3 then 4 else p
+) and tightness(l) == 3 then 4 else p
 
 // The precedence of an expression where it is an operand: an operator's, or above every operator.
 private tightness(e: Expr) -> int = e match
@@ -858,7 +858,7 @@ showExpr(e: Expr) -> string = e match
 // A function value's parameters and its `->`, with the space after it: `p -> `, `(a, b) -> `,
 // `((a, b)) -> `.
 private lambdaHead(e: Expr) -> string = e match
-  LambdaE([p], _, _) if !(p is TupleP(_, _)) -> s"${showPattern(p)} -> "
+  LambdaE([p], _, _) if not (p is TupleP(_, _)) -> s"${showPattern(p)} -> "
   LambdaE(ps, _, _) -> s"(${ps.map(p -> showPattern(p)).mkString(", ")}) -> "
   _ -> ""
 
@@ -869,8 +869,8 @@ private showArg(a: Arg) -> string = if a.name.isEmpty then showExpr(
 // A string, `sh"…"` or `cmd"…"` (after `prefix`) as written. Written over lines, a `"""…"""` form
 // keeps its lines under a margin (`indented`); on one line its closing quotes follow the text.
 private showString(prefix: string, parts: List[StrPart], multiline: bool, s: Span) -> string =
-  if !multiline then s"$prefix\"${showParts(parts, false, false)}\""
-  else if s.start.line != s.end.line then s"$prefix\"\"\"\n${showParts(parts, true, false, !prefix.isEmpty)}\n\"\"\""
+  if not multiline then s"$prefix\"${showParts(parts, false, false)}\""
+  else if s.start.line != s.end.line then s"$prefix\"\"\"\n${showParts(parts, true, false, not prefix.isEmpty)}\n\"\"\""
   else s"$prefix\"\"\"${showParts(parts, true, true)}\"\"\""
 
 // A string's pieces as written: an interpolation of a name as `$name` where no name character follows
@@ -895,7 +895,7 @@ showParts(
         // A backslash not yet written, waiting on whether a line end follows it.
         var held = false
         for c in t.charIterator()
-          if run > 0 && c != '"'
+          if run > 0 and c != '"'
             out.write(quoteRun(run, false))
             run = 0
           if held
@@ -909,11 +909,11 @@ showParts(
             '\\' -> out.write("\\\\")
             '\t' -> out.write("\\t")
             '\r' -> out.write("\\r")
-            '\n' -> if multiline && !closesAfter then out.writeChar(c) else out.write("\\n")
+            '\n' -> if multiline and not closesAfter then out.writeChar(c) else out.write("\\n")
             _ -> out.writeChar(c)
         if held then out.write("\\\\")
-        if run > 0 then out.write(quoteRun(run, closesAfter && i == parts.length - 1))
-      ExprP(NameE(n, _)) if !n.isEmpty && !nameCharFollows(
+        if run > 0 then out.write(quoteRun(run, closesAfter and i == parts.length - 1))
+      ExprP(NameE(n, _)) if not n.isEmpty and not nameCharFollows(
         parts.toVector,
         i + 1,
       ) -> out.write(s"$$$n")
@@ -928,7 +928,7 @@ private showRegexParts(parts: List[StrPart]) -> string
   for (p, i) in parts.zipWithIndex
     p match
       TextP(t) -> out.write(rawText(t, i + 1 < parts.length))
-      ExprP(NameE(n, _)) if !n.isEmpty && !nameCharFollows(
+      ExprP(NameE(n, _)) if not n.isEmpty and not nameCharFollows(
         parts.toVector,
         i + 1,
       ) -> out.write(s"$$$n")
@@ -943,7 +943,7 @@ private nameCharFollows(parts: Vector[StrPart], i: int) -> bool
   parts(i) match
     TextP(t) ->
       for c in t.charIterator()
-        return c.isLetterOrDigit || c == '_'
+        return c.isLetterOrDigit or c == '_'
       false
     _ -> false
 
@@ -952,5 +952,5 @@ private nameCharFollows(parts: Vector[StrPart], i: int) -> bool
 private quoteRun(n: int, last: bool) -> string
   val out = StringWriter()
   for k in 0 ..< n
-    out.write(if !last && n >= 3 && k % 3 == 2 then "\\\"" else "\"")
+    out.write(if not last and n >= 3 and k rem 3 == 2 then "\\\"" else "\"")
   out.text

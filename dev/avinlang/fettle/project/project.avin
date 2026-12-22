@@ -64,10 +64,10 @@ impl Project
 inside(dir: string, rel: string) -> Result[string, string]
   if leavesPackage(rel) then return Err("is outside the package")
   val at = fs.join(dir, rel)
-  if !fs.exists(at) then return Ok(at)
+  if not fs.exists(at) then return Ok(at)
   val resolved = fs.canonicalize(at).mapErr(e -> e.message)?
   val base = fs.canonicalize(dir).mapErr(e -> e.message)?
-  if resolved == base || resolved.startsWith(s"$base/") then Ok(at) else Err(
+  if resolved == base or resolved.startsWith(s"$base/") then Ok(at) else Err(
     "leads out of the package through a link"
   )
 
@@ -76,12 +76,12 @@ inside(dir: string, rel: string) -> Result[string, string]
 // the two with one `/` between, however the root ends.
 under(root: string, rel: string) -> string =
   if rel.isEmpty then if root.isEmpty then "." else root
-  else if root == "." || root.isEmpty then rel
+  else if root == "." or root.isEmpty then rel
   else fs.join(root, rel)
 
 // `root` as a message names it: the current directory by its absolute path.
 private named(root: string) -> string =
-  if root == "." || root.isEmpty then fs.absolute(".").getOrElse(".") else root
+  if root == "." or root.isEmpty then fs.absolute(".").getOrElse(".") else root
 
 // The module of the directory `dir`, relative to the root: its path with `.` for `/`.
 moduleOfDir(dir: string) -> string = dir.replace("/", ".")
@@ -114,14 +114,14 @@ private walk(
       unread += s"$e"
       []
   for n in names
-    if n.startsWith(".") || top && n == vendorDir then continue
+    if n.startsWith(".") or top and n == vendorDir then continue
     val rel = if dir.isEmpty then n else s"$dir/$n"
     val at = under(root, rel)
     if fs.isLink(at)
-      if n.endsWith(suffix) && fs.exists(at) && !fs.isDir(at) then found(at, rel, out, unread)
+      if n.endsWith(suffix) and fs.exists(at) and not fs.isDir(at) then found(at, rel, out, unread)
     else if fs.isDir(at)
       val project = fs.exists(fs.join(at, manifestFile))
-      if !project || nested then walk(root, rel, suffix, out, unread, nested, project)
+      if not project or nested then walk(root, rel, suffix, out, unread, nested, project)
     else if n.endsWith(suffix)
       found(at, rel, out, unread)
 
@@ -165,7 +165,7 @@ private dirOf(rel: string) -> string
 // The manifests are read before any `.fettle` file, so a project or a package that needs a later
 // fettle is refused for that, and not for what this one does not know in it.
 load(root: string, cache: string = defaultCache()) -> Result[Project, string]
-  if !fs.isDir(under(root, "")) then return Err(s"`${named(root)}` is not a directory")
+  if not fs.isDir(under(root, "")) then return Err(s"`${named(root)}` is not a directory")
   val sources = findFiles(root, ".fettle")?
   if sources.isEmpty then return Err(s"`${named(root)}` holds no `.fettle` files")
   val packages = projectPackages(root, cache)?
@@ -195,7 +195,7 @@ fromTexts(root: string, texts: List[(string, string)], packages: List[Package] =
   // The modules already reported as named like a package, so each is reported once.
   val clashed = Buffer[string]()
   for (rel, text) in texts
-    if !rel.endsWith(".fettle") then continue
+    if not rel.endsWith(".fettle") then continue
     val pkg = packages.find(p -> rel.startsWith(s"${p.prefix}/"))
     // The path as the package sees it, from its own root.
     val own = pkg.map(p -> rel.slice(p.prefix.byteLength + 1, rel.byteLength)).getOrElse(rel)
@@ -204,7 +204,7 @@ fromTexts(root: string, texts: List[(string, string)], packages: List[Package] =
     val m = moduleOfDir(dirOf(own))
     val f = p.file
     val first = Span(rel, Pos(0, 1, 1), Pos(0, 1, 1))
-    if !f.moduleName.isEmpty && f.moduleName != m
+    if not f.moduleName.isEmpty and f.moduleName != m
       diagnostics += Diagnostic(
         "E0151",
         s"this file is in ${if m.isEmpty then (if pkg.isDefined then "the package's root" else "the project's root") else s"`${dirOf(rel)}/`"}, so its module is ${if m.isEmpty then "the root module" else s"`$m`"}, not `${f.moduleName}`",
@@ -217,7 +217,7 @@ fromTexts(root: string, texts: List[(string, string)], packages: List[Package] =
     val clashing = pkg.map(x -> x.deps).getOrElse(names)
     val top = m.split(".")(0)
     val module = pkg.map(x -> inPackage(x.name, m)).getOrElse(m)
-    if !m.isEmpty && clashing.contains(top) && !clashed.contains(module)
+    if not m.isEmpty and clashing.contains(top) and not clashed.contains(module)
       clashed += module
       diagnostics += Diagnostic(
         "E0157",
@@ -260,7 +260,7 @@ fromTexts(root: string, texts: List[(string, string)], packages: List[Package] =
         )
   val templates = Buffer[Template]()
   for (rel, text) in texts
-    if !rel.endsWith(".tmpl") then continue
+    if not rel.endsWith(".tmpl") then continue
     val m = packages.find(p -> rel.startsWith(s"${p.prefix}/")) match
       Some(p) -> inPackage(
         p.name,

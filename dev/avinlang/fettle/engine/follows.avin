@@ -51,7 +51,7 @@ private val contentless: Vector[string] = ["owner", "group", "mode", "fileMode"]
 // Whether the kind edits part of a file, every change of it rewriting the file.
 private edits(
     kind: string
-) -> bool = kind == "lineInFile" || kind == "blockInFile" || kind == "replaceInFile" || kind == "iniSetting"
+) -> bool = kind == "lineInFile" or kind == "blockInFile" or kind == "replaceInFile" or kind == "iniSetting"
 
 // The paths `node` writes when it is changed: its own path, and an archive's `into`; a
 // `nodeModules`'s `node_modules`. A kind whose writes are not known (a `command`, a `package`) writes
@@ -69,7 +69,7 @@ private writesOf(node: Node) -> Vector[string]
 // resource reads.
 private effectOf(e: Entry) -> Option[Effect]
   if e.may then return Some(Unsure)
-  if !e.changing then return None
+  if not e.changing then return None
   val d = e.delta match
     Ok(x) -> x
     Err(_) -> return None
@@ -78,7 +78,7 @@ private effectOf(e: Entry) -> Option[Effect]
     Create -> Some(Appears)
     Remove -> Some(Vanishes)
     Modify ->
-      if !d.changes.isEmpty && d.changes.forall(
+      if not d.changes.isEmpty and d.changes.forall(
         c -> contentless.contains(c.field)
       ) then None else Some(Rewritten)
     _ -> None
@@ -92,7 +92,7 @@ private readsOf(node: Node, found: Probed) -> Vector[Read]
       for r in pathField(node, "requirements").toVector ++ found.entries.filter(
         (k, _) -> k == "read"
       ).map((_, v) -> v)
-        if !out.exists(x -> x.path == r) then out += Read(r, Hashed)
+        if not out.exists(x -> x.path == r) then out += Read(r, Hashed)
       out.toVector
     "nodeModules" ->
       val lock = found.value("lock")
@@ -120,18 +120,18 @@ private soleGuard(node: Node) -> bool =
 // resources that write in its tree only an archive's unpacking bears on it. An edit of a file is
 // planned against the file as the edits of it before it leave it, so those are no cause.
 private bears(reader: Node, r: Read, writer: Node, w: string, effect: Effect) -> Option[bool]
-  if r.how == Tree && writer.id.kind != "archive" then return None
+  if r.how == Tree and writer.id.kind != "archive" then return None
   if edits(
     reader.id.kind
-  ) && edits(writer.id.kind) && writer.id.title == reader.id.title then return None
+  ) and edits(writer.id.kind) and writer.id.title == reader.id.title then return None
   val same = r.path == w
-  if !same && !below(r.path, w) && !(r.how == Tree && below(w, r.path)) then return None
+  if not same and not below(r.path, w) and not (r.how == Tree and below(w, r.path)) then return None
   if effect == Unsure then return Some(false)
   (r.how, same, effect) match
     (Hashed, true, Rewritten) -> Some(true)
-    (Exists, true, Vanishes) -> Some(reader.id.kind != "command" || soleGuard(reader))
+    (Exists, true, Vanishes) -> Some(reader.id.kind != "command" or soleGuard(reader))
     (Exists, true, _) -> None
-    (Absent, true, Appears) -> Some(reader.id.kind != "command" || soleGuard(reader))
+    (Absent, true, Appears) -> Some(reader.id.kind != "command" or soleGuard(reader))
     (Absent, true, _) -> None
     (Absent, false, Vanishes) -> None
     _ -> Some(false)
@@ -140,8 +140,8 @@ private bears(reader: Node, r: Read, writer: Node, w: string, effect: Effect) ->
 private followText(r: Read, w: string, writer: ResourceId, effect: Effect) -> string
   val by = s"`${writer.shown}`"
   val verb = if effect == Unsure then "may change" else "changes"
-  if r.how == Exists && effect != Unsure && r.path == w then return s"$by removes its `creates` ${r.path} first"
-  if r.how == Absent && effect != Unsure && r.path == w then return s"$by makes its `removes` ${r.path} first"
+  if r.how == Exists and effect != Unsure and r.path == w then return s"$by removes its `creates` ${r.path} first"
+  if r.how == Absent and effect != Unsure and r.path == w then return s"$by makes its `removes` ${r.path} first"
   if r.path == w then s"it reads ${r.path}, which $by $verb first"
   else if below(r.path, w) then s"it reads ${r.path}, in $by, which $verb first"
   else s"$by, in ${r.path}, $verb first"
@@ -154,7 +154,7 @@ follow(entries: Vector[Entry]) -> Vector[Entry]
   val out = Buffer[Entry]()
   for (e, i) in entries.zipWithIndex
     val d = e.delta match
-      Ok(x) if e.selected && x.inSync && e.probed && !e.guardedOff -> x
+      Ok(x) if e.selected and x.inSync and e.probed and not e.guardedOff -> x
       _ ->
         out += e
         continue
@@ -172,19 +172,19 @@ follow(entries: Vector[Entry]) -> Vector[Entry]
       for w in writesOf(writer)
         for r in reads
           bears(e.node, r, writer, w, effect) match
-            Some(true) -> if !certain.exists(f -> f.source == j) then certain += Follow(
+            Some(true) -> if not certain.exists(f -> f.source == j) then certain += Follow(
               j,
               followText(r, w, writer.id, effect),
             )
-            Some(false) -> if !maybe.exists(f -> f.source == j) then maybe += Follow(
+            Some(false) -> if not maybe.exists(f -> f.source == j) then maybe += Follow(
               j,
               followText(r, w, writer.id, effect),
             )
             None -> ()
-    if !certain.isEmpty
+    if not certain.isEmpty
       val op = if e.node.id.kind == "command" then Run(false) else Modify
       val why = certain.map(f -> f.why).mkString("; ")
       out += e with {delta = Ok(Delta(op, why, [], None, d.current)), follows = certain.toVector}
-    else if !maybe.isEmpty then out += e with {follows = maybe.toVector}
+    else if not maybe.isEmpty then out += e with {follows = maybe.toVector}
     else out += e
   out.toVector

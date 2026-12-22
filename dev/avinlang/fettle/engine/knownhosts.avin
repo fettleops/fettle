@@ -56,12 +56,12 @@ private wantedHost(node: Node) -> Result[WantedHost, string]
           other -> return Err(s"`key` holds public keys, not `${other.shown}`")
       out.toVector
     Some(other) -> return Err(s"`key` is a public key or a list of them, not `${other.shown}`")
-  if !on && node.field("key").isDefined
+  if not on and node.field("key").isDefined
     return Err(
       "a `knownHost` with `present = false` removes every key of the host, and takes no `key`"
     )
-  if on && node.field("key").isEmpty then return Err("a `knownHost` needs the field `key`")
-  val keys: Vector[KeyLine] = if !on then []
+  if on and node.field("key").isEmpty then return Err("a `knownHost` needs the field `key`")
+  val keys: Vector[KeyLine] = if not on then []
   else declaredHostKeys(texts, name) match
     Ok(ks) -> ks
     Err((_, why)) -> return Err(why)
@@ -107,7 +107,7 @@ private hostsProbe(user: string) -> Result[Command, string]
 private namesWithout(
     names: Vector[string],
     name: string,
-) -> Vector[string] = names.filter(n -> !hostNameIs(n, name))
+) -> Vector[string] = names.filter(n -> not hostNameIs(n, name))
 
 // The swaps the server's keys `w` make in `text`, and what they do in words; none when the file
 // already holds them as declared.
@@ -118,11 +118,11 @@ private hostsChange(w: WantedHost, text: string) -> (Vector[Swap], string)
   var removed = 0
   for l in lines
     val found = hostLineOf(l.text).filter(
-      h -> h.marker.isEmpty && h.names.exists(n -> hostNameIs(n, w.name))
+      h -> h.marker.isEmpty and h.names.exists(n -> hostNameIs(n, w.name))
     )
     if found.isEmpty then continue
     val h = found.get
-    if w.present && w.keys.exists(k -> k.sameKey(h.key)) && !held.exists(k -> k.sameKey(h.key))
+    if w.present and w.keys.exists(k -> k.sameKey(h.key)) and not held.exists(k -> k.sameKey(h.key))
       held += h.key
       continue
     removed += 1
@@ -130,14 +130,14 @@ private hostsChange(w: WantedHost, text: string) -> (Vector[Swap], string)
     // A line naming other hosts too stays for them, without the server, written as fettle writes one.
     if others.isEmpty then out += Swap(l.start, l.next, "")
     else out += Swap(l.start, l.start + l.text.byteLength, s"${others.mkString(",")} ${h.key.text}")
-  val missing = w.keys.filter(k -> !held.exists(h -> h.sameKey(k)))
+  val missing = w.keys.filter(k -> not held.exists(h -> h.sameKey(k)))
   if missing.nonEmpty
     var eol = "\n"
     for l in lines
       if l.ended then eol = if text.slice(l.start, l.next).endsWith("\r\n") then "\r\n" else "\n"
     val end = text.byteLength
     val added = missing.map(k -> s"${w.name} ${k.text}$eol").mkString("")
-    val lead = if lines.isEmpty || lines(lines.length - 1).ended then "" else eol
+    val lead = if lines.isEmpty or lines(lines.length - 1).ended then "" else eol
     out += Swap(end, end, lead + added)
   val words = Buffer[string]()
   if missing.nonEmpty then words += keysWord(missing.length, "added")
@@ -164,7 +164,7 @@ class KnownHostProvider(): Provider
     if w.user.nonEmpty
       val entry = p.value("passwd")
       if entry.isEmpty
-        if !w.present then return Ok(Delta(InSync, "", [], None, p))
+        if not w.present then return Ok(Delta(InSync, "", [], None, p))
         val none = s"there is no user `${w.user}` on the host, and a `knownHost` does not create one"
         leftToEarlier(node, ctx, userLack(w.user), none)?
         return Ok(
@@ -179,11 +179,11 @@ class KnownHostProvider(): Provider
       val user = passwdEntry(entry)?
       owner = user.name
       if p.value("home") != "yes"
-        if !w.present then return Ok(Delta(InSync, "", [], None, p))
+        if not w.present then return Ok(Delta(InSync, "", [], None, p))
         val lack = Lack(
           s"there is no home directory `${user.home}`",
-          n -> !removal(n)
-            && (n.id == ResourceId("user", w.user) || n.id == ResourceId("directory", user.home)),
+          n -> not removal(n)
+            and (n.id == ResourceId("user", w.user) or n.id == ResourceId("directory", user.home)),
         )
         leftToEarlier(
           node,
@@ -210,16 +210,16 @@ class KnownHostProvider(): Provider
     if dirAttrs == "other" then return Err(s"`$dir` is not a directory")
     if keys == "link" then return Err(s"`$file` is a symlink, which fettle does not write through")
     if keys == "other" then return Err(s"`$file` is not a file")
-    if !w.present && keys == "absent" then return Ok(Delta(InSync, "", [], None, p))
+    if not w.present and keys == "absent" then return Ok(Delta(InSync, "", [], None, p))
     val text = keysText(p)?
     val (swaps, words) = hostsChange(w, text)
     val attrsWrong = w.present
-      && w.user.nonEmpty
-      && (
-        (dirAttrs != "absent" && !ownedAs(dirAttrs, "700", owner))
-          || (keys != "absent" && !ownedAs(keys, "600", owner))
+      and w.user.nonEmpty
+      and (
+        (dirAttrs != "absent" and not ownedAs(dirAttrs, "700", owner))
+          or (keys != "absent" and not ownedAs(keys, "600", owner))
       )
-    if swaps.isEmpty && !attrsWrong then return Ok(Delta(InSync, "", [], None, p))
+    if swaps.isEmpty and not attrsWrong then return Ok(Delta(InSync, "", [], None, p))
     val changes = Buffer[FieldChange]()
     var hunks: Vector[string] = []
     if swaps.nonEmpty

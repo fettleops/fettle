@@ -105,8 +105,8 @@ private modulesMissing(node: Node, p: Probed, ctx: Context) -> Result[string, st
     "absent" ->
       val dir = Lack(
         s"there is no directory `$d`",
-        n -> n.id == ResourceId("directory", d) && !removal(n) || makesDirectory(n, d),
-        n -> n.id.kind == "directory" || likelyMaker(n, d),
+        n -> n.id == ResourceId("directory", d) and not removal(n) or makesDirectory(n, d),
+        n -> n.id.kind == "directory" or likelyMaker(n, d),
       )
       leftToEarlier(node, ctx, dir, s"there is no directory `$d` on the host")?
     _ -> ()
@@ -121,7 +121,7 @@ private modulesMissing(node: Node, p: Probed, ctx: Context) -> Result[string, st
         s"$d has no `package-lock.json`",
         lockFiles.map(f -> fileLack(s"$d/$f").by).foldLeft(
           (n: Node) -> false,
-          (a, b) -> n -> a(n) || b(n),
+          (a, b) -> n -> a(n) or b(n),
         ),
       ),
       s"$d has no `package-lock.json` to install from$hint",
@@ -145,7 +145,7 @@ class NodeModulesProvider(): Provider
     if modules == "link" then return Err(
       s"$d/node_modules is a symlink, and `nodeModules` does not follow one"
     )
-    if !present(node)
+    if not present(node)
       if modules == "absent" then return Ok(Delta(InSync, "", [], None, p))
       return Ok(Delta(Remove, "", [FieldChange("present", "true", "false")], None, p))
     val note = modulesMissing(node, p, ctx)?
@@ -185,7 +185,7 @@ class NodeModulesProvider(): Provider
           if dev == "no" then "remove development dependencies" else "add development dependencies"
         )
         changes += FieldChange("dev", recorded(record, "dev"), dev)
-      if p.value("node").nonEmpty && recorded(record, "node") != p.value("node")
+      if p.value("node").nonEmpty and recorded(record, "node") != p.value("node")
         words += s"Node.js ${recorded(record, "node")} -> ${p.value("node")}"
         changes += FieldChange("node", recorded(record, "node"), p.value("node"))
     val owned = ownerChanges(node, p.value("held"))
@@ -286,15 +286,15 @@ class NpmPackageProvider(): Provider
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     val (name, version) = npmSpecOf(node)?
-    Ok([npmProbe(node, name, version == Some("latest") && present(node))?])
+    Ok([npmProbe(node, name, version == Some("latest") and present(node))?])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val (name, version) = npmSpecOf(node)?
     val p = probedOnce(outputs)?
     val installed = p.get("installed")
     val half = p.value("half") == "yes"
-    if !present(node)
-      if installed.isEmpty && !half then return Ok(Delta(InSync, "", [], None, p))
+    if not present(node)
+      if installed.isEmpty and not half then return Ok(Delta(InSync, "", [], None, p))
       return Ok(
         Delta(
           Remove,
@@ -305,7 +305,7 @@ class NpmPackageProvider(): Provider
         )
       )
     val npm = p.value("npm") == "yes"
-    if !npm then leftToEarlier(node, ctx, npmLack(), noNpmError)?
+    if not npm then leftToEarlier(node, ctx, npmLack(), noNpmError)?
     val wanted = npmWanted(name, version, p, ctx)?
     val note = if npm then "" else " (npm is not installed yet)"
     installed match

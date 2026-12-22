@@ -30,7 +30,7 @@ cmd(program: string, args: string*) -> Command = Program(program, args.toVector)
 // Whether `c` may stand in a word unquoted: ASCII letters and digits and `_ @ % + : , . / -`. `=` is
 // left out, so a quoted first word is never read as an assignment, and `~` too, which expands at the
 // start of a word.
-private plain(c: char) -> bool = 'a' <= c <= 'z' || 'A' <= c <= 'Z' || '0' <= c <= '9' || "_@%+:,./-".contains(
+private plain(c: char) -> bool = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or "_@%+:,./-".contains(
   c.toString()
 )
 
@@ -47,7 +47,7 @@ private nulError(
 // end, `$`, `\` or any Unicode, stands for itself. A NUL is refused.
 quote(word: string) -> Result[string, string]
   if holdsNul(word) then return Err(nulError(s"the word ${quoteShown(word)}"))
-  if word.nonEmpty && word.forall(c -> plain(c)) then return Ok(word)
+  if word.nonEmpty and word.forall(c -> plain(c)) then return Ok(word)
   Ok(s"'${word.replace("'", "'\\''")}'")
 
 // Where a position in shell text stands: outside any quotes, inside `'…'`, inside `"…"`, or right
@@ -64,7 +64,7 @@ data ShellContext
 // Command substitutions and comments in the text are not tracked.
 contextAfter(from: ShellContext, text: string) -> ShellContext
   var inSingle = from == InSingle
-  var inDouble = from == InDouble || from == EscapedDouble
+  var inDouble = from == InDouble or from == EscapedDouble
   var escaped = false
   for c in text.charIterator()
     if escaped
@@ -94,7 +94,7 @@ quoteIn(word: string, context: ShellContext) -> Result[string, string]
       if holdsNul(word) then return Err(nulError(s"the word ${quoteShown(word)}"))
       val out = StringWriter()
       for c in word.charIterator()
-        if c == '"' || c == '\\' || c == '$' || c == '`' then out.writeChar('\\')
+        if c == '"' or c == '\\' or c == '$' or c == '`' then out.writeChar('\\')
         out.writeChar(c)
       Ok(out.text)
     InSingle -> Err("an interpolation inside single quotes cannot be quoted")
@@ -146,8 +146,8 @@ feedLine(input: string) -> string
   var i = 0
   while i < input.byteLength
     val b = int(input.byteAt(i)) & 255
-    if b >= 32 && b < 127 && b != 92 then out.writeChar(char(b))
-    else out.write(s"\\0${b / 64}${b / 8 % 8}${b % 8}")
+    if b >= 32 and b < 127 and b != 92 then out.writeChar(char(b))
+    else out.write(s"\\0${b / 64}${b / 8 rem 8}${b rem 8}")
     i += 1
   out.text
 
@@ -184,7 +184,7 @@ probeScript(
     ahead: Vector[Command] = [],
     seconds: int = 0,
 ) -> Result[string, string]
-  if marker.isEmpty || !marker.forall(c -> plain(c)) then return Err(
+  if marker.isEmpty or not marker.forall(c -> plain(c)) then return Err(
     s"the marker `$marker` is not a plain word"
   )
   val out = StringWriter()
@@ -203,7 +203,7 @@ probeScript(
       s"printf '%s %s %s %s %s\\n' $marker $i \"$$?\" $$(wc -c <\"$$$scratch/o\") $$(wc -c <\"$$$scratch/e\")\n"
     )
     out.write(s"cat \"$$$scratch/o\" \"$$$scratch/e\"\n")
-  if !ahead.isEmpty then out.write(aheadLines(ahead, commands.length, marker, seconds)?)
+  if not ahead.isEmpty then out.write(aheadLines(ahead, commands.length, marker, seconds)?)
   out.write(s"printf '%s end\\n' $marker\n")
   Ok(out.text)
 
@@ -262,21 +262,21 @@ parseProbeAhead(
   if at < 0 then return Err("the probe script printed no begin line")
   at += begin.length
   val outputs = Buffer[Output]()
-  for i in 0 ..< count
+  for i in 0..<count
     val eol = indexOfByte(bytes, byte(int('\n')), at)
     if eol < 0 then return Err(s"the probe output ended before command $i of $count")
     val header = string.fromUtf8Lossy(bytes.slice(at, eol))
     val fields = header.split(' ')
-    if fields.length != 5 || fields(0) != marker || fields(1) != s"$i"
+    if fields.length != 5 or fields(0) != marker or fields(1) != s"$i"
       return Err(s"expected the header of command $i, found `$header`")
-    if i >= first && header == s"$marker $i - 0 0"
+    if i >= first and header == s"$marker $i - 0 0"
       later += None
       at = eol + 1
       continue
     val code = fields(2).toIntOption()
     val outLen = fields(3).toIntOption()
     val errLen = fields(4).toIntOption()
-    if code.isEmpty || outLen.isEmpty || errLen.isEmpty || outLen.get < 0 || errLen.get < 0
+    if code.isEmpty or outLen.isEmpty or errLen.isEmpty or outLen.get < 0 or errLen.get < 0
       return Err(s"the header of command $i is garbled: `$header`")
     val outFrom = eol + 1
     val errFrom = outFrom + outLen.get
@@ -290,7 +290,7 @@ parseProbeAhead(
     if i < first then outputs += output else later += Some(output)
     at = next
   val end = s"$marker end\n".utf8
-  if !occursAt(bytes, end, at) then return Err(
+  if not occursAt(bytes, end, at) then return Err(
     s"the probe output does not end after its $count commands"
   )
   Ok((outputs.toVector, later.toVector))
@@ -305,8 +305,8 @@ private indexOfByte(bytes: Array[byte], b: byte, from: int) -> int
 
 // Whether `part` occurs in `bytes` at `at`.
 private occursAt(bytes: Array[byte], part: Array[byte], at: int) -> bool
-  if at < 0 || at + part.length > bytes.length then return false
-  for j in 0 ..< part.length
+  if at < 0 or at + part.length > bytes.length then return false
+  for j in 0..<part.length
     if bytes(at + j) != part(j) then return false
   true
 

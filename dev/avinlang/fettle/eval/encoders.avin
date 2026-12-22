@@ -132,13 +132,13 @@ private class YamlWriter()
     d match
       DTable(es) ->
         for (k, x) in es
-          if !(first && inline) then out.write(" ".repeat(indent))
+          if not (first and inline) then out.write(" ".repeat(indent))
           first = false
           out.write(s"${key(k)}:")
           afterKey(x, indent)
       DList(xs) ->
         for x in xs
-          if !(first && inline) then out.write(" ".repeat(indent))
+          if not (first and inline) then out.write(" ".repeat(indent))
           first = false
           out.write("-")
           if block(x)
@@ -177,12 +177,12 @@ private val yamlWords: List[string] = ["y", "yes", "n", "no", "true", "false", "
 yamlString(t: string) -> string
   val chars = t.charIterator().toVector
   val plain = chars.nonEmpty
-    && (letter(chars(0)) || chars(0) == '_' || chars(0) == '/')
-    && chars.forall(
-      c -> letter(c) || digit(c) || c == '_' || c == '.' || c == '/' || c == '-' || c == ' '
+    and (letter(chars(0)) or chars(0) == '_' or chars(0) == '/')
+    and chars.forall(
+      c -> letter(c) or digit(c) or c == '_' or c == '.' or c == '/' or c == '-' or c == ' '
     )
-    && chars(chars.length - 1) != ' '
-    && !yamlWords.contains(t.toLower)
+    and chars(chars.length - 1) != ' '
+    and not yamlWords.contains(t.toLower)
   if plain then return t
   val out = StringWriter()
   out.writeChar('"')
@@ -196,11 +196,11 @@ yamlString(t: string) -> string
       _ ->
         val code = int(c)
         if (code < 0x20
-            || code == 0x7f
-            || code == 0x85
-            || code == 0x2028
-            || code == 0x2029
-            || code == 0xfeff)
+            or code == 0x7f
+            or code == 0x85
+            or code == 0x2028
+            or code == 0x2029
+            or code == 0xfeff)
           out.write(s"\\u${hex4(code)}")
         else out.writeChar(c)
   out.writeChar('"')
@@ -222,7 +222,7 @@ private class TomlWriter()
   // before each header. A `none` is left out, as TOML has no null.
   table(at: List[string], entries: List[(DKey, Datum)])
     for (k, x) in entries
-      if !(header(x) || x == DNone)
+      if not (header(x) or x == DNone)
         line(s"${tomlKey(k.text)} = ${inline(x)}")
     for (k, x) in entries
       val inner = at ++ [k.text]
@@ -230,7 +230,7 @@ private class TomlWriter()
       x match
         DTable(es) ->
           // A table of tables only is defined by its tables' headers, as TOML allows.
-          if es.isEmpty || !es.forall((_, v) -> header(v)) then heading(s"[$name]")
+          if es.isEmpty or not es.forall((_, v) -> header(v)) then heading(s"[$name]")
           table(inner, es)
         DList(xs) if header(x) ->
           for t in xs
@@ -243,7 +243,7 @@ private class TomlWriter()
   // Whether `x` is written under a header of its own: a table, or a non-empty list of tables.
   private header(x: Datum) -> bool = x match
     DTable(_) -> true
-    DList(xs) -> xs.nonEmpty && xs.forall(t -> isTable(t))
+    DList(xs) -> xs.nonEmpty and xs.forall(t -> isTable(t))
     _ -> false
 
   private isTable(x: Datum) -> bool = x match
@@ -276,8 +276,8 @@ private class TomlWriter()
 // `k` as a TOML key: bare when it is ASCII letters, digits, `_` and `-`, quoted otherwise.
 private tomlKey(k: string) -> string
   val chars = k.charIterator().toVector
-  if chars.nonEmpty && chars.forall(
-    c -> letter(c) || digit(c) || c == '_' || c == '-'
+  if chars.nonEmpty and chars.forall(
+    c -> letter(c) or digit(c) or c == '_' or c == '-'
   ) then k else tomlString(k)
 
 // `t` as a TOML basic string: the quote, the backslash and every control character escaped.
@@ -295,7 +295,7 @@ tomlString(t: string) -> string
       '\u{c}' -> out.write("\\f")
       _ ->
         val code = int(c)
-        if code < 0x20 || code == 0x7f then out.write(s"\\u${hex4(code)}") else out.writeChar(c)
+        if code < 0x20 or code == 0x7f then out.write(s"\\u${hex4(code)}") else out.writeChar(c)
   out.writeChar('"')
   out.text
 
@@ -318,7 +318,7 @@ private iniOf(entries: List[(DKey, Datum)]) -> Result[string, Refusal]
     x match
       DTable(es) ->
         val name = k.text
-        if name.isEmpty || name.contains("]") || lineBreak(name)
+        if name.isEmpty or name.contains("]") or lineBreak(name)
           return Err(
             Refusal(
               "E0274",
@@ -338,14 +338,14 @@ private iniOf(entries: List[(DKey, Datum)]) -> Result[string, Refusal]
 
 private iniLine(k: string, x: Datum) -> Result[string, Refusal]
   if (k.isEmpty
-      || k.contains(
+      or k.contains(
         "="
       )
-      || lineBreak(k)
-      || k.startsWith("[")
-      || k.startsWith(";")
-      || k.startsWith("#")
-      || k.trim != k)
+      or lineBreak(k)
+      or k.startsWith("[")
+      or k.startsWith(";")
+      or k.startsWith("#")
+      or k.trim != k)
     return Err(
       Refusal(
         "E0274",
@@ -371,13 +371,13 @@ private iniLine(k: string, x: Datum) -> Result[string, Refusal]
         )
       else Ok(s"$k = $v\n")
 
-private lineBreak(t: string) -> bool = t.contains("\n") || t.contains("\r")
+private lineBreak(t: string) -> bool = t.contains("\n") or t.contains("\r")
 
 // --- Characters -------------------------------------------------------------------------------
 
-private letter(c: char) -> bool = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+private letter(c: char) -> bool = c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z'
 
-private digit(c: char) -> bool = c >= '0' && c <= '9'
+private digit(c: char) -> bool = c >= '0' and c <= '9'
 
 private val hexDigits: string = "0123456789abcdef"
 

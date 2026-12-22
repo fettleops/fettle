@@ -27,7 +27,7 @@ becomeScript(how: Become, user: string, script: string, marker: string) -> Resul
 
 // The line `SudoPassword` puts on standard input ahead of the script's own input, or why it cannot.
 passwordLine(password: string) -> Result[Array[byte], string] =
-  if password.exists(c -> c == '\n' || c == '\r' || int(c) == 0)
+  if password.exists(c -> c == '\n' or c == '\r' or int(c) == 0)
     Err("the sudo password holds a line end or a NUL, which sudo cannot read")
   else Ok(s"$password\n".utf8)
 
@@ -43,7 +43,7 @@ indexOfBytes(hay: Array[byte], needle: Array[byte], from: int = 0) -> int
   var i = from
   while i + needle.length <= hay.length
     var j = 0
-    while j < needle.length && hay(i + j) == needle(j)
+    while j < needle.length and hay(i + j) == needle(j)
       j += 1
     if j == needle.length then return i
     i += 1
@@ -145,7 +145,7 @@ class BecomeTransport(
   override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
     how match
       NoBecome -> return inner.run(script, input)
-      SudoPassword(_) if !checked ->
+      SudoPassword(_) if not checked ->
         _ = attempt(":", Array.empty[byte]())?
         checked = true
       _ -> ()
@@ -164,7 +164,7 @@ class BecomeTransport(
       Some(r) -> Ok(r)
       None ->
         val why = refusalOf(ran)
-        if why == NeedsTerminal && terminal.isDefined
+        if why == NeedsTerminal and terminal.isDefined
           needsTerminal = true
           return onTerminal(script, input)
         Err(refused(refusalText(how, user, why, ran)))
@@ -178,7 +178,7 @@ class BecomeTransport(
       "umask 077\nd=$(mktemp -d \"${TMPDIR:-/tmp}/fettle.XXXXXX\") || exit 1\ncat >\"$d/in\" || exit 1\nprintf '%s' \"$d\"",
       input,
     )?
-    if !made.succeeded then return Err(
+    if not made.succeeded then return Err(
       refused(s"cannot make a scratch directory on the host: ${made.err.trim}")
     )
     val dir = made.out
@@ -210,7 +210,7 @@ class BecomeTransport(
   override hold(script: string, input: Array[byte]) -> Result[Holding, TransportError]
     how match
       NoBecome -> return inner.hold(script, input)
-      SudoPassword(_) if !checked ->
+      SudoPassword(_) if not checked ->
         _ = attempt(":", Array.empty[byte]())?
         checked = true
       _ -> ()
@@ -218,7 +218,7 @@ class BecomeTransport(
     val given: Array[byte] = how match
       SudoPassword(p) -> joined(passwordLine(p).mapErr(e -> refused(e))?, input)
       _ -> input
-    if !needsTerminal then return inner.hold(wrapped, given)
+    if not needsTerminal then return inner.hold(wrapped, given)
     holdTerminal match
       Some(h) -> h(wrapped, given)
       None -> Err(

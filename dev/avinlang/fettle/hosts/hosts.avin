@@ -49,10 +49,10 @@ reachOf(
     (setting, value) match
       ("user", StrV(u)) -> target = target with {user = Some(u)}
       ("port", IntV(p)) ->
-        if !(1 <= p <= 65535) then return Err(s"host `$name`: there is no TCP port $p")
+        if not (1 <= p <= 65535) then return Err(s"host `$name`: there is no TCP port $p")
         target = target with {port = Some(int(p))}
       ("key", StrV(k)) ->
-        val at = if k.startsWith("/") || k == "~" || k.startsWith("~/") then k else inProject(k)
+        val at = if k.startsWith("/") or k == "~" or k.startsWith("~/") then k else inProject(k)
         target = target with {keys = [at]}
       ("password", SecretV(s, parts)) -> target = target with {
         password = Some(secretText(SecretV(s, parts))?),
@@ -142,7 +142,7 @@ data Term(name: string, exclude: bool, word: string)
 selectionTerms(words: Vector[string]) -> Result[Vector[Term], string]
   val out = Buffer[Term]()
   for word in words
-    if word.isEmpty || word.endsWith(",") || word.endsWith(":") then return Err(
+    if word.isEmpty or word.endsWith(",") or word.endsWith(":") then return Err(
       s"fettle: `$word` names an empty host or group"
     )
     for item in word.split(',')
@@ -151,7 +151,7 @@ selectionTerms(words: Vector[string]) -> Result[Vector[Term], string]
         val exclude = piece.startsWith("!")
         val name = if exclude then piece.drop(1) else piece
         if name.isEmpty then return Err(s"fettle: `$word` names an empty host or group")
-        if !first && !exclude then return Err(
+        if not first and not exclude then return Err(
           s"fettle: `$word`: what follows `:` is an exclusion, `:!$name`; a list is written with commas, `,$name`"
         )
         out += Term(name, exclude, word)
@@ -174,10 +174,10 @@ selectedHosts(
     val members = membersOf(t) match
       Some(m) -> m
       None -> return Err(s"fettle: the inventory has no host or group `${t.name}`")
-    if !t.exclude
+    if not t.exclude
       for h in members
-        if !chosen.contains(h) then chosen += h
-  val includes = terms.filter(t -> !t.exclude)
+        if not chosen.contains(h) then chosen += h
+  val includes = terms.filter(t -> not t.exclude)
   if terms.isEmpty then return Err("fettle: no host or group is named")
   if includes.isEmpty then return Err(
     s"fettle: `${terms(0).word}` only excludes: name the hosts or groups to take `${terms(0).name}` out of, `all` for every host"
@@ -190,8 +190,8 @@ selectedHosts(
   for t in terms
     if t.exclude
       for h in membersOf(t).getOrElse([])
-        if !excluded.contains(h) then excluded += h
-      if !chosen.exists(h -> !excluded.contains(h)) then return Err(
+        if not excluded.contains(h) then excluded += h
+      if not chosen.exists(h -> not excluded.contains(h)) then return Err(
         s"fettle: `${t.word}` selects no host: `!${t.name}` excludes the last of them"
       )
-  Ok(hosts.filter(h -> chosen.contains(h) && !excluded.contains(h)))
+  Ok(hosts.filter(h -> chosen.contains(h) and not excluded.contains(h)))

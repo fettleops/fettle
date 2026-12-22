@@ -33,8 +33,8 @@ hostHeading(host: string, f: Facts) -> string =
 // control character, which would otherwise break the line, and a `lineInFile`'s line after it,
 // quoted and cut short.
 resourceLabel(id: ResourceId) -> string =
-  if id.title.isEmpty || id.title.exists(
-    c -> int(c) < 32 || int(c) == 127
+  if id.title.isEmpty or id.title.exists(
+    c -> int(c) < 32 or int(c) == 127
   ) then ResourceId(id.kind, quote(id.title), id.key, id.label).shown
   else id.shown
 
@@ -68,7 +68,7 @@ diffHunks(before: string, after: string) -> Vector[string] =
 private actionText(p: Plan, a: PlannedAction) -> string
   if a.may then return s"${a.action} if ${a.sources.map(s -> resourceLabel(p.graph.nodes(s).id)).mkString(" or ")} changes"
   val why = Buffer[string]()
-  if !a.sources.isEmpty then why += a.sources.map(
+  if not a.sources.isEmpty then why += a.sources.map(
     s -> resourceLabel(p.graph.nodes(s).id)
   ).mkString(", ")
   if a.pending then why += "pending from an earlier run"
@@ -113,11 +113,11 @@ showHostPlan(p: Plan) -> string
   var i = 0
   for e in p.entries
     e.delta match
-      _ if !e.selected -> ()
+      _ if not e.selected -> ()
       Err(why) ->
         out.write(planLine("x", e.node.id, s"cannot be planned: $why"))
         lines += 1
-      Ok(d) if !d.inSync ->
+      Ok(d) if not d.inSync ->
         out.write(planLine(mark(d.op), e.node.id, d.summary))
         d.textDiff match
           Some((before, after)) -> for h in diffHunks(before, after)
@@ -223,7 +223,7 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   val maybe = Buffer[string]()
   if mayChange > 0 then maybe += s"${counted(mayChange, "resource")} may change"
   if mayRun > 0 then maybe += s"${counted(mayRun, "action")} may run"
-  if !maybe.isEmpty then out.write(s" ${maybe.mkString(", ")}.")
+  if not maybe.isEmpty then out.write(s" ${maybe.mkString(", ")}.")
   val will = plans.count(p -> p.willReboot)
   if will > 0 then out.write(s" ${counted(will, "host")} will reboot.")
   val may = plans.count(p -> p.mayReboot)
@@ -251,7 +251,7 @@ showPlan(plans: Vector[Plan]) -> string = showRunPlan(allPlanned(plans))
 // The exit status of `fettle plan`: 1 when a host was not reached or has no plan, or a resource
 // cannot be planned, 2 when there are changes, 0 when there are none.
 runPlanStatus(hosts: Vector[Result[Plan, Unplanned]]) -> int =
-  if hosts.exists(h -> h.isErr || h.exists(p -> p.errors > 0)) then 1
+  if hosts.exists(h -> h.isErr or h.exists(p -> p.errors > 0)) then 1
   else if hosts.exists(h -> h.exists(p -> p.hasWork)) then 2
   else 0
 
@@ -311,10 +311,10 @@ progress(a: Applied) -> (int, int)
   var i = 0
   for e in a.plan.entries
     val skipped = isSkipped(a.outcomes(i))
-    if e.changing || e.op.isEmpty || e.may
+    if e.changing or e.op.isEmpty or e.may
       total += 1
-      if !skipped then done += 1
-    else if !skipped && a.outcomes(i) != Unchanged
+      if not skipped then done += 1
+    else if not skipped and a.outcomes(i) != Unchanged
       total += 1
       done += 1
     i += 1
@@ -327,14 +327,14 @@ progress(a: Applied) -> (int, int)
     if seen.contains(key) then continue
     seen += key
     if isSkipped(r.outcome) then continue
-    if planned.contains(key) && !met.contains(key)
+    if planned.contains(key) and not met.contains(key)
       met += key
       done += 1
     else
       val stand = planned.find(
         p -> p.0 == r.target
-          && !met.contains(p)
-          && !a.actions.exists(x -> x.target == p.0 && x.action == p.1)
+          and not met.contains(p)
+          and not a.actions.exists(x -> x.target == p.0 and x.action == p.1)
       )
       stand match
         Some(p) ->
@@ -346,7 +346,7 @@ progress(a: Applied) -> (int, int)
         None -> ()
   // An action that may run and did not, as nothing that would start it changed, was got to.
   for x in a.plan.mayActions
-    if !met.contains((x.target, x.action)) && x.sources.forall(
+    if not met.contains((x.target, x.action)) and x.sources.forall(
       s -> a.outcomes(s) == Unchanged
     ) then done += 1
   (done, total)
@@ -474,7 +474,7 @@ private allApplied(results: Vector[Applied]) -> Vector[
 // The exit status of `fettle apply`: 1 when a resource failed or a host was not reached or not
 // applied, else 0.
 runApplyStatus(hosts: Vector[Result[Applied, Unplanned]]) -> int =
-  if hosts.exists(h -> h.isErr || h.exists(a -> a.failed > 0)) then 1 else 0
+  if hosts.exists(h -> h.isErr or h.exists(a -> a.failed > 0)) then 1 else 0
 
 // The exit status of an apply whose hosts were all applied.
 applyStatus(results: Vector[Applied]) -> int = runApplyStatus(allApplied(results))
