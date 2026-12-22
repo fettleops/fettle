@@ -419,7 +419,7 @@ private commandBody(h: AppHost) -> Vector[string] = [
   s"directory \"$cmdDir\"",
   s"  owner = \"${h.who}\"",
   s"command \"${named("cmd-context")}\"",
-  "  run = sh\"echo \\\"$$(id -un) $$(pwd) $$HOME $$MODE $$TOKEN\\\" >out; " + "cat /proc/[0-9]*/cmdline 2>/dev/null | tr -cd '[:print:]' >args\"",
+  "  run = sh\"echo \\\"$$(id -un) $$(pwd) $$HOME $$MODE $$TOKEN\\\" >out; " + "cat /proc/[0-9]*/cmdline 2>/dev/null | tr -cd ' -~' >args\"",
   s"  creates = \"$cmdDir/out\"",
   "  onlyIf = sh\"test \\\"$$(pwd)\\\" = " + cmdDir + " && test -n \\\"$$TOKEN\\\"\"",
   s"  dir = \"$cmdDir\"",
@@ -441,9 +441,9 @@ private commandContextOn(alias: string)
   h.converges()
   assertEq(h.sh(s"cat $cmdDir/out"), s"${h.who} $cmdDir /home/${h.who} fast s3cret\n")
   assertEq(h.sh(s"stat -c %U $cmdDir/out"), s"${h.who}\n")
-  // Among the arguments of every process on the host while the command ran, its directory stands and
+  // Among the arguments of every process on the host while the command ran, its own text stands and
   // the secret does not.
-  assertEq(h.sh(s"grep -c s3cret $cmdDir/args; grep -c $cmdDir $cmdDir/args"), "0\n1\n")
+  assertEq(h.sh(s"grep -c s3cret $cmdDir/args; grep -c 'MODE.*TOKEN' $cmdDir/args"), "0\n1\n")
   h.close(cmdDir)
 
 @test(
