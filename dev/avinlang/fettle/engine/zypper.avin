@@ -1,0 +1,123 @@
+module dev.avinlang.fettle.engine
+
+// What the package and upgrade providers run on openSUSE and SUSE Linux Enterprise (decisions 330, 332
+// and 333).
+//
+// Every probe reads the index and the rpm database as they stand: `--no-refresh` leaves the index to
+// the steps, and `ZYPP_READONLY_HACK` (libzypp's own name for it) has zypper run by root take no lock,
+// as it takes none for any other user, so a probe neither waits for a zypper at work nor stops one.
+
+private val zypperReads: string = "export LC_ALL=C ZYPP_READONLY_HACK=1\n"
+  + "command -v zypper >/dev/null 2>&1 || { echo 'zypper is not on this host' >&2; exit 1; }\n"
+
+// The lines that print `index-age=` for zypper's index on a host whose files are under `root`: the age of
+// the directory of its repositories' metadata, which every refresh writes to, whether or not a
+// repository has changed.
+private zypperIndexAge(root: string) -> string = indexAgeLine(s"$root/var/cache/zypp/raw")
+
+// The awk function that gives the attribute `k` of the element on the line.
+private val xmlAttribute: string = "function at(k) { if (!match($0, \" \" k \"=\\\"[^\\\"]*\\\"\")) return \"\"; "
+  + "return substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 4) } "
+
+// The shell functions of zypper's probe. `ask` reads the names of `need`, each `<name>:<installed
+// version>`, from `zypper info`, which answers with the version an install would choose. `versions
+// <option> <name>...` lists every version the repositories hold as `<name> <version>`, newest first.
+private val zypperFunctions: string = rpmInstalled
+  + "ask() {\n"
+  + "  zypper --no-refresh --non-interactive info -t package \"$@\" 2>/dev/null | awk '/^Name +:/ { n = $3 } "
+  + "/^Version +:/ && n != \"\" { print n, $3; n = \"\" }'\n"
+  + "}\n"
+  + "versions() {\n"
+  + "  zypper --no-refresh --xmlout search -s --match-exact -t package \"$@\" 2>/dev/null | awk '" + xmlAttribute
+  + "/^<solvable / && at(\"repository\") != \"(System Packages)\" { print at(\"name\"), at(\"edition\") }'\n"
+  + "}\n"
+
+// The lines of zypper's probe that print what its locks hold (`heldLines`): the names, or patterns of
+// names, of `/etc/zypp/locks` under `root`. A lock of some versions of a package, or of something that is
+// not a package, is no hold.
+private zypperLocks(root: string) -> string =
+  "holds=$(awk 'function out() { if (n != \"\" && !other) print n; n = \"\"; other = 0 } NF == 0 { out(); next } "
+    + "$1 == \"solvable_name:\" { if (n != \"\") out(); n = $2 } $1 == \"version:\" { other = 1 } "
+    + "$1 == \"type:\" && $2 != \"package\" { other = 1 } "
+    + "$1 == \"match_type:\" && $2 != \"glob\" && $2 != \"exact\" { other = 1 } "
+    + s"END { out() }' $root/etc/zypp/locks 2>/dev/null)\n"
+
+// The probe of `packages`, each a name and its declared state (`declaredStates`), on a zypper host whose
+// files are under `root`. It needs no root. A name counts as the package that provides it, as on dnf.
+// zypper takes most of a second to start, so it runs once for all the packages that are missing or
+// declared `latest`, once for those not at the version they pin, once more for each name that no
+// package has and one may provide, and not at all when nothing is asked.
+zypperProbe(packages: Vector[(string, string)], root: string) -> string =
+  zypperReads
+    + "command -v rpm >/dev/null 2>&1 || { echo 'rpm is not on this host' >&2; exit 1; }\n"
+    + zypperIndexAge(root)
+    + zypperFunctions
+    + packages.map((name, state) -> s"pkg '$name' '$state'\n").mkString("")
+    + "own() { o=$(rpm -q --whatprovides --qf '%{NAME}\\n' \"$1\" 2>/dev/null) && printf '%s\\n' \"$o\" | head -n 1 || printf '%s\\n' \"$1\"; }\n"
+    + "if [ -n \"$need\" ]; then\n"
+    + "  set --; for w in $need; do set -- \"$@\" \"$(own \"${w%%:*}\")\"; done\n"
+    + "  got=$(ask \"$@\")\n"
+    + "  for w in $need; do\n"
+    + "    n=${w%%:*}; o=$1; shift\n"
+    + "    v=$(printf '%s\\n' \"$got\" | awk -v n=\"$o\" '$1 == n { print $2; exit }')\n"
+    + "    [ -n \"$v\" ] || v=$(versions --provides \"$n\" | awk 'NR == 1 { print $2 }')\n"
+    + "    [ -z \"$v\" ] || printf 'candidate:%s=%s\\n' \"$n\" \"$v\"\n"
+    + "  done\n"
+    + "fi\n"
+    + "if [ -n \"$pins\" ]; then\n"
+    + "  set --; for w in $pins; do set -- \"$@\" \"${w%:}\"; done\n"
+    + "  got=$(versions \"$@\")\n"
+    + "  for w in $pins; do\n"
+    + "    n=${w%:}\n"
+    + "    v=$(printf '%s\\n' \"$got\" | awk -v n=\"$n\" '$1 == n { print \"version:\" n \"=\" $2 }')\n"
+    + "    [ -n \"$v\" ] || v=$(versions --provides \"$n\" | awk -v n=\"$n\" '{ print \"version:\" n \"=\" $2 }')\n"
+    + "    printf '%s\\n' \"$v\"\n"
+    + "  done\n"
+    + "fi\n"
+    + s"names='${packages.map((name, _) -> name).mkString(" ")}'\n"
+    + zypperLocks(root)
+    + heldLines
+    + "exit 0"
+
+// The end of a step that runs zypper, whose exit status is in `$?`: what is done but for something to
+// tell of is a success (102, a reboot is suggested; 103, zypper itself was updated; 106, a repository
+// that could not be refreshed was left out), and says so. Every other status fails the step, among them
+// 104, a name nothing has, and 107, a package installed whose own script failed.
+val zypperDone: string = "  c=$?\n"
+  + "  case $c in\n"
+  + "    102|103) ;;\n"
+  + "    106) echo 'zypper left out a repository it could not refresh' >&2 ;;\n"
+  + "    *) exit \"$c\" ;;\n"
+  + "  esac\n"
+
+// The zypper subcommand, with its options, that upgrades in `mode`: `update`, which without a change of
+// name leaves a package another one replaces, or `dist-upgrade`.
+zypperVerb(mode: UpgradeMode) -> string =
+  if mode == Full then "dist-upgrade --auto-agree-with-licenses" else "update --no-allow-name-change --auto-agree-with-licenses"
+
+// The awk program that reads the XML of a simulated upgrade, or of `list-updates`: each `solvable` under
+// `to-upgrade`, `to-downgrade`, `to-change-arch`, `to-change-vendor`, `to-reinstall`, `to-install` or
+// `to-remove`, and each `update`. A pattern or a product changes with its packages and is left out.
+private val zypperSimulated: string = xmlAttribute
+  + "{ gsub(/<update /, \"\\n<update \"); c = split($0, part, \"\\n\"); for (i = 1; i <= c; i++) { $0 = part[i]; "
+  + "if (/^<to-/) { how = $0; gsub(/[<>]/, \"\", how) } "
+  + "else if (/^<solvable / && at(\"type\") == \"package\" || /^<update / && at(\"kind\") == \"package\") { "
+  + "n = at(\"name\"); v = at(\"edition\"); o = at(\"edition-old\"); "
+  + "if (how == \"to-install\") print \"install:\" n \"=\" v; "
+  + "else if (how == \"to-remove\") print \"remove:\" n \"=\" v; "
+  + "else print \"upgrade:\" n \"=\" (o == \"\" ? v : o) \" \" v } } }"
+
+// The probe of an upgrade in `mode` on a zypper host whose files are under `root`: a dry run, which zypper
+// refuses anyone but root. Another user is told what `safe` would upgrade by `list-updates`.
+zypperUpgradeProbe(mode: UpgradeMode, root: string) -> string =
+  zypperReads + zypperIndexAge(root)
+    + "if [ \"$(id -u)\" -eq 0 ]; then\n"
+    + s"  s=$$(zypper --no-refresh --non-interactive --xmlout ${zypperVerb(mode)} --dry-run)\n"
+    + "  c=$?\n"
+    + (
+      if mode == Full then "else echo 'zypper simulates a `dist-upgrade` for root only: set `become`' >&2; exit 1; fi\n" else "else s=$(zypper --no-refresh --xmlout list-updates); c=$?; fi\n"
+    )
+    + "case $c in 0|102|103|106) ;; *) printf '%s\\n' \"$s\" | sed -n 's/^<message type=\"error\">//p' >&2; exit 1 ;; esac\n"
+    + "printf '%s\\n' \"$s\" | awk '" + zypperSimulated + "'\n"
+    + rebootNeedLines(Zypper, root)
+    + "exit 0"

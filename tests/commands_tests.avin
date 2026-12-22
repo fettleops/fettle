@@ -4,10 +4,12 @@ import avin.crypto
 import avin.encoding
 import avin.fs
 
-import dev.avinlang.fettle.engine.{CommandProvider, DownloadProvider, InSync, Run, commandLine}
+import dev.avinlang.fettle.engine.{
+  CommandProvider, Delta, DownloadProvider, InSync, Probed, Run, commandLine
+}
 
 import dev.avinlang.fettle.graph.{
-  BoolV, CommandV, Graph, GraphBuilder, IntV, ListV, ModeV, Node, PathV, SecretV, StrV, Value
+  BoolV, CommandV, Graph, GraphBuilder, IntV, ListV, MapV, ModeV, Node, PathV, SecretV, StrV, Value
 }
 
 import dev.avinlang.fettle.report.{showApplied}
@@ -630,6 +632,468 @@ outcomeAtPlan()
     probeText(CommandProvider(), everyTime("true", [("failIfOutputHas", StrV(""))])),
     "error: `failIfOutputHas` is empty, and every output holds the empty text",
   )
+
+// --- dir, environment and user (decision 311) ------------------------------------------------------
+
+// A secret written in the program as `secret.literal(text)`.
+lit(text: string) -> Value = SecretV("literal", [StrV(text)])
+
+// A map of variables for `environment`.
+envOf(vars: List[(string, Value)]) -> Value = MapV(vars.map((n, v) -> (StrV(n), v)))
+
+@test("`dir` runs a command, and its `unless` and `onlyIf`, in that directory")
+dirRuns()
+  val dir = scratchDir("cmd-dir")
+  _ = fs.createDirAll(s"$dir/work")
+  _ = fs.writeText(s"$dir/work/here", "")
+  val g = graphOf(
+    [
+      command(
+        "c",
+        [
+          ("run", shc("pwd >out")),
+          ("unless", shc("test -e out")),
+          ("onlyIf", shc("test -e here")),
+          ("dir", PathV(s"$dir/work")),
+        ],
+      ),
+    ]
+  )
+  assertEq(
+    bodyOf(planText(planWith(engineIn(dir), g), dir)),
+    " > command c `unless` failed with status 1, `onlyIf` succeeded (in /T/work)",
+  )
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed")
+  assertEq(textAt(s"$dir/work/out").trim.endsWith("/work"), true)
+  assertEq(planWith(engineIn(dir), g).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test("a command with `always` and `dir` runs there every time, and shows where")
+dirAlways()
+  val dir = scratchDir("cmd-dir-always")
+  _ = fs.createDirAll(s"$dir/w")
+  val g = graphOf(
+    [
+      command(
+        "c",
+        [("run", shc("echo x >>log")), ("always", BoolV(true)), ("dir", PathV(s"$dir/w"))],
+      ),
+    ]
+  )
+  assertEq(
+    bodyOf(planText(planWith(engineIn(dir), g), dir)),
+    " ! command c runs every time (in /T/w)",
+  )
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed")
+  assertEq(textAt(s"$dir/w/log"), "x\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a missing `dir` makes the command unplannable, unless an earlier resource may make it")
+dirMissing()
+  val dir = scratchDir("cmd-dir-missing")
+  val alone = graphOf(
+    [command("c", [("run", shc("true")), ("always", BoolV(true)), ("dir", PathV(s"$dir/w"))])]
+  )
+  assertEq(
+    bodyOf(planText(planWith(engineIn(dir), alone), dir)),
+    " x command c cannot be planned: there is no directory `/T/w` on the host",
+  )
+  val made = graphOf(
+    [
+      resourceOf("directory", s"$dir/w"),
+      command(
+        "c",
+        [("run", shc("pwd >out")), ("creates", PathV(s"$dir/w/out")), ("dir", PathV(s"$dir/w"))],
+      ),
+    ]
+  )
+  assertEq(
+    bodyOf(planText(planWith(engineIn(dir), made), dir)),
+    " + directory /T/w\n > command c (no directory `/T/w` yet)",
+  )
+  assertEq(outcomesOf(applyWith(engineIn(dir), made)), "changed changed")
+  assertEq(fs.exists(s"$dir/w/out"), true)
+  assertEq(planWith(engineIn(dir), made).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+// A command `c` in `/srv/app` as `user`, whose `onlyIf` would succeed.
+inApp(user: string) -> Node = command(
+  "c",
+  [
+    ("run", shc("true")),
+    ("onlyIf", shc("true")),
+    ("dir", PathV("/srv/app")),
+    ("user", StrV(user)),
+  ],
+)
+
+// What a plan finds for the last resource of `nodes`, its user there and its directory closed to it,
+// with every resource before it still to apply when `pending`.
+closedPlan(nodes: Vector[Node], pending: bool) -> (string, string)
+  val g = graphOf(nodes)
+  val ctx = rootContext()
+  ctx.graph = Some(g)
+  val at = g.nodes.indexWhere(n -> n.id.kind == "command")
+  if pending then g.nodes.take(at).foreach(n -> ctx.toApply += n.id)
+  val outputs = [printed("account=yes\n"), printed("dir=closed\n"), Output(1, "", "")]
+  val d = CommandProvider().delta(g.nodes(at), outputs, ctx)
+  (planned(d), stepsText(CommandProvider(), g.nodes(at), d, ctx))
+
+@test("a `dir` the command's user cannot enter fails the command, not its guard")
+dirClosed()
+  assertEq(closedPlan([inApp("nobody")], false).0, "error: `nobody` cannot enter `/srv/app`")
+  // A resource before it that has nothing to apply will not open it.
+  assertEq(
+    closedPlan([resourceOf("directory", "/srv/app"), inApp("nobody")], false).0,
+    "error: `nobody` cannot enter `/srv/app`",
+  )
+  // One still to apply that cannot open it does not defer it.
+  for n in [
+    resourceOf("directory", "/srv/other"),
+    resourceOf("user", "deploy"),
+    resourceOf("groupMember", "app", [("user", StrV("deploy"))]),
+  ]
+    assertEq(
+      closedPlan([n, inApp("nobody")], true).0,
+      "error: `nobody` cannot enter `/srv/app`",
+    )
+
+@test("a `dir` closed to the user is left to the apply where an earlier resource may open it")
+dirClosedDeferred()
+  for n in [
+    resourceOf("directory", "/srv/app"),
+    resourceOf("directory", "/srv"),
+    resourceOf("recurse", "/srv"),
+    resourceOf("user", "nobody"),
+    resourceOf("groupMember", "app", [("user", StrV("nobody"))]),
+  ]
+    val (plan, steps) = closedPlan([n, inApp("nobody")], true)
+    assertEq(plan, "> (`nobody` cannot enter `/srv/app` yet)")
+    assertEq(steps, "error: `nobody` cannot enter `/srv/app`")
+
+@test("a `dir` closed to the login is refused by the login's name, at plan and in the step")
+dirClosedToLogin()
+  val dir = scratchDir("cmd-dir-closed")
+  val login = shOut("id -un").trim
+  val closed = graphOf(
+    [
+      command(
+        "c",
+        [("run", shc("true")), ("onlyIf", shc("true")), ("dir", PathV(s"$dir/w"))],
+      ),
+    ]
+  )
+  _ = shOut(s"mkdir ${sq(dir)}/w && chmod 000 ${sq(dir)}/w")
+  assertEq(
+    bodyOf(planText(planWith(engineIn(dir), closed), dir)),
+    s" x command c cannot be planned: `$login` cannot enter `/T/w`",
+  )
+  // Closed only after the plan, the step refuses before the command runs.
+  _ = shOut(s"chmod 755 ${sq(dir)}/w")
+  val p = planWith(engineIn(dir), closed)
+  _ = shOut(s"chmod 000 ${sq(dir)}/w")
+  val said = showApplied([engineIn(dir).apply(p)], 1)
+  assert(said.contains(s"`$login` cannot enter `"), said)
+  _ = shOut(s"chmod 755 ${sq(dir)}/w")
+  _ = fs.removeDirAll(dir)
+
+@test("a `dir` opened by an earlier `directory` in the same run is entered at its turn")
+dirOpened()
+  val dir = scratchDir("cmd-dir-opened")
+  _ = shOut(s"mkdir ${sq(dir)}/w && chmod 000 ${sq(dir)}/w")
+  val g = graphOf(
+    [
+      resourceOf("directory", s"$dir/w", [("mode", ModeV(7 * 64 + 5 * 8 + 5))]),
+      command(
+        "c",
+        [("run", shc("pwd >out")), ("creates", PathV(s"$dir/w/out")), ("dir", PathV(s"$dir/w"))],
+      ),
+    ]
+  )
+  assert(planText(planWith(engineIn(dir), g), dir).contains("cannot enter `/T/w` yet)"))
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed changed")
+  assertEq(fs.exists(s"$dir/w/out"), true)
+  assertEq(planWith(engineIn(dir), g).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test("a deferred `dir` whose plan is applied unchanged refuses rather than running elsewhere")
+dirDeferredBlind()
+  val node = command(
+    "c",
+    [("run", shc("true")), ("always", BoolV(true)), ("dir", PathV("/srv/app"))],
+  )
+  val g = graphOf([resourceOf("directory", "/srv/app"), node])
+  val ctx = contextOn("debian12", g)
+  ctx.toApply += g.nodes(0).id
+  val d = CommandProvider().delta(g.nodes(1), [printed("dir=no\n")], ctx)
+  assertEq(planned(d), "> (no directory `/srv/app` yet)")
+  assertEq(
+    stepsText(CommandProvider(), g.nodes(1), d, ctx),
+    "error: there is no directory `/srv/app` on the host",
+  )
+
+@test(
+  "`dir` is an absolute path at check and at plan; a relative `creates` beside it is still refused"
+)
+dirChecked()
+  val head = ["role r()", "  command \"c\"", "    run = cmd(\"m\")", "    always = true"]
+  assertEq(errorsIn(head ++ ["    dir = \"/srv/app\""]), "")
+  assertEq(
+    errorsIn(head ++ ["    dir = \"srv\""]),
+    "main.fettle:5:11 E0220 `srv` is not an absolute path",
+  )
+  assertEq(
+    errorsIn(
+      [
+        "role r()", "  command \"c\"", "    run = cmd(\"m\")", "    dir = \"/srv\"",
+        "    creates = \"done\""
+      ]
+    ),
+    "main.fettle:5:15 E0220 `done` is not an absolute path",
+  )
+  assertEq(
+    probeText(CommandProvider(), everyTime("true", [("dir", StrV("srv"))])),
+    "error: `dir` is an absolute path, and `srv` is not one",
+  )
+
+@test(
+  "`environment` reaches the command and its guards; a secret value never enters a script's text"
+)
+environmentRuns()
+  val dir = scratchDir("cmd-env")
+  val out = s"$dir/out"
+  val secret = "s3cret 'q' \\n\nline2\n"
+  val g = graphOf(
+    [
+      command(
+        "c",
+        [
+          ("run", shc(s"printf '%s|%s|%s' \"$$A\" \"$$S\" \"$${fettle_v1-unset}\" >${sq(out)}")),
+          ("onlyIf", shc("test -n \"$S\" && test -n \"$A\"")),
+          ("unless", shc(s"test -e ${sq(out)}")),
+          ("environment", envOf([("S", lit(secret)), ("A", StrV("it's $x"))])),
+        ],
+      ),
+    ]
+  )
+  val p = planWith(engineIn(dir), g)
+  val text = planText(p, dir)
+  assertEq(
+    bodyOf(text),
+    " > command c `unless` failed with status 1, `onlyIf` succeeded (with A=it's $x, S=(secret))",
+  )
+  assert(not text.contains("s3cret"))
+  val a = engineIn(dir).apply(p)
+  assertEq(outcomesOf(a), "changed")
+  assertEq(textAt(out), s"it's $$x|$secret|unset")
+  assert(not showApplied([a], 1).contains("s3cret"))
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a guard whose variables hold a secret is probed with the secret on its input, not in its text"
+)
+environmentGuardProbe()
+  val node = command(
+    "c",
+    [
+      ("run", shc("true")),
+      ("unless", CommandV("test", [StrV("-n"), StrV("x")], None, false)),
+      ("environment", envOf([("TOKEN", lit("s3cret")), ("MODE", StrV("fast"))])),
+    ],
+  )
+  val probes = probeText(CommandProvider(), node)
+  assert(not probes.contains("s3cret"))
+  assertGolden("command-environment-probe.txt", probes)
+  val steps = CommandProvider().action(node, "run", rootContext()).getOrElse([])
+  assertEq(steps.length, 1)
+  assert(not steps(0).script.contains("s3cret"))
+  assert(not steps(0).shown.contains("s3cret"))
+  assertEq(steps(0).withheld, true)
+  assertEq(string.fromUtf8Lossy(steps(0).input), "s3cret\n")
+
+@test("a secret variable feeds the step ahead of the command's own standard input")
+environmentWithStdin()
+  val dir = scratchDir("cmd-env-stdin")
+  val out = s"$dir/out"
+  val run = CommandV(
+    "sh",
+    [StrV("-c"), StrV(s"cat >${sq(out)}; printf '%s' \"$$K\" >>${sq(out)}")],
+    Some(StrV("in\n")),
+    false,
+  )
+  val g = graphOf(
+    [
+      command(
+        "c",
+        [("run", run), ("always", BoolV(true)), ("environment", envOf([("K", lit("k\\ey"))]))],
+      ),
+    ]
+  )
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed")
+  assertEq(textAt(out), "in\nk\\ey")
+  _ = fs.removeDirAll(dir)
+
+@test("`environment` names are shell variables given once, at check and at plan")
+environmentChecked()
+  val head = ["role r()", "  command \"c\"", "    run = cmd(\"m\")", "    always = true"]
+  assertEq(
+    errorsIn(head ++ ["    environment = {\"A_1\": \"x\", \"T\": secret.literal(\"s\")}"]),
+    "",
+  )
+  assertEq(
+    errorsIn(head ++ ["    environment = {\"1A\": \"x\"}"]),
+    "main.fettle:5:20 E0450 `1A` is not a variable's name: a letter or `_`, then letters, digits and `_`",
+  )
+  assertEq(
+    errorsIn(head ++ ["    environment = {\"A-B\": \"x\"}"]),
+    "main.fettle:5:20 E0450 `A-B` is not a variable's name: a letter or `_`, then letters, digits and `_`",
+  )
+  assertEq(
+    errorsIn(head ++ ["    environment = {\"A\": \"x\", \"A\": \"y\"}"]),
+    "main.fettle:5:30 E0451 the variable `A` is given twice",
+  )
+  assertEq(
+    errorsIn(head ++ ["    environment = {\"A\": 1}"]),
+    "main.fettle:5:25 E0203 a value of this map is a `string or secret`, but this is an `int`",
+  )
+  assertEq(
+    probeText(CommandProvider(), everyTime("true", [("environment", envOf([("1A", StrV("x"))]))])),
+    "error: `1A` is not a variable's name: a letter or `_`, then letters, digits and `_`",
+  )
+  assertEq(
+    probeText(
+      CommandProvider(),
+      everyTime("true", [("environment", MapV([(StrV("A"), StrV("x")), (StrV("A"), StrV("y"))]))]),
+    ),
+    "error: the variable `A` is given twice",
+  )
+  assertEq(
+    stepsText(
+      CommandProvider(),
+      everyTime("true", [("environment", envOf([("N", lit("a\u{0}b"))]))]),
+      Ok(Delta(Run(true), "", [], None, Probed([], None))),
+    ),
+    "error: the value of `N` holds a NUL character, which no variable can carry",
+  )
+
+// A command `c` running `migrate` in `/srv/app` as `deploy`, with `unless` and the variables `env`,
+// standing in an `as user`.
+asDeploy(
+    env: List[(string, Value)] = [("RAILS_ENV", StrV("production"))],
+    user: string = "",
+) -> Node = command(
+  "c",
+  [
+    ("run", CommandV("migrate", [], None, false)),
+    ("unless", shc("migrate --check")),
+    ("dir", PathV("/srv/app")),
+    ("user", StrV("deploy")),
+    ("environment", envOf(env)),
+  ],
+  user,
+)
+
+@test("`user` runs a command and its guards as that user, through su, in its directory")
+userRuns()
+  val node = asDeploy()
+  assertGolden("command-user-probe.txt", probeText(CommandProvider(), node))
+  val steps = CommandProvider().action(node, "run", rootContext()).map(
+    ss -> ss.map(s -> stepText(s)).mkString("")
+  )
+  assertGolden("command-user-action.txt", steps.getOrElse("(error)"))
+  assertEq(
+    probeText(CommandProvider(), node, testContext()),
+    "error: running as `deploy` needs a root login",
+  )
+  assertEq(
+    probeText(CommandProvider(), everyTime("true", [("user", StrV("-x"))])).startsWith("error: "),
+    true,
+  )
+
+@test("`user` wins over the `as` a command stands in; without it the `as` user is the command's")
+userOverAs()
+  val node = asDeploy(user = "postgres")
+  assert(probeText(CommandProvider(), node).contains("su -s /bin/sh deploy -c"))
+  assert(not probeText(CommandProvider(), node).contains("postgres"))
+  val inAs = command("c", [("run", shc("true")), ("always", BoolV(true))], "postgres")
+  val g = graphOf([inAs])
+  val ctx = rootContext()
+  ctx.graph = Some(g)
+  assertEq(
+    planned(CommandProvider().delta(inAs, [printed("account=yes\n")], ctx)),
+    "! runs every time (as postgres)",
+  )
+
+@test("a plan shows a command's user, directory and variables after its reason")
+userShown()
+  val g = graphOf([asDeploy([("A", StrV("1")), ("T", lit("s"))])])
+  val ctx = rootContext()
+  ctx.graph = Some(g)
+  assertEq(
+    planned(
+      CommandProvider().delta(
+        g.nodes(0),
+        [printed("account=yes\n"), printed("dir=yes\n"), Output(1, "", "")],
+        ctx,
+      )
+    ),
+    "> `unless` failed with status 1 (as deploy in /srv/app with A=1, T=(secret))",
+  )
+
+@test("a user missing from the host fails the command, unless a `user` before it is still to apply")
+userMissing()
+  val alone = graphOf([asDeploy()])
+  val ctx = rootContext()
+  ctx.graph = Some(alone)
+  assertEq(
+    planned(
+      CommandProvider().delta(
+        alone.nodes(0),
+        [printed("account=no\n"), printed("dir=yes\n"), Output(1, "", "")],
+        ctx,
+      )
+    ),
+    "error: there is no user `deploy` on the host",
+  )
+  val g = graphOf([resourceOf("user", "deploy"), asDeploy()])
+  val later = rootContext()
+  later.graph = Some(g)
+  later.toApply += g.nodes(0).id
+  val d = CommandProvider().delta(
+    g.nodes(1),
+    [printed("account=no\n"), printed("dir=no\n"), Output(1, "", "")],
+    later,
+  )
+  assertEq(planned(d), "> (no user `deploy` yet)")
+  assertEq(
+    stepsText(CommandProvider(), g.nodes(1), d, later),
+    "error: there is no user `deploy` on the host",
+  )
+  // Once the user is there, the directory is judged next.
+  assertEq(
+    planned(
+      CommandProvider().delta(
+        g.nodes(1),
+        [printed("account=yes\n"), printed("dir=no\n"), Output(1, "", "")],
+        later,
+      )
+    ),
+    "error: there is no directory `/srv/app` on the host",
+  )
+
+@test("a command is ordered after the user it runs as and the directory it runs in")
+userOrdering()
+  val g = graphText(
+    [
+      "role r()", "  command \"migrate\"", "    run = cmd(\"migrate\")", "    always = true",
+      "    user = \"deploy\"", "    dir = \"/srv/app\"", "  directory \"/srv/app\"",
+      "  user \"deploy\"",
+    ]
+  )
+  val c = g.indexOf("command \"migrate\"")
+  assert(c >= 0)
+  assert(g.indexOf("directory \"/srv/app\"") < c)
+  assert(g.indexOf("user \"deploy\"") < c)
 
 // --- download --------------------------------------------------------------------------------------
 
