@@ -15,7 +15,7 @@ import dev.avinlang.fettle.engine.{
 import dev.avinlang.fettle.facts.{factsScript}
 
 import dev.avinlang.fettle.graph.{
-  BoolV, DurationV, Graph, GraphBuilder, IntV, Node, ResourceId, StrV, Value
+  BoolV, DurationV, Graph, GraphBuilder, IntV, Node, ResourceId, StrV, TryBlock, Value
 }
 
 import dev.avinlang.fettle.report.{progressLine, rebootLine, showApplied, showRunApplied}
@@ -676,6 +676,37 @@ notAfterFailure()
     "> reboot on change restart (pending from an earlier run): the host will reboot",
   )
   _ = fs.removeDirAll(dir)
+
+@test(
+  "a failed section of a `try` holds a restart back as a failed resource does, unless `mayFail`"
+)
+notAfterFailedSection()
+  for allowed in [false, true]
+    val dir = restartable("rb-section")
+    asksForReboot(dir)
+    val none = GraphBuilder().finish()
+    val always = GraphBuilder()
+    always.add(
+      command(
+        "off",
+        [("run", shc("exit 3")), ("always", BoolV(true)), ("mayFail", BoolV(allowed))],
+      )
+    )
+    val b = GraphBuilder()
+    b.add(command("work", [("run", shc("true")), ("always", BoolV(true))]))
+    b.add(reboot("if needed"))
+    val g = b.finish() with {tries = [TryBlock([0], none, none, always.finish(), at(1))]}
+    val e = rebootEngine(backAtOnce(dir))
+    val a = e.apply(planOf(e, g))
+    assertEq(a.sections.map(s -> s.word), ["always"])
+    assertEq(restarts(dir), if allowed then 1 else 0)
+    assertEq(
+      showApplied([a], 3).contains(
+        "\nskipped: web1 reboot if needed: something in the `always` of the `try` at g.fettle:1 failed\n"
+      ),
+      not allowed,
+    )
+    _ = fs.removeDirAll(dir)
 
 @test("an apply cut off while the host restarts does not restart it again")
 interrupted()
