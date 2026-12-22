@@ -1,0 +1,234 @@
+module dev.avinlang.fettle.engine
+
+import avin.collections.mutable.{Map as Table}
+import dev.avinlang.json.{Obj, Str, parse as parseJson, quote as jsonQuote}
+import dev.avinlang.fettle.graph.{BoolV, Graph, Node, TryBlock}
+
+// The `try` blocks of an apply (decisions 360 to 363): when each begins and ends, and what runs then.
+
+// Whether a failure of `node` is only reported (decision 364).
+mayFail(node: Node) -> bool = node.field("mayFail") == Some(BoolV(true))
+
+// The `always` sections an earlier apply began a block of and did not run, by `TryBlock.debt`, from
+// the pending record `text`.
+readOwed(text: string) -> Vector[string]
+  val out = Buffer[string]()
+  for line in text.lines
+    parseJson(line) match
+      Ok(Obj([(key, Str(debt))])) if key == "always" and not out.contains(debt) -> out += debt
+      _ -> ()
+  out.toVector
+
+// The pending record's line for the owed `always` called `debt`: a JSON object, which a fettle that
+// does not know it passes over.
+owedLine(debt: string) -> string = s"{\"always\":${jsonQuote(debt)}}"
+
+// What a plan foresees of a `try`: whether it `begins`, `may` begin by what is applied before it, or
+// only owes its `always` from an earlier run; `from` is the resource its `before` stands ahead of,
+// and `until` the one the block ends after (-1 when it holds none). One that `waits` has nothing to do
+// here but holds what another host does for the run, whose failure there fails the block here
+// (decision 365).
+data TryPlan(
+    block: TryBlock,
+    begins: bool,
+    may: bool,
+    owed: bool,
+    from: int,
+    until: int,
+    waits: bool = false,
+)
+
+impl TryPlan
+  // Whether any of its sections may run.
+  shows -> bool = begins or may or owed or waits
+
+// What `p` foresees of each `try` of its graph.
+tryPlans(p: Plan) -> Vector[TryPlan]
+  val claimed = Buffer[string]()
+  p.graph.tries.map(t ->
+    val working = Buffer[int]()
+    val maybe = Buffer[int]()
+    for m in t.members
+      if p.entries(m).changing then working += m
+      else if p.entries(m).may then maybe += m
+    // An action a purge calls for runs after the block has ended.
+    val until = t.endsAfter(p.graph)
+    for a in p.actions
+      if t.members.contains(a.target) and a.after <= until then working += a.after
+    for a in p.mayActions
+      if t.members.contains(a.target) and a.after <= until then maybe += a.after
+    // Blocks with one `always` between them owe it once.
+    val owed = p.owed.contains(t.debt)
+      and not t.always.nodes.isEmpty
+      and not claimed.contains(t.debt)
+      and not p.leaves(t)
+    if owed then claimed += t.debt
+    TryPlan(
+      t,
+      not working.isEmpty,
+      working.isEmpty and not maybe.isEmpty,
+      owed,
+      (working ++ maybe).minOption.getOrElse(-1),
+      until,
+      working.isEmpty
+        and maybe.isEmpty
+        and not p.delegates(t)
+        and t.members.exists(
+          m -> p.entries(m).elsewhere and p.entries(m).claim.exists(c -> c.works)
+        ),
+    )
+  ).toVector
+
+// The blocks of `p` whose owed `always` it leaves owed, as none of their resources is selected; one of
+// those that have one `always` between them.
+leftOwed(p: Plan) -> Vector[TryBlock]
+  val claimed = tryPlans(p).filter(t -> t.owed).map(t -> t.block.debt).toBuffer()
+  val out = Buffer[TryBlock]()
+  for t in p.graph.tries
+    if p.owed.contains(t.debt) and not t.always.nodes.isEmpty and not claimed.contains(t.debt)
+      claimed += t.debt
+      out += t
+  out.toVector
+
+// A section that was to run: the block it belongs to, its word, and what applying it did, or why it
+// could not be applied at all.
+data SectionRun(block: TryBlock, word: string, result: Result[Applied, Failure])
+
+impl SectionRun
+  // Whether something in it failed.
+  broke -> bool = result match
+    Ok(a) -> a.failed > 0
+    Err(_) -> true
+
+  // Whether all of it was done: nothing in it failed, and nothing was held back for a failure
+  // elsewhere on the host, as a purge is.
+  finished -> bool = not broke and result.forall(a -> a.skipped == 0)
+
+  // Whether nothing more can be applied to the host after it: it could not be reached, or something in
+  // the section failed in a way that stops the host.
+  stops -> bool = result match
+    Ok(a) -> a.outcomes.exists(o -> o match
+      Failed(f) -> f.timedOut or f.stops
+      _ -> false
+    )
+    Err(_) -> true
+
+// The `try` blocks of `graph` while it is applied. `owed` is what the pending record owes, which
+// `save` writes, answering why it could not; `run` applies a section of a block, given its word and why
+// it runs. With `stopOnFailure`, a section that fails stops the host as any failure does. `left` tells
+// a block the run leaves alone (`Plan.leaves`), whose owed `always` stays owed, and `delegated` one
+// that another host does for the run (`Plan.delegates`), of which only an owed `always` runs here.
+class TryRuns(
+    val graph: Graph,
+    val owed: Buffer[string],
+    val save: () -> Option[Failure],
+    val run: (TryBlock, string, string) -> SectionRun,
+    val stopOnFailure: bool,
+    val left: (TryBlock) -> bool,
+    val delegated: (TryBlock) -> bool = _ -> false,
+)
+  // The sections run, in order.
+  val runs = Buffer[SectionRun]()
+
+  // Why nothing after the block that ended last is applied, if nothing is.
+  var halted: Option[string] = None
+
+  private val begun = Buffer[int]()
+
+  // The blocks that have ended: an action a purge calls for on a resource of one does not begin it.
+  private val over = Buffer[int]()
+
+  // Why the resources of a block are not tried, by the block.
+  private val barred = Table[int, string]()
+
+  // The blocks a section of which failed.
+  private val broken = Buffer[int]()
+
+  // Whether the resources at `i` and `j` stand in the same blocks, so that they may change together.
+  alike(i: int, j: int) -> bool =
+    graph.tries.forall(t -> t.members.contains(i) == t.members.contains(j))
+
+  // What failed in the sections run so far, if something did; with `allowed`, a failure that `mayFail`
+  // lets a section's resource have counts too.
+  fault(allowed: bool) -> Option[string] = runs.find(
+    r -> r.broke or allowed and r.result.exists(a -> a.allowed > 0)
+  ).map(r -> s"something in the `${r.word}` of the ${r.block.shown} failed")
+
+  // Why the resource at `i` is not tried, when a `before` around it failed.
+  barring(i: int) -> Option[string] =
+    graph.tries.zipWithIndex.filter((t, _) -> t.members.contains(i)).flatMap(
+      (_, k) -> barred.get(k).toVector
+    ).headOption
+
+  // Begins every block around the resource at `i`, which is about to have something done to it, the
+  // outermost first: `always` is recorded as owed, then `before` runs. Answers whether a `before` ran,
+  // after which the resource may need something else, or why the resource is not to be tried.
+  begin(i: int) -> Result[bool, string]
+    barring(i) match
+      Some(why) -> return Err(why)
+      None -> ()
+    var ran = false
+    for (t, k) in graph.tries.zipWithIndex
+      if not t.members.contains(i) or begun.contains(k) or over.contains(k) then continue
+      begun += k
+      if not t.always.nodes.isEmpty and not owed.contains(t.debt)
+        owed += t.debt
+        save() match
+          Some(f) ->
+            // The host has failed, though none of its resources was tried.
+            runs += SectionRun(t, "before", Err(f))
+            broken += k
+            barred(k) = s"the ${t.shown} could not begin: ${f.reason}"
+            return Err(barred(k))
+          None -> ()
+      if not t.before.nodes.isEmpty
+        ran = true
+        if ranSection(k, "before", "").broke
+          barred(k) = s"the `before` of the ${t.shown} failed"
+          return Err(barred(k))
+    Ok(ran)
+
+  // Ends each block whose last resource is the one at `i`, an inner one before those around it: its
+  // `rescue` where something in it failed, then its `always` where it began, failed or owes it.
+  end(i: int, outcomes: Buffer[Outcome])
+    for k in (0..<graph.tries.length).reverse
+      val t = graph.tries(k)
+      if t.endsAfter(graph) != i then continue
+      over += k
+      val why = if delegated(t) then None else failure(k, outcomes)
+      if why.isDefined and not t.rescue.nodes.isEmpty then _ = ranSection(k, "rescue", why.get)
+      if t.always.nodes.isEmpty then continue
+      if why.isDefined or begun.contains(k) or owed.contains(t.debt) and not left(t)
+        if ranSection(k, "always", "").finished and owed.contains(t.debt)
+          owed.filterInPlace(d -> d != t.debt)
+          save() match
+            Some(f) ->
+              broken += k
+              runs += SectionRun(t, "always", Err(f))
+            None -> ()
+
+  // What failed in the block at `k`, if something did: its `before`, one of its resources or an action
+  // on one, here or on the host that was to do it for the run (decision 365), or a section of a block
+  // inside it.
+  private failure(k: int, outcomes: Buffer[Outcome]) -> Option[string]
+    if barred.contains(k) then return Some(barred(k))
+    val t = graph.tries(k)
+    for m in t.members
+      outcomes(m) match
+        Failed(_) -> return Some(s"`${graph.nodes(m).id.shown}` failed")
+        NotDone(host) -> return Some(s"$host did not do `${graph.nodes(m).id.shown}`")
+        _ -> ()
+    for b in broken
+      val inner = graph.tries(b)
+      if b > k and not inner.members.isEmpty and inner.members.forall(m -> t.members.contains(m))
+        return Some(s"a section of the ${inner.shown} failed")
+    None
+
+  // Runs the section `word` of the block at `k`, because of `why`.
+  private ranSection(k: int, word: string, why: string) -> SectionRun
+    val r = run(graph.tries(k), word, why)
+    runs += r
+    if r.broke and not broken.contains(k) then broken += k
+    if halted.isEmpty and (r.stops or r.broke and stopOnFailure)
+      halted = Some(s"the `$word` of the ${graph.tries(k).shown} failed")
+    r

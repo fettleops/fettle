@@ -936,7 +936,8 @@ object Grammar: TokenParsers[Token]
 
   lazy val stmt: P[
     Stmt,
-  ] = valStmt
+  ] = tryStmt
+    | valStmt
     | ifStmt
     | forStmt
     | matchStmt
@@ -948,6 +949,26 @@ object Grammar: TokenParsers[Token]
     | fieldStmt
     | callStmt
     | resourceStmt
+
+  // A block of a `try`: its word alone on its line, then its statements. Anywhere else the word is a
+  // name (decision 360).
+  private section(w: string) -> P[Section] = guard(
+    token(s"`$w`", t -> isName(t) and textOf(t) == w) ~ newline ~ indent,
+  ) ~> nameTok ~! (newline ~> block)
+    ^^ (match (t, body) -> Section(w, body, blockSpan(t.extent, body)))
+
+  // `before`, `try`, `rescue` and `always`, in that order, `try` with one of the others.
+  lazy val tryStmt: P[Stmt] = (
+    section("before") ~! (section("try") ~ opt(section("rescue")) ~ opt(section("always")))
+      ^^ (match (b, ((t, r), a)) -> b :: t :: (r.toList ++ a.toList))
+      | section("try")
+        ~! (
+          section("rescue") ~ opt(section("always")) ^^ (match (r, a) -> r :: a.toList)
+            | section("always") ^^ (a -> [a].toList)
+        )
+        ^^ (match (t, rest) -> t :: rest)
+  )
+    ^^ (ss -> TryS(ss, ss.head.span.through(ss.last.span)))
 
   // `assert cond`, or `assert cond else message`.
   lazy val assertStmt: P[Stmt] = kw("assert") ~! (orExpr ~ opt(kw("else") ~! expr) <~ lineEnd) ^^ (match (a, (c, m)) ->

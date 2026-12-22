@@ -672,7 +672,8 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `sefcontext` | path expression | `type`, `restore`, `present`; `semanage fcontext`, then `restorecon -R` (301) |
 
 Every kind also has `timeout`, `retries` (`0`) and `delay` (`5s`): a change or an action that fails
-is tried again `retries` more times, `delay` apart (decision 235).
+is tried again `retries` more times, `delay` apart (decision 235). `unless` and `onlyIf` guard any
+resource (303), and `mayFail = true` reports its failure without failing the host (364).
 
 `render(template, args…)` makes a `file`'s `content`. Templates are text files whose first line
 declares typed parameters (`@params(site: Site)`); the body uses `${expr}` and `@for`/`@if` lines.
@@ -702,7 +703,8 @@ beginning with `@` is text. `@/* … */` is a template comment (decision 209): i
 and writes nothing, and a line holding only comments writes no line.
 
 A `command` with no guard and no trigger is a checker error; `always = true` makes it legal and the
-plan shows it as `! runs every time`. A command succeeds when it exits with a status `okStatus`
+plan shows it as `! runs every time`. In a `before`, `rescue` or `always` it needs neither, as its
+block says when it runs (decision 360). A command succeeds when it exits with a status `okStatus`
 lists (`[0]` when not given) and, with `failIfOutputHas`, neither its standard output nor its
 standard error holds that text (decision 226).
 
@@ -735,6 +737,10 @@ text files under 256 KiB whose content is not a secret; otherwise sizes and `cha
 
 A trigger is no ordering: it orders only its action, never the resource the action runs on (4.6,
 decision 233).
+
+The resources of a `try` are ordered with all the others. Its `before`, `rescue` and `always` are
+not: each is a small program with an ordering of its own, run just before the first resource of
+`try` that has something to do, or after its last (decision 360).
 
 A cycle is a checker error (or an evaluation error when it depends on host values) printing each edge
 with its source span and why it exists.
@@ -784,6 +790,7 @@ handler leaves the service on the old config, and the next run sees no change. F
 before applying a change that triggers an action, the engine records the pending action on the host
 (`/var/lib/fettle/pending`, or `~/.local/state/fettle/pending` for a non-root login), and clears it when
 the action has run. The next run starts by running anything still pending, which the plan shows.
+The record also holds the `always` of each `try` that has begun, until it has run (decision 362).
 One apply at a time works on a host: an apply holds a lock beside the record for its whole run,
 and a second one waits for it (decision 294).
 
@@ -857,7 +864,7 @@ and the language server use. Custom facts (a typed probe) come later.
 
 Text as in section 2.7: per host, one line per resource that is not `ok` (`+` create, `~` change,
 `-` remove, `>` action, `!` command that always runs, `*` a resource or action that may change or run
-by what is applied before it, decision 260), unified diffs under changed text, secrets as
+by what is applied before it, decision 260, or a step of a `rescue`, 363), unified diffs under changed text, secrets as
 `(secret)`, then a summary line. `--json` writes the same plan for machines. `fettle plan -o plan.fettle-plan`
 saves it; `fettle apply plan.fettle-plan` applies exactly that, refusing any host whose probes no longer
 match what the plan saw (Terraform's saved plan). Exit status: 0 no changes, 2 changes, 1 error.
@@ -889,6 +896,9 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
   `--stop-on-failure` stops the host at its first failure. Two things wait for the whole host: once
   anything on it failed, it is not restarted (decision 255) and no directory is purged (decision
   390).
+- **Recovery:** a failure in a `try` runs its `rescue`, then its `always`, and the host has still
+  failed (decisions 360, 361). A failure of a resource with `mayFail = true` is reported, holds the
+  host's purges back, and does nothing else (364, 365).
 - **Across hosts:** other hosts continue; `--max-failures N` stops starting new hosts.
 - **Unreachable** (connection, handshake, host key, authentication) is its own outcome, so a summary
   separates "the network is wrong" from "the program is wrong".
@@ -5464,17 +5474,24 @@ role release(version: string, balancer: string)
       running = true
       on app -> restart
     waitFor "http://localhost:8000/health"
-  always
     at balancer
       command "put $server back"
         run = cmd"lb enable $server"
+        unless = cmd"lb enabled $server"
+  rescue
+    command "say the server is out"
+      run = cmd"logger -p user.err 'the upgrade failed: out of rotation'"
 ```
 
-`before`, `try` and `always` are the recovery blocks of decisions 360 to 362. `before` runs only when
+`before`, `try` and `rescue` are the recovery blocks of decisions 360 to 362. `before` runs only when
 `try` has something to do, so where `app` changes the order is: out, upgrade, migrate (one host),
 restart, health check, back. Where nothing in `try` has anything to do, nothing runs and the plan is
-clean. `always` puts the server back after a failure too, and is owed until it has: the balancer's own
-health check then keeps a broken server from its users.
+clean. The server goes back into rotation in `try`, after the health check, and not in `always`,
+which runs after a failure too and would return a broken server to its users. After a failure the
+server stays out until somebody has looked at it, or the next apply succeeds: the `unless` finds it
+still out, so that apply has something to do in `try` and puts it back at its end. A migration that
+fails on the host that does it fails the `try` of every host that waits for it (365), so each of them
+stays out too, its `rescue` having run.
 
 340. **`at <host>` holds resources that belong to another host, in this host's order.** Review with
     the user. (a) **The target** is an expression giving the name of an inventory host or group: a
@@ -5686,3 +5703,126 @@ health check then keeps a broken server from its users.
     `/*` inside it, with a help that says comments nest and that a `//` comment holds such a path as
     text. Where several stand inside, the one marked is the first written against the text before it,
     as in a path or a glob, else the first. Review with the user.
+
+360. **Recovery: `before`, `try`, `rescue` and `always`, blocks around resources** (2026-12-22;
+    Ansible's `block`/`rescue`/`always`). Review with the user. (a) A role's body may hold
+
+    ```
+    before
+      command "maintenance on"
+        run = cmd"/srv/app/bin/app down"
+    try
+      command "migrate"
+        run = cmd"/srv/app/bin/app migrate"
+        onlyIf = cmd"/srv/app/bin/app migrate --pending"
+    rescue
+      command "restore the database"
+        run = cmd"/srv/app/bin/restore"
+    always
+      command "maintenance off"
+        run = cmd"/srv/app/bin/app up"
+    ```
+
+    in that order, each block written once, `try` with at least one of the others. What `try` holds
+    is declared as anywhere else: planned, compared, counted and applied in the order of 4.4. The
+    other three are **sections**: steps the run takes around those resources, not part of the
+    host's desired state. (b) **The block begins** at the first resource of `try` that has something
+    to do at its turn: a change, a command that runs, a `waitFor` that does not hold yet, or an action.
+    `before` runs then, just ahead of it; a resource it leaves as declared (it is probed again) is
+    not changed. Where nothing in `try` has anything to do, no section runs, so a second apply of a
+    maintenance block changes nothing and `before` needs no guard repeating the migration's. (c)
+    `rescue` runs when a resource of `try`, or an action on one, has failed, after the last of them;
+    `always` runs after that whenever the block began or something in it failed. The block ends after
+    its last resource, a removal included, which runs with the host's other removals (135). (d) **A
+    section holds resources, not only actions**: restoring the previous file or link is a
+    resource. It is a small program of its own, probed when it runs, with its own ordering and
+    triggers, so it may declare again, with other fields, what `try` declares (`E0401` compares only
+    within one section), as putting the previous release back has to. A `command` in a section
+    needs neither a guard nor `always = true` (`E0222`): the block says when it runs. Values bound
+    before the block are visible in it, computed before anything is applied as all of fettle's are
+    (`host.file(…)` reads what was there before the deploy); those bound in `try` are not, as in any
+    block. (e) A section's `on` or `after` naming a resource declared outside it is `E0493`: that
+    resource is not applied with it, so the trigger could never fire. A `reboot`, or a `try`, in a
+    section, directly or through a role it calls, is `E0494`: a host is never restarted after a
+    failure (255), and recovery is straight steps. A `try` may stand inside a `try`; the inner one
+    ends first, and a failure in it is a failure of the outer one too. (f) The four words are
+    keywords only alone on their line, so a name, a field (`always = true`) or a kind's parameter
+    keeps them. (g) Not chosen: `on failed x -> action`, which can only run an action a kind
+    offers, so it cannot put a file back; and undoing by itself what `try` changed, which is
+    right for a file and wrong for a package, a database or a command.
+361. **A rescued failure is still a failure.** Review with the user. (a) The host is failed and the
+    exit status 1, where Ansible's `rescue` clears the failure: status 0 means the host is as the
+    program declares, and after a rescue it is not. The ending lists the failure with its command
+    and output as always, then `rescued: web1 the `try` at deploy.fettle:12: 2 changed`. The
+    resources that depend on the failed one are skipped as 5.5 says, and independent ones after the
+    block go on; a failure that stops the host (a `waitFor`, a timeout, `--stop-on-failure`) still
+    stops it, but the sections of a block that began run first, `--stop-on-failure` not cutting
+    them short. (b) The next plan shows what `try` still has to do, as the host is not as
+    declared, and nothing of the sections beyond their place around it. After a run in which
+    nothing failed the plan is clean. (c) An action the failed run left pending on a resource a
+    section declares too runs with the section, once (39): a service restarted by the rescue is
+    not restarted again for the release that was taken back. (d) **`before` failing** skips every
+    resource of `try` (`the `before` of its `try` … failed`), counts as the block failing, and
+    `rescue` and `always` run. **`rescue` failing** is reported beside the first failure, and
+    `always` still runs. **`always` failing** fails the host. (e) `retries` (235) are all spent
+    before a resource has failed, so before a rescue; a section's resources have their own.
+362. **`always` is owed until it has run.** Review with the user. Before the block's first step the
+    engine writes `{"always":"command maintenance off"}`, the resources of the section, to the
+    pending record (4.6), and clears it once `always` has run without a failure. Ctrl-C, a lost
+    machine or `--host-timeout` therefore leaves it on the host: the next plan shows the steps as
+    `pending from an earlier run`, exits 2, and the next apply runs them at the block's end, whether or
+    not `try` has anything left to do. After a timeout or a dropped connection the engine connects
+    again, once, before a section; where that fails the section does not run, the ending says so, and
+    `always` stays owed. `rescue` is never owed: the next apply works on `try` itself and rescues
+    again if that fails again. A record line no block of the program matches is kept, as another
+    program's (247); a fettle that does not know the line passes over it.
+363. **The plan shows sections at their place and counts them apart.** Review with the user.
+    `before`'s steps stand ahead of the first line of `try`, `rescue`'s and `always`'s after its
+    last: `>` for one that will run, `*` (260) for one that may, which a rescue's always is, `only if
+    the `try` at deploy.fettle:12 fails`. They are named, not probed: what they find depends on what
+    the block did. They are in no count of changes or actions; the summary adds `2 steps around a
+    `try`, 1 only if it fails.` `fettle graph` lists each block with the resources it holds and its
+    sections. The apply prints a line as each section starts (`web1  rescue  the `try` at
+    deploy.fettle:12: `waitFor …` failed`) and its steps as any resource's; what they changed and
+    what failed in them count in the ending. `--only` and `--skip` choose among the resources of
+    `try`; a section follows its block, so where none of a block's resources is selected its owed
+    `always` stays owed, as a `?` line says. `plan` and `apply` have no `--json` yet, so nothing is added.
+364. **`mayFail = true` on any resource** (Ansible's `ignore_errors`). Review with the user. A
+    failure of its change, or of an action on it, is reported in full, `failed, as `mayFail`
+    allows`, and counted apart; it does not fail the host or the exit status, skips nothing that depends on
+    it, starts no `rescue` and stops nothing, `--stop-on-failure` and a failed `waitFor` included; only
+    the host's purges are held back (365).
+    Its change did not happen, so the actions it triggers do not run and stay pending; an action
+    that failed stays pending too. After a timeout the connection is made again first; where that
+    fails the host fails as ever. A resource that cannot be planned is an error with it or without.
+    The entries a `directory`'s `source` makes, its `recurse` and its `purge` take it from the
+    directory. Named for what it permits, on the resource it concerns: there is no `ignoreErrors`
+    for a whole block, which hides failures nobody expected. No parameter of a declared kind may take
+    the name (`E0280`).
+365. **Recovery blocks together with `once` and with purges** (2026-12-22). Review with the user. (a)
+    **`once` in a `try`** works as in the example under "Work on other hosts": the host that does the
+    block runs it at its place in its own `try`. If it does not do it, for whatever reason, that is a
+    failure in the `try` of every host that waits for it, so each runs its own `rescue` and `always`,
+    whether or not anything of its own had begun. Waiting begins no block by itself, so `before`
+    runs only for what the host itself does. The answer is given before the `rescue` or
+    `always` of the host that does the block, so nobody waits for another host's recovery, and a host
+    whose `before` failed, or which was stopped, answers too, that it did not do it (343c). (b)
+    **`once` in a `before`, `rescue` or `always`** is `E0495`, in a role called there too: those run
+    on each host for itself and only sometimes, so the others would wait for a block that may
+    never run. (c) **A `try` in a `once`** belongs to the block whole: its sections run on
+    the host that does it, which answers for the block when they have ended, and the others run none
+    of them, but for an `always` they owe from an earlier run. (d) **`mayFail` on a resource of a
+    `once`** is each host's own: one that waits for a resource tried and failed elsewhere takes it as
+    a failure its own `mayFail` allows, or as not done. (e) **Any failure holds purges back**: one
+    rescued, one `mayFail` allows, of a resource or an action, and one in a section. A purge deletes
+    what a later run could still need, and the failed resource is still to come. A restart of the
+    host is held back by a failed section as by a failed resource (255), and not by what `mayFail`
+    allows. (f) **A purge belongs to no `try`**: it stays last on the host, after every `always`,
+    even where its directory is declared in a `try`. It begins no block, and its failure is rescued by
+    none. An action on a resource of the `try` that has the directory as a source runs in the
+    `try`, for what was written there, so a health check after it sees the reload; if the purge then
+    removes something, the action runs once more after it. A purge in a section is the
+    last step of that section, held back by a failure anywhere on the host so far, and so always
+    in a `rescue`; an `always` whose purge was held back stays owed. (g) The plan of a host whose
+    `try` only waits for another shows its `rescue` and `always` as steps that run `only if the `try` at
+    deploy.fettle:12 fails`.
