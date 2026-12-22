@@ -1,0 +1,77 @@
+module dev.avinlang.fettle.engine
+
+// What the package and upgrade providers run on FreeBSD (decisions 330 and 334).
+//
+// pkg refreshes its catalogue itself before it installs, upgrades or answers what is newest, asking
+// the server only whether it has changed, so fettle neither reads its age nor refreshes it. A probe run
+// by root lets it; another user's reads the catalogue as it stands, as pkg does.
+
+private val pkgHere: string = "export LC_ALL=C\n"
+  + "command -v pkg >/dev/null 2>&1 || { echo 'pkg is not on this host' >&2; exit 1; }\n"
+
+// The shell functions of pkg's probe. `want <name> <state>` prints what is installed under the name
+// (`$have` is every installed package, its version and whether it is locked) and asks the catalogue for
+// one that is missing, declared `latest`, or not at the version it pins. `newest` prints the newest
+// version several repositories hold.
+private val pkgFunctions: string = "fresh=\n"
+  + "newest() {\n"
+  + "  b=; while read -r x; do if [ -z \"$b\" ] || [ \"$(pkg version -t \"$x\" \"$b\")\" = '>' ]; then b=$x; fi; done\n"
+  + "  printf '%s\\n' \"$b\"\n"
+  + "}\n"
+  + "want() {\n"
+  + "  s=$(printf '%s\\n' \"$have\" | awk -v n=\"$1\" '$1 == n { print $2, $3; exit }')\n"
+  + "  i=${s% *}\n"
+  + "  [ -z \"$s\" ] || printf 'installed:%s=installed %s\\n' \"$1\" \"$i\"\n"
+  + "  case \"$s\" in *' 1') printf 'held:%s=%s\\n' \"$1\" \"$1\" ;; esac\n"
+  + "  case \"$2\" in\n"
+  + "    absent) return ;;\n"
+  + "    present) [ -z \"$s\" ] || return ;;\n"
+  + "    latest) ;;\n"
+  + "    *) [ \"$i\" != \"${2#=}\" ] || return ;;\n"
+  + "  esac\n"
+  + "  if [ -z \"$fresh\" ]; then fresh=1; [ \"$(id -u)\" -ne 0 ] || pkg update -q >/dev/null 2>&1; fi\n"
+  + "  h=$(pkg rquery -U '%n %v' \"$1\" 2>/dev/null | awk -v n=\"$1\" '$1 == n { print $2 }')\n"
+  + "  [ -n \"$h\" ] || return\n"
+  + "  printf '%s\\n' \"$h\" | awk -v n=\"$1\" '{ print \"version:\" n \"=\" $1 }'\n"
+  + "  b=$(printf '%s\\n' \"$h\" | newest)\n"
+  + "  if [ \"$2\" = latest ] && [ -n \"$s\" ] && [ \"$(pkg version -t \"$i\" \"$b\")\" != '<' ]; then return; fi\n"
+  + "  printf 'candidate:%s=%s\\n' \"$1\" \"$b\"\n"
+  + "}\n"
+
+// The probe of `packages`, each a name and its declared state (`declaredStates`), on a FreeBSD host. It
+// needs no root. A host with only the program that fetches pkg, on which nothing is installed yet,
+// prints `pkg=missing`: the first command that installs brings pkg too.
+pkgProbe(packages: Vector[(string, string)]) -> string =
+  pkgHere
+    + "if ! pkg -N >/dev/null 2>&1; then echo pkg=missing; exit 0; fi\n"
+    + "have=$(pkg query -a '%n %v %k')\n"
+    + pkgFunctions
+    + packages.map((name, state) -> s"want '$name' '$state'\n").mkString("")
+    + "exit 0"
+
+// The awk program that reads `pkg upgrade -n`: under each heading (`Installed packages to be
+// UPGRADED:`), a line a package, indented by a tab: `<name>: <version>`, `<name>: <old> -> <new>`, or for
+// one installed again `<name>-<version>`, each perhaps with a repository or a reason after it.
+private val pkgSimulated: string = "/^[^\\t]/ { how = \"\" } "
+  + "/^(New|Installed) packages to be [A-Z]+:/ { how = $NF; next } "
+  + "/^\\t/ && how != \"\" { n = $1; sub(/:$/, \"\", n); "
+  + "if (how == \"INSTALLED:\") print \"install:\" n \"=\" $2; "
+  + "else if (how == \"REMOVED:\") print \"remove:\" n \"=\" $2; "
+  + "else if (how == \"UPGRADED:\" || how == \"DOWNGRADED:\") print \"upgrade:\" n \"=\" $2 \" \" $4; "
+  + "else if (how == \"REINSTALLED:\") { v = n; sub(/.*-/, \"\", v); sub(/-[^-]*$/, \"\", n); print \"upgrade:\" n \"=\" v \" \" v } }"
+
+// The probe of `upgrade "full"` on a FreeBSD host. pkg's exit status under `-n` has differed between its
+// versions when there is something to upgrade, so its words are read: a list of what is affected, or
+// that everything is up to date.
+pkgUpgradeProbe(root: string) -> string =
+  pkgHere
+    + "if pkg -N >/dev/null 2>&1; then\n"
+    + "  s=$(pkg upgrade -n 2>&1)\n"
+    + "  case \"$s\" in\n"
+    + "    *' package(s) will be affected '*|*'Your packages are up to date.'*) ;;\n"
+    + "    *) printf '%s\\n' \"$s\" >&2; exit 1 ;;\n"
+    + "  esac\n"
+    + "  printf '%s\\n' \"$s\" | awk '" + pkgSimulated + "'\n"
+    + "fi\n"
+    + rebootNeedLines(Pkg, root)
+    + "exit 0"

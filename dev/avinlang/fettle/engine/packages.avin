@@ -17,7 +17,8 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // dnf for those whose pinned version is not installed), and `index-age=<seconds>` since the package
 // index was last refreshed (apt, apk). On dnf the repositories are asked only about the packages
 // whose plan the answer can change (decision 251). Packages that stand next to each other in the
-// order install in one transaction. The index is refreshed at most once a run, by a package or an
+// order install in one transaction. pacman's, zypper's and FreeBSD's probes, which print the same
+// lines, are in pacman.avin, zypper.avin and freebsdpkg.avin. The index is refreshed at most once a run, by a package or an
 // `upgrade` (upgrades.avin), before something is installed or upgraded, when it is older than the
 // resource's `refresh` (one hour unless set); a changed `aptRepository` refreshes it itself. A
 // package the repositories do not hold cannot be planned, unless something before it may still add
@@ -28,35 +29,74 @@ data Manager
   Apt
   Dnf
   Apk
+  // Arch Linux's.
+  Pacman
+  // openSUSE's and SUSE Linux Enterprise's.
+  Zypper
+  // FreeBSD's `pkg`.
+  Pkg
 
-// The manager of the distribution `distro`, a variant name of `Distro`.
-managerFor(distro: string) -> Result[Manager, string] = distro match
+// The manager of the distribution `distro`, a variant name of `Distro`; `id` is what `Other` holds.
+managerFor(distro: string, id: string = "") -> Result[Manager, string] = distro match
   "Debian" | "Ubuntu" -> Ok(Apt)
   "Rhel" | "Fedora" -> Ok(Dnf)
   "Alpine" -> Ok(Apk)
-  d -> Err(s"packages on $d are not supported yet (apt, dnf and apk are)")
+  "Arch" -> Ok(Pacman)
+  "Suse" -> Ok(Zypper)
+  "Other" if id == "freebsd" -> Ok(Pkg)
+  d ->
+    val name = if d == "Other" and id.nonEmpty then id else d
+    Err(
+      s"packages on $name are not supported yet (apt, dnf, apk, pacman, zypper and FreeBSD's pkg are)"
+    )
 
 // The manager of the host whose facts `ctx` holds.
 private managerOf(ctx: Context) -> Result[Manager, string] = ctx.facts match
-  Some(f) -> managerFor(f.distro)
+  Some(f) -> managerFor(f.distro, f.version)
   None -> Err("the host's facts are not known")
 
-private managerName(m: Manager) -> string = m match
+managerName(m: Manager) -> string = m match
   Apt -> "apt"
   Dnf -> "dnf"
   Apk -> "apk"
+  Pacman -> "pacman"
+  Zypper -> "zypper"
+  Pkg -> "pkg"
 
 // The distributions whose manager is `m`, as a message names them.
-private familyOf(m: Manager) -> string = m match
+familyOf(m: Manager) -> string = m match
   Apt -> "Debian and Ubuntu"
   Dnf -> "the RHEL family and Fedora"
   Apk -> "Alpine"
+  Pacman -> "Arch Linux"
+  Zypper -> "openSUSE and SLES"
+  Pkg -> "FreeBSD"
 
 // The kind of the repositories of the manager `m`, where fettle has one.
 private repositoryKindOf(m: Manager) -> Option[string] = m match
   Apt -> Some("aptRepository")
   Dnf -> Some("rpmRepository")
-  Apk -> None
+  Apk | Pacman | Zypper | Pkg -> None
+
+// Whether the manager `m` keeps its index fresh itself, whenever it is asked for a newest version, so
+// that fettle neither reads its age nor refreshes it.
+keepsOwnIndex(m: Manager) -> bool = m == Dnf or m == Pkg
+
+// Whether a `package` refreshes the index of the manager `m` before it installs. On pacman only an
+// `upgrade` does: an index newer than the installed packages, and one package installed from it, is the
+// partial upgrade Arch Linux does not support (decision 331).
+private packageRefreshes(m: Manager) -> bool = not keepsOwnIndex(m) and m != Pacman
+
+// Whether a name counts, on the manager `m`, as the installed package that provides it, which the
+// probe then names in a `provider:` line.
+private takesProvided(m: Manager) -> bool = m == Dnf or m == Pacman or m == Zypper
+
+// Whether the manager `m` brings an installed package to its newest version when asked to install it,
+// in the transaction that installs others.
+private installUpgrades(m: Manager) -> bool = m != Dnf and m != Apk
+
+// Whether the manager `m` changes a package held on the host only once its hold is lifted.
+private holdBlocks(m: Manager) -> bool = m == Dnf or m == Zypper or m == Pkg
 
 // Whether a repository of `kind`, read by the manager `m`, can be planned on the host whose facts
 // `ctx` holds: only where `m` is the host's manager. A program for several distributions declares
@@ -66,7 +106,7 @@ repositoryHost(kind: string, m: Manager, ctx: Context) -> Result[unit, string]
     Some(x) -> x
     None -> return Err("the host's facts are not known")
   val want = s"an $kind is for ${managerName(m)} hosts (${familyOf(m)})"
-  managerFor(f.distro) match
+  managerFor(f.distro, f.version) match
     Ok(h) if h == m -> Ok(())
     Ok(h) ->
       val other = repositoryKindOf(h).map(k -> s", whose repositories are an $k").getOrElse("")
@@ -74,12 +114,12 @@ repositoryHost(kind: string, m: Manager, ctx: Context) -> Result[unit, string]
     Err(_) -> Err(s"$want, not ${f.distro}")
 
 // Whether `c` may stand in a package name or version: ASCII letters and digits and `. + _ -`, and
-// in a version also `~` and `:`.
+// in a version also `~`, `:` and `,` (which FreeBSD writes before an epoch: `1.26.2_1,3`).
 private nameChar(
     c: char
 ) -> bool = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '.' or c == '+' or c == '_' or c == '-'
 
-private versionChar(c: char) -> bool = nameChar(c) or c == '~' or c == ':'
+private versionChar(c: char) -> bool = nameChar(c) or c == '~' or c == ':' or c == ','
 
 // Whether `name` is a package name every manager takes: plain characters, not starting with one a
 // command would read as an option or a hidden file.
@@ -131,15 +171,25 @@ val versionlockMissing: string =
   s"holding a package on dnf takes its `versionlock` command, which this host lacks: declare `package \"$versionlockPlugin\"` (dnf5 has the command itself)"
 
 // Whether the probe `p` found the package `name` held from upgrades: apt's selection `hold`, a lock
-// of dnf's versionlock, or apk's world pinning it to one version (`name=version`).
+// of dnf's versionlock, pacman's IgnorePkg, zypper's lock, pkg's lock, or apk's world pinning it to one
+// version (`name=version`).
 heldOn(m: Manager, name: string, p: Probed) -> bool = m match
   Apt -> p.get(s"want:$name") == Some("hold")
-  Dnf -> p.entries.exists((k, _) -> k == s"held:$name")
+  Dnf | Pacman | Zypper | Pkg -> p.entries.exists((k, _) -> k == s"held:$name")
   // A world entry is the name, an optional `@<repository tag>`, then its constraint.
   Apk -> p.get(s"world:$name").exists(
     w -> w.slice(name.byteLength, w.byteLength).dropWhile(
       c -> c != '=' and c != '<' and c != '>' and c != '~'
     ).startsWith("=")
+  )
+
+// Why the hold the probe `p` found on `name` cannot be released, if it cannot: pacman or zypper holds
+// it by a pattern (`linux*`), which holds other packages too.
+private patternHold(m: Manager, name: string, p: Probed) -> Option[string]
+  if m != Pacman and m != Zypper then return None
+  p.entries.find((k, v) -> k == s"held:$name" and v != name).map((_, v) ->
+    val where = if m == Pacman then "`IgnorePkg` in pacman's configuration" else "a zypper lock"
+    s"`$name` is held by the pattern `$v` of $where, which may hold other packages: release it there"
   )
 
 // How old the package index may be before a run that installs refreshes it: one hour by default.
@@ -169,7 +219,8 @@ private packageNames(node: Node, ctx: Context) -> Vector[string]
   if not out.contains(node.id.title) then out += node.id.title
   out.toVector
 
-// What the packages `packageNames` gives are declared to be, as dnf's probe is told it: each name with
+// What the packages `packageNames` gives are declared to be, as the probes of the managers that are
+// asked only what can change the plan (all but apt's and apk's) are told it: each name with
 // `present`, `latest`, `absent`, or `=<version>` for one that pins an exact version. One whose
 // `version` is not a version is `present`, its own resource's error.
 private declaredStates(node: Node, ctx: Context) -> Vector[(string, string)]
@@ -220,15 +271,11 @@ aptProbe(words: string, root: string) -> string =
     + "/^     [^ ]/ { print \"version:\" p \"=\" $1 } $1 == \"***\" { print \"version:\" p \"=\" $2 }'\n"
     + "exit 0"
 
-// The shell functions of dnf's probe. `pkg <name> <state>` prints what rpm has installed under the
-// name and adds the name to `need`, as `<name>:<installed provider>`, when the plan wants its newest
-// version (it is missing, or declared `latest`), or to `pins` when it wants the versions held (the
-// installed one is not the pinned one). `ask <key> <names> <option>...` asks dnf once for every
-// package that provides any of the names, each with its own list of what it provides, by which awk
-// tells the names an answer belongs to. `version` prints every version of each name; `candidate` one:
-// of the package that is installed under the name, else of the package so named, else of the
-// provider whose version sorts first.
-private val dnfFunctions: string = "nl='\n'\n" + "need=; pins=\n"
+// The shell function of dnf's and zypper's probes that asks rpm. `pkg <name> <state>` prints what rpm has
+// installed under the name and adds the name to `need`, as `<name>:<installed provider>`, when the plan
+// wants its newest version (it is missing, or declared `latest`), or to `pins` when it wants the
+// versions held (the installed one is not the pinned one).
+val rpmInstalled: string = "nl='\n'\n" + "need=; pins=\n"
   + "pkg() {\n"
   + "  s=$(rpm -q --whatprovides --qf \"installed:$1=installed %{VERSION}-%{RELEASE}\\nprovider:$1=%{NAME}\\n\" \"$1\" 2>/dev/null | head -n 2)\n"
   + "  case \"$s\" in installed:*) printf '%s\\n' \"$s\" ;; *) s= ;; esac\n"
@@ -239,6 +286,13 @@ private val dnfFunctions: string = "nl='\n'\n" + "need=; pins=\n"
   + "    *) case \"$s\" in \"installed:$1=installed ${2#=}$nl\"*|\"installed:$1=installed ${2#=}-\"*) ;; *) pins=\"$pins $1:\" ;; esac ;;\n"
   + "  esac\n"
   + "}\n"
+
+// The shell functions of dnf's probe: `rpmInstalled`, and `ask <key> <names> <option>...`, which asks
+// dnf once for every package that provides any of the names, each with its own list of what it
+// provides, by which awk tells the names an answer belongs to. `version` prints every version of each
+// name; `candidate` one: of the package that is installed under the name, else of the package so named,
+// else of the provider whose version sorts first.
+private val dnfFunctions: string = rpmInstalled
   + "ask() {\n"
   + "  key=$1; asked=$2; shift 2\n"
   + "  names=; for w in $asked; do names=\"$names,${w%%:*}\"; done\n"
@@ -319,7 +373,7 @@ packageState(m: Manager, name: string, p: Probed) -> PackageState
     _ -> None
   val candidate = m match
     Apt -> p.get(s"candidate:$name").filter(c -> c.nonEmpty and c != "(none)")
-    Dnf -> p.get(s"candidate:$name").filter(c -> c.nonEmpty)
+    Dnf | Pacman | Zypper | Pkg -> p.get(s"candidate:$name").filter(c -> c.nonEmpty)
     Apk -> installed match
       Some(v) -> p.get(s"upgrade:$name-$v") match
         Some(c) -> Some(c)
@@ -327,10 +381,12 @@ packageState(m: Manager, name: string, p: Probed) -> PackageState
       None -> None
   PackageState(installed, candidate)
 
-// Whether the installed version `installed` is the declared `wanted`: the same, or for dnf the
-// version without its release.
+// Whether the installed version `installed` is the declared `wanted`: the same, or for dnf, zypper and
+// pacman the version without its release.
 private sameVersion(m: Manager, installed: string, wanted: string) -> bool =
-  installed == wanted or (m == Dnf and installed.startsWith(wanted + "-"))
+  installed == wanted or (
+    (m == Dnf or m == Zypper or m == Pacman) and installed.startsWith(wanted + "-")
+  )
 
 // The versions of `name` the repositories hold, as the probe `p` listed them.
 private versionsOf(name: string, p: Probed) -> Vector[string] =
@@ -355,17 +411,34 @@ private unavailable(
   val noPackage =
     if m == Apt and p.get(s"candidate:$name").isDefined then
       s"package `$name` has no version to install in the host's repositories (a virtual package is installed by the name of a package that provides it)"
-    else s"there is no package `$name` in the host's repositories"
+    else if p.get(s"group:$name").isDefined then
+      s"`$name` is a group of packages, not a package: declare the packages of it you want (`pacman -Sg $name` lists them)"
+    else if p.get("pkg") == Some("missing") then return None
+    else s"there is no package `$name` in the host's repositories${asOf(m, p)}"
   wanted match
     Some(v) if v != "latest" ->
       if versions.exists(
         x -> sameVersion(m, x, v)
       ) or state.candidate.exists(c -> sameVersion(m, c, v)) then None
       else if listed or not versions.isEmpty then Some(
-        s"there is no version `$v` of package `$name` in the host's repositories"
+        s"there is no version `$v` of package `$name` in the host's repositories${onlyVersion(m, state)}${asOf(m, p)}"
       )
       else Some(noPackage)
     _ -> if listed then None else Some(noPackage)
+
+// What an error over a missing version adds where the manager `m`'s repositories hold one version of a
+// package, so that no older one can be installed.
+private onlyVersion(m: Manager, state: PackageState) -> string = state.candidate match
+  Some(c) if m == Pacman or m == Pkg -> s", which hold one version of a package: `$c`"
+  _ -> ""
+
+// What an error over a package missing from pacman's index adds: that no `package` refreshes it.
+private asOf(m: Manager, p: Probed) -> string =
+  if m != Pacman then ""
+  else if p.get(
+    "index-age"
+  ).isEmpty then "; it has no index, or lacks one of a repository: declare `upgrade \"full\"` before this, which fetches it"
+  else "; only an `upgrade \"full\"` refreshes pacman's index: declare one before this if the package is new"
 
 // Whether applying a resource of kind `kind` titled `title` may add a package to the host's
 // repositories: an `aptRepository` or an `rpmRepository`; a `package`, as one such as `epel-release`
@@ -374,16 +447,24 @@ private unavailable(
 addsRepositories(kind: string, title: string) -> bool = kind match
   "aptRepository" | "rpmRepository" | "package" | "command" -> true
   "file" | "download" | "lineInFile" | "blockInFile" | "replaceInFile" | "iniSetting" ->
-    title.startsWith("/etc/apt/") or title.startsWith("/etc/yum.repos.d/") or title.startsWith(
-      "/etc/apk/repositories"
-    )
+    repositoryPaths.exists(p -> title.startsWith(p))
   _ -> false
 
-// The lack, said as `why`, of a package in the host's repositories. A resource that does nothing but
+// Where the managers read their repositories from.
+private val repositoryPaths: Vector[string] = [
+  "/etc/apt/", "/etc/yum.repos.d/", "/etc/apk/repositories", "/etc/pacman.conf", "/etc/pacman.d/",
+  "/etc/zypp/repos.d/", "/etc/zypp/services.d/", "/etc/pkg/", "/usr/local/etc/pkg/repos/"
+]
+
+// The lack, said as `why`, of a package in the repositories of a host of manager `m`, where on pacman an
+// `upgrade`, which refreshes the index, may supply it too. A resource that does nothing but
 // add a repository, or a package named as one that does (`epel-release`), is the likely supplier.
-private repositoryLack(why: string) -> Lack = Lack(
+private repositoryLack(m: Manager, why: string) -> Lack = Lack(
   why,
-  n -> not removal(n) and addsRepositories(n.id.kind, n.id.title),
+  n -> not removal(n)
+    and (
+      addsRepositories(n.id.kind, n.id.title) or m == Pacman and n.id.kind == "upgrade"
+    ),
   n -> n.id.kind != "command" and (n.id.kind != "package" or n.id.title.endsWith("-release")),
 )
 
@@ -391,11 +472,14 @@ private repositoryLack(why: string) -> Lack = Lack(
 // since the index was last refreshed (or at all, before any refresh), so that apt's or apk's index may
 // not list it yet. A changed `aptRepository` refreshes the index itself.
 private repositoriesChanged(ctx: Context) -> bool =
-  ctx.changedSince("index", id -> id.kind != "aptRepository" and addsRepositories(id.kind, id.title))
+  ctx.changedSince(
+    "index",
+    id -> id.kind != "aptRepository" and addsRepositories(id.kind, id.title),
+  )
 
 // The word that installs `name` at the exact version `v`.
 private versioned(m: Manager, name: string, v: string) -> string = m match
-  Dnf -> s"$name-$v"
+  Dnf | Pkg -> s"$name-$v"
   _ -> s"$name=$v"
 
 // How long a manager's command waits for the manager's lock, in seconds, when the resources it
@@ -408,17 +492,37 @@ lockWait(timeout: long) -> long
 
 // The start of the command line that runs the manager `m`'s subcommand `sub` (with its own
 // options), waiting up to `wait` seconds for the manager's lock: apt's `DPkg::Lock::Timeout`
-// (apt 1.9.11 on), apk's `--wait`. dnf waits for its lock itself. Every command that takes the lock
-// starts here.
+// (apt 1.9.11 on), apk's `--wait`, libzypp's `ZYPP_LOCK_TIMEOUT`, and pkg's `LOCK_RETRIES`, one a
+// second (its `ASSUME_ALWAYS_YES` also lets it install itself on a host that has only the program that
+// fetches it). dnf waits for its lock itself, and pacman, which cannot wait, is waited for by
+// `commandStep`. Every command that takes the lock starts here.
 managerCommand(m: Manager, sub: string, wait: long) -> string = m match
   Apt -> s"DEBIAN_FRONTEND=noninteractive apt-get $sub -o DPkg::Lock::Timeout=$wait"
   Dnf -> s"dnf $sub"
   Apk -> s"apk $sub --wait $wait"
+  Pacman -> s"pacman $sub --noconfirm"
+  Zypper -> s"ZYPP_LOCK_TIMEOUT=$wait zypper --non-interactive $sub"
+  Pkg -> s"ASSUME_ALWAYS_YES=yes LOCK_RETRIES=$wait LOCK_WAIT=1 pkg $sub"
 
-// The command that refreshes the index, for apt and apk.
-private refreshLine(m: Manager, wait: long) -> string = managerCommand(m, "update", wait)
+// The step that runs `line`, a command of the manager `m` that takes its lock, waiting up to `wait`
+// seconds for it where `managerCommand` cannot say so: pacman fails at once while `db.lck` is there. An
+// exit status of zypper's that tells of something beside its work done is no failure (`zypperDone`).
+commandStep(m: Manager, line: string, wait: long, root: string = "") -> Step = m match
+  Pacman -> Step(
+    s"set -e\n${pacmanLockWait(root, wait)}$line\n",
+    Array.empty[byte](),
+    line,
+  )
+  Zypper -> Step(s"set -e\n$line || {\n$zypperDone}\n", Array.empty[byte](), line)
+  _ -> lineStep(line)
 
-// The line that installs `words`; `downgrade` lets apt go to an older exact version.
+// The command that refreshes the index, for apt, apk and zypper.
+private refreshLine(m: Manager, wait: long) -> string =
+  managerCommand(m, if m == Zypper then "refresh" else "update", wait)
+
+// The line that installs `words`; `downgrade` lets apt, zypper and pkg go to an older exact version.
+// zypper installs no recommended package, as apt does not, and takes the licences of the packages
+// declared, which it otherwise refuses when nobody can answer.
 private installLine(m: Manager, words: string, downgrade: bool, wait: long) -> string = m match
   Apt ->
     val down = if downgrade then " --allow-downgrades" else ""
@@ -426,10 +530,15 @@ private installLine(m: Manager, words: string, downgrade: bool, wait: long) -> s
     s"$apt --no-install-recommends -o Dpkg::Options::=--force-confold$down $words"
   Dnf -> s"${managerCommand(m, "install -y", wait)} $words"
   Apk -> s"${managerCommand(m, "add", wait)} $words"
+  Pacman -> s"${managerCommand(m, "-S --needed", wait)} $words"
+  Zypper ->
+    val old = if downgrade then " --oldpackage" else ""
+    s"${managerCommand(m, "install", wait)} --no-recommends --auto-agree-with-licenses$old $words"
+  Pkg -> s"${managerCommand(m, "install -y", wait)}${if downgrade then " -f" else ""} $words"
 
 // The line that upgrades the installed `words` to their newest version.
 private upgradeLine(m: Manager, words: string, wait: long) -> string = m match
-  Apt -> installLine(m, words, false, wait)
+  Apt | Pacman | Zypper | Pkg -> installLine(m, words, false, wait)
   Dnf -> s"${managerCommand(m, "upgrade -y", wait)} $words"
   Apk -> s"${managerCommand(m, "add -u", wait)} $words"
 
@@ -438,6 +547,9 @@ private removeLine(m: Manager, words: string, wait: long) -> string = m match
   Apt -> s"${managerCommand(m, "remove -y", wait)} $words"
   Dnf -> s"${managerCommand(m, "remove -y", wait)} $words"
   Apk -> s"${managerCommand(m, "del", wait)} $words"
+  Pacman -> s"${managerCommand(m, "-R", wait)} $words"
+  Zypper -> s"${managerCommand(m, "remove", wait)} $words"
+  Pkg -> s"${managerCommand(m, "delete -y", wait)} $words"
 
 // `items` as shell words, one each.
 private wordsOf(items: Vector[string]) -> Result[string, string]
@@ -449,19 +561,43 @@ private wordsOf(items: Vector[string]) -> Result[string, string]
 // A step that runs the one command line `line`.
 private lineStep(line: string) -> Step = Step(s"set -e\n$line\n", Array.empty[byte](), line)
 
-// The provider of `package`, on apt, dnf or apk as the host's distribution says. `root` is where the
+// Why the package `node` cannot be planned with the manager `m`, where a field asks what pacman has no
+// safe way to do (decision 331).
+private unsupported(node: Node, m: Manager, ctx: Context) -> Option[string]
+  if m != Pacman then return None
+  if node.field("refresh").isDefined then return Some(
+    "a package's `refresh` cannot be kept on pacman: an index refreshed for one package makes the next install a partial upgrade, which Arch Linux does not support; `upgrade \"full\"` refreshes it with every package"
+  )
+  val upgrades = ctx.graph.exists(
+    g -> g.nodes.exists(n -> n.id == ResourceId("upgrade", "full") and not removal(n))
+  )
+  if (wantsPackage(node) and node.field("version") == Some(StrV("latest")) and not upgrades)
+    return Some(
+      "`version = \"latest\"` on pacman is the newest version in the host's index, which only an `upgrade \"full\"` refreshes: declare one before this"
+    )
+  None
+
+// The provider of `package`, on the manager the host's distribution has. `root` is where the
 // host's files are (empty, but a scratch directory in tests).
 class PackageProvider(val root: string = ""): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    if not validPackageName(node.id.title) then return Err(s"`${node.id.title}` is not a package name")
+    if not validPackageName(node.id.title) then return Err(
+      s"`${node.id.title}` is not a package name"
+    )
     _ = declaredVersion(node)?
     _ = wantedHold(node)?
     val m = managerOf(ctx)?
+    unsupported(node, m, ctx) match
+      Some(why) -> return Err(why)
+      None -> ()
     val words = wordsOf(packageNames(node, ctx))?
     val text = m match
       Apt -> aptProbe(words, root)
       Dnf -> dnfProbe(declaredStates(node, ctx), anyHold(ctx))
       Apk -> apkProbe(words, root)
+      Pacman -> pacmanProbe(declaredStates(node, ctx), root)
+      Zypper -> zypperProbe(declaredStates(node, ctx), root)
+      Pkg -> pkgProbe(declaredStates(node, ctx))
     Ok([Shell(text)])
 
   // What the package needs, then whether it is held as declared: a hold to make or release is a
@@ -469,16 +605,27 @@ class PackageProvider(val root: string = ""): Provider
   // (decision 298).
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val d = versionDelta(node, outputs, ctx)?
-    val hold = wantedHold(node)? match
+    val wanted = wantedHold(node)?
+    val m = managerOf(ctx)?
+    // zypper changes nothing a lock names, and a lock by a pattern is not this package's to lift; nor
+    // is it, or pacman's, where the program asks for a release.
+    if (m == Zypper and d.op != InSync) or (d.op == Remove and wanted == Some(false))
+      patternHold(m, node.id.title, d.current) match
+        Some(why) -> return Err(why)
+        None -> ()
+    val hold = wanted match
       Some(h) if wantsPackage(node) -> h
       _ -> return Ok(d)
-    val m = managerOf(ctx)?
     val versionlock = d.current.get("versionlock") != Some("missing")
     if m == Dnf and hold and not versionlock and not versionlockComing(ctx) then return Err(
       versionlockMissing
     )
     val held = heldOn(m, node.id.title, d.current)
     if held == hold then return Ok(d)
+    if not hold
+      patternHold(m, node.id.title, d.current) match
+        Some(why) -> return Err(why)
+        None -> ()
     val word = if hold then "hold" else "unhold"
     val change = FieldChange("hold", s"$held", s"$hold")
     if d.op == InSync then return Ok(Delta(Modify, word, [change], None, d.current))
@@ -505,7 +652,9 @@ class PackageProvider(val root: string = ""): Provider
     if not wantsPackage(node)
       return state.installed match
         Some(v) ->
-          val provider = p.get(s"provider:$name").filter(r -> m == Dnf and r.nonEmpty and r != name)
+          val provider = p.get(s"provider:$name").filter(
+            r -> takesProvided(m) and r.nonEmpty and r != name
+          )
           val summary = provider match
             Some(r) -> s"remove $v (`$name` is provided by `$r`, which is removed)"
             None -> s"remove $v"
@@ -532,7 +681,7 @@ class PackageProvider(val root: string = ""): Provider
               p,
             )
           )
-        _ if m != Dnf and not ctx.marked("index") and indexStale(p, refreshOf(node)) ->
+        _ if packageRefreshes(m) and not ctx.marked("index") and indexStale(p, refreshOf(node)) ->
           val limit = durationText(refreshOf(node))
           val why = s"$installed; refresh the index (older than $limit) for a newer version"
           Ok(Delta(Modify, why, [FieldChange("index", "stale", "fresh")], None, p))
@@ -562,7 +711,7 @@ class PackageProvider(val root: string = ""): Provider
     val why = unavailable(m, node.id.title, wanted, state, d.current) match
       Some(w) -> w
       None -> return Ok(d)
-    val lack = repositoryLack(why)
+    val lack = repositoryLack(m, why)
     if stillToCome(node, ctx, lack)
       return Ok(
         Delta(
@@ -575,9 +724,10 @@ class PackageProvider(val root: string = ""): Provider
           true,
         )
       )
-    if (m != Dnf
+    if (packageRefreshes(m)
         and (
-          not ctx.marked("index") and indexStale(d.current, refreshOf(node)) or repositoriesChanged(ctx)
+          not ctx.marked("index") and indexStale(d.current, refreshOf(node))
+            or repositoriesChanged(ctx)
         ))
       return Ok(
         Delta(
@@ -600,7 +750,7 @@ class PackageProvider(val root: string = ""): Provider
     (Ok(m), Ok(wanted)) if wantsPackage(node) ->
       val name = node.id.title
       unavailable(m, name, wanted, packageState(m, name, found), found) match
-        Some(why) -> [repositoryLack(why)]
+        Some(why) -> [repositoryLack(m, why)]
         None -> []
     _ -> []
 
@@ -639,26 +789,33 @@ class PackageProvider(val root: string = ""): Provider
       d.changes.find(c -> c.field == "hold") match
         Some(c) -> if c.after == "true" then holds += name else releases += name
         None -> ()
+      // The installed package a provided name stands for. dnf5 and pacman remove by a package's own name
+      // only, and zypper asked for a provided name is content with any version of its provider.
+      val own = d.current.get(s"provider:$name").filter(
+        r -> takesProvided(m) and r.nonEmpty
+      ).getOrElse(name)
       val versionChange = d.op == Create or d.changes.exists(c -> c.field != "hold")
       if held and (d.op == Remove or versionChange)
         changesHeld = true
-        if m == Dnf and d.op != Remove and not releases.contains(name)
-          relocks += name
+        if holdBlocks(m) and not releases.contains(name)
+          if d.op != Remove then relocks += name
+          // dnf removes a package its versionlock names.
+          else if m != Dnf then releases += name
+        // Neither dnf nor pacman forgets the hold of a package it removes. apk does, with its world entry.
+        val lifted = wantedHold(node)? == Some(false) and not releases.contains(name)
+        if d.op == Remove and m != Apk and lifted then releases += name
       if d.op == Remove
-        // dnf5 removes by a package's own name only, so it is given the one found under this name.
-        val own = d.current.get(s"provider:$name").filter(
-          r -> m == Dnf and r.nonEmpty
-        ).getOrElse(name)
         if not removes.contains(own) then removes += own
       else if versionChange
         val state = packageState(m, name, d.current)
         val wanted = declaredVersion(node)?
         if unavailable(m, name, wanted, state, d.current).isDefined then unlisted = true
         wanted match
-          // apt upgrades a package it is asked to install, in the same transaction.
           Some(
             "latest"
-          ) -> if state.installed.isDefined and m != Apt then upgrades += name else installs += name
+          ) -> if state.installed.isDefined and not installUpgrades(
+            m
+          ) then upgrades += name else installs += (if m == Dnf then name else own)
           Some(v) ->
             installs += versioned(m, name, v)
             if state.installed.isDefined then downgrade = true
@@ -670,43 +827,60 @@ class PackageProvider(val root: string = ""): Provider
     // The engine gives the group its largest timeout.
     val wait = lockWait(timeout)
     if (installing
-        and m != Dnf
+        and packageRefreshes(m)
         and (stale and not ctx.marked("index") or unlisted and repositoriesChanged(ctx)))
-      out += lineStep(refreshLine(m, wait))
+      out += commandStep(m, refreshLine(m, wait), wait, root)
       ctx.mark("index")
     // apk's world takes the last word given for a package, so its releases come after an install.
-    if m != Apk and not releases.isEmpty then out += lineStep(
-      holdLine(m, false, wordsOf(releases.toVector)?, wait)
-    )
-    if not relocks.isEmpty then out += lineStep(holdLine(m, false, wordsOf(relocks.toVector)?, wait))
+    if m != Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
+    if not relocks.isEmpty then out += holdStep(m, false, relocks.toVector, wait)?
     val allowHeld = if m == Apt and changesHeld then " --allow-change-held-packages" else ""
-    if not removes.isEmpty then out += lineStep(
-      removeLine(m, wordsOf(removes.toVector)?, wait) + allowHeld
+    if not removes.isEmpty then out += commandStep(
+      m,
+      removeLine(m, wordsOf(removes.toVector)?, wait) + allowHeld,
+      wait,
+      root,
     )
-    if not installs.isEmpty then out += lineStep(
-      installLine(m, wordsOf(installs.toVector)?, downgrade, wait) + allowHeld
+    if not installs.isEmpty then out += commandStep(
+      m,
+      installLine(m, wordsOf(installs.toVector)?, downgrade, wait) + allowHeld,
+      wait,
+      root,
     )
-    if not upgrades.isEmpty then out += lineStep(upgradeLine(m, wordsOf(upgrades.toVector)?, wait))
-    if m == Apk and not releases.isEmpty then out += lineStep(
-      holdLine(m, false, wordsOf(releases.toVector)?, wait)
+    if not upgrades.isEmpty then out += commandStep(
+      m,
+      upgradeLine(m, wordsOf(upgrades.toVector)?, wait),
+      wait,
+      root,
     )
-    if not relocks.isEmpty then out += lineStep(holdLine(m, true, wordsOf(relocks.toVector)?, wait))
-    if not holds.isEmpty then out += holdStep(m, holds.toVector, wait)?
+    if m == Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
+    if not relocks.isEmpty then out += holdStep(m, true, relocks.toVector, wait)?
+    if not holds.isEmpty then out += holdStep(m, true, holds.toVector, wait)?
     Ok(out.toVector)
 
   // The line that holds (`on`) or releases the packages `words`: apt's `apt-mark`, dnf's
-  // `versionlock`, and to release on apk, the names added again without a version, which apk's world
-  // then holds unpinned.
+  // `versionlock`, zypper's and pkg's locks, and to release on apk, the names added again without a
+  // version, which apk's world then holds unpinned. pacman's is `pacmanHoldStep`'s.
   private holdLine(m: Manager, on: bool, words: string, wait: long) -> string = m match
     Apt -> s"apt-mark ${if on then "hold" else "unhold"} $words"
     Dnf -> s"dnf versionlock ${if on then "add" else "delete"} $words"
     Apk -> s"${managerCommand(m, "add", wait)} $words"
+    Zypper -> s"${managerCommand(m, if on then "addlock" else "removelock", wait)} $words"
+    Pkg -> s"${managerCommand(m, if on then "lock -y" else "unlock -y", wait)} $words"
+    Pacman -> ""
 
-  // The step that holds `names`. On apk each is added again pinned to its installed version, read
-  // from apk's database (`apk add nginx=1.26.2-r0`), so its world entry keeps it there.
-  private holdStep(m: Manager, names: Vector[string], wait: long) -> Result[Step, string]
+  // The step that holds (`on`) or releases `names`. To hold on apk each is added again pinned to its
+  // installed version, read from apk's database (`apk add nginx=1.26.2-r0`), so its world entry keeps
+  // it there.
+  private holdStep(
+      m: Manager,
+      on: bool,
+      names: Vector[string],
+      wait: long,
+  ) -> Result[Step, string]
     val words = wordsOf(names)?
-    if m != Apk then return Ok(lineStep(holdLine(m, true, words, wait)))
+    if m == Pacman then return Ok(pacmanHoldStep(on, names, root))
+    if m != Apk or not on then return Ok(commandStep(m, holdLine(m, on, words, wait), wait, root))
     val add = managerCommand(m, "add", wait)
     val script = "set -e\nw=\n"
       + s"for n in $words; do\n"
