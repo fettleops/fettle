@@ -5184,8 +5184,10 @@ user.
     selection (`want:nginx=hold`) in the command it already runs; apk's probe reads each name's
     entry in `/etc/apk/world`, held where it pins one version (`nginx=1.26.2-r0`, a repository tag
     allowed); dnf's runs `dnf versionlock list` only when a package of the host sets `hold`, as it
-    costs a dnf start. (c) **Plan**: a hold to make or release is a change of its own, `~ package
-    nginx hold` (or `unhold`), or joins the install, `+ package nginx install 1.22.1-9, hold`. (d)
+    costs a dnf start, and with every repository disabled, as dnf4 otherwise loads their metadata
+    first, which fails where root's cache is empty or, for a login user, cannot be read; locks that
+    still cannot be read are an error with dnf's own words. (c) **Plan**: a hold to make or release
+    is a change of its own, `~ package nginx hold` (or `unhold`), or joins the install, `+ package nginx install 1.22.1-9, hold`. (d)
     **Apply**: releases come before the transaction and holds after it, so a package installed in
     the run is held once installed: `apt-mark hold`/`unhold`; `dnf versionlock add`/`delete`;
     on apk, the package added again pinned to its installed version, and released by adding it

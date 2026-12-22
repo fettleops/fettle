@@ -128,7 +128,9 @@ shared: the packages and services it installs (`nginx`, `cron`, the dnf targets'
 crontabs and `/etc/cron.d`, in which a test looks only at its own jobs. fettle's own state (the
 pending-trigger record and the apply lock) goes in `run.zsh`'s per-run directory under
 `/var/lib/fettle` and `~/.local/state/fettle`, which the test-only `FETTLE_TEST_STATE` names and
-`run.zsh` removes afterwards. `reset <name>` gives a fresh
+`run.zsh` removes afterwards. A test that changes a dnf target's packages, hostname or timezone holds its `dnfLock`
+(`dnf_integration_tests.avin`) meanwhile, since an `upgrade` there takes every package to its newest
+version. `reset <name>` gives a fresh
 target. A test reads a target through `outOf`, which runs its script in the C locale, as a locale
 test may make another locale the target's default while other tests run.
 
