@@ -1,0 +1,67 @@
+module tests
+
+// A package installed again on a container of this run's own from the debian12 image
+// (`tests/integration/targets.zsh restartable`): its removal masks its unit as older Debian packages
+// and Caddy's do, with `deb-systemd-helper`, whose install unmasks what the removal masked and leaves
+// an administrator's mask (decision 391). The package is made here, in a repository of files on the
+// host, so nothing is fetched.
+import avin.fs
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+
+// Makes the package `fettle-demo`, whose unit sleeps, and an apt repository at /srv/demo holding it.
+private val makeDemo: string = "set -e\n"
+  + "d=$(mktemp -d); mkdir -p \"$d/DEBIAN\" \"$d/lib/systemd/system\" /srv/demo\n"
+  + "printf '%s\\n' '[Unit]' 'Description=demo' '[Service]' 'ExecStart=/bin/sleep infinity' '[Install]' 'WantedBy=multi-user.target' >\"$d/lib/systemd/system/fettle-demo.service\"\n"
+  + "printf '%s\\n' 'Package: fettle-demo' 'Version: 1.0' 'Architecture: all' 'Maintainer: demo <demo@example.com>' 'Description: demo' >\"$d/DEBIAN/control\"\n"
+  + "printf '%s\\n' '#!/bin/sh' 'deb-systemd-helper unmask fettle-demo.service >/dev/null || true' 'systemctl daemon-reload' >\"$d/DEBIAN/postinst\"\n"
+  + "printf '%s\\n' '#!/bin/sh' 'systemctl stop fettle-demo.service || true' >\"$d/DEBIAN/prerm\"\n"
+  + "printf '%s\\n' '#!/bin/sh' 'if [ \"$1\" = remove ]; then deb-systemd-helper mask fettle-demo.service >/dev/null || true; fi' 'systemctl daemon-reload' >\"$d/DEBIAN/postrm\"\n"
+  + "chmod 755 \"$d\" \"$d/DEBIAN/postinst\" \"$d/DEBIAN/prerm\" \"$d/DEBIAN/postrm\"\n"
+  + "dpkg-deb --root-owner-group --build \"$d\" /srv/demo/fettle-demo.deb >/dev/null\n"
+  + "cd /srv/demo\n"
+  + "{ dpkg-deb -f fettle-demo.deb; echo 'Filename: ./fettle-demo.deb'; echo \"Size: $(stat -c %s fettle-demo.deb)\"; echo \"SHA256: $(sha256sum fettle-demo.deb | cut -d' ' -f1)\"; } >Packages\n"
+  + "echo 'deb [trusted=yes] file:/srv/demo ./' >/etc/apt/sources.list.d/demo.list\n"
+  + "apt-get update >/dev/null 2>&1\n"
+
+@test(
+    "ssh target: a service its removed package left masked is reinstalled in one apply on debian12, and an administrator's mask is refused",
+    timeout: 300,
+)
+reinstallMasked()
+  val (scratch, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(scratch)
+  val (target, name) = restartableOf("debian12", kh, "reinstall") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  _ = asRoot(target, makeDemo)
+  val (dir, known) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  writeProject(
+    dir,
+    target,
+    "Sudo",
+    [
+      "package \"fettle-demo\"", "service \"fettle-demo\"", "  running = true", "  enabled = true",
+    ],
+  )
+  val args = boxArgs(dir, known)
+  val state = () -> asRoot(
+    target,
+    "echo $(systemctl is-enabled fettle-demo 2>/dev/null) $(systemctl is-active fettle-demo)",
+  ).trim
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(state(), "enabled active")
+  _ = asRoot(target, "apt-get remove -y fettle-demo >/dev/null 2>&1")
+  assertEq(state(), "masked inactive")
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(state(), "enabled active")
+  assertEq(planCommand(args), 0)
+  // An administrator's mask is refused with the package installed, and with it removed after the mask.
+  _ = asRoot(target, "systemctl mask --now fettle-demo >/dev/null 2>&1")
+  assertEq(planCommand(args), 1)
+  _ = asRoot(target, "apt-get remove -y fettle-demo >/dev/null 2>&1")
+  assertEq(state(), "masked inactive")
+  assertEq(planCommand(args), 1)

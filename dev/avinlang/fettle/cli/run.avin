@@ -7,8 +7,8 @@ import avin.time.{Duration}
 import avin.threads.{Mutex, withTimeout}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Checksums, Context, Engine, Plan, applyLockAt, locked, lockWait, pendingRecordAt,
-  providersWith, reveal, thisBoot, thisRun, waitingLine
+  Applied, Checksums, Context, Draft, Engine, OnceBoard, Plan, applyLockAt, locked, lockWait,
+  pendingRecordAt, providersWith, reveal, thisBoot, thisRun, waitingLine
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -401,14 +401,14 @@ private transportOf(t: Target, config: Option[ssh.SshConfig], become: bool = tru
     Ok(RenewableTransport(first, open))
   _ -> Ok(LocalTransport())
 
-// A host's engine and plan: its facts gathered, the program evaluated for it, and the plan made; or
-// why there is none, in words under the host's name. The program's diagnostics for the host, and each
+// A host's engine and what its plan is made from: its facts gathered, the program evaluated for it, and
+// its resources probed; or why there is none, in words under the host's name. The program's diagnostics for the host, and each
 // resource's outcome when the plan is applied, are printed through `out`. With `stopOnFailure`, the
 // host's apply stops at its first failed resource. The whole program is evaluated, and `part` of it
 // planned. `login` is the account the host is logged in to as
 // (`host.login`), the facts' `user` where it is `None`. With `lockFor`, the engine works through the
 // transport it answers, which holds the host's apply lock.
-private planned(
+private drafted(
     p: Project,
     vaults: Vaults,
     name: string,
@@ -419,7 +419,9 @@ private planned(
     part: Selection,
     lockFor: Option[(bool) -> Result[Transport, string]] = None,
     checksums: Checksums = Checksums(),
-) -> Result[(Engine, Plan), string]
+    board: OnceBoard = OnceBoard(),
+    place: int = 0,
+) -> Result[(Engine, Draft), string]
   val gathered = gather(t).mapErr(e -> s"its facts could not be gathered: $e")?
   // The files `host.file(…)` asks for are read in a batch a round, and the program evaluated again
   // with them (decision 302).
@@ -466,9 +468,10 @@ private planned(
     onReboot = (node, limit) -> out.out(rebootLine(name, node, limit)),
     ownBoot = () -> thisBoot(),
     onReconnect = () -> out.out(reconnectedLine(name)),
+    board = board,
+    place = place,
   )
-  val plan = engine.plan(name, facts, e.graph, part)?
-  Ok((engine, plan))
+  Ok((engine, engine.draft(name, facts, e.graph, part)?))
 
 // Why a run could not start: the message, empty where it was reported already, and the exit status,
 // 2 for a target selection the inventory cannot satisfy (a usage error), else 1.
@@ -505,18 +508,33 @@ rolloutOf(ts: Vector[Target], maxFailures: Option[int]) -> Rollout
   Rollout(batches.minOption.getOrElse(0), limits.minOption)
 
 // What applying `plan` gave, in at most `limit` where there is one: a host that takes longer is cut
-// off, `TimedOut`, with the limit and what it was at work on then.
+// off, `TimedOut`, with the limit and what it was at work on then. The time it waits for another host
+// (`Engine.proceed`) does not count: that host has a limit of its own, and one that runs into it
+// would else take every host waiting for it along.
 appliedWithin(
     engine: Engine,
     plan: Plan,
     limit: Option[Duration],
 ) -> Result[Applied, Unplanned] = limit match
   None -> Ok(engine.apply(plan))
-  Some(d) -> withTimeout(d, _ -> engine.apply(plan)) match
-    Some(x) -> Ok(x)
-    None -> Err(
-      Unplanned(plan.host, TimedOut, applyTimedOut(d.toMillis, engine.atWork, engine.restarting))
-    )
+  Some(d) ->
+    engine.begin(plan)
+    var left = d
+    while true
+      val began = time.monotonic()
+      withTimeout(left, _ -> engine.proceed()) match
+        None -> return Err(
+          Unplanned(
+            plan.host,
+            TimedOut,
+            applyTimedOut(d.toMillis, engine.atWork, engine.restarting),
+          )
+        )
+        Some(None) -> return Ok(engine.applied)
+        Some(Some(wait)) ->
+          left = left - (time.monotonic() - began)
+          wait()
+    Ok(engine.applied)
 
 // `t`, the host `name`, with the apply lock on it taken (decision 294), or why it was not: waiting
 // at most `lockWait(hostTimeout)`, and saying so at once on standard error where it waits. The lock
@@ -540,7 +558,8 @@ lockedFor(
 // once its turn says so. Its transport is made, used and closed on the host's own thread, and is
 // closed when the host has no plan, once it is applied, when it is told not to go on, and when it
 // runs out of time. Its reaching and planning, and its applying, may each take at most `a`'s
-// `hostTimeout`; a host that takes longer is `TimedOut`.
+// `hostTimeout`; a host that takes longer is `TimedOut`. It is the host at `place` in the run's order
+// on `board`, which the run's hosts share for their `once` blocks (`hostStages`).
 private hostWork(
     p: Project,
     vaults: Vaults,
@@ -549,9 +568,11 @@ private hostWork(
     a: RunArgs,
     lock: bool,
     checksums: Checksums,
+    board: OnceBoard,
+    place: int,
 ) -> HostWork[HostPlan, HostApplied] = out ->
   var opened: Option[Transport] = None
-  val reachAndPlan = () -> transportOf(t, config) match
+  val reachAndDraft = () -> transportOf(t, config) match
     Err(u) -> Err(u)
     Ok(transport) ->
       opened = Some(transport)
@@ -563,7 +584,7 @@ private hostWork(
             x
           )
         )
-      planned(
+      drafted(
         p,
         vaults,
         t.name,
@@ -574,28 +595,59 @@ private hostWork(
         a.part,
         lockFor,
         checksums,
+        board,
+        place,
       ) match
         Ok(x) -> Ok(x)
         Err(why) ->
           opened.foreach(x -> _ = x.close())
           Err(Unplanned(t.name, NotPlanned, why))
-  val made: Result[(Engine, Plan), Unplanned] = a.hostTimeout match
-    None -> reachAndPlan()
-    Some(d) -> withTimeout(d, _ -> reachAndPlan()) match
+  hostStages(
+    t.name,
+    a.hostTimeout,
+    board,
+    place,
+    reachAndDraft,
+    () -> opened.foreach(x -> _ = x.close()),
+  )
+
+// The two stages of the work of the host `name`, at `place` in the run's order: `draft` reaches it and
+// probes it, and its plan is made once the hosts before it have said on `board` what they do for all
+// (decision 343); then it is applied, or let go, as its turn says. `draft`, and its applying, may each
+// take at most `limit`, in which its waiting for other hosts does not count. Whatever ends the host,
+// it leaves the board, so that no host goes on waiting for it; `close` closes its transport where
+// `draft` runs out of time.
+hostStages(
+    name: string,
+    limit: Option[Duration],
+    board: OnceBoard,
+    place: int,
+    draft: () -> Result[(Engine, Draft), Unplanned],
+    close: () -> unit,
+) -> (HostPlan, (Out, Turn) -> HostApplied)
+  val drafted: Result[(Engine, Draft), Unplanned] = limit match
+    None -> draft()
+    Some(d) -> withTimeout(d, _ -> draft()) match
       Some(x) -> x
       None ->
-        opened.foreach(x -> _ = x.close())
+        close()
         Err(
-          Unplanned(t.name, TimedOut, s"it did not finish planning in ${durationText(d.toMillis)}")
+          Unplanned(name, TimedOut, s"it did not finish planning in ${durationText(d.toMillis)}")
         )
+  if drafted.isErr then board.leave(place)
+  val made = drafted.map((engine, d) ->
+    engine.awaitClaims(d)
+    (engine, engine.planOf(d))
+  )
   val rest = (_: Out, turn: Turn) -> made match
     Ok((engine, plan)) ->
       val applied: HostApplied = turn match
-        Go -> Some(appliedWithin(engine, plan, a.hostTimeout))
+        Go -> Some(appliedWithin(engine, plan, limit))
         Held -> Some(
-          Err(Unplanned(t.name, NotRun, "it was not run: more hosts failed than the run allows"))
+          Err(Unplanned(name, NotRun, "it was not run: more hosts failed than the run allows"))
         )
         Stop -> None
+      board.leave(place)
       _ = engine.transport.close()
       applied
     Err(_) -> None
@@ -644,9 +696,13 @@ private run(
   val r = prepared(a, sources)?
   // The checksum files the run's downloads name, fetched once for every host (decision 310).
   val checksums = Checksums()
+  // What one host does for all of them (decision 343).
+  val board = OnceBoard()
   val (made, applied) = fanOut(
     a.parallel,
-    r.ts.map(t -> hostWork(r.p, r.vaults, t, r.config, a, lock, checksums)),
+    r.ts.zipWithIndex.map(
+      (t, place) -> hostWork(r.p, r.vaults, t, r.config, a, lock, checksums, board, place)
+    ),
     decide,
     rollout = rolloutOf(r.ts, a.maxFailures),
     planFailed = planFailed,

@@ -729,7 +729,8 @@ text files under 256 KiB whose content is not a secret; otherwise sizes and `cha
 5. **Removals run in reverse.** A resource declared `present = false` is removed after everything that
    is created or changed, and the removals run in the reverse of the order above: whatever must exist
    before X to create it is removed after X (a user before its groups, a file before its directory, a
-   cron job before its user, a service stopped before its package goes) (decision 135).
+   cron job before its user, a service stopped before its package goes) (decision 135). A
+   directory's `purge` comes after every one of them (decision 390).
 
 A trigger is no ordering: it orders only its action, never the resource the action runs on (4.6,
 decision 233).
@@ -884,7 +885,9 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 
 - **Within a host:** a failed resource skips everything that depends on it (by any edge in 4.4,
   including triggers), and independent resources continue (Puppet's behaviour).
-  `--stop-on-failure` stops the host at its first failure.
+  `--stop-on-failure` stops the host at its first failure. Two things wait for the whole host: once
+  anything on it failed, it is not restarted (decision 255) and no directory is purged (decision
+  390).
 - **Across hosts:** other hosts continue; `--max-failures N` stops starting new hosts.
 - **Unreachable** (connection, handshake, host key, authentication) is its own outcome, so a summary
   separates "the network is wrong" from "the program is wrong".
@@ -2372,8 +2375,8 @@ user.
     directory declared absent takes neither `source` nor `purge``) where it is computed. Review
     with the user.
 168. **A purge is a resource of its own, `purge <path>`, which runs with the removals** (135): it is
-    made with the directory, ordered after it, and stands among what is removed, after everything
-    created or changed and in the reverse order, so a tree's new files are in place before its old
+    made with the directory, ordered after it, and stands last among what is removed (390), after
+    everything created or changed, so a tree's new files are in place before its old
     ones go. It counts as one resource to remove in the plan's summary however many entries
     it removes, applies as one `rm -rf -- <entries>` step, and probes again after it to verify that
     nothing undeclared is left. It is a source of every trigger on its directory, so a purge that
@@ -5433,6 +5436,185 @@ user.
     dnf keeps its lock, unless the program says `hold = false`, which releases it first (298 (a)).
     (e) A package held by a pattern (`linux*`) counts as held, but `hold = false` on it is refused,
     naming the pattern, which may hold other packages. Review with the user.
+
+### Work on other hosts (decided 2026-12-22, not built yet)
+
+Ansible's `delegate_to`, `run_once` and `local_action`. The use it must serve is a rolling upgrade
+behind a load balancer, with a database migration run once before the servers restart:
+
+```fettle
+role release(version: string, balancer: string)
+  val server = "web/${host.name}"
+  before
+    at balancer
+      command "take $server out"
+        run = cmd"lb disable $server"
+  try
+    val app = package "app"
+      version = version
+    once
+      command "migrate the database"
+        run = cmd"app migrate"
+        on app -> run
+    service "app"
+      running = true
+      on app -> restart
+    waitFor "http://localhost:8000/health"
+  always
+    at balancer
+      command "put $server back"
+        run = cmd"lb enable $server"
+```
+
+`before`, `try` and `always` are the recovery blocks of decisions 360 to 362. `before` runs only when
+`try` has something to do, so where `app` changes the order is: out, upgrade, migrate (one host),
+restart, health check, back. Where nothing in `try` has anything to do, nothing runs and the plan is
+clean. `always` puts the server back after a failure too, and is owed until it has: the balancer's own
+health check then keeps a broken server from its users.
+
+340. **`at <host>` holds resources that belong to another host, in this host's order.** Review with
+    the user. (a) **The target** is an expression giving the name of an inventory host or group: a
+    bare inventory name (`at lb1`), a value in scope hiding it (`at balancer`, a role's
+    parameter, so a package's role need not know the inventory), or a group, which makes one block
+    per host of it in the inventory's order. A name the inventory lacks is E0472, at `fettle check`
+    where the name is written out and at evaluation where it is computed. `at localhost` is the
+    machine fettle runs on, as the account running it, with no `become`: this is `local_action`, so
+    there is no third form; an inventory host named `localhost` hides it. A block whose target is
+    the declaring host is its body, as if written without `at`. (b) **`host` in the block is
+    still the declaring host**, as Ansible's `inventory_hostname` is under `delegate_to`: `host` is
+    the host the role is applied to, and a `"take ${host.name} out"` that named the balancer would
+    take the wrong server out. A role *called* in the block is applied to the target, so its `host`
+    is the target: a package's role that chooses by `host.distro` is right there. `at lb1 as lb`
+    names the target's `Host` in the block. (c) **The block is one step of the declaring host's
+    graph**, holding a graph of its own for the target. References and known relationships do not
+    cross its edge (a directory on web1 is not lb1's); triggers do (342). (d) **It is a barrier**:
+    what the host declares before it comes before it, what it declares after comes after, except
+    where an ordering already says otherwise, and a failure on either side skips the other. This
+    departs from 4.4's rule that only an edge skips: nothing in an upgrade refers to the drain it
+    relies on, so fettle cannot see the dependency, and upgrading a server still in rotation is the
+    worse mistake. (e) **Nesting**: `at` or `once` inside `at`, a role called there included, is
+    E0473. `at` inside `once` is allowed (`once` around `at localhost`: one announcement a run).
+341. **How a block runs, and why it cannot deadlock.** Review with the user. (a) **Sessions**: the
+    block is planned and applied on the declaring host's own thread (112), over a session to the
+    target opened for each use and closed after it, so none goes stale during an upgrade or a
+    reboot of the target. The target's own `connect` and `become` settings apply. (b) **A host's
+    turn**: within a run, whoever changes a host holds that host's turn: its own engine for one
+    resource (or one batch, or one action), a block for the whole block. Nobody waits for anything
+    while holding a turn, except for a lock (c): a host's own engine gives its turn back before it
+    starts an `at` block or waits at a `once`, and a block holds only its target's, since blocks do
+    not nest. So two hosts with blocks at each other, or `--parallel 1`, cannot deadlock, and blocks
+    at one target from several hosts run one at a time. A host's engine that finds its host changed
+    by a block since its last turn forgets its probes and probes again. (c) **The apply lock** (294)
+    is the run's: where the target is a host of the run whose apply still holds it, a block works
+    under it; otherwise the block takes it for its own length. Two separate runs, each holding the
+    host the other wants, end as 294 says: one names the holder and fails after its wait. (d)
+    **Places**: the target takes no place of `--parallel` and none in a rollout's batch, and need
+    not be selected: `apply web1` with a block at lb1 gathers lb1's facts, does the block there and
+    nothing else of lb1's. (e) **Facts** of a target are gathered once a run, by the first host to
+    need them, in rounds as `host.file`'s reads are (302). A target that cannot be reached then
+    leaves the declaring host not planned, naming the target and the block, and other hosts go on.
+    One lost at apply fails the block, which skips what comes after it on that host only. (f)
+    **Probed again at its turn**: a block is always planned afresh when its turn comes, as another
+    host's block may have changed the target. (g) **`--local`** reaches no other host: a block at
+    one cannot be planned, and says so; `at localhost` is then the host itself. (h) **Several hosts
+    declaring one resource of the target** each apply it in their own block, in turn: the second
+    finds it in sync. Two that disagree are not an error, since a drain and its opposite are the
+    use; the last to run wins, as with two programs.
+342. **Triggers and pending records across hosts.** Review with the user. (a) An `on` in a block may
+    name resources of the declaring host: `on app -> run` runs the target's action if `app` changed
+    here. The source then comes before the block. The pending action is kept in the declaring
+    host's record, whose change calls for it, until the block has run it. (b) A block is bound as
+    a role call is: `val moved = at db1` is the group of its resources, so `on moved -> restart`
+    outside it fires if the block changed anything. (c) What a block's own triggers leave pending
+    is kept on the target, in a record of its own for the declaring host
+    (`pending-for/<host>` beside `pending`), so a block never rewrites the record that the
+    target's own engine holds in memory, and each program's debts stay its own. (d) The plan shows
+    a block in the declaring host's plan, at its place in the order, its lines under `at lb1`, not
+    under lb1: the order out, upgrade, back is what a reader checks. The summary counts them
+    with the declaring host. `--only` and `--skip` choose inside a block as outside it. Neither
+    `plan -o` nor `--json` is built; a saved plan must carry each block's target and refuse if
+    the target's probes changed, as for a host.
+343. **`once` runs its block on one host of the run, and the others wait for it.** Review with the
+    user. (a) **Which host**: the first, in the run's order, that declares the block's resource,
+    selects it and could be planned, which is that nothing in its plan cannot be: a host with such a
+    resource is not applied. Exclusions and `--only` are applied first. It is settled while
+    planning, the plan names it (`once, on web1`), and it does not move afterwards: if that host
+    then fails, times out or is held back before doing it, the others skip what comes after the
+    block, saying which host did not do it. Starting a half-run migration again on a second host is
+    never right. (b) **Once a run, not once a batch**, unlike Ansible's `run_once` under `serial`:
+    a host of a later batch finds the answer already there. (c) **No deadlock**: a host waits only
+    for one earlier in the run's order, which was started before it and is told to go before it, at
+    any `--parallel` and in any batch; a host that ends for any reason answers for all it had not
+    done. Waiting does not count in the waiting host's `--host-timeout`, planning or applying: if it
+    did, one host that hangs until its own limit would run every host behind it out of time too.
+    The wait still ends, since the host waited for has the limit itself. (d) **What is shared** is
+    each resource's outcome, by the block's place in the program and the resource's identity, so a
+    loop whose hosts differ runs each title once. The host that does it uses its own fields, triggers
+    and pending record; the others neither change the resource nor run its actions, and their own
+    triggers from it fire if it changed. An action of the resource that ran is no change of it, as
+    on one host. Each of the others records what the change will call for before it waits, so a run
+    cut off there still owes it, and probes again after it, as a migration may alter what its own
+    probes read. An action it has pending itself on the resource, from a run in which it was the one
+    to do it, stays pending, the plan saying so, unless the host that does it runs that action. (e)
+    The resources are the host's own, with references and known relationships as anywhere, and the
+    block is a barrier (340d), in which a removal, though no purge (390), keeps its place too: one declared before the block
+    is done before it, not with the host's other removals (135). A resource declared both inside a
+    `once` and outside it on one host, or in two of them, is E0474. A `once` written inside another
+    is E0473; a role called in a `once` may hold one, which is then part of the outer block. (f)
+    There is no form that waits for *every* host first: with batches it could never be reached. (g)
+    `once` is a word of the language only alone on its line, so a name or a field keeps it. A
+    block's group, and with it a role call's, may be a source of `on` (342b). (h) A host that is not
+    in the run, or that the run holds back, does not learn that the resource changed.
+
+390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
+    Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
+    it was refused by its `validate`, so the old one stayed, and the purge then deleted the old
+    certificate that Caddyfile still names. Caddy ran on from memory and would not have started
+    again). Review with the user. (a) **The rule is the whole host's.** What a purge removes is what
+    the program no longer declares, and it is safe to remove only once whatever used it has moved
+    on. Which resource that is cannot be known: a configuration names a file by its path, by a path
+    relative to a setting, through a link, by a pattern or by its directory, and a service that did
+    not reload still uses what it read earlier. A search of the program for the directory's path
+    would find some of these and miss the rest, and an `after` would leave every program to
+    discover the hole by an outage. So a purge with something to remove is skipped when any other
+    resource or action of the host failed, or a `once` block's was not done by the host that was to
+    do it (343), as a restart of the host is (255). What it holds back is only late: the next apply
+    in which nothing fails removes it. (b) **It runs after every other
+    resource**, the other removals included, which 168 left on either side of it, so a link that
+    could not be removed holds back the purge of what it points at. Purges run among themselves in
+    the reverse of the declared order, and one that fails holds the next. (c) **It says why**:
+    ``skipped: web1 purge /etc/caddy/sites: `file /etc/caddy/Caddyfile` did not apply, and may still
+    need what the purge removes``. The host has failed already, so the exit status is no different. A
+    purge with nothing to remove is `ok` whatever failed. (d) **A skipped purge holds back no
+    action.** It is a source of the triggers on its directory (168), and a skipped source leaves its
+    action pending; but it changed nothing the action is to follow, so `on site -> reload` runs for
+    the files that were written, unless the directory or one of its entries failed. (e) A run of
+    part of the program (`--only`, `--skip`) purges a directory it selects as the plan shows: what
+    it leaves out has not failed. No diagnostic code: these are outcomes of an apply.
+391. **A unit its package's removal masked waits for the package planned before it** (found
+    2026-12-22: `apt-get remove caddy`, then a plan whose `package "caddy"` was to install and whose
+    `service "caddy"` could not be planned, being masked). Review with the user. Some packages mask
+    their unit as they are removed and not purged, so that nothing starts what is no longer there
+    (Caddy's own package, and those built with older versions of debhelper; Debian 12's nginx and
+    cron do not). They do it with `deb-systemd-helper`, which records the unit under
+    `/var/lib/systemd/deb-systemd-helper-masked` (`deb-systemd-user-helper-masked` for users' units)
+    and, when the package is installed, unmasks what it recorded and nothing else. (a) **The
+    probe reads that record** (`masker=package`), so the plan knows whose mask it is. A recorded one is
+    left to a `package`, `command` or `archive` before the service that is still to apply, as 229
+    leaves a missing program: `~ service caddy start, enable (masked until its package is
+    installed)`. At its turn the service is probed again and judged as any other. (b) **An
+    administrator's mask is refused by the plan, as before**, even with a package to install before
+    it: that install would not unmask it. Deferring every mask to the apply, with no record read,
+    would have found that only after the packages and files before the service had changed. (c) With
+    no install before it, or a mask still there at the service's turn, the error says what
+    happened: ``the removal of its package left `caddy` masked, so it cannot be started or enabled;
+    install the package before it, or declare `masked = false` to unmask it``, or, where that
+    package failed, ``the removal of its package left `caddy` masked, and `package caddy` failed``.
+    (d) The install may start the unit before its configuration is written, so, as for a unit not
+    installed yet, its planned start is not taken to do the work of a reload or a restart. (e)
+    **Elsewhere there is nothing to wait for**: neither rpm's systemd scriptlets (Rocky 9, Fedora
+    44, openSUSE Leap 16) nor Arch's packages mask a unit when they are removed, and OpenRC has no
+    masking, so on those hosts a mask is an administrator's.
 
 350. **A failure that passes is tried again without being asked** (2026-12-22; the user: "i should be
     able to just try again with no harm done", "fettle should at least try to deal with failures").

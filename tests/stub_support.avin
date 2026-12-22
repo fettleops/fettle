@@ -25,6 +25,8 @@ import dev.avinlang.fettle.transport.{LocalTransport, Ran, Transport, TransportE
 // `repo/` at once for dnf and in `next/` for apt and apk, whose index must be refreshed to see it),
 // `units/<unit>.load|enabled|active|reload` (and `user-units/` for a user's manager, `users/<name>`
 // a user's uid, `linger/<name>` a lingering user),
+// `records/deb-systemd-helper-masked/<name>.service` (the package `name` masked that unit when it was
+// removed; installing it unmasks, enables and starts the unit),
 // `initd/<name>`, `runlevel/<name>`, `started/<name>`, `dist/<name>` and `obsolete/<name>` (what a
 // full upgrade installs and removes), `sim` (a manager's simulated upgrade, printed as it is),
 // `provides/<name>` (the package that provides `name` on a dnf host), `asked` (the names of each
@@ -96,7 +98,9 @@ private val installLogic: string = pendingLogic
   + "      n=${a%%=*}; v=${a#*=}; [ \"$v\" = \"$a\" ] && v=$(cat \"$STUB/repo/$n\" 2>/dev/null)\n"
   + "      case \"$cmd\" in\n"
   + "        install|add|upgrade) [ -n \"$v\" ] || { echo \"E: Unable to locate package $n\" >&2; exit 100; }; echo \"installed $v\" >\"$STUB/dpkg/$n\"\n"
-  + "          if [ -d \"$STUB/adds/$n\" ]; then to=next; [ -n \"$live\" ] && to=repo; mkdir -p \"$STUB/$to\"; cp \"$STUB/adds/$n/\"* \"$STUB/$to/\"; fi ;;\n"
+  + "          if [ -d \"$STUB/adds/$n\" ]; then to=next; [ -n \"$live\" ] && to=repo; mkdir -p \"$STUB/$to\"; cp \"$STUB/adds/$n/\"* \"$STUB/$to/\"; fi\n"
+  + "          m=\"$STUB/records/deb-systemd-helper-masked/$n.service\"\n"
+  + "          if [ -f \"$m\" ]; then rm -f \"$m\"; for x in 'load loaded' 'enabled enabled' 'active active'; do echo \"${x#* }\" >\"$STUB/units/$n.service.${x% *}\"; done; fi ;;\n"
   + "        remove|del) rm -f \"$STUB/dpkg/$n\" ;;\n"
   + "      esac ;;\n"
   + "  esac\n"
@@ -440,7 +444,7 @@ stubProviders(dir: string) -> (string) -> Option[Provider] = k -> k match
   "aptRepository" -> Some(AptRepositoryProvider(s"$dir/apt"))
   "rpmRepository" -> Some(RpmRepositoryProvider(s"$dir/yum.repos.d", s"$dir/rpm-gpg"))
   "cron" -> Some(CronProvider(s"$dir/cron.d", s"$dir/tabs"))
-  "service" -> Some(ServiceProvider(s"$dir/linger"))
+  "service" -> Some(ServiceProvider(s"$dir/linger", s"$dir/records"))
   _ -> builtinProvider(k)
 
 // An engine on the stub host `dir`, its pending record inside it.

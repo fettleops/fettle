@@ -64,6 +64,7 @@ serviceProbes()
       + "e=$(systemctl is-enabled \"$u\" 2>/dev/null)\n"
       + "if [ \"$e\" = alias ]; then e=$(systemctl is-enabled \"$(systemctl show -p Id --value \"$u\")\" 2>/dev/null); fi\n"
       + "printf 'enabled=%s\\n' \"$e\"\n"
+      + "if [ \"$e\" = masked ] && [ -e /var/lib/systemd/deb-systemd-helper-masked/\"$(systemctl show -p Id --value \"$u\")\" ]; then echo masker=package; fi\n"
       + "printf 'active=%s\\n' \"$(systemctl is-active \"$u\" 2>/dev/null)\"\n"
       + "printf 'reload=%s\\n' \"$(systemctl show -p NeedDaemonReload --value \"$u\" 2>/dev/null)\"",
   )
@@ -499,6 +500,10 @@ serviceUserProbes()
     ServiceProvider("/s/linger").probes(n, contextOn("debian12", graphOf([n]))),
     Ok([Shell(userProbe("sync", "ana", "/s/linger"))]),
   )
+  assertEq(
+    ServiceProvider("/s/linger", "/s/records").probes(n, contextOn("debian12", graphOf([n]))),
+    Ok([Shell(userProbe("sync", "ana", "/s/linger", "/s/records"))]),
+  )
   val bad = svc("sync", 1, [("user", StrV("-x"))])
   assertEq(
     ServiceProvider().probes(bad, contextOn("debian12", graphOf([bad]))),
@@ -911,6 +916,135 @@ maskOnStub()
   assertEq(outcomesOf(e2.apply(q)), "changed")
   assertEq(logOf(dir).lines.slice(1, 3), ["systemctl unmask caddy", "systemctl enable --now caddy"])
   assertEq(stubPlan(stubEngine(dir, StubTransport(dir)), back, "debian12").hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+// What the probe prints of a unit its package's removal left masked.
+private val leftMasked: string = systemd("masked", "masked", "inactive") + "masker=package\n"
+
+@test(
+  "a unit its removed package left masked waits for the package planned before it, and only then"
+)
+leftoverMaskPlanned()
+  val n = svc("caddy", 2, upAndOn)
+  val refused = "error: the removal of its package left `caddy` masked, so it cannot be started or enabled; install the package before it, or declare `masked = false` to unmask it"
+  val byAdmin = "error: `caddy` is masked, so it cannot be started or enabled; declare `masked = false` to unmask it"
+  // Nothing before it: refused by the plan.
+  assertEq(svcNeeds(n, "debian12", leftMasked), refused)
+  // The package before it, to be installed, and then installed already.
+  val pkg = node("package", "caddy", 1)
+  val ctx = contextOn("debian12", graphOf([pkg, n]))
+  assertEq(svcNeedsIn(n, ctx, leftMasked), refused)
+  ctx.toApply += pkg.id
+  assertEq(
+    svcNeedsIn(n, ctx, leftMasked),
+    "~ start, enable (masked until its package is installed)",
+  )
+  // An administrator's mask, persistent or until the next boot, is refused whatever is before it.
+  assertEq(svcNeedsIn(n, ctx, maskedUnit), byAdmin)
+  assertEq(svcNeedsIn(n, ctx, maskedForNow), byAdmin)
+  // `masked` declared, or neither running nor enabled wanted: judged as any mask.
+  val unmask = svc("caddy", 2, upAndOn ++ [("masked", BoolV(false))])
+  assertEq(svcNeedsIn(unmask, ctx, leftMasked), "~ unmask, start, enable")
+  assertEq(svcNeedsIn(svc("caddy", 2, [("masked", BoolV(true))]), ctx, leftMasked), "=")
+  assertEq(
+    svcNeedsIn(svc("caddy", 2, [("running", BoolV(false))]), ctx, leftMasked),
+    "=",
+  )
+  // A package after it, or one being removed, installs nothing for it.
+  val late = contextOn("debian12", graphOf([n, node("package", "caddy", 3)]))
+  late.toApply += pkg.id
+  assertEq(svcNeedsIn(n, late, leftMasked), refused)
+  val gone = node("package", "caddy", 1, [("present", BoolV(false))])
+  val leaving = contextOn("debian12", graphOf([gone, n]))
+  leaving.toApply += gone.id
+  assertEq(svcNeedsIn(n, leaving, leftMasked), refused)
+  // A user's unit is judged the same way.
+  val own = svc("sync", 2, upAndOn ++ [("user", StrV("ana"))])
+  val theirs = contextOn("debian12", graphOf([pkg, own]))
+  theirs.toApply += pkg.id
+  assertEq(
+    svcNeedsIn(own, theirs, userSays("present", "yes", "active", leftMasked)),
+    "~ start, enable (masked until its package is installed)",
+  )
+
+// A stub host whose package `caddy` was removed and left its unit masked.
+private removedCaddy(name: string) -> string
+  val dir = stubHost(name)
+  put(dir, "repo/caddy", "2.6.2")
+  put(dir, "units/caddy.service.load", "masked")
+  put(dir, "units/caddy.service.enabled", "masked")
+  put(dir, "records/deb-systemd-helper-masked/caddy.service", "")
+  dir
+
+@test("a package installed again unmasks its service, which is then probed afresh, in one apply")
+reinstallUnmasks()
+  val dir = removedCaddy("svc-reinstall")
+  val b = GraphBuilder()
+  _ = b.add(node("package", "caddy", 1))
+  val f = b.add(node("file", s"$dir/Caddyfile", 2, [("content", StrV("a\n"))]))
+  val s = b.add(svc("caddy", 3, upAndOn))
+  b.trigger([f], s, "reload", at(3))
+  val g = b.finish()
+  val e = stubEngine(dir, StubTransport(dir))
+  val p = stubPlan(e, g, "debian12")
+  // The install may start it before the file is written, so the reload stands in the plan.
+  assertEq(
+    planText(p, dir).lines.slice(1, 5),
+    [
+      " + package caddy install 2.6.2",
+      " + file /T/Caddyfile 1 line",
+      " ~ service caddy start, enable (masked until its package is installed)",
+      " > service caddy reload (file /T/Caddyfile)",
+    ],
+  )
+  // The install unmasked, enabled and started it, so nothing is left but the reload.
+  assertEq(outcomesOf(e.apply(p)), "changed changed ok")
+  assertEq(logOf(dir).lines.last, "systemctl reload caddy")
+  assertEq(logOf(dir).contains("unmask"), false)
+  assertEq(stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12").hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test("a service still masked at its turn fails, naming a package that failed, else the mask")
+leftoverMaskStays()
+  val dir = removedCaddy("svc-still-masked")
+  put(dir, "fail", "")
+  val g = graphOf([node("package", "caddy", 1), svc("caddy", 2, upAndOn)])
+  val e = stubEngine(dir, StubTransport(dir))
+  val a = e.apply(stubPlan(e, g, "debian12"))
+  assertEq(outcomesOf(a), "failed failed")
+  assertEq(
+    reasonAt(a, 1, dir),
+    "the removal of its package left `caddy` masked, and `package caddy` failed",
+  )
+  _ = fs.removeDirAll(dir)
+  // Another package than the unit's: installed, it leaves the mask, which is the failure.
+  val other = removedCaddy("svc-other-package")
+  put(other, "repo/jq", "1.6")
+  val e2 = stubEngine(other, StubTransport(other))
+  val q = e2.apply(
+    stubPlan(e2, graphOf([node("package", "jq", 1), svc("caddy", 2, upAndOn)]), "debian12")
+  )
+  assertEq(outcomesOf(q), "changed failed")
+  assertEq(
+    reasonAt(q, 1, other),
+    "the removal of its package left `caddy` masked, so it cannot be started or enabled; install the package before it, or declare `masked = false` to unmask it",
+  )
+  _ = fs.removeDirAll(other)
+
+@test("`masked = false` over a mask its package left: the start does a reload's work")
+leftoverUnmaskedByHand()
+  val dir = removedCaddy("svc-unmask-leftover")
+  // The unit's file is there under the mask.
+  put(dir, "units/caddy.service.hidden", "disabled")
+  val b = GraphBuilder()
+  val f = b.add(node("file", s"$dir/Caddyfile", 1, [("content", StrV("a\n"))]))
+  val s = b.add(svc("caddy", 2, upAndOn ++ [("masked", BoolV(false))]))
+  b.trigger([f], s, "reload", at(2))
+  val e = stubEngine(dir, StubTransport(dir))
+  val p = stubPlan(e, b.finish(), "debian12")
+  assertEq(p.actions.length, 0)
+  assertEq(outcomesOf(e.apply(p)), "changed changed")
+  assertEq(logOf(dir), "systemctl unmask caddy\nsystemctl enable --now caddy\n")
   _ = fs.removeDirAll(dir)
 
 @test(

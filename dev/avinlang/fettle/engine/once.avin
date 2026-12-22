@@ -1,0 +1,111 @@
+module dev.avinlang.fettle.engine
+
+import avin.collections.mutable.{Map as Table}
+import avin.threads.{Mutex}
+
+import dev.avinlang.fettle.graph.{Node, ResourceId}
+
+// The `once` blocks of a run (decision 343): what one host does for all of them, and how the others
+// learn of it. The hosts of a run share one `OnceBoard`, each working on a thread of its own.
+//
+// Which host does a resource is settled as the hosts are planned, in the run's order: a host waits
+// for those before it to have settled, then takes every resource of its `once` blocks that none of
+// them took. While the plans are applied, the host that took a resource answers for it when its turn
+// is over, and the others wait for that answer at their own turn for it. A host waits only for hosts
+// before it in the run's order, which are started before it, and one that ends, for whatever reason,
+// leaves the board, which answers for all it had not done. So no host waits for ever.
+
+// A resource of a `once` block as the hosts of a run share it: the block's place in the program and
+// the resource's identity.
+data OnceKey(place: string, id: ResourceId)
+
+// The key of `n`, if a `once` block holds it.
+onceKey(n: Node) -> Option[OnceKey] = if n.once.isEmpty then None else Some(OnceKey(n.once, n.id))
+
+// The host that does a `once` block's resource, and what its plan says of it: that it changes for
+// certain (`changes`), that it may (`may`), or that actions run on it (`acts`).
+data Claim(host: string, changes: bool = false, may: bool = false, acts: bool = false)
+
+impl Claim
+  // Whether the host has anything to do for the resource, as far as its plan tells.
+  works -> bool = changes or may or acts
+
+// What the host that does a `once` block's resource made of it.
+data OnceAnswer
+  // It is as declared, and was `changed` in this run; `actions` are those that ran on it.
+  Did(changed: bool, actions: Vector[string])
+  // It is not done. `tried` is whether it may have been changed all the same: it failed, or the host
+  // ended while it was at work.
+  DidNot(tried: bool)
+
+// What the hosts of a run have said, each by its place in the run's order.
+private class Said()
+  // The hosts that have settled what they take.
+  val settled = Table[int, bool]()
+  // The hosts that have ended.
+  val gone = Table[int, bool]()
+  // Who takes each resource.
+  val claims = Table[OnceKey, (int, Claim)]()
+  val answers = Table[OnceKey, OnceAnswer]()
+
+  // Whether every host before `host` has settled.
+  settledBefore(host: int) -> bool = (0..<host).forall(h -> settled.contains(h))
+
+  // The answer for `key`, if there is one: its host's, or that it is not done where that host ended
+  // without one.
+  answer(key: OnceKey) -> Option[OnceAnswer] = answers.get(key) match
+    Some(a) -> Some(a)
+    None -> claims.get(key) match
+      Some((h, _)) if not gone.contains(h) -> None
+      _ -> Some(DidNot(true))
+
+// The board of one run. A host is known on it by its place in the run's order, from 0.
+class OnceBoard(): Sendable
+  private val said: Mutex[Said] = Mutex(Said())
+  private val news = said.condition()
+
+  // Waits until it is known who takes each of `keys` before `host`: until hosts before it took them
+  // all, or every one of those has settled. A host with no key waits for nothing.
+  awaitClaims(host: int, keys: Vector[OnceKey])
+    said.with(s ->
+      while not (keys.forall(k -> s.claims.contains(k)) or s.settledBefore(host))
+        news.wait()
+    )
+
+  // The claim on `key` of a host other than `host`, if one took it.
+  claimed(key: OnceKey, host: int) -> Option[Claim] =
+    said.with(s -> s.claims.get(key).filter((h, _) -> h != host).map((_, c) -> c))
+
+  // `host` takes each key of `claims`, and has settled.
+  settle(host: int, claims: Vector[(OnceKey, Claim)])
+    said.with(s ->
+      for (k, c) in claims
+        if s.claims.get(k).forall((h, _) -> h == host) then s.claims(k) = (host, c)
+      s.settled(host) = true
+      news.notifyAll()
+    )
+
+  // The host that took `key` answers for it. Its first answer stands.
+  tell(key: OnceKey, answer: OnceAnswer)
+    said.with(s ->
+      if not s.answers.contains(key) then s.answers(key) = answer
+      news.notifyAll()
+    )
+
+  // The answer for `key`, if there is one yet.
+  answered(key: OnceKey) -> Option[OnceAnswer] = said.with(s -> s.answer(key))
+
+  // Waits until there is an answer for `key`.
+  awaitAnswer(key: OnceKey)
+    said.with(s ->
+      while s.answer(key).isEmpty
+        news.wait()
+    )
+
+  // `host` has ended: it takes nothing more, and what it took and did not answer for is not done.
+  leave(host: int)
+    said.with(s ->
+      s.settled(host) = true
+      s.gone(host) = true
+      news.notifyAll()
+    )
