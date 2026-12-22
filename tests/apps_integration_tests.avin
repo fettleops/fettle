@@ -407,3 +407,50 @@ npmDebian() = npmOn("fettle-debian12", "")
     timeout: 400,
 )
 npmAlpine() = npmOn("fettle-alpine3", "apk del -q npm >/dev/null 2>&1; true")
+
+// --- a command's dir, environment and user (decision 311) ------------------------------------------
+
+private val cmdDir: string = named("/srv/fettle-cmd")
+
+// A user and its directory, made in the same run as a command that runs there as the user, given a
+// plain and a secret variable; its `onlyIf` sees what it sees, or the command never runs.
+private commandBody(h: AppHost) -> Vector[string] = [
+  s"user \"${h.who}\"",
+  s"directory \"$cmdDir\"",
+  s"  owner = \"${h.who}\"",
+  s"command \"${named("cmd-context")}\"",
+  "  run = sh\"echo \\\"$$(id -un) $$(pwd) $$HOME $$MODE $$TOKEN\\\" >out\"",
+  s"  creates = \"$cmdDir/out\"",
+  "  onlyIf = sh\"test \\\"$$(pwd)\\\" = " + cmdDir + " && test -n \\\"$$TOKEN\\\"\"",
+  s"  dir = \"$cmdDir\"",
+  s"  user = \"${h.who}\"",
+  "  environment = {\"MODE\": \"fast\", \"TOKEN\": secret.literal(\"s3cret\")}",
+]
+
+// A command run in a directory, as a user both made in the same run, with a secret variable: it
+// waits for both, runs once, and a second plan has nothing to do.
+private commandContextOn(alias: string)
+  val h = appHost(alias, account("fettlecmd")) match
+    Some(x) -> x
+    None -> return
+  _ = h.sh(s"rm -rf $cmdDir")
+  h.body(commandBody(h))
+  val first = h.planned()
+  assert(first.contains(s"(no user `${h.who}` yet)"), first)
+  assert(!first.contains("s3cret"), first)
+  h.converges()
+  assertEq(h.sh(s"cat $cmdDir/out"), s"${h.who} $cmdDir /home/${h.who} fast s3cret\n")
+  assertEq(h.sh(s"stat -c %U $cmdDir/out"), s"${h.who}\n")
+  h.close(cmdDir)
+
+@test(
+    "ssh target: a command in its dir, as its user, with a secret variable, on debian12",
+    timeout: 300,
+)
+commandContextDebian() = commandContextOn("fettle-debian12")
+
+@test(
+    "ssh target: a command in its dir, as its user, with a secret variable, on alpine3",
+    timeout: 300,
+)
+commandContextAlpine() = commandContextOn("fettle-alpine3")

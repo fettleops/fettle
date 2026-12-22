@@ -17,7 +17,8 @@ import dev.avinlang.fettle.kinds.{
   upgradeModeError, waitAddressError, waitContainsError, waitFieldError, waitStatusEmpty,
   waitStatusError, waitTargetOf, declaredHostKeys, knownHostError, knownHostName,
   knownHostPortError, kernelModuleError, moduleParamError, sebooleanError, sefcontextNoRoot,
-  sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError, setypeError
+  sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError, setypeError,
+  variableNameError
 }
 
 import dev.avinlang.fettle.fmt.{showExpr}
@@ -2557,6 +2558,28 @@ class Checker(
           StrE([TextP("")], _, sp),
           _,
         ) -> error("E0294", failTextEmpty, sp, "empty")
+        FieldS("environment", MapE(entries, _), _) -> commandEnvironment(entries)
+        _ -> ()
+
+  // A command's `environment` as written out (decision 311): each name a shell variable's name
+  // (`E0450`), given once (`E0451`). Computed names are the provider's to check, in the same words.
+  private commandEnvironment(entries: List[(Expr, Expr)])
+    val seen = Buffer[string]()
+    for (k, _) in entries
+      k match
+        StrE(parts, _, _) -> literalText(parts) match
+          Some(n) ->
+            variableNameError(n) match
+              Some(e) -> error("E0450", e, k.extent, "not a variable")
+              None -> ()
+            if seen.contains(n) then error(
+              "E0451",
+              s"the variable `$n` is given twice",
+              k.extent,
+              "given before",
+            )
+            seen += n
+          None -> ()
         _ -> ()
 
   // What a `cron` owes beyond its fields' types: a name cron reads, a schedule cron reads (both
@@ -3216,6 +3239,11 @@ class Checker(
         else mismatch(a, kt, k, "a key of this map")
         if wantsJson(wantedValue)
           vt = wantedValue.getOrElse(JsonTy)
+          mismatch(b, vt, v, "a value of this map")
+        // Where a string or a secret is wanted, each value is one or the other, so strings and
+        // secrets mix (a command's `environment`, decision 311).
+        else if wantedValue == Some(ContentTy)
+          vt = ContentTy
           mismatch(b, vt, v, "a value of this map")
         else if vt == NothingTy then vt = b
         else mismatch(b, vt, v, "a value of this map")

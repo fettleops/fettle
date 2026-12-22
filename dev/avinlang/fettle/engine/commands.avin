@@ -1,12 +1,15 @@
 module dev.avinlang.fettle.engine
 
-import dev.avinlang.fettle.graph.{BoolV, CommandV, IntV, ListV, Node, SecretV, StrV, Value}
-
-import dev.avinlang.fettle.kinds.{
-  failTextEmpty, okStatusError, sha256BothError, sha256Error, sha256FromError, sha256NeitherError
+import dev.avinlang.fettle.graph.{
+  BoolV, CommandV, IntV, ListV, MapV, Node, PathV, ResourceId, SecretV, StrV, Value, removal
 }
 
-import dev.avinlang.fettle.shell.{Command, Output, Program, Shell, quote}
+import dev.avinlang.fettle.kinds.{
+  failTextEmpty, okStatusError, sha256BothError, sha256Error, sha256FromError, sha256NeitherError,
+  variableNameError,
+}
+
+import dev.avinlang.fettle.shell.{Command, Fed, Output, Program, Shell, feedLine, quote}
 
 // The providers of `command` and `download`.
 //
@@ -14,10 +17,11 @@ import dev.avinlang.fettle.shell.{Command, Output, Program, Shell, quote}
 // work), `removes` (a path that, missing, says the same), `unless` (a command whose success says
 // the same) and `onlyIf` (a command whose failure says it is not wanted). It runs when every guard
 // it has says so; with none it runs every time when `always = true`, and otherwise only as the
-// action `run` a trigger names. A command runs as the login, or as the user `as` names through
-// `su`, which needs a root login. It succeeds when it exits with a status `okStatus` lists (`[0]`
-// when not given) and, when `failIfOutputHas` is set, that text is in neither its standard output
-// nor its standard error.
+// action `run` a trigger names. A command runs as the login, or as the user its `user` or an
+// enclosing `as` names through `su`, which needs a root login; in its `dir`; given the variables of
+// its `environment`; and its guards run so too (decision 311). It succeeds when it exits with a
+// status `okStatus` lists (`[0]` when not given) and, when `failIfOutputHas` is set, that text is in
+// neither its standard output nor its standard error.
 //
 // A download's probe is the file's (the same as `file`'s) and which of `curl` and `wget` the host
 // has. It is fetched into a temporary file beside its place, its SHA-256 checked, its owner, group
@@ -29,13 +33,177 @@ import dev.avinlang.fettle.shell.{Command, Output, Program, Shell, quote}
 // login): a program as its quoted words, shell text through `/bin/sh -c`, and for a user `su -s
 // /bin/sh <user> -c <line>`.
 commandLine(c: Value, user: string) -> Result[string, string]
-  val line = c match
-    CommandV(t, _, _, true) -> s"/bin/sh -c ${quote(t)?}"
-    CommandV(program, args, _, false) -> Program(program, args.map(a -> word(a)).toVector).render?
-    other -> return Err(s"`${other.shown}` is not a command")
+  val line = bareLine(c)?
   if user.isEmpty then Ok(line) else Ok(
     s"su -s /bin/sh ${quote(accountName(user)?)?} -c ${quote(line)?}"
   )
+
+// The line of shell running the command `c` as the shell finds it: a program as its quoted words,
+// shell text through `/bin/sh -c`.
+private bareLine(c: Value) -> Result[string, string] = c match
+  CommandV(t, _, _, true) -> Ok(s"/bin/sh -c ${quote(t)?}")
+  CommandV(program, args, _, false) -> Program(program, args.map(a -> word(a)).toVector).render
+  other -> Err(s"`${other.shown}` is not a command")
+
+// Where a command and its guards run (decision 311): in the directory `dir`, given the variables of
+// `env` (each a string or a secret, in the order of their names), as `user` (empty for the login).
+private data Setting(dir: Option[string], env: Vector[(string, Value)], user: string)
+
+impl Setting
+  // Whether a command runs where the login's shell starts, with no variable added.
+  bare -> bool = dir.isEmpty && env.isEmpty
+
+  // Whether a variable's value is a secret.
+  secret -> bool = env.exists((_, v) -> v.holdsSecret)
+
+// The setting of the command `node`: its `dir`, an absolute path; its `environment`; and its
+// `user`, or else the user of the `as` it stands in.
+private settingOf(node: Node) -> Result[Setting, string]
+  val dir = text(node, "dir") match
+    Some(d) if d.startsWith("/") -> Some(d)
+    Some(d) -> return Err(s"`dir` is an absolute path, and `$d` is not one")
+    None -> None
+  val user = text(node, "user").getOrElse(node.user)
+  if user.nonEmpty then _ = accountName(user)?
+  Ok(Setting(dir, environmentOf(node)?, user))
+
+// A command's `environment`, checked, in the order of its names: each name a variable's name given
+// once, each value a string or a secret.
+private environmentOf(node: Node) -> Result[Vector[(string, Value)], string]
+  val entries = node.field("environment") match
+    None -> return Ok([])
+    Some(MapV(es)) -> es
+    Some(other) -> return Err(s"`environment` is a map of variables, not `${other.shown}`")
+  val env = Buffer[(string, Value)]()
+  for (k, v) in entries
+    val name = k match
+      StrV(n) -> n
+      other -> return Err(s"`${other.shown}` is not a variable's name")
+    variableNameError(name) match
+      Some(e) -> return Err(e)
+      None -> ()
+    if env.exists((m, _) -> m == name) then return Err(s"the variable `$name` is given twice")
+    v match
+      StrV(_) | SecretV(_, _) -> env += (name, v)
+      PathV(p) -> env += (name, StrV(p))
+      other -> return Err(s"the value of `$name` is a string or a secret, not `${other.shown}`")
+  Ok(env.toVector.sortBy((n, _) -> n))
+
+// The variable that carries the secret value of the `k`th variable of a setting into the shell that
+// runs a command, so the value is never in a script's text.
+private carrier(k: int) -> string = s"fettle_v$k"
+
+// The lines that read the secret values of `s` from standard input, one line each as `feedLine`
+// writes it, into their carriers, exported so they reach a shell `su` starts.
+private secretReads(s: Setting) -> string
+  val out = StringWriter()
+  for ((_, v), k) in s.env.zipWithIndex
+    if v.holdsSecret
+      val c = carrier(k)
+      out.write("IFS= read -r fettle_e || exit 125\n")
+      out.write(s"$c=$$(printf '%bx' \"$$fettle_e\"); $c=$${$c%x}; export $c\n")
+  out.text
+
+// The standard input that `secretReads(s)` reads: each secret value of `s` on one line.
+private secretInput(s: Setting, ctx: Context) -> Result[string, string]
+  val out = StringWriter()
+  for (n, v) in s.env
+    v match
+      SecretV(source, parts) ->
+        val t = ctx.secretOf(SecretV(source, parts))?
+        if t.exists(c -> int(c) == 0) then return Err(
+          s"the value of `$n` holds a NUL character, which no variable can carry"
+        )
+        out.write(feedLine(t) + "\n")
+      _ -> ()
+  Ok(out.text)
+
+// The line of shell running `c` in the setting `s`: as `commandLine` gives it where `s` adds no
+// directory or variable, otherwise a shell (as the user, through `su`) that enters the directory,
+// exports the variables, a secret one from its carrier, and then runs the command in its place.
+private settledLine(c: Value, s: Setting) -> Result[string, string]
+  if s.bare then return commandLine(c, s.user)
+  val inner = StringWriter()
+  s.dir match
+    Some(d) -> inner.write(s"cd ${quote(d)?} || exit 1; ")
+    None -> ()
+  if !s.env.isEmpty
+    val words = Buffer[string]()
+    val carriers = Buffer[string]()
+    for ((n, v), k) in s.env.zipWithIndex
+      v match
+        StrV(t) -> words += s"$n=${quote(t)?}"
+        _ ->
+          words += s"$n=\"$$${carrier(k)}\""
+          carriers += carrier(k)
+    inner.write(s"export ${words.mkString(" ")}; ")
+    if !carriers.isEmpty then inner.write(s"unset ${carriers.mkString(" ")}; ")
+  inner.write(s"exec ${bareLine(c)?}")
+  val shell = quote(inner.text)?
+  if s.user.isEmpty then Ok(s"/bin/sh -c $shell") else Ok(
+    s"su -s /bin/sh ${quote(accountName(s.user)?)?} -c $shell"
+  )
+
+// The probes of the setting `s`: whether its user exists (`account=yes`) and whether its directory
+// does (`dir=yes`).
+private settingProbes(s: Setting) -> Result[Vector[Command], string]
+  val out = Buffer[Command]()
+  if s.user.nonEmpty then out += Shell(
+    s"if id -u ${quote(s.user)?} >/dev/null 2>&1; then echo account=yes; else echo account=no; fi"
+  )
+  s.dir match
+    Some(d) -> out += Shell(s"if [ -d ${quote(d)?} ]; then echo dir=yes; else echo dir=no; fi")
+    None -> ()
+  Ok(out.toVector)
+
+// The lines that stop a command's script, before anything runs, when its user or its directory is
+// not on the host.
+private settingChecks(s: Setting) -> Result[string, string]
+  val out = StringWriter()
+  if s.user.nonEmpty
+    val why = quote(s"fettle: ${noUser(s.user)}")?
+    out.write(s"id -u ${quote(s.user)?} >/dev/null 2>&1 || { echo $why >&2; exit 1; }\n")
+  s.dir match
+    Some(d) ->
+      val why = quote(s"fettle: ${noDirectory(d)}")?
+      out.write(s"[ -d ${quote(d)?} ] || { echo $why >&2; exit 1; }\n")
+    None -> ()
+  Ok(out.text)
+
+// Why a command cannot run as `user`.
+private noUser(user: string) -> string = s"there is no user `$user` on the host"
+
+// Why a command cannot run in `dir`.
+private noDirectory(dir: string) -> string = s"there is no directory `$dir` on the host"
+
+// The lack of the directory `d`: a `directory` of it, or a resource that makes it, may supply it.
+private directoryLack(d: string) -> Lack = Lack(
+  s"there is no directory `$d`",
+  n -> n.id == ResourceId("directory", d) && !removal(n) || makesDirectory(n, d),
+  n -> n.id.kind == "directory" || likelyMaker(n, d),
+)
+
+// The setting of `s` as a plan shows it after a command's reason: `(as postgres in /srv/app with
+// PGOPTIONS=-c x, TOKEN=(secret))`, empty for a bare setting run as the login.
+private settingShown(s: Setting) -> string
+  val parts = Buffer[string]()
+  if s.user.nonEmpty then parts += s"as ${s.user}"
+  s.dir match
+    Some(d) -> parts += s"in $d"
+    None -> ()
+  if !s.env.isEmpty then parts += "with " + s.env.map(
+    (n, v) -> s"$n=${valueShown(v)}"
+  ).mkString(", ")
+  if parts.isEmpty then "" else s"(${parts.mkString(" ")})"
+
+// A variable's value as a plan shows it: a string as it is, a secret as `(secret)`.
+private valueShown(v: Value) -> string = v match
+  StrV(t) -> t
+  _ -> "(secret)"
+
+// `why` followed by `shown`, either of which may be empty.
+private withSetting(why: string, shown: string) -> string =
+  if why.isEmpty then shown else if shown.isEmpty then why else s"$why $shown"
 
 // The bytes the command `c` takes on its standard input, and whether they are a secret.
 stdinOf(c: Value, ctx: Context) -> Result[(Array[byte], bool), string] = c match
@@ -50,12 +218,15 @@ stdinOf(c: Value, ctx: Context) -> Result[(Array[byte], bool), string] = c match
   other -> Err(s"`${other.shown}` is not a command")
 
 // A command's guards, each as a line of shell: the `creates` and `removes` paths as shell words,
-// and the `unless` and `onlyIf` commands.
+// and the `unless` and `onlyIf` commands, in the command's setting. A probe of `unless` or
+// `onlyIf` whose setting has a secret first runs `reads` over its own input, `input`.
 private data Guards(
     creates: Option[string],
     removes: Option[string],
     unless: Option[string],
     onlyIf: Option[string],
+    reads: string = "",
+    input: string = "",
 )
 
 // The shell test that a path, a shell word, exists: anything at it, a dangling link included.
@@ -72,8 +243,10 @@ impl Guards
       path.foreach(
         p -> out += Shell(s"if ${exists(p)}; then echo $name=yes; else echo $name=no; fi")
       )
-    unless.foreach(l -> out += Shell(l))
-    onlyIf.foreach(l -> out += Shell(l))
+    for line in [unless, onlyIf]
+      line.foreach(
+        l -> out += (if reads.isEmpty then Shell(l) else Fed(s"$reads$l </dev/null", input))
+      )
     out.toVector
 
   // The lines that end a script with status `skip` (one the command accepts) when a guard says the
@@ -86,17 +259,20 @@ impl Guards
     onlyIf.foreach(l -> out.write(s"if ! $l </dev/null >/dev/null 2>&1; then exit $skip; fi\n"))
     out.text
 
-// The guards of the command `node`, checked.
-private guardsOf(node: Node, ctx: Context) -> Result[Guards, string]
-  if node.user.nonEmpty && !ctx.root then return Err(
-    s"running as `${node.user}` needs a root login"
-  )
+// The guards of the command `node`, checked, in its setting `s`.
+private guardsOf(node: Node, s: Setting, ctx: Context) -> Result[Guards, string]
+  if s.user.nonEmpty && !ctx.root then return Err(s"running as `${s.user}` needs a root login")
+  val unless = guardLine(node, "unless", s)?
+  val onlyIf = guardLine(node, "onlyIf", s)?
+  val fed = s.secret && (unless.isDefined || onlyIf.isDefined)
   Ok(
     Guards(
       guardPath(node, "creates")?,
       guardPath(node, "removes")?,
-      guardLine(node, "unless")?,
-      guardLine(node, "onlyIf")?,
+      unless,
+      onlyIf,
+      if fed then secretReads(s) else "",
+      if fed then secretInput(s, ctx)? else "",
     )
   )
 
@@ -130,14 +306,16 @@ failTextOf(node: Node) -> Result[string, string] = node.field("failIfOutputHas")
   Some(StrV(_)) -> Err(failTextEmpty)
   Some(other) -> Err(s"`failIfOutputHas` is a string, not `${other.shown}`")
 
-// The guard `name` of `node` as a line of shell, if set; a guard takes no standard input.
+// The guard `name` of `node` as a line of shell in the setting `s`, if set; a guard takes no
+// standard input.
 private guardLine(
     node: Node,
     name: string,
+    s: Setting,
 ) -> Result[Option[string], string] = node.field(name) match
   None -> Ok(None)
   Some(CommandV(_, _, Some(_), _)) -> Err(s"an `$name` command takes no standard input")
-  Some(c) -> Ok(Some(commandLine(c, node.user)?))
+  Some(c) -> Ok(Some(settledLine(c, s)?))
 
 // The `run` command of `node`.
 private runOf(node: Node) -> Result[Value, string] = node.field("run") match
@@ -146,33 +324,74 @@ private runOf(node: Node) -> Result[Value, string] = node.field("run") match
 
 // The step running the command of `node`; with `guarded`, its guards are checked first and end the
 // script with a status it accepts when they say it is not to run.
+// A step's script reads the secret values of its setting from its standard input before anything
+// else, so the command's own input follows them.
 private runStep(node: Node, guarded: bool, ctx: Context) -> Result[Step, string]
   val c = runOf(node)?
-  val line = commandLine(c, node.user)?
-  val (input, secret) = stdinOf(c, ctx)?
+  val s = settingOf(node)?
+  val line = settledLine(c, s)?
+  val (own, secret) = stdinOf(c, ctx)?
+  val input = Buffer[byte]()
+  input.addAll(secretInput(s, ctx)?.utf8)
+  input.addAll(own)
   val ok = okStatusOf(node)?
-  val before = if guarded then guardsOf(node, ctx)?.skipLines(ok(0)) else ""
-  Ok(Step(before + line + "\n", input, line, secret, ok, failTextOf(node)?))
+  val before = if guarded then guardsOf(node, s, ctx)?.skipLines(ok(0)) else ""
+  Ok(
+    Step(
+      secretReads(s) + settingChecks(s)? + before + line + "\n",
+      input.toArray(),
+      line,
+      secret || s.secret,
+      ok,
+      failTextOf(node)?,
+    )
+  )
+
+// A command that is to run but cannot be judged before what its setting lacks is supplied: the plan
+// notes `note`, and its step refuses with `why` should the host not have changed by then.
+private deferred(note: string, why: string) -> Delta =
+  Delta(Run(false), note, [], None, Probed([("unrunnable", why)], None))
 
 class CommandProvider(): Provider
   // `creates` and `removes` look for a path; `unless` and `onlyIf` run a command of the user's, whose
   // answer may change by itself.
   override steady(node: Node) -> bool = node.field("unless").isEmpty && node.field("onlyIf").isEmpty
 
+  // The probes of the setting, then of the guards.
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    _ = commandLine(runOf(node)?, node.user)?
+    val s = settingOf(node)?
+    _ = settledLine(runOf(node)?, s)?
     _ = okStatusOf(node)?
     _ = failTextOf(node)?
-    Ok(guardsOf(node, ctx)?.probes)
+    Ok(settingProbes(s)? ++ guardsOf(node, s, ctx)?.probes)
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
-    val g = guardsOf(node, ctx)?
+    val s = settingOf(node)?
+    val g = guardsOf(node, s, ctx)?
     val none = Probed([], None)
-    if g.none
-      if isTrue(node, "always") then return Ok(Delta(Run(true), "runs every time", [], None, none))
-      return Ok(Delta(InSync, "", [], None, none))
-    if outputs.length != g.probes.length then return Err("the guards gave no output")
+    val shown = settingShown(s)
+    // A command only a trigger runs is judged when it is triggered.
+    if g.none && !isTrue(node, "always") then return Ok(Delta(InSync, "", [], None, none))
+    val setting = settingProbes(s)?.length
+    if outputs.length != setting + g.probes.length then return Err("the probes gave no output")
     var at = 0
+    // A user or a directory an earlier resource may still make defers the command to the apply, as a
+    // guard's missing program does (decision 229).
+    if s.user.nonEmpty
+      if readProbed(outputs(at).stdout).value("account") != "yes"
+        leftToEarlier(node, ctx, userLack(s.user), noUser(s.user))?
+        return Ok(deferred(s"(no user `${s.user}` yet)", noUser(s.user)))
+      at += 1
+    s.dir match
+      Some(d) ->
+        if readProbed(outputs(at).stdout).value("dir") != "yes"
+          leftToEarlier(node, ctx, directoryLack(d), noDirectory(d))?
+          return Ok(deferred(s"(no directory `$d` yet)", noDirectory(d)))
+        at += 1
+      None -> ()
+    if g.none then return Ok(
+      Delta(Run(true), withSetting("runs every time", shown), [], None, none)
+    )
     var runs = true
     val why = Buffer[string]()
     for (name, path) in [("creates", g.creates), ("removes", g.removes)]
@@ -193,7 +412,9 @@ class CommandProvider(): Provider
         val o = outputs(at)
         at += 1
         if couldNotRun(o.code)
-          val why = s"the `$name` command could not be run (status ${o.code}): ${o.stderr.trim}"
+          // The error output of a guard given a secret is withheld, as its step's is.
+          val said = if s.secret then "(not shown: the guard is given a secret)" else o.stderr.trim
+          val why = s"the `$name` command could not be run (status ${o.code}): $said"
           // A program an earlier resource may still install defers the guard to the apply (decision 229).
           val program = missingProgram(o.stderr, node.field(name))
           leftToEarlier(node, ctx, programLack(program, o.code), why)?
@@ -211,7 +432,7 @@ class CommandProvider(): Provider
         else if o.succeeded then why += "`onlyIf` succeeded"
         else runs = false
     if runs then Ok(
-      Delta(Run(false), why.mkString(", "), [], None, none)
+      Delta(Run(false), withSetting(why.mkString(", "), shown), [], None, none)
     ) else Ok(Delta(InSync, "", [], None, none))
 
   override steps(
