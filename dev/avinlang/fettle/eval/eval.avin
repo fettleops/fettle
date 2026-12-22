@@ -38,7 +38,8 @@ import dev.avinlang.fettle.syntax.{
   ListOfT, MapOfT, NeedsS, NoneE, OnS, OptionalT, Param, Pattern, Pos, ReE, RefT, ResourceDecl,
   ResourceS, RoleD, RoleDecl, Scopes, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, Template,
   TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValDecl, ValS, Variant, VariantP, WildP,
-  WithE, lambdaNames, mentions, patternNames, qualified, ProgramKinds, ProgramTypes, shellHoles, Section, TryS
+  WithE, lambdaNames, mentions, patternNames, qualified, ProgramKinds, ProgramTypes, shellHoles,
+  Section, TryS
 }
 
 // The evaluator: a checked program, the inventory in it and one host's facts, into that host's
@@ -481,7 +482,9 @@ class Evaluator(
   private reachable(list: List[IpAddress]) -> Value =
     ListV(
       distinct(
-        list.map(a -> a.ip).filter(ip -> not ip.startsWith("127.") and ip != "::1").map(ip -> StrV(ip))
+        list.map(a -> a.ip).filter(
+          ip -> not ip.startsWith("127.") and ip != "::1"
+        ).map(ip -> StrV(ip))
       )
     )
 
@@ -809,7 +812,9 @@ class Evaluator(
       for s in sections
         if s.word == "try" then block(s.body, env, user)
       val graphs = ["before", "rescue", "always"].map(
-        w -> sections.find(s -> s.word == w).map(s -> section(s, env, user)).getOrElse(Graph([], [], []))
+        w -> sections.find(s -> s.word == w).map(
+          s -> section(s, env, user)
+        ).getOrElse(Graph([], [], []))
       )
       builder.closeTry(graphs(0), graphs(1), graphs(2))
       env
@@ -890,9 +895,12 @@ class Evaluator(
         _ -> ()
     val written = spec.allFields.flatMap(f -> given.get(f.name).map((v, _) -> (f.name, v)).toList)
     // A section's command runs because its block does, so it needs no guard to say when.
-    val free = not around.isEmpty and r.kind == "command" and ons.isEmpty and not commandGuards.exists(
-      f -> given.contains(f)
-    )
+    val free = not around.isEmpty
+      and r.kind == "command"
+      and ons.isEmpty
+      and not commandGuards.exists(
+        f -> given.contains(f)
+      )
     val fields = if free then written ++ [("always", BoolV(true))] else written
     val id = identityOf(r.kind, title, fields)
     val index = builder.add(Node(id, fields, r.span, user, calls = [calling]))
@@ -996,7 +1004,14 @@ class Evaluator(
     // Every kind's resource has `present`, `true` unless it is set (decision 277), held where it is
     // set as a built-in's is.
     val fields = bound ++ given.get("present").map(v -> ("present", v)).toList
-      ++ ["timeout", "retries", "delay", "unless", "onlyIf", "mayFail"].flatMap(g -> given.get(g).map(v -> (g, v)).toList)
+      ++ [
+        "timeout",
+        "retries",
+        "delay",
+        "unless",
+        "onlyIf",
+        "mayFail",
+      ].flatMap(g -> given.get(g).map(v -> (g, v)).toList)
     // The kind's `key` parameters identify it beside its title (decision 268).
     val keys = k.keyParams.map(
       p -> (p.name, bound.find((n, _) -> n == p.name).map((_, v) -> text(v)).getOrElse(""))
@@ -1726,7 +1741,7 @@ class Evaluator(
   // What `groups` answers for a match: its one group's text, or a tuple of its groups' texts; a group
   // that took no part is the empty string.
   private groupsOf(m: Match) -> Value
-    val texts = (1 .. m.groupCount).map(i -> StrV(m.group(i).getOrElse(""))).toList
+    val texts = (1..m.groupCount).map(i -> StrV(m.group(i).getOrElse(""))).toList
     texts match
       [] -> StrV(m.matched)
       [one] -> one

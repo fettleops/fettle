@@ -1,0 +1,99 @@
+module tests
+
+import avin.fs
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+import dev.avinlang.fettle.transport.{BecomeTransport, Doas, Sudo}
+
+// Recovery over SSH (decisions 360 to 362), under `/opt/fettle-recovery` on a shared target: a deploy
+// whose health check fails puts the previous release's link back and fails; a maintenance block
+// ends maintenance mode when its migration fails, plans nothing once it has worked, and pays an
+// `always` an apply that was cut off left owed.
+
+private val root_: string = "/opt/fettle-recovery"
+
+// The role's body deploying `v2` where `v1` runs, its health check the shell line `check`.
+private deployBody(check: string) -> Vector[string] = [
+  s"directory \"$root_/v2\"",
+  "try",
+  s"  val release = symlink \"$root_/current\"",
+  s"    target = \"$root_/v2\"",
+  "  command \"restart the app\"",
+  s"    run = sh\"readlink $root_/current >>$root_/log\"",
+  "    on release -> run",
+  "  command \"check the app\"",
+  s"    run = sh\"$check\"",
+  "    always = true",
+  "rescue",
+  s"  val previous = symlink \"$root_/current\"",
+  s"    target = \"$root_/v1\"",
+  "  command \"restart the app\"",
+  s"    run = sh\"readlink $root_/current >>$root_/log\"",
+  "    on previous -> run",
+]
+
+// The role's body migrating once, by the shell line `migrate`, in maintenance mode.
+private maintenanceBody(migrate: string) -> Vector[string] = [
+  "before",
+  s"  file \"$root_/maintenance\"",
+  "    content = \"on\"",
+  "try",
+  "  command \"migrate\"",
+  s"    run = sh\"test -e $root_/maintenance && $migrate\"",
+  s"    creates = \"$root_/migrated\"",
+  "    timeout = 3s",
+  "always",
+  s"  file \"$root_/maintenance\"",
+  "    present = false",
+]
+
+private recoversOn(name: string, become: string)
+  val t = onTarget(s"fettle-$name") match
+    Some(x) -> x
+    None -> return
+  val root = BecomeTransport(t, if become == "Doas" then Doas else Sudo)
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val target = direct(s"fettle-$name", kh).get
+  val args = boxArgs(dir, kh)
+  val applied = (body: Vector[string]) ->
+    writeProject(dir, target, become, body)
+    applyCommand(args ++ ["--yes"])
+  _ = outOf(root, s"rm -rf $root_; mkdir -p $root_/v1; ln -s $root_/v1 $root_/current")
+  defer _ = outOf(root, s"rm -rf $root_")
+  val current = () -> outOf(root, s"readlink $root_/current").trim
+  // The check fails: the link is back, the app restarted twice, the deploy failed and still to do.
+  assertEq(applied(deployBody("exit 1")), 1)
+  assertEq(current(), s"$root_/v1")
+  assertEq(outOf(root, s"cat $root_/log"), s"$root_/v2\n$root_/v1\n")
+  assertEq(planCommand(args), 2)
+  // It holds: the release stays.
+  assertEq(applied(deployBody("true")), 0)
+  assertEq(current(), s"$root_/v2")
+
+  val mode = () -> outOf(root, s"ls $root_/maintenance 2>/dev/null || echo off").trim
+  assertEq(applied(maintenanceBody("exit 1")), 1)
+  assertEq(mode(), "off")
+  // Cut off at its timeout, maintenance mode is ended over a new connection.
+  assertEq(applied(maintenanceBody("sleep 20")), 1)
+  assertEq(mode(), "off")
+  assertEq(applied(maintenanceBody(s"touch $root_/migrated")), 0)
+  assertEq(mode(), "off")
+  assertEq(planCommand(args), 0)
+  // The host as an apply that was killed mid-migration leaves it.
+  val owed = s"{\\\"always\\\":\\\"file $root_/maintenance\\\"}"
+  _ = outOf(
+    root,
+    s"touch $root_/maintenance; mkdir -p /var/lib/fettle; echo \"$owed\" >>/var/lib/fettle/pending",
+  )
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(mode(), "off")
+  assertEq(planCommand(args), 0)
+
+@test("ssh target: a deploy is rescued and maintenance mode ended on debian12", timeout: 300)
+recoveryOnDebian()
+  recoversOn("debian12", "Sudo")
+
+@test("ssh target: a deploy is rescued and maintenance mode ended on alpine3", timeout: 300)
+recoveryOnAlpine()
+  recoversOn("alpine3", "Doas")
