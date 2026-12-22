@@ -1,7 +1,7 @@
 module dev.avinlang.fettle.engine
 
 import dev.avinlang.fettle.graph.{
-  BoolV, CommandV, IntV, ListV, MapV, Node, PathV, ResourceId, SecretV, StrV, Value, removal
+  BoolV, CommandV, IntV, ListV, MapV, Node, PathV, ResourceId, SecretV, StrV, Value, removal, within
 }
 
 import dev.avinlang.fettle.kinds.{
@@ -144,20 +144,34 @@ private settledLine(c: Value, s: Setting) -> Result[string, string]
     s"su -s /bin/sh ${quote(accountName(s.user)?)?} -c $shell"
   )
 
-// The probes of the setting `s`: whether its user exists (`account=yes`) and whether its directory
-// does (`dir=yes`).
+// The line of shell that succeeds when the user of the setting `s`, or the login without one, can
+// enter the directory `d`.
+private entersLine(s: Setting, d: string) -> Result[string, string]
+  val enter = s"cd ${quote(d)?}"
+  val line =
+    if s.user.isEmpty then s"( $enter )"
+    else s"su -s /bin/sh ${quote(accountName(s.user)?)?} -c ${quote(enter)?}"
+  Ok(s"$line </dev/null >/dev/null 2>&1")
+
+// The probes of the setting `s`: whether its user exists (`account=yes`), and whether its directory
+// is there and the user can enter it (`dir=yes`), is there and closed to the user (`dir=closed`, with
+// the login's name as `login` when `s` has no user) or is not there (`dir=no`).
 private settingProbes(s: Setting) -> Result[Vector[Command], string]
   val out = Buffer[Command]()
   if s.user.nonEmpty then out += Shell(
     s"if id -u ${quote(s.user)?} >/dev/null 2>&1; then echo account=yes; else echo account=no; fi"
   )
   s.dir match
-    Some(d) -> out += Shell(s"if [ -d ${quote(d)?} ]; then echo dir=yes; else echo dir=no; fi")
+    Some(d) ->
+      val who = if s.user.isEmpty then "; echo \"login=$(id -un)\"" else ""
+      out += Shell(
+        s"if ! [ -d ${quote(d)?} ]; then echo dir=no; elif ${entersLine(s, d)?}; then echo dir=yes; else echo dir=closed$who; fi"
+      )
     None -> ()
   Ok(out.toVector)
 
 // The lines that stop a command's script, before anything runs, when its user or its directory is
-// not on the host.
+// not on the host or the user cannot enter the directory.
 private settingChecks(s: Setting) -> Result[string, string]
   val out = StringWriter()
   if s.user.nonEmpty
@@ -167,6 +181,11 @@ private settingChecks(s: Setting) -> Result[string, string]
     Some(d) ->
       val why = quote(s"fettle: ${noDirectory(d)}")?
       out.write(s"[ -d ${quote(d)?} ] || { echo $why >&2; exit 1; }\n")
+      // Without a user the login is named by the host, as the program may not say who it is.
+      val closed =
+        if s.user.nonEmpty then s"echo ${quote(s"fettle: ${closedTo(s.user, d)}")?}"
+        else s"printf 'fettle: `%s` cannot enter `%s`\\n' \"$$(id -un)\" ${quote(d)?}"
+      out.write(s"${entersLine(s, d)?} || { $closed >&2; exit 1; }\n")
     None -> ()
   Ok(out.text)
 
@@ -175,6 +194,28 @@ private noUser(user: string) -> string = s"there is no user `$user` on the host"
 
 // Why a command cannot run in `dir`.
 private noDirectory(dir: string) -> string = s"there is no directory `$dir` on the host"
+
+// Why a command cannot run in `dir`, which `user` may not enter.
+private closedTo(user: string, dir: string) -> string = s"`$user` cannot enter `$dir`"
+
+// The lack of a way for `who` into the directory `d`: what makes `d`, a `directory` or `recurse` that
+// sets the owner or mode of `d` or of one above it, and what puts the user `user` in a group, may
+// open it.
+private entryLack(who: string, user: string, d: string) -> Lack
+  val sets = (n: Node) -> (n.id.kind == "directory" or n.id.kind == "recurse")
+    and within(d, n.id.title)
+    and not removal(n)
+  val joins = (n: Node) -> user.nonEmpty
+    and not removal(n)
+    and (
+      n.id == ResourceId("user", user)
+        or n.id.kind == "groupMember" and n.field("user") == Some(StrV(user))
+    )
+  Lack(
+    closedTo(who, d),
+    n -> sets(n) or joins(n) or makesDirectory(n, d),
+    n -> sets(n) or joins(n) or likelyMaker(n, d),
+  )
 
 // The lack of the directory `d`: a `directory` of it, or a resource that makes it, may supply it.
 private directoryLack(d: string) -> Lack = Lack(
@@ -436,7 +477,12 @@ class CommandProvider(): Provider
       at += 1
     s.dir match
       Some(d) ->
-        if readProbed(outputs(at).stdout).value("dir") != "yes"
+        val found = readProbed(outputs(at).stdout)
+        if found.value("dir") == "closed"
+          val who = if s.user.isEmpty then found.value("login") else s.user
+          leftToEarlier(node, ctx, entryLack(who, s.user, d), closedTo(who, d))?
+          return Ok(deferred(s"(${closedTo(who, d)} yet)", closedTo(who, d)))
+        if found.value("dir") != "yes"
           leftToEarlier(node, ctx, directoryLack(d), noDirectory(d))?
           return Ok(deferred(s"(no directory `$d` yet)", noDirectory(d)))
         at += 1

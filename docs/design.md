@@ -5302,14 +5302,19 @@ user.
     **Names**: a variable's name is a letter or `_`, then letters, digits and `_` (E0450), given
     once (E0451), at `fettle check` where written out and in the same words at plan. A map
     literal whose values may be strings or secrets mixes them. (f) **Missing user or
-    directory**: the probe asks whether the user and the directory exist before the guards run.
-    A missing one where a resource before it is still to apply and may supply it (a `user` of
+    directory**: the probe asks whether the user and the directory exist, and whether the user can
+    enter the directory, before the guards run. A missing one where a resource before it is still to apply and may supply it (a `user` of
     that name; a `directory` of that path or a resource that makes it, 220) defers the command
     to the apply, as 229 defers a guard's program: `> command migrate (no user `app` yet)`,
     `(no directory `/srv/app` yet)`. With none, the command cannot be planned: ``there is no
     user `app` on the host``, ``there is no directory `/srv/app` on the host``; a deferred
-    command found still lacking at apply fails in those words, and its step checks both before
-    anything runs. A command is ordered after the `user` it runs as and the `directory` it runs
+    command found still lacking at apply fails in those words, and its step checks again before
+    anything runs. A directory the command's user (the login, with no `user`) cannot enter is
+    refused the same way, `` `nobody` cannot enter `/srv/app` ``, as a guard run there would answer
+    with the failed `cd`; it defers, ``(`app` cannot enter `/srv/app` yet)``, where a resource
+    before it still to apply may open it: one that makes the directory, a `directory` or `recurse`
+    of it or of one above it (owner and mode), or a `user` or `groupMember` of that user (its
+    groups). A command is ordered after the `user` it runs as and the `directory` it runs
     in. (g) **Plan**: the setting follows the reason, `> command migrate /srv/app/.done does not
     exist (as app in /srv/app with RAILS_ENV=production, SECRET_KEY_BASE=(secret))`.
 

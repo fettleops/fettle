@@ -444,6 +444,28 @@ private commandContextOn(alias: string)
   // Among the arguments of every process on the host while the command ran, its own text stands and
   // the secret does not.
   assertEq(h.sh(s"grep -c s3cret $cmdDir/args; grep -c 'MODE.*TOKEN' $cmdDir/args"), "0\n1\n")
+  // A directory only root may enter: neither guard's answer is taken from the failed `cd`.
+  _ = h.sh(s"rm -rf $cmdDir; mkdir -m 700 $cmdDir")
+  val refused = s"cannot be planned: `${h.who}` cannot enter `$cmdDir`"
+  for guard in ["onlyIf", "unless"]
+    val closed = [
+      s"command \"${named("cmd-closed")}\"",
+      "  run = cmd(\"true\")",
+      s"  $guard = cmd(\"true\")",
+      s"  dir = \"$cmdDir\"",
+      s"  user = \"${h.who}\"",
+    ]
+    h.body(closed)
+    val said = h.planned()
+    assert(said.contains(refused), said)
+    // The directory made over to the user in the same run: the command waits for it, and its guard
+    // then answers for itself.
+    h.body([s"directory \"$cmdDir\"", s"  owner = \"${h.who}\""] ++ closed)
+    val waits = h.planned()
+    assert(waits.contains(s"(`${h.who}` cannot enter `$cmdDir` yet)"), waits)
+    assertEq(h.apply(), 0)
+    assertEq(h.plan(), if guard == "onlyIf" then 2 else 0)
+    _ = h.sh(s"chown root $cmdDir")
   h.close(cmdDir)
 
 @test(

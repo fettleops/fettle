@@ -716,6 +716,106 @@ dirMissing()
   assertEq(planWith(engineIn(dir), made).hasWork, false)
   _ = fs.removeDirAll(dir)
 
+// A command `c` in `/srv/app` as `user`, whose `onlyIf` would succeed.
+inApp(user: string) -> Node = command(
+  "c",
+  [
+    ("run", shc("true")),
+    ("onlyIf", shc("true")),
+    ("dir", PathV("/srv/app")),
+    ("user", StrV(user)),
+  ],
+)
+
+// What a plan finds for the last resource of `nodes`, its user there and its directory closed to it,
+// with every resource before it still to apply when `pending`.
+closedPlan(nodes: Vector[Node], pending: bool) -> (string, string)
+  val g = graphOf(nodes)
+  val ctx = rootContext()
+  ctx.graph = Some(g)
+  val at = g.nodes.indexWhere(n -> n.id.kind == "command")
+  if pending then g.nodes.take(at).foreach(n -> ctx.toApply += n.id)
+  val outputs = [printed("account=yes\n"), printed("dir=closed\n"), Output(1, "", "")]
+  val d = CommandProvider().delta(g.nodes(at), outputs, ctx)
+  (planned(d), stepsText(CommandProvider(), g.nodes(at), d, ctx))
+
+@test("a `dir` the command's user cannot enter fails the command, not its guard")
+dirClosed()
+  assertEq(closedPlan([inApp("nobody")], false).0, "error: `nobody` cannot enter `/srv/app`")
+  // A resource before it that has nothing to apply will not open it.
+  assertEq(
+    closedPlan([resourceOf("directory", "/srv/app"), inApp("nobody")], false).0,
+    "error: `nobody` cannot enter `/srv/app`",
+  )
+  // One still to apply that cannot open it does not defer it.
+  for n in [
+    resourceOf("directory", "/srv/other"),
+    resourceOf("user", "deploy"),
+    resourceOf("groupMember", "app", [("user", StrV("deploy"))]),
+  ]
+    assertEq(
+      closedPlan([n, inApp("nobody")], true).0,
+      "error: `nobody` cannot enter `/srv/app`",
+    )
+
+@test("a `dir` closed to the user is left to the apply where an earlier resource may open it")
+dirClosedDeferred()
+  for n in [
+    resourceOf("directory", "/srv/app"),
+    resourceOf("directory", "/srv"),
+    resourceOf("recurse", "/srv"),
+    resourceOf("user", "nobody"),
+    resourceOf("groupMember", "app", [("user", StrV("nobody"))]),
+  ]
+    val (plan, steps) = closedPlan([n, inApp("nobody")], true)
+    assertEq(plan, "> (`nobody` cannot enter `/srv/app` yet)")
+    assertEq(steps, "error: `nobody` cannot enter `/srv/app`")
+
+@test("a `dir` closed to the login is refused by the login's name, at plan and in the step")
+dirClosedToLogin()
+  val dir = scratchDir("cmd-dir-closed")
+  val login = shOut("id -un").trim
+  val closed = graphOf(
+    [
+      command(
+        "c",
+        [("run", shc("true")), ("onlyIf", shc("true")), ("dir", PathV(s"$dir/w"))],
+      ),
+    ]
+  )
+  _ = shOut(s"mkdir ${sq(dir)}/w && chmod 000 ${sq(dir)}/w")
+  assertEq(
+    bodyOf(planText(planWith(engineIn(dir), closed), dir)),
+    s" x command c cannot be planned: `$login` cannot enter `/T/w`",
+  )
+  // Closed only after the plan, the step refuses before the command runs.
+  _ = shOut(s"chmod 755 ${sq(dir)}/w")
+  val p = planWith(engineIn(dir), closed)
+  _ = shOut(s"chmod 000 ${sq(dir)}/w")
+  val said = showApplied([engineIn(dir).apply(p)], 1)
+  assert(said.contains(s"`$login` cannot enter `"), said)
+  _ = shOut(s"chmod 755 ${sq(dir)}/w")
+  _ = fs.removeDirAll(dir)
+
+@test("a `dir` opened by an earlier `directory` in the same run is entered at its turn")
+dirOpened()
+  val dir = scratchDir("cmd-dir-opened")
+  _ = shOut(s"mkdir ${sq(dir)}/w && chmod 000 ${sq(dir)}/w")
+  val g = graphOf(
+    [
+      resourceOf("directory", s"$dir/w", [("mode", ModeV(7 * 64 + 5 * 8 + 5))]),
+      command(
+        "c",
+        [("run", shc("pwd >out")), ("creates", PathV(s"$dir/w/out")), ("dir", PathV(s"$dir/w"))],
+      ),
+    ]
+  )
+  assert(planText(planWith(engineIn(dir), g), dir).contains("cannot enter `/T/w` yet)"))
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed changed")
+  assertEq(fs.exists(s"$dir/w/out"), true)
+  assertEq(planWith(engineIn(dir), g).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
 @test("a deferred `dir` whose plan is applied unchanged refuses rather than running elsewhere")
 dirDeferredBlind()
   val node = command(
