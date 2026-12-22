@@ -484,6 +484,40 @@ onceOrder()
   assertEq(order.take(2).sorted, ["old", "p1"])
   assertEq(order.drop(2), ["q1", "q2", "p2"])
 
+@test("once: a purge declared before the block still runs last on the host")
+oncePurgeLast()
+  val text = graphText(
+    [
+      "role r()", "  directory \"/srv/conf\"", "    purge = true", "  once", "    package \"q1\"",
+      "  package \"p2\"",
+    ]
+  )
+  val order = text.lines.takeWhile(l -> l != "edges:").filter(
+    l -> l.contains(". package") or l.contains(". purge")
+  ).map(l -> l.split("\"")(1))
+  assertEq(order, ["q1", "p2", "/srv/conf"])
+
+@test("once: where the host that was to do it failed, no host purges what it may still need")
+oncePurgeHeld()
+  val dir = scratchDir("once-purge")
+  for h in ["a", "b"]
+    _ = fs.createDirAll(s"$dir/conf-$h")
+    _ = fs.writeText(s"$dir/conf-$h/old", "old\n")
+  _ = fs.writeText(s"$dir/broken", "")
+  val lines = [
+    "role r()",
+    "  directory \"/T/conf-${host.name}\"",
+    "    purge = true",
+  ] ++ fragile.drop(1)
+  _ = fleet(dir, ["a", "b"], lines)
+  assertEq(fs.exists(s"$dir/conf-a/old"), true)
+  assertEq(fs.exists(s"$dir/conf-b/old"), true)
+  _ = fs.remove(s"$dir/broken")
+  _ = fleet(dir, ["a", "b"], lines)
+  assertEq(fs.exists(s"$dir/conf-a/old"), false)
+  assertEq(fs.exists(s"$dir/conf-b/old"), false)
+  _ = fs.removeDirAll(dir)
+
 @test("once: the word is a keyword only alone on its line")
 onceContextual()
   assertEq(

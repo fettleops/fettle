@@ -546,10 +546,11 @@ class GraphBuilder
   // The order that applies everything (decision 135): what is created or changed first, each after
   // what it needs, else in the order `forward` creates it; then what is removed, in the reverse of
   // `forward`, as every edge out of a resource being removed is reversed: what had to exist before
-  // it is removed after it. Nothing that is not removed then waits for a removal, and the removals
-  // wait for each other in the reverse of an order that has no cycle, so this order has none. A block's
-  // barrier is then laid over it (`raise`), which holds a removal in its place too: one declared
-  // before the block is done before it.
+  // it is removed after it. The directories' purges come last of all, so each knows whether every
+  // other resource applied (decision 390); no edge runs out of one. Nothing that is not removed then
+  // waits for a removal, and the removals wait for each other in the reverse of an order that has no
+  // cycle, so this order has none. A block's barrier is then laid over it (`raise`), which holds a
+  // removal declared before the block before it, but no purge.
   private removalsReversed(forward: Vector[int]) -> Vector[int]
     val n = nodes.length
     val at = Buffer[int]()
@@ -562,7 +563,10 @@ class GraphBuilder
     val runs = edges.map(
       e -> if removal(nodes(e.from)) then Edge(e.to, e.from, e.why, e.span) else e
     ).toVector
-    val rank = (k: int) -> if removal(nodes(k)) then 2 * n - 1 - at(k) else at(k)
+    val rank = (k: int) ->
+      if nodes(k).id.kind == "purge" then 3 * n - 1 - at(k)
+      elif removal(nodes(k)) then 2 * n - 1 - at(k)
+      else at(k)
     val order = arrange(runs, rank)
     val held = raise(runs, order)
     if held.isEmpty then order else arrange(runs ++ held, rank)
@@ -591,7 +595,9 @@ class GraphBuilder
       next(from) += to
       prior(to) += from
     for f in fences
-      val (inside, outside) = order.partition(k -> f.members.contains(origin(k)))
+      // A purge waits for the whole host (decision 390), so no barrier holds one in its place.
+      val held = order.filter(k -> nodes(k).id.kind != "purge")
+      val (inside, outside) = held.partition(k -> f.members.contains(origin(k)))
       val (before, after) = outside.partition(k -> origin(k) < f.start)
       // From the first of the block's own on, so that what comes before one is known to come before
       // those after it; and from the last back, for what comes after.
