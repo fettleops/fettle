@@ -1361,7 +1361,8 @@ user.
     `stat -f`, and the hash with whichever of `sha256sum`, `shasum -a 256` and `openssl dgst` the
     host has, chosen by the probe itself rather than from facts; a symlink's target travels in
     hexadecimal. A write is `mktemp` beside the target, content on standard input, `chown`, `chmod`,
-    `validate`, `mv -f`. A mode not declared keeps the replaced file's, else 0644 (directories 0755);
+    `validate`, `mv -f`. A mode not declared keeps the replaced file's, else 0644 (directories 0755,
+    a secret's file 0600, decision 394);
     an owner not declared keeps the replaced file's when the login is root. A change of only mode or
     owner is made in place. A file with neither `content` nor `source` manages its attributes only
     and is created empty. A file replaces a symlink at its path; a directory or special file there
@@ -5615,3 +5616,21 @@ health check then keeps a broken server from its users.
     **Elsewhere there is nothing to wait for**: neither rpm's systemd scriptlets (Rocky 9, Fedora
     44, openSUSE Leap 16) nor Arch's packages mask a unit when they are removed, and OpenRC has no
     masking, so on those hosts a mask is an administrator's.
+394. **A new file that holds a secret is made 0600** (found 2026-12-22 writing the Security page: it
+    was made 0644, like any other, so every account of the host could read it until the program said
+    a `mode`). Review with the user. (a) **It is the content that decides**: a `file` whose `content`
+    is a secret, however it is made (`secret.concat` with plain text around it, a `passwordHash`),
+    and which says no `mode` is made 0600, also where it replaces a symlink. Whoever else has to read
+    it, the program says so with `owner`, `group` and `mode`. (b) **A mode the program says is used as
+    written**, 0644 too, and nothing is said of it. (c) **An existing file keeps its mode**, as every
+    attribute the program does not say is left alone (35); closing it unasked could take a running
+    service's key away from it. But the plan warns, whether or not the file changes: ``warning: file
+    /etc/app/key: its content is a secret, and everyone on the host can read it (mode 0644): write
+    `mode = 0o600` ``. What counts is the read bit of everyone; a group's is a choice someone made.
+    The warning changes neither the counts nor the exit status. The directories above the file are
+    not looked at. (d) **The plan shows the mode**: `+ file /etc/app/key (secret), mode 0600`, for a
+    secret only, since elsewhere the line is about the content. (e) **`file` is the only kind this
+    concerns.** A template, `lineInFile`, `blockInFile`, `replaceInFile`, `iniSetting` and every other
+    kind that writes text refuse a secret (`E0210`), and `copy`ing is a `file`'s `source`, which is
+    no secret. A `password` and a debconf answer go to the system's own databases, and a command's
+    standard input to a command.

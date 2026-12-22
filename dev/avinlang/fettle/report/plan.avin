@@ -5,7 +5,7 @@ import avin.diff.{diffLines, renderUnified}
 import dev.avinlang.fettle.engine.{
   Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Held, Kept, Modify, Needed, NotDone,
   Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Retry, Run, Skipped, Unchanged, Wait,
-  Waited, Working
+  Waited, Working, exposedSecret
 }
 
 import dev.avinlang.fettle.facts.{Facts}
@@ -118,7 +118,8 @@ private withHost(e: Entry, text: string) -> string = e.claim match
   None -> text
 
 // One host's part of the plan text. A resource of a `once` block that another host does is shown, with
-// no mark, where that host has something to do for it.
+// no mark, where that host has something to do for it. Last, a warning of each file that holds a secret
+// and that everyone on the host can read, in sync or not (decision 394).
 showHostPlan(p: Plan) -> string
   val out = StringWriter()
   out.write(hostHeading(p.host, p.facts) + "\n")
@@ -188,6 +189,11 @@ showHostPlan(p: Plan) -> string
   if lines == 0 then out.write("  no changes\n")
   for a in p.asides
     out.write(asideLine(p, a))
+  for e in p.entries
+    if e.selected and not e.elsewhere
+      e.delta.toOption.flatMap(d -> exposedSecret(e.node, d.current)).foreach(
+        why -> out.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n")
+      )
   out.text
 
 // `n` and a noun, plural unless `n` is 1.
