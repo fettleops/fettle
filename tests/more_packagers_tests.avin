@@ -3,9 +3,9 @@ module tests
 import avin.fs
 
 import dev.avinlang.fettle.engine.{
-  Context, Full, Pacman, PackageProvider, Pkg, Safe, UpgradeProvider, Zypper, heldOn, pacmanProbe,
-  pacmanUpgradeProbe, pendingUpgrades, pkgProbe, pkgUpgradeProbe, readProbed, rebootNeedLines,
-  zypperProbe, zypperUpgradeProbe
+  InSync, Context, Full, Pacman, PackageProvider, Pkg, Safe, UpgradeProvider, Zypper, heldOn,
+  pacmanProbe, pacmanUpgradeProbe, pendingUpgrades, pkgProbe, pkgUpgradeProbe, readProbed,
+  rebootNeedLines, zypperProbe, zypperUpgradeProbe
 }
 
 import dev.avinlang.fettle.facts.{Facts}
@@ -264,7 +264,7 @@ pacmanSteps()
     [
       "remove from IgnorePkg in /etc/pacman.conf: vim",
       "pacman -R --noconfirm demo",
-      "pacman -S --needed --noconfirm nginx tree=2.1.0-1",
+      "pacman -S --needed --noconfirm nginx 'tree=2.1.0-1'",
       "add to IgnorePkg in /etc/pacman.conf: nginx",
     ].mkString("\n"),
   )
@@ -336,6 +336,7 @@ private upgradeNeeds(host: Facts, mode: string, text: string) -> string
     Err(e) -> s"error: $e"
     Ok(_) -> p.delta(n, stubbed(text), ctx) match
       Err(e) -> s"error: $e"
+      Ok(d) if d.op == InSync -> "="
       Ok(d) -> s"${opMark(d.op)} ${d.summary}\n${shownOf(p.steps(n, d, ctx).ok.get)}".trim
 
 @test("pacman's upgrade is full only, refreshes in the same command, and shows what is replaced")
@@ -502,7 +503,7 @@ zypperSteps()
       [pkg("nginx", 1, held(true)), pkg("tree", 2, pinned("2.1"))],
       "installed:tree=installed 2.3-1\n",
     ),
-    s"$zypper refresh\n$install --oldpackage nginx tree=2.1\n$zypper addlock nginx",
+    s"$zypper refresh\n$install --oldpackage nginx 'tree=2.1'\n$zypper addlock nginx",
   )
   assertEq(
     stepsOn(suseHost, [pkg("demo", 1, latest())], suseProbe),
@@ -571,7 +572,7 @@ zypperUpgrades()
     )
   )
   _ = fs.removeDirAll(user)
-  val run = "ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive"
+  val run = "ZYPP_LOCK_TIMEOUT=1800 zypper --non-interactive"
   assertEq(
     upgradeNeeds(suseHost, "safe", "index-age=60\nupgrade:demo=1.0-1 2.0-1\n"),
     s"~ 1 to upgrade\n$run update --no-allow-name-change --auto-agree-with-licenses",
