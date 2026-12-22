@@ -658,7 +658,7 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `venv` | path | `packages` (names for pip), `requirements` (a file on the host), `python`, `owner`, `group`, `present` (256) |
 | `nodeModules` | a Node.js project's directory | `dev`, `owner`, `present`; `npm ci` from the lock file (256) |
 | `npmPackage` | name | `version` (exact or `latest`), `present`; installed for the whole host (256) |
-| `command` | name | `run`, and one of `creates`, `removes`, `unless`, `onlyIf`, or `on … -> run`; `always = true` says so; `okStatus` (`[0]`), `failIfOutputHas` |
+| `command` | name | `run`, and one of `creates`, `removes`, `unless`, `onlyIf`, or `on … -> run`; `always = true` says so; `okStatus` (`[0]`), `failIfOutputHas`; `dir`, `environment` (string or secret values), `user` (311) |
 | `waitFor` | `port <n>`, an `http(s)://` URL, or a path | `address` (a port's host, `127.0.0.1`), `status` (a URL's, one or a list; any 2xx), `contains`, `insecure` (an `https` URL's certificate unverified, 286); `timeout` (`5m`) and `delay` (`1s`) bound and pace the wait (235) |
 | `sysctl` | key | `value`, `present`; the running value and a drop-in in `/etc/sysctl.d` (236) |
 | `hostname` | the name | the running name and `/etc/hostname` (236) |
@@ -5275,6 +5275,49 @@ user.
     every download naming it checks against the same text even if the file is republished during
     the run; a failed fetch stays failed for the run. It is fetched at every plan, the file in
     sync included, since a new release changes the line.
+311. **A `command` runs in `dir`, given `environment`, as `user`; so do its guards** (user,
+    2026-12-17; Ansible's `chdir`, `environment` and `become_user` on `command`/`shell`). (a)
+    **The fields**: `dir` is a path; `environment` is `{string: string or secret}`, `cron`'s field
+    name with values that may be secrets; `user` is an account name, cron's and service's word for
+    the same thing. `user` wins over an enclosing `as "…"`, the narrower scope, as a task's
+    `become_user` wins over its block's; without it the `as` user is the command's. (b) **Guards
+    see what the command sees**: `unless` and `onlyIf` run in the same directory, with the same
+    variables, as the same user, at plan and in the step, so a guard answers for the command it
+    guards. `creates` and `removes` stay absolute paths (E0220), checked as the login: every path
+    in a program begins with `/`, the plan names the exact path, and `"$appDir/done"` is as short
+    to write as Ansible's relative form. (c) **How each is done**: a bare command (no `dir`, no
+    variable) runs as before, `su -s /bin/sh <user> -c <line>` for a user. Otherwise the line is
+    `/bin/sh -c 'cd <dir> || exit 1; export N=<value> …; exec <command>'`, through the same `su`
+    for a user. `su` without `-l` loads no login files and sets `HOME`, `SHELL`, `USER` and
+    `LOGNAME` to the user's, on util-linux and BusyBox alike, so `HOME` is the user's home; a
+    variable the program names is exported after that, so it wins. As for `as`, a `user` needs
+    a root login. (d) **Secrets**: a secret value is never in a script's text, the plan, the
+    recorded command, or any process's arguments (`ps`). The step reads each one from its
+    standard input, one line each in the form a probe's fed input takes (269: printable ASCII as
+    it is, every other byte `\0` and three octal digits), decodes it with `printf '%b'` into a
+    carrier variable `fettle_v<k>`, and exports it; the command's shell exports the variable from
+    its carrier and unsets the carriers before `exec`. The command's own standard input follows
+    the secrets on the same stream. A guard's probe is a fed command (269) whose input is those
+    lines. A step or guard with a secret variable withholds its error output, as a command
+    reading a secret does; a value holding a NUL cannot be carried and fails the command. (e)
+    **Names**: a variable's name is a letter or `_`, then letters, digits and `_` (E0450), given
+    once (E0451), at `fettle check` where written out and in the same words at plan. A map
+    literal whose values may be strings or secrets mixes them. (f) **Missing user or
+    directory**: the probe asks whether the user and the directory exist, and whether the user can
+    enter the directory, before the guards run. A missing one where a resource before it is still to apply and may supply it (a `user` of
+    that name; a `directory` of that path or a resource that makes it, 220) defers the command
+    to the apply, as 229 defers a guard's program: `> command migrate (no user `app` yet)`,
+    `(no directory `/srv/app` yet)`. With none, the command cannot be planned: ``there is no
+    user `app` on the host``, ``there is no directory `/srv/app` on the host``; a deferred
+    command found still lacking at apply fails in those words, and its step checks again before
+    anything runs. A directory the command's user (the login, with no `user`) cannot enter is
+    refused the same way, `` `nobody` cannot enter `/srv/app` ``, as a guard run there would answer
+    with the failed `cd`; it defers, ``(`app` cannot enter `/srv/app` yet)``, where a resource
+    before it still to apply may open it: one that makes the directory, a `directory` or `recurse`
+    of it or of one above it (owner and mode), or a `user` or `groupMember` of that user (its
+    groups). A command is ordered after the `user` it runs as and the `directory` it runs
+    in. (g) **Plan**: the setting follows the reason, `> command migrate /srv/app/.done does not
+    exist (as app in /srv/app with RAILS_ENV=production, SECRET_KEY_BASE=(secret))`.
 
 320. **The managed-file header: `${managed.comment()}`, and a string's `comment(open, close)`**
     (user, 2026-12-17; Ansible's `{{ ansible_managed | comment }}`). (a) **`managed`** is a built-in
