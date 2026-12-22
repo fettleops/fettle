@@ -1,0 +1,64 @@
+module tests
+
+// An arm of a `match` among a role's lines with nothing under its `->`, which declares nothing
+// (decision 381).
+
+private armsRole(value: string, lines: Vector[string]) -> Vector[string] =
+  ["role r()", s"  val x: string? = $value", "  match x"] ++ lines.map(l -> s"    $l") ++ [
+    "  package \"last\"",
+  ]
+
+@test("an arm with nothing under its `->` declares nothing, first, last or alone")
+emptyArm()
+  val first = ["none ->", "p ->", "  package p"]
+  val last = ["Some(p) ->", "  package p", "none ->"]
+  for lines in [first, last]
+    assertEq(diagsOf(armsRole("\"a\"", lines)), "")
+    assertEq(graphText(armsRole("\"a\"", lines)).contains("package \"a\""), true)
+    assertEq(graphText(armsRole("none", lines)), graphText(["role r()", "  package \"last\""]))
+  assertEq(diagsOf(armsRole("none", ["_ ->"])), "")
+  assertEq(syntaxOf("role r()\n  match 1\n    1 ->\n    _ ->"), "")
+
+@test("an empty arm still counts as covering its values")
+emptyArmCovers()
+  assertEq(errorsIn(armsRole("none", ["none ->"])).contains("E0"), true)
+  assertEq(errorsIn(armsRole("none", ["none ->", "_ ->"])), "")
+
+@test("an arm of a `match` that gives a value needs one, and so do an `if`, a `for` and a role")
+emptyElsewhere()
+  val found = (text: string) -> syntaxOf(text).contains("E0150 expected an indented block")
+  assertEq(found("f(x: int) -> int = match x\n  1 ->\n  _ -> 2\n"), true)
+  assertEq(found("role r(b: bool)\n  if b\n  package \"a\"\n"), true)
+  assertEq(found("role r(b: bool)\n  if b\n    package \"a\"\n  else\n  package \"b\"\n"), true)
+  assertEq(found("role r(xs: [string])\n  for x in xs\n  package \"a\"\n"), true)
+  assertEq(found("role r()\n\nrole s()\n  package \"a\"\n"), true)
+
+@test("`fmt` keeps an empty arm and the comments under it")
+formattedEmptyArm()
+  val text = src(
+    [
+      "role r(x: string?)",
+      "  match x",
+      "    none ->",
+      "    p ->",
+      "      package p",
+      "",
+      "  match x",
+      "    p ->",
+      "      package p",
+      "    none -> // nothing",
+      "",
+      "      // Left as the host has it.",
+      "      /* Whatever",
+      "         that is. */",
+      "",
+      "  // The rest.",
+      "  package \"a\"",
+      "",
+      "  match x",
+      "    none ->",
+      "    // About the next arm.",
+      "    _ ->",
+    ]
+  )
+  assertEq(stable(text), text)

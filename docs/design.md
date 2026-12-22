@@ -429,7 +429,8 @@ file      = [module] {import} {decl}
 decl      = data | val | role | fn | kind | apply | group | connect | test
 data      = "data" Name ["(" params ")"] [NEWLINE INDENT {variant} DEDENT]
 val       = ["private"] "val" pattern "=" expr
-fn        = ["private"] Name "(" params ")" "->" type "=" expr
+fn        = ["private"] Name "(" params ")" "->" type "=" (expr | value)
+value     = NEWLINE INDENT {"val" pattern [":" type] "=" expr} expr DEDENT  // decision 383
 role      = ["private"] "role" name "(" params ")" block
 kind      = ["private"] "kind" name "(" kparam {"," kparam} ")" NEWLINE INDENT {part} DEDENT
 kparam    = ["key"] param                                // decision 268
@@ -476,7 +477,7 @@ call in statement position adds its resources; in `val` position it binds the gr
   resources as a built-in reference does (decision 276).
 - **`secret`**: opaque. It cannot be compared, interpolated into a `string`, or converted; it can be
   a resource field whose kind declares it secret-capable (`file.content`, `user.password`), or joined
-  with text by `secret.concat`, which is again a `secret`.
+  with text, or a list of them, by `secret.concat`, which is again a `secret` (decision 380).
 - **`Command`**: built by `cmd(program, args…)`; by the `cmd"…"` form, the same command written as
   one string, its literal text split into words at white space and each interpolation one word, no
   shell run (decision 213); or by the `sh"…"` form, whose literal text is shell (pipes,
@@ -946,7 +947,8 @@ it as a quick fix). Evaluation errors name the host and the span. Each code has 
 One style, no options: two spaces, one blank line between top-level declarations, aligned nothing,
 comments kept (a block comment as written, decision 199), lines over 80 characters broken at list
 items or before the operators of a chain, and a list written with a comma after its last item kept
-broken (decision 215). It parses its own output and compares syntax trees before writing, as
+broken (decision 215); an `if` or a `match` that does not fit goes over lines, in brackets too
+(decision 382). It parses its own output and compares syntax trees before writing, as
 `avin fmt` does.
 
 ### 6.4 Language server (scope)
@@ -5615,3 +5617,70 @@ health check then keeps a broken server from its users.
     **Elsewhere there is nothing to wait for**: neither rpm's systemd scriptlets (Rocky 9, Fedora
     44, openSUSE Leap 16) nor Arch's packages mask a unit when they are removed, and OpenRC has no
     masking, so on those hosts a mask is an administrator's.
+
+380. **`secret.concat` takes lists** (2026-12-22; a gap met writing the Caddy package). An argument
+    may be a list of strings or of secrets, whose elements are joined where the list stands, as
+    `cmd(…)` splices one (208): `secret.concat(env.entries().map((k, v) -> secret.concat(k, "=", v,
+    "\n")))` turns a `{string: secret}` into an environment file. (a) The result is a `secret`
+    whatever the list holds, a list of plain strings and an empty list included, so nothing about a
+    list decides whether a value is shown. (b) A nested list, or a list of another type, is E0203,
+    which now names the lists it takes. (c) `mkString` on a `[secret]` is not taken: `secret.concat`
+    stays the one function that joins text to a secret, so a reader finds every such join by its
+    name, and a separator goes into the function that makes each part. Review with the user.
+
+381. **A `match` arm with nothing under its `->` declares nothing** (2026-12-22; a gap met writing
+    the Caddy package). Among a role's lines `none ->` alone on its line is an arm that adds no
+    resource. (a) **Why the arm and nothing else**: a `match` covers every value, so an arm may have
+    to be written where there is nothing to do; an `if` needs no `else`, a `for` over nothing and a
+    role that does nothing need not be written at all, so a block missing under an `if`, an `else`, a
+    `for`, an `as` or a role's header stays E0150, where it is most likely a line lost or left
+    unindented. An unindented line under an arm is still an error, as it is no arm. (b) No word for
+    "nothing" (`pass`, `skip`) is reserved for the one place it could stand. (c) An arm of a `match`
+    that gives a value still needs the value (262 (b)). (d) `fettle fmt` keeps the arm on one line
+    and a comment alone under it, indented past it, where it is. Review with the user.
+
+382. **`fettle fmt` keeps an `if`, a `match` and what is in parentheses within 80 columns, and writes
+    only a file that reads back as the same program** (2026-12-22; completes 215, 237 (g), 262 (b)
+    and 265). (a) **Inside brackets** a line end is white space, so an `if` that does not fit there
+    stands over lines: `if c then a` with `else b` under it where each fits, else each branch on the
+    lines under `if c then` and `else`; after a map's key, an argument's name, a `with`'s field or a
+    function value's `->` it goes under that head. A `match` in brackets writes its arms one a line
+    between its braces. (b) **A `match` whose line does not fit** after a function's header, an `=` or
+    an arm's `->` goes under it, its arms a level further in, and goes back where it fits. (c) A
+    `fail`'s message, a `for`'s value, the operand in parentheses of an operator chain, and the
+    condition or the list on the line that opens a block (`if`, `else if`, `for`, `match`) break as
+    any value does. (d) `if`, `match`, `for` and `fail` keep their parentheses where the grammar takes
+    an operator chain: after `assert`, and as what a `match` takes apart or a `for` goes over. (e)
+    **The check of 6.3 is made**: `fmt` parses what it would write and compares the two programs, all
+    places left out; one that differs or does not parse leaves the file as it is, with an error that
+    calls it a bug in fettle. Only a long string, name or type still makes a line too long. Review
+    with the user.
+
+383. **`val`s before a value in its block** (2026-12-22; a gap met writing the Caddy package, where a
+    function used a helper function for each name it needed). Wherever a value stands in the indented
+    block under its line (237 (e), 262 (b)), `val pattern[: T] = value` lines may come before it:
+
+    ```
+    private slug(site: Site) -> string =
+      val first = site.domains.get(0).orElse("")
+      first.replaceAll(re"[^A-Za-z0-9.-]+", "_")
+    ```
+
+    (a) **Where**: a function's body, an `if`'s branch and a `match` arm on lines of their own, a
+    field, a `val`, a kind's part or action. One rule for every such block, rather than one for
+    functions; inside brackets there are no lines, so no `val`. (b) **Nothing else** goes in: the
+    block is `val`s and one value, last, so a function is still an expression with names in it, total
+    (3.4) and without effects. A resource or a role call in it is a syntax error or E0201 as before.
+    (c) Each `val` sees those before it, shadows nothing (76, E0246), may take its value apart or have
+    its type written (291), ends with its block, and is W0216 where nothing reads it. (d) A value of
+    the wrong type is reported at the value, not at the block; a block ending in `fail` gives no
+    value, as a `fail` alone does. (e) A function after a field's `=` (`replacement`) may have its
+    body in the block under its `->`, with `val`s too; `fettle fmt` puts an `if` there that does not
+    fit, which it wrote after the `->` in a form that did not parse (270 (d)). Review with the user.
+
+384. **An unclosed comment points at the `/*` inside it** (2026-12-22; met writing the Caddy package).
+    Comments nest by design (199 (b)), so the path `/api/*` in a comment opens one inside it, which
+    takes the comment's `*/`. E0115 and E0117 stay at the comment's own opening and now also mark the
+    `/*` inside it, with a help that says comments nest and that a `//` comment holds such a path as
+    text. Where several stand inside, the one marked is the first written against the text before it,
+    as in a path or a glob, else the first. Review with the user.

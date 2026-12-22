@@ -67,6 +67,9 @@ data Expr
   FailE(message: Expr, span: Span)
   // `subject is pattern`: whether the pattern matches; the pattern binds no names.
   IsE(subject: Expr, pattern: Pattern, span: Span)
+  // `val pattern[: T] = value` on a line of the block a value stands in, and the rest of that block:
+  // the `val`s after it and the value itself, which sees what it binds.
+  ValE(pattern: Pattern, declared: Option[TypeExpr], value: Expr, body: Expr, span: Span)
 
 data Pattern
   WildP(span: Span)
@@ -212,6 +215,7 @@ mentions(e: Expr, names: List[string]) -> bool = e match
   AscribeE(x, _, _) -> mentions(x, names)
   FailE(m, _) -> mentions(m, names)
   IsE(x, _, _) -> mentions(x, names)
+  ValE(_, _, v, body, _) -> mentions(v, names) or mentions(body, names)
   _ -> false
 
 private partsMention(parts: List[StrPart], names: List[string]) -> bool = parts.exists(p -> p match
@@ -354,6 +358,12 @@ impl Expr
     AscribeE(_, _, s) -> s
     FailE(_, s) -> s
     IsE(_, _, s) -> s
+    ValE(_, _, _, _, s) -> s
+
+// The value `e` comes to: itself, or where it is a block of `val`s and a value, that value.
+resultOf(e: Expr) -> Expr = e match
+  ValE(_, _, _, body, _) -> resultOf(body)
+  _ -> e
 
 // The expressions `e` is made of, one level down, in the order written.
 subExprs(e: Expr) -> List[Expr] = e match
@@ -376,6 +386,7 @@ subExprs(e: Expr) -> List[Expr] = e match
   AscribeE(x, _, _) -> [x]
   FailE(m, _) -> [m]
   IsE(x, _, _) -> [x]
+  ValE(_, _, v, body, _) -> [v, body]
   _ -> []
 
 private interpolated(parts: List[StrPart]) -> List[Expr] = parts.flatMap(

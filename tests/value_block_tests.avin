@@ -1,0 +1,160 @@
+module tests
+
+import dev.avinlang.fettle.syntax.{FnD, ValE, parseSource}
+
+// `val`s before the value in a value's block (decision 383): in a function's body, a branch, an arm,
+// a field and a `val`, their scope, types and warnings. `valueOf` is in `function_tests.avin`.
+
+private val joinDecl: string =
+  "join(xs: [string]) -> string =\n  val named = xs.filter(x -> x != \"\")\n  val n = named.length()\n  \"$n: ${named.mkString(\", \")}\"\n\n"
+
+// The function `f`, its body's lines `body`, applied to `arg`.
+private blockBodyOf(body: Vector[string], arg: string, result: string = "string") -> string = valueOf(
+  s"f($arg).toString()",
+  src([s"f(x: int) -> $result ="] ++ body.map(l -> s"  $l") ++ [""]),
+)
+
+@test("a function's body holds `val`s before its value, each seeing those before it")
+functionVals()
+  assertEq(valueOf("join([\"a\", \"\", \"b\"])", joinDecl), "2: a, b")
+  assertEq(blockBodyOf(["val y = x + 1", "y * 2"], "3", "int"), "8")
+  parseSource("t.fettle", "f(x: int) -> int =\n  val y = x\n  y\n").file.decls match
+    [FnD(d)] ->
+      assertEq(d.body is ValE(_, _, _, _, _), true)
+      assertEq(d.span.end.line, 3)
+    other -> fail(s"parsed to ${other.length} declarations")
+
+@test("a `val` in a value's block takes a type, a tuple apart, and a value over lines")
+functionValForms()
+  assertEq(blockBodyOf(["val xs: [int] = []", "xs.length() + x"], "3", "int"), "3")
+  assertEq(blockBodyOf(["val (a, _) = (x, \"b\")", "a + 1"], "3", "int"), "4")
+  assertEq(
+    blockBodyOf(["val y =", "  if x > 2 then \"big\"", "  else \"small\"", "\"$y!\""], "3"),
+    "big!",
+  )
+  assertEq(
+    blockBodyOf(["val y =", "  val z = x + 1", "  z + z", "y + 1"], "3", "int"),
+    "9",
+  )
+
+@test("branches and arms on lines of their own hold `val`s")
+branchVals()
+  val branches = [
+    "if x > 2", "  val y = x + 1", "  \"$y\"", "else", "  val z = x - 1", "  \"$z\""
+  ]
+  assertEq(blockBodyOf(branches, "3"), "4")
+  assertEq(blockBodyOf(branches, "1"), "0")
+  val arms = ["match x", "  1 -> \"one\"", "  n ->", "    val y = n * 2", "    \"$y\""]
+  assertEq(blockBodyOf(arms, "1"), "one")
+  assertEq(blockBodyOf(arms, "4"), "8")
+
+@test("a field, a role's `val`, a kind's part and a `replacement` hold `val`s before their value")
+otherVals()
+  val direct = ["role r()", "  val v = \"ab\"", "  file \"/a\"", "    content = \"cab\""]
+  val blocks = [
+    "role r()", "  val v =", "    val a = \"a\"", "    a + \"b\"", "  file \"/a\"", "    content =",
+    "      val c = \"c\"", "      c + v"
+  ]
+  assertEq(graphText(blocks), graphText(direct))
+  assertEq(
+    errorsIn(
+      [
+        "kind k(name: string)", "  probe =", "    val arg = \"-v\"", "    cmd(name, arg)", "  ok =",
+        "    val code = probe.exit", "    code == 0", "  apply = cmd(name)", "  show = name"
+      ]
+    ),
+    "",
+  )
+  val replacing = (lines: Vector[string]) -> graphText(
+    ["role r()", "  replaceInFile \"/f\"", "    pattern = re\"^(a)$\""] ++ lines
+  )
+  assertEq(
+    replacing(["    replacement = x ->", "      val end = \"b\"", "      \"$x-$end\""]),
+    replacing(["    replacement = x -> \"$x-b\""]),
+  )
+  assertEq(
+    replacing(["    replacement = (x) ->", "      \"$x-b\""]),
+    replacing(["    replacement = x -> \"$x-b\""]),
+  )
+
+@test("a `val` in a value's block is seen only by what comes after it, and shadows nothing")
+valScope()
+  val f = (body: Vector[string]) -> diagsOf(["f(x: int) -> int ="] ++ body.map(l -> s"  $l"))
+  assertEq(f(["val a = b", "val b = x", "a + b"]).contains("main.fettle:2:11 E0201"), true)
+  assertEq(f(["val x = 1", "x"]).contains("main.fettle:2:7 E0246 `x` is already bound here"), true)
+  assertEq(f(["val f = x", "f"]).contains("main.fettle:2:7 E0246 `f` is already a function"), true)
+  // A branch's `val` ends with the branch.
+  assertEq(
+    f(["if x > 1", "  val y = x", "  y", "else", "  y"]).contains("main.fettle:6:5 E0201"),
+    true,
+  )
+
+@test("a `val` in a value's block never read is W0216, and one named `_` is not")
+valUnused()
+  assertEq(
+    diagsOf(["f(x: int) -> int =", "  val y = x", "  x"]),
+    "main.fettle:2:7 W0216 `y` is never used",
+  )
+  assertEq(diagsOf(["f(x: int) -> int =", "  val _ = x", "  x"]), "")
+
+@test("a value of the wrong type after `val`s is reported at the value")
+valResultType()
+  assertEq(
+    diagsOf(["f(x: int) -> string =", "  val y = x", "  y"]).startsWith("main.fettle:3:3 E0203"),
+    true,
+  )
+  assertEq(
+    errorsIn(
+      ["role r()", "  file \"/a\"", "    mode =", "      val m = \"0600\"", "      m"]
+    ).startsWith("main.fettle:5:7 E0207"),
+    true,
+  )
+
+@test("a branch or an arm whose block ends in `fail` gives no value")
+valFail()
+  val body = ["match x", "  1 -> \"one\"", "  n ->", "    val y = n + 1", "    fail \"not $y\""]
+  assertEq(blockBodyOf(body, "1"), "one")
+  assertEq(blockBodyOf(body, "2"), "eval E0315 not 3")
+  val branch = ["if x == 1", "  \"one\"", "else", "  val y = x", "  fail \"not $y\""]
+  assertEq(blockBodyOf(branch, "1"), "one")
+
+@test("a recursive call in a `val` of a function's body is still refused")
+valRecursion()
+  assertEq(
+    errorsIn(["f(x: int) -> int =", "  val y = f(x)", "  y"]),
+    errorsIn(["f(x: int) -> int =", "  f(x)", ""]).replace("2:3", "2:11"),
+  )
+
+@test("a value's block needs a value after its `val`s, and holds nothing after it")
+valBlockSyntax()
+  assertEq(
+    syntaxOf("f(x: int) -> int =\n  val y = x\n\nval z = 1\n").startsWith("t.fettle:4:1 E0150"),
+    true,
+  )
+  assertEq(
+    syntaxOf("f(x: int) -> int =\n  x\n  val y = x\n").startsWith("t.fettle:3:3 E0150"),
+    true,
+  )
+  // Inside brackets there are no lines, so no `val`.
+  assertEq(syntaxOf("val a = [\n  val y = 1\n  y\n]\n").contains("E0150"), true)
+
+@test("`fmt` keeps a block's `val`s on their lines, with its comments and blank lines")
+formattedVals()
+  val text = src(
+    [
+      "private f(x: int) -> string =", "  // The next.", "  val y = x + 1 // one more", "",
+      "  val z: int = y", "  if z > 2", "    val a = \"a\"", "    a + \"$z\"", "  else",
+      "    \"b\"", "", "g(x: int) -> int = match x", "  1 ->", "    val y = 2", "    y", "  _ -> 1",
+      "", "role r()", "  val v =", "    val a = 1", "    a", "  replaceInFile \"/f\"",
+      "    pattern = re\"a\"", "    replacement = x ->", "      val b = \"b\"", "      x + b"
+    ]
+  )
+  assertEq(stable(text), text)
+
+@test("`fmt` breaks a long `val` in a block, and the value after it, as anywhere")
+formattedLongVals()
+  val a = "a".repeat(40)
+  assertEq(
+    stable(s"f(x: string) -> [string] =\n  val y = [x, \"$a\", \"$a\"]\n  y\n"),
+    s"f(x: string) -> [string] =\n  val y = [\n    x,\n    \"$a\",\n    \"$a\",\n  ]\n  y\n",
+  )

@@ -1,12 +1,14 @@
 module dev.avinlang.fettle.fmt
 
+import avin.regex.{Regex}
+
 import dev.avinlang.fettle.syntax.{
   ActionS, AfterS, AltP, ApplyD, Arg, AscribeE, Arm, AsS, AssertS, BinaryE, BindP, BoolE, CallE,
   CallS, CmdE, Comment, ConnectD, DataD, Decl, DurationE, Expr, ExprP, LineP, FailE, FieldE, FieldS,
   FnD, ForE, ForS, GroupD, HostDecl, IfE, KindD, IfS, Import, IntE, IsE, LambdaE, ListE, LitP, MapE,
   MatchE, MatchS, ModeE, NameE, NamedT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, ReE,
   ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, TextP, TupleE, TupleP,
-  TypeExpr, UnaryE, ValD, ValS, VariantP, WildP, WithE, octal, rawText
+  TypeExpr, UnaryE, ValD, ValE, ValS, VariantP, WildP, WithE, octal, rawText
 }
 
 // The canonical text of a file: two spaces a level, nothing aligned, operators spaced. One blank line
@@ -29,11 +31,25 @@ import dev.avinlang.fettle.syntax.{
 // so a string too long for its line stands alone under its `=`. A bracketed list written with a comma
 // after its last item stays broken though it would fit, and one the formatter breaks gets that
 // comma, so a list once broken stays so. A string is never split: a line holding one too long to fit
-// stays long.
+// stays long. Inside brackets, where a line end is white space, an `if` that does not fit stands over
+// lines as one after an `=` does, `then` ending the line above a branch in a block, and a `match`
+// writes its arms one a line between its braces. A `match` whose own line does not fit after an `=`
+// or a `->` goes under it. A value after `val`s stands in its block with them, each on its line.
 format(f: SourceFile) -> string
   val p = Printer(f.comments, f.blankLines, f.trailingCommas)
   p.file(f)
   p.text
+
+// Whether `a` and `b` are the same program: the same module, imports and declarations, wherever in
+// the text each stands. Formatting a file keeps it so.
+sameProgram(a: SourceFile, b: SourceFile) -> bool =
+  a.moduleName == b.moduleName and withoutPlaces(a) == withoutPlaces(b)
+
+// The imports and declarations of `f` written out with every span left out.
+private withoutPlaces(f: SourceFile) -> string
+  val pos = "Pos\\(\\d+, \\d+, \\d+\\)"
+  val span = Regex(s"Span\\(${Regex.quote(f.path)}, $pos, $pos\\)")
+  span.replaceAllIn(s"${f.imports} ${f.decls}", "")
 
 private sortOf(d: Decl) -> string = d match
   DataD(_) -> "data"
@@ -90,6 +106,9 @@ class Printer(
   private var lastLine = 0
   // The widest line of code written, comments aside, measured as `fits` measures one.
   private var widest = 0
+  // How many brackets broken over lines are open where the next line goes: inside one, a line end is
+  // white space.
+  private var brackets = 0
 
   text -> string
     flushAll(0)
@@ -322,8 +341,8 @@ class Printer(
       assigned(s"$head ", body, 0, at)
 
   // `head`, which ends at an `=` or a `->`, and the value `v` at `level`: after the head, as `value`
-  // writes it, unless it reads better on the lines under the head, a level in (`under`). A `match`
-  // and an `if` place themselves (`value`).
+  // writes it, unless it reads better on the lines under the head, a level in (`under`). A `match`,
+  // an `if` and a block of `val`s place themselves (`value`).
   private assigned(head: string, v: Expr, level: int, at: int)
     if under(head, v, level, at)
       line(level, head.trim, at)
@@ -338,7 +357,10 @@ class Printer(
   // widest under it is narrower.
   private under(head: string, v: Expr, level: int, at: int) -> bool
     // A function value stays after its `=`: outside brackets no line end may follow the `=`.
-    val placed = (v is MatchE(_, _, _)) or (v is IfE(_, _, _, _)) or (v is LambdaE(_, _, _))
+    val placed = (v is MatchE(_, _, _))
+      or (v is IfE(_, _, _, _))
+      or (v is LambdaE(_, _, _))
+      or (v is ValE(_, _, _, _, _))
     if placed or fits(level, s"$head${showExpr(v)}") then return false
     if firstOperandWholeUnder(head, v, level) then return true
     val after = measured(head, v, level, at)
@@ -368,6 +390,7 @@ class Printer(
     val p = Printer(comments, blankLines, trailingCommas)
     p.pending ++= pending
     p.lastLine = lastLine
+    p.brackets = brackets
     p.value(head, v, level, at, "")
     p.widest
 
@@ -394,17 +417,20 @@ class Printer(
         val a = if after.isEmpty then "" else s" after ${after.map(e -> showExpr(e)).mkString(", ")}"
         value(bind, call, level, at, a)
       IfS(c, t, e, _) ->
-        line(level, s"if ${showExpr(c)}", at)
+        opening("if ", c, level, at)
         block(t, level + 1)
         writeElse(e, level)
       ForS(p, over, body, _) ->
-        line(level, s"for ${showPattern(p)} in ${showExpr(over)}", at)
+        opening(s"for ${showPattern(p)} in ", over, level, at)
         block(body, level + 1)
       MatchS(scrutinee, arms, _) ->
-        line(level, s"match ${showExpr(scrutinee)}", at)
+        opening("match ", scrutinee, level, at)
         for a in arms
           gap(a.span.start.line, level + 1, false)
           a.body match
+            [] ->
+              line(level + 1, s"${showPattern(a.pattern)} ->", a.span.start.line)
+              armComments(a.span.start.column, level + 2)
             // `pattern -> fail message`, on the arm's line where it fits, else alone on the line
             // under the `->` where it fits there, as an expression arm's value goes.
             [ValS(WildP(_), None, f, _)] if f is FailE(_, _) ->
@@ -441,21 +467,40 @@ class Printer(
           s"needs = ${needs.map(n -> s"${n.kind} ${showExpr(n.title)}").mkString(", ")}",
           at,
         )
-      AssertS(c, message, _) -> value(
+      AssertS(c, message, _) -> operandLine(
         "assert ",
         c,
+        1,
         level,
         at,
         message.map(m -> s" else ${showExpr(m)}").getOrElse(""),
       )
     lastLine = max(lastLine, s.extent.end.line)
 
+  // The line that opens a block: `head` and the value `v` at `level`, broken as a value is where the
+  // line may not stay whole. An `if`, a `match` or a function's value here stays on the line.
+  private opening(head: string, v: Expr, level: int, at: int)
+    if tightness(v) == 0 then line(level, s"$head${showExpr(v)}", at)
+    else value(head, v, level, at, "")
+
+  // Writes at `level` the comments that stand alone under an arm holding nothing, each indented past
+  // the arm, which begins at `column`, with nothing but blank lines before it.
+  private armComments(column: int, level: int)
+    while (not pending.isEmpty
+        and pending(0).alone
+        and pending(0).span.start.column > column
+        and (lastLine + 1..<pending(0).span.start.line).forall(l -> blankLines.contains(l)))
+      val c = pending.remove(0)
+      if blankBetween(lastLine, c.span.start.line) then out.write("\n")
+      out.write(s"${pad(level)}${placed(c, 2 * level)}\n")
+      lastLine = max(lastLine, c.span.end.line)
+
   // `else` and its block; an `else` holding only an `if` is written `else if`.
   private writeElse(e: List[Stmt], level: int)
     e match
       [] -> ()
       [IfS(c, t, e2, sp)] ->
-        line(level, s"else if ${showExpr(c)}", sp.start.line)
+        opening("else if ", c, level, sp.start.line)
         block(t, level + 1)
         writeElse(e2, level)
       _ ->
@@ -465,37 +510,55 @@ class Printer(
   // `head`, the value `v` and `tail` at `level`: a `match` with its arms on the lines under it, and a
   // line that may not stay whole broken at the value's outermost bracketed list or operator chain.
   // A line stays whole when it fits, holds no comment that would lose its place, and holds no
-  // bracketed list written with a comma after its last item.
+  // bracketed list written with a comma after its last item. A `match` whose line does not fit after
+  // an `=` or a `->` goes under it, and so does a block of `val`s.
   private value(head: string, v: Expr, level: int, at: int, tail: string)
     v match
-      MatchE(scrutinee, arms, _) if tail.isEmpty ->
-        line(level, s"${head}match ${showExpr(scrutinee)}", at)
-        for a in arms
-          gap(a.span.start.line, level + 1, false)
-          arm(a, level + 1)
+      ValE(_, _, _, _, _) ->
+        if head.isEmpty
+          valLines(v, level)
+        else
+          line(level, head.trim, at)
+          valLines(v, level + 1)
+      MatchE(scrutinee, arms, _) if tail.isEmpty and brackets == 0 ->
+        val opened = s"match ${operand(scrutinee, 1)}"
+        if endsAtBlock(head) and not fits(level, s"$head$opened")
+          line(level, head.trim, at)
+          gap(v.extent.start.line, level + 1, false)
+          matchLines(opened, arms, level + 1, v.extent.start.line)
+        else
+          matchLines(s"$head$opened", arms, level, at)
       _ ->
         val whole = s"$head${showExpr(v)}$tail"
-        // An `if` that may go under its `=` does so where a branch holds a text over lines.
         val ifUnder = (v is IfE(_, _, _, _))
-          and tail.isEmpty
-          and (
-            head.isEmpty or head.endsWith("= ") or head.endsWith("-> ")
-          )
+          and (brackets > 0 or tail.isEmpty and (head.isEmpty or endsAtBlock(head)))
+        // An `if` that may go under its `=` does so where a branch holds a text over lines.
+        val textUnder = ifUnder and brackets == 0 and whole.contains("\n")
         if (fits(level, whole)
             and not forced(v)
             and not commentWithin(at, v.extent.end.line)
-            and not (
-              ifUnder and whole.contains("\n")
-            ))
+            and not textUnder)
           line(level, whole, at)
           return
         v match
           IfE(_, _, _, _) if ifUnder ->
             if head.isEmpty
-              ifLines(v, level, at)
+              ifLines(v, level, at, tail)
             else
               line(level, head.trim, at)
-              ifLines(v, level + 1, v.extent.start.line)
+              gap(v.extent.start.line, level + 1, false)
+              ifLines(v, level + 1, v.extent.start.line, tail)
+          MatchE(scrutinee, arms, close) ->
+            line(level, s"${head}match ${operand(scrutinee, 1)} {", at)
+            brackets += 1
+            for (a, i) in arms.zipWithIndex
+              gap(a.span.start.line, level + 1, false)
+              val end = if i == arms.length - 1 then "" else ";"
+              value(s"${showPattern(a.pattern)} -> ", a.body, level + 1, a.span.start.line, end)
+            brackets -= 1
+            line(level, s"}$tail", close.end.line)
+          FailE(m, _) -> value(s"${head}fail ", m, level, at, tail)
+          ForE(_, _, _, body, _) -> value(s"$head${forHead(v)}", body, level, at, tail)
           _ if methodCalls(v) >= 2 and not fits(level, whole) -> chainLines(
             head,
             v,
@@ -513,27 +576,35 @@ class Printer(
             callLines(s"$head${showExpr(callee)}", args, close, level, at, tail)
           ListE(items, close) if not items.isEmpty ->
             line(level, s"$head[", at)
+            brackets += 1
             for x in items
               gap(x.extent.start.line, level + 1, false)
               value("", x, level + 1, x.extent.start.line, ",")
+            brackets -= 1
             line(level, s"]$tail", close.end.line)
           MapE(entries, close) if not entries.isEmpty ->
             line(level, s"$head{", at)
+            brackets += 1
             for (k, x) in entries
               gap(k.extent.start.line, level + 1, false)
               value(s"${showExpr(k)}: ", x, level + 1, k.extent.start.line, ",")
+            brackets -= 1
             line(level, s"}$tail", close.end.line)
           TupleE(items, close) if items.length > 1 ->
             line(level, s"$head(", at)
+            brackets += 1
             for x in items
               gap(x.extent.start.line, level + 1, false)
               value("", x, level + 1, x.extent.start.line, ",")
+            brackets -= 1
             line(level, s")$tail", close.end.line)
           WithE(target, fields, close) if not fields.isEmpty ->
             line(level, s"$head${operand(target, 7)} with {", at)
+            brackets += 1
             for f in fields
               gap(f.span.start.line, level + 1, false)
               value(s"${f.name} = ", f.value, level + 1, f.span.start.line, ",")
+            brackets -= 1
             line(level, s"}$tail", close.end.line)
           // A function value keeps its parameters and `->` on the line, its body broken after them as
           // a value after `=` is.
@@ -554,6 +625,26 @@ class Printer(
                 if last then tail else "",
               )
           _ -> line(level, whole, at)
+
+  // Whether `head` ends where a value may stand in the block under the line instead.
+  private endsAtBlock(head: string) -> bool = head.endsWith("= ") or head.endsWith("-> ")
+
+  // `opened`, a `match` up to what it takes apart, at `level`, and its arms on the lines under it.
+  private matchLines(opened: string, arms: List[Arm], level: int, at: int)
+    line(level, opened, at)
+    for a in arms
+      gap(a.span.start.line, level + 1, false)
+      arm(a, level + 1)
+
+  // The lines of a value's block at `level`: each `val`, then the value that reads them.
+  private valLines(v: Expr, level: int)
+    gap(v.extent.start.line, level, false)
+    v match
+      ValE(p, t, x, body, s) ->
+        assigned(s"val ${showPattern(p)}${declared(t)} = ", x, level, s.start.line)
+        lastLine = max(lastLine, x.extent.end.line)
+        valLines(body, level)
+      _ -> value("", v, level, v.extent.start.line, "")
 
   // A `match` arm at `level`: its value after the `->` where the line fits, and a `match` there with
   // its arms under it; else alone on the line under it, a level in, where it fits there whole; else
@@ -629,30 +720,33 @@ class Printer(
 
   // The `if` expression `v` at `level` over lines. Where every branch is one line, holding no line
   // end of a `"""…"""` text: `if c then a`, each `else if c then b` on a line of its own, and
-  // `else z`. Else each branch in the indented block under its `if c`, `else if c` or `else` line.
-  private ifLines(v: Expr, level: int, at: int)
+  // `else z`. Else each branch in the indented block under its `if c`, `else if c` or `else` line;
+  // inside brackets, where indentation says nothing, its `if c` line ends at its `then`. `tail`
+  // follows the last branch.
+  private ifLines(v: Expr, level: int, at: int, tail: string)
     val (arms, last) = ifArms(v)
     val heads = Buffer[string]()
-    var short = oneLine(level, s"else ${showExpr(last)}")
+    var short = oneLine(level, s"else ${showExpr(last)}$tail") and not forced(v)
     for (c, t) in arms
-      heads += s"${if heads.isEmpty then "" else "else "}if ${showExpr(c)}"
-      short = short and oneLine(level, s"${heads.last} then ${showExpr(t)}")
+      heads += s"${if heads.isEmpty then "" else "else "}if "
+      short = short and oneLine(level, s"${heads.last}${showExpr(c)} then ${showExpr(t)}")
     for ((c, t), i) in arms.zipWithIndex
       val from = if i == 0 then at else c.extent.start.line
       if i > 0 then gap(from, level, false)
       if short
-        line(level, s"${heads(i)} then ${showExpr(t)}", from)
+        line(level, s"${heads(i)}${showExpr(c)} then ${showExpr(t)}", from)
       else
-        line(level, heads(i), from)
+        if brackets > 0 then value(heads(i), c, level, from, " then")
+        else opening(heads(i), c, level, from)
         gap(t.extent.start.line, level + 1, false)
         value("", t, level + 1, t.extent.start.line, "")
     gap(last.extent.start.line, level, false)
     if short
-      line(level, s"else ${showExpr(last)}", last.extent.start.line)
+      line(level, s"else ${showExpr(last)}$tail", last.extent.start.line)
     else
       // The `else` line takes no comment: one on the line of the branch under it stays with that.
       line(level, "else", 0)
-      value("", last, level + 1, last.extent.start.line, "")
+      value("", last, level + 1, last.extent.start.line, tail)
 
   // `open(args)tail` at `level`, on one line where it may stay whole, else one argument a line, each
   // followed by a comma, and `)tail` on a line of its own.
@@ -664,20 +758,34 @@ class Printer(
       line(level, whole, at)
       return
     line(level, s"$open(", at)
+    brackets += 1
     for a in args
       gap(a.span.start.line, level + 1, false)
       val name = if a.name.isEmpty then "" else s"${a.name} = "
       value(name, a.value, level + 1, a.span.start.line, ",")
+    brackets -= 1
     line(level, s")$tail", close.end.line)
 
   // `head`, the operand `x` of an operator binding as tightly as `least`, and `tail` at `level`:
-  // parenthesised and whole where it binds more loosely, else as any value.
+  // parenthesised where it binds more loosely, and then alone on the lines between its parentheses
+  // where the line may not stay whole; else as any value.
   private operandLine(head: string, x: Expr, least: int, level: int, at: int, tail: string)
-    if tightness(x) < least then line(level, s"$head(${showExpr(x)})$tail", at)
-    else value(head, x, level, at, tail)
+    if tightness(x) >= least
+      value(head, x, level, at, tail)
+      return
+    val whole = s"$head(${showExpr(x)})$tail"
+    if fits(level, whole) and not commentWithin(at, x.extent.end.line)
+      line(level, whole, at)
+      return
+    line(level, s"$head(", at)
+    brackets += 1
+    gap(x.extent.start.line, level + 1, false)
+    value("", x, level + 1, x.extent.start.line, "")
+    brackets -= 1
+    line(level, s")$tail", x.extent.end.line)
 
-  // Whether `e` may not stay on one line because a bracketed list in it that the formatter would
-  // break was written with a comma after its last item.
+  // Whether `e` may not stay on one line because it holds a block of `val`s, or because a bracketed
+  // list in it that the formatter would break was written with a comma after its last item.
   private forced(e: Expr) -> bool = e match
     CallE(callee, args, s) ->
       val target = callee match
@@ -697,6 +805,7 @@ class Printer(
       f -> forced(f.value)
     )
     LambdaE(_, body, _) -> forced(body)
+    ValE(_, _, _, _, _) | IfE(_, _, _, _) | MatchE(_, _, _) -> holdsVals(e)
     BinaryE(op, _, _, _) if continuing(op) ->
       val p = precedence(op)
       val operands = chain(e, p)
@@ -733,6 +842,14 @@ private indented(text: string, level: int) -> string
 
 // Whether `text` stays on one line at `level`: it fits and holds no line end.
 private oneLine(level: int, text: string) -> bool = not text.contains("\n") and fits(level, text)
+
+// Whether `e` is a block of `val`s and a value, or an `if` or a `match` with one for a branch's or an
+// arm's value.
+private holdsVals(e: Expr) -> bool = e match
+  ValE(_, _, _, _, _) -> true
+  IfE(_, t, f, _) -> holdsVals(t) or holdsVals(f)
+  MatchE(_, arms, _) -> arms.exists(a -> holdsVals(a.body))
+  _ -> false
 
 // The branches of the `if` expression `e` with a condition, in order, each `else if` among them, and
 // the last `else`'s value.
@@ -817,6 +934,7 @@ private tightness(e: Expr) -> int = e match
   // `is` binds more loosely than a range and more tightly than a comparison.
   IsE(_, _, _) -> 3
   IfE(_, _, _, _) | ForE(_, _, _, _, _) | LambdaE(_, _, _) | MatchE(_, _, _) | FailE(_, _) -> 0
+  ValE(_, _, _, _, _) -> 0
   _ -> 7
 
 private operand(e: Expr, least: int) -> string =
@@ -853,12 +971,8 @@ showExpr(e: Expr) -> string = e match
     s,
     arms,
     _,
-  ) -> s"match ${showExpr(s)} { ${arms.map(a -> s"${showPattern(a.pattern)} -> ${showExpr(a.body)}").mkString("; ")} }"
-  ForE(p, over, filter, body, _) ->
-    val f = filter match
-      Some(c) -> s" if ${showExpr(c)}"
-      None -> ""
-    s"for ${showPattern(p)} in ${showExpr(over)}$f yield ${showExpr(body)}"
+  ) -> s"match ${operand(s, 1)} { ${arms.map(a -> s"${showPattern(a.pattern)} -> ${showExpr(a.body)}").mkString("; ")} }"
+  ForE(_, _, _, body, _) -> s"${forHead(e)}${showExpr(body)}"
   WithE(
     t,
     fields,
@@ -868,6 +982,16 @@ showExpr(e: Expr) -> string = e match
   AscribeE(x, t, _) -> s"(${showExpr(x)}: ${showType(t)})"
   FailE(m, _) -> s"fail ${showExpr(m)}"
   IsE(x, p, _) -> s"${operand(x, 4)} is ${showPattern(p)}"
+  // Only for a message: a block of `val`s has no form on one line.
+  ValE(p, t, x, body, _) ->
+    s"val ${showPattern(p)}${declared(t)} = ${showExpr(x)}; ${showExpr(body)}"
+
+// A `for` expression up to its body: `for p in xs if c yield `.
+private forHead(e: Expr) -> string = e match
+  ForE(p, over, filter, _, _) ->
+    val f = filter.map(c -> s" if ${operand(c, 1)}").getOrElse("")
+    s"for ${showPattern(p)} in ${operand(over, 1)}$f yield "
+  _ -> ""
 
 // A function value's parameters and its `->`, with the space after it: `p -> `, `(a, b) -> `,
 // `((a, b)) -> `.
