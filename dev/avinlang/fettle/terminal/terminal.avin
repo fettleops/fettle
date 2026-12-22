@@ -1,0 +1,73 @@
+module dev.avinlang.fettle.terminal
+
+import avin.{eprint as rawError, print as rawOut}
+
+// Where fettle prints. Much of what it prints was written by someone else: a line of a host's file in a
+// diff, what a command there said, a name in a package, a git server's error. A terminal obeys what it
+// is sent, so an escape sequence in such text could move the cursor over lines above, hide a change
+// from a plan about to be approved, or set the clipboard, and a bidirectional override could show a
+// line in another order than the one it has.
+//
+// So the functions here take the names of the prelude's, show each such character as an escape
+// (`\x1b`), and are the only ones the rest of fettle prints with; a test holds every source file to
+// that. The text is made visible here, on its way out, and not where it was read, because fettle
+// compares, hashes and writes back the exact text; and not where each message is made, because one
+// message forgotten is enough. fettle writes no escape sequence itself, so nothing of its own is lost.
+
+// Whether a terminal acts on `c` rather than showing it: a C0 control or DEL, a C1 control (which some
+// terminals obey as they do ESC and the letter after it), and the bidirectional embeddings, overrides
+// and isolates. The marks U+200E, U+200F and U+061C, which right-to-left text is written with and which
+// reorder nothing but the punctuation beside them, are text. Newline and tab are no exception here.
+private acts(c: char) -> bool
+  val n = int(c)
+  n < 32 or 127 <= n <= 159 or 0x202a <= n <= 0x202e or 0x2066 <= n <= 0x2069
+
+// `text` with each character a terminal would act on written by `escape`, but for a newline, a tab and
+// the return of a `\r\n`; other text is unchanged, whatever its language.
+private written(text: string, escape: (int) -> string) -> string
+  if not text.exists(c -> c != '\n' and c != '\t' and acts(c)) then return text
+  val out = StringWriter()
+  // A return waits to be told apart: before a newline it is a line's end, elsewhere it goes back to the
+  // start of the line, over what is there.
+  var returned = false
+  for c in text.charIterator()
+    if returned
+      out.write(if c == '\n' then "\r" else escape(13))
+      returned = false
+    if c == '\r' then returned = true
+    else if c == '\n' or c == '\t' or not acts(c) then out.writeChar(c)
+    else out.write(escape(int(c)))
+  if returned then out.write(escape(13))
+  out.text
+
+// `text` as it is printed: `\x1b` for an escape, `\x9b` for a C1 control, `\u{202e}` for a
+// bidirectional override. Made visible once, it is not changed by being made so again. What pads a
+// column measures this, so that the column is as wide as it is shown.
+visible(text: string) -> string = written(
+  text,
+  n -> if n < 256 then f"\\x${n}%02x" else f"\\u{${n}%x}",
+)
+
+// The JSON `json` with the same characters in its strings escaped as JSON escapes them (`\u009b`), so
+// that it is the same value to whatever reads it.
+visibleJson(json: string) -> string = written(json, n -> f"\\u${n}%04x")
+
+// Prints `text` on standard output, made visible.
+print(text: string) = rawOut(visible(text))
+
+// Prints `text` and a line end on standard output, made visible.
+println(text: string) = rawOut(visible(s"$text\n"))
+
+// Prints `text` on standard error, made visible.
+eprint(text: string) = rawError(visible(text))
+
+// Prints `text` and a line end on standard error, made visible.
+eprintln(text: string) = rawError(visible(s"$text\n"))
+
+// Whether the descriptor `fd` is a terminal.
+@sysl("sysl.posix.tty.is_tty")
+isTerminal(fd: int) -> bool
+
+// Prints a document the user asked for by name, on standard output: to a file or a pipe, exactly as it
+// is, since its bytes are what was asked for; to a terminal, made visible.
+printDocument(text: string) = if isTerminal(1) then print(text) else rawOut(text)

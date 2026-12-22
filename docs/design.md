@@ -5634,3 +5634,24 @@ health check then keeps a broken server from its users.
     kind that writes text refuse a secret (`E0210`), and `copy`ing is a `file`'s `source`, which is
     no secret. A `password` and a debconf answer go to the system's own databases, and a command's
     standard input to a command.
+395. **What a terminal would act on is shown, never sent** (found 2026-12-22 writing the Security
+    page: a line of a host's file, a command's output or a git server's error reached the terminal
+    as it was, so an escape sequence in it could hide a change from a plan about to be approved, or
+    set the clipboard). Review with the user. (a) **What is shown**: C0 controls and DEL as `\x1b`,
+    C1 controls as `\x9b`, and the bidirectional embeddings, overrides and isolates (U+202A to
+    U+202E, U+2066 to U+2069) as `\u{202e}`. A newline, a tab and the return of a `\r\n` stay, and
+    a lone return is `\x0d`. All other text prints unchanged, the marks and joiners that
+    right-to-left text, Indic scripts and emoji are written with included. A backslash is not
+    doubled, so a file that holds the four characters `\x1b` looks the same as one that holds the
+    escape. (b) **It is done where text leaves fettle.** `terminal` has the prelude's `print`,
+    `println`, `eprint` and `eprintln`, made visible, and every file that prints imports them; a
+    test holds the source to it. Where the text is read is too early, as fettle compares, hashes and
+    writes back the exact text, and where each message is made is too many places, of which one
+    forgotten is enough. It covers a project's own text and the operator's arguments too, which need
+    it no less. fettle writes no colour or other escape of its own; if it comes to, `terminal` is
+    where they are added.
+    (c) **Columns are measured as shown**: a resource's name is made visible before its column is
+    padded, and a diagnostic's marker stands under what the source line shows. (d) **`facts --json`
+    writes the same characters as JSON's own escapes** (`\u009b`), so it is the same value to what
+    reads it. (e) **`vault view` is a document asked for by name**: to a file or a pipe it writes the
+    exact bytes, as `fettle vault view x.vault > plain` needs, and to a terminal it is made visible.
