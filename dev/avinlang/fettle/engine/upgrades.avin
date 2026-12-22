@@ -8,7 +8,8 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell}
 // version of, upgraded in one transaction. The title is the mode. `safe` upgrades and removes
 // nothing (`apt-get upgrade`, `dnf upgrade` of the packages the probe found, `apk upgrade`); `full`
 // lets the manager install, replace and remove what the upgrade needs (`apt-get dist-upgrade`, `dnf
-// upgrade` with obsoletes and erasing allowed, `apk upgrade --available`).
+// upgrade` with obsoletes and erasing allowed, `apk upgrade --available`). zypper's are `update` and
+// `dist-upgrade`; pacman and FreeBSD's pkg have `full` only, as neither can promise to remove nothing.
 //
 // The probe asks the manager to simulate the upgrade and prints, for each package it would touch,
 // `upgrade:<name>=<installed> <new>` (the installed version left out where it is not known),
@@ -61,9 +62,12 @@ private aptVerb(mode: UpgradeMode) -> string = if mode == Full then "dist-upgrad
 // The lines of a probe that print `reboot=<detail>` when the host of manager `m`, whose files are
 // under `root`, says it needs a reboot: apt's hosts by `/var/run/reboot-required`, with the packages
 // that ask; dnf's by `needs-restarting -r`, the program of its own or the subcommand dnf5 has, and
-// `reboot-unknown=` where there is neither; apk's by a running kernel whose modules are gone from
-// `/lib/modules`, as that kernel has been upgraded. On every manager's host, SELinux turned on or off
-// in its configuration and not yet in the running system asks first (`selinuxRebootLines`).
+// `reboot-unknown=` where there is neither; apk's and pacman's by a running kernel whose modules are gone
+// from `/lib/modules`, as that kernel has been upgraded; zypper's by `zypper needs-rebooting`, whose exit
+// status is 102 when there is a need, and `reboot-unknown=` where zypper is too old to have it;
+// FreeBSD's by an installed kernel, which `freebsd-version -k` tells, that is not the running one. On
+// every manager's host, SELinux turned on or off in its configuration and not yet in the running system
+// asks first (`selinuxRebootLines`).
 rebootNeedLines(m: Manager, root: string) -> string =
   selinuxRebootLines(root, managerRebootLines(m, root))
 
@@ -78,7 +82,13 @@ private managerRebootLines(m: Manager, root: string) -> string = m match
       + "elif dnf needs-restarting --help >/dev/null 2>&1; then "
       + "if dnf -q needs-restarting -r 2>/dev/null | grep -q '^Reboot is required'; then echo 'reboot='; fi\n"
       + "else echo 'reboot-unknown='; fi\n"
-  Apk ->
+  Zypper ->
+    "ZYPP_READONLY_HACK=1 zypper needs-rebooting >/dev/null 2>&1\n"
+      + "case $? in 0) ;; 102) echo 'reboot=' ;; *) echo 'reboot-unknown=' ;; esac\n"
+  Pkg ->
+    "r=$(uname -r); k=$(freebsd-version -k 2>/dev/null)\n"
+      + "[ -z \"$k\" ] || [ \"$k\" = \"$r\" ] || echo \"reboot=$r\"\n"
+  Apk | Pacman ->
     "k=$(uname -r)\n"
       + s"if [ -d $root/lib/modules ] && [ ! -d \"$root/lib/modules/$$k\" ]; then echo \"reboot=$$k\"; fi\n"
 
@@ -134,7 +144,14 @@ upgradedNames(p: Probed) -> Vector[string]
 // The line that upgrades the host in `mode`, waiting up to `wait` seconds for the manager's lock
 // (decision 231). `words` are the packages to upgrade, as shell words, which only a safe upgrade by dnf
 // names: a `dnf upgrade` of everything replaces obsoleted packages whatever `obsoletes` is set to.
-upgradeAllLine(m: Manager, mode: UpgradeMode, wait: long, words: string) -> string = m match
+// `refresh` is whether the index is to be refreshed first, which only pacman does in the same command.
+upgradeAllLine(
+    m: Manager,
+    mode: UpgradeMode,
+    wait: long,
+    words: string,
+    refresh: bool = false,
+) -> string = m match
   Apt ->
     val conf = "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
     s"${managerCommand(m, s"${aptVerb(mode)} -y", wait)} $conf"
@@ -142,6 +159,17 @@ upgradeAllLine(m: Manager, mode: UpgradeMode, wait: long, words: string) -> stri
     val obsoletes = if mode == Full then "--setopt=obsoletes=True --allowerasing" else s"--setopt=obsoletes=False $words"
     s"${managerCommand(m, "upgrade -y", wait)} $obsoletes"
   Apk -> managerCommand(m, apkUpgradeVerb(mode), wait)
+  // The refresh and the upgrade are one command, so that no index is ever newer than the host.
+  Pacman -> managerCommand(m, if refresh then "-Syu" else "-Su", wait)
+  Zypper -> managerCommand(m, zypperVerb(mode), wait)
+  Pkg -> managerCommand(m, "upgrade -y", wait)
+
+// Why the manager `m` cannot upgrade in `mode`, if it cannot (decision 333).
+private modeRefused(m: Manager, mode: UpgradeMode) -> Option[string] = (m, mode) match
+  (Pacman | Pkg, Safe) -> Some(
+    s"${managerName(m)} has no upgrade that promises to remove nothing, as `safe` does: write `upgrade \"full\"` for ${familyOf(m)}"
+  )
+  _ -> None
 
 // What the probe `p` found the upgrade would do, one line each as the plan shows it under the
 // resource: `~ <name> <installed> -> <new>`, `+ <name> <version>`, `- <name> <version>`.
@@ -180,18 +208,26 @@ private managerRebootNote(m: Manager, detail: string) -> string = m match
     if names.isEmpty then "a reboot is required (/var/run/reboot-required)"
     else s"a reboot is required (/var/run/reboot-required, for ${names.mkString(", ")})"
   Dnf -> "a reboot is required (`needs-restarting -r` says so)"
-  Apk -> s"a reboot is required (the running kernel, $detail, is no longer installed)"
+  Apk | Pacman -> s"a reboot is required (the running kernel, $detail, is no longer installed)"
+  Zypper -> "a reboot is required (`zypper needs-rebooting` says so)"
+  Pkg -> s"a reboot is required (the running kernel, $detail, is not the installed one)"
 
-// The provider of `upgrade`, on apt, dnf or apk as the host's distribution says. `root` is where the
+// The provider of `upgrade`, on the manager the host's distribution has. `root` is where the
 // host's files are (empty, but a scratch directory in tests).
 class UpgradeProvider(val root: string = ""): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     val mode = upgradeModeOf(node.id.title)?
     val m = managerOf(ctx)?
+    modeRefused(m, mode) match
+      Some(why) -> return Err(why)
+      None -> ()
     val text = m match
       Apt -> aptUpgradeProbe(mode, root)
       Dnf -> dnfUpgradeProbe(mode)
       Apk -> apkUpgradeProbe(mode, root)
+      Pacman -> pacmanUpgradeProbe(root)
+      Zypper -> zypperUpgradeProbe(mode, root)
+      Pkg -> pkgUpgradeProbe(root)
     Ok([Shell(text)])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
@@ -201,7 +237,13 @@ class UpgradeProvider(val root: string = ""): Provider
     val p = readProbed(o.stdout)
     val m = managerOf(ctx)?
     val pending = pendingUpgrades(p)
-    val stale = m != Dnf and not ctx.marked("index") and indexStale(p, refreshOf(node))
+    if upgradeModeOf(node.id.title)? == Safe
+      p.entries.find((k, _) -> k.startsWith("remove:")) match
+        Some((k, _)) -> return Err(
+          s"the upgrade would remove `${k.drop(7)}`, which `safe` does not: `upgrade \"full\"` does"
+        )
+        None -> ()
+    val stale = not keepsOwnIndex(m) and not ctx.marked("index") and indexStale(p, refreshOf(node))
     val limit = durationText(refreshOf(node))
     if pending.isEmpty and not stale then return Ok(Delta(InSync, "", [], None, p))
     if pending.isEmpty
@@ -217,10 +259,17 @@ class UpgradeProvider(val root: string = ""): Provider
     val m = managerOf(ctx)?
     val out = Buffer[Step]()
     val wait = lockWait(resourceTimeout(node))
-    if m != Dnf and not ctx.marked("index") and indexStale(delta.current, refreshOf(node))
-      out += lineStep(refreshLine(m, wait))
+    val refresh = not keepsOwnIndex(m)
+      and not ctx.marked("index")
+      and indexStale(
+        delta.current,
+        refreshOf(node),
+      )
+    if refresh
+      if m != Pacman then out += commandStep(m, refreshLine(m, wait), wait, root)
       ctx.mark("index")
-    out += lineStep(upgradeAllLine(m, mode, wait, wordsOf(upgradedNames(delta.current))?))
+    val words = wordsOf(upgradedNames(delta.current))?
+    out += commandStep(m, upgradeAllLine(m, mode, wait, words, refresh), wait, root)
     Ok(out.toVector)
 
   override notes(

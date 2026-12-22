@@ -17,7 +17,7 @@ data Passing(why: string, lock: bool = false, repair: string = "")
 // when run twice is not fettle's to know.
 private val passingKinds: Vector[string] = [
   "download", "archive", "package", "upgrade", "aptRepository", "rpmRepository", "gitCheckout",
-  "venv", "nodeModules", "npmPackage", "user", "group", "groupMember"
+  "venv", "nodeModules", "npmPackage", "user", "group", "groupMember", "debconf"
 ]
 
 // Whether the change of `node`, or an action on it, may be made again when the connection was lost
@@ -163,16 +163,31 @@ val lostUnknown: string =
 // work, as the same kind of path.
 stepFileBeside(beside: string) -> string = beside.slice(0, beside.lastIndexOf('/') + 1) + "step"
 
+// The shell function that prints when the process of the number it is given started, as one word, and
+// nothing where there is none, it has ended, or the system does not tell: a number is used again for
+// another process, which started later. Linux tells in `/proc`; elsewhere `ps` does.
+private val sinceFunction: string = [
+  "fettle_since() (",
+  "  set -f",
+  "  if [ -r \"/proc/$1/stat\" ]; then",
+  "    IFS= read -r l <\"/proc/$1/stat\" || exit 0",
+  "    set -- $l",
+  "    [ \"$3\" = Z ] || { shift 21; printf %s \"$1\"; }",
+  "  else",
+  "    case $(ps -o stat= -p \"$1\") in ''|Z*) exit 0 ;; esac",
+  "    printf %s \"$(ps -o lstart= -p \"$1\" | tr -s ' ' _)\"",
+  "  fi",
+  ") 2>/dev/null",
+].mkString("\n")
+
 // The lines put before the script of a step: they write in `file`, a shell word, the process that
-// runs it and when that started (`-` where the system does not tell), and, where `scratch`, make
+// runs it and when that started (`sinceFunction`), and, where `scratch`, make
 // `mktemp` add each path it makes. A later run, or this one connected again, then waits for the step to
 // end and removes what it left (`leftoverLines`). `input` is the length of the step's input, in bytes
 // (`takeInput`). Where the file cannot be written nothing is.
 stepPrologue(file: string, scratch: bool, input: int) -> string
-  val begun =
-    s"fettle_input=$input\nfettle_step=$file\n{ fettle_l=; IFS= read -r fettle_l </proc/$$$$/stat; } 2>/dev/null || :\n"
-      + "( umask 077; set -f; set -- $fettle_l; b=-; if [ $# -ge 22 ]; then shift 21; b=$1; fi; "
-      + "printf '%s %s\\n' $$ \"$b\" >\"$fettle_step\" ) 2>/dev/null || :\n"
+  val begun = s"fettle_input=$input\nfettle_step=$file\n$sinceFunction\n"
+    + "( umask 077; printf '%s %s\\n' $$ \"$(fettle_since $$)\" >\"$fettle_step\" ) 2>/dev/null || :\n"
   if not scratch then begun
   else begun
     + "mktemp() { fettle_t=$(command mktemp \"$@\") || return; "
@@ -184,15 +199,10 @@ stepPrologue(file: string, scratch: bool, input: int) -> string
 leftoverLines(file: string, busy: string, held: string) -> string =
   [
     s"s=$file",
-    "live() {",
-    "  kill -0 \"$p\" 2>/dev/null || return 1",
-    "  [ \"$b\" = - ] && return 0",
-    "  { IFS= read -r l <\"/proc/$p/stat\"; } 2>/dev/null || return 1",
-    "  set -f; set -- $l; set +f",
-    "  [ \"$3\" != Z ] && [ \"${22}\" = \"$b\" ]",
-    "}",
+    sinceFunction,
+    "live() { [ -n \"$b\" ] && [ \"$(fettle_since \"$p\")\" = \"$b\" ]; }",
     "if [ -s \"$s\" ]; then",
-    "  p=; b=-",
+    "  p=; b=",
     "  read -r p b <\"$s\" || :",
     "  if live; then",
     s"    $busy",
