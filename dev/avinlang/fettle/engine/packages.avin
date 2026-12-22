@@ -264,7 +264,8 @@ private val dnfFunctions: string = "nl='\n'\n" + "need=; pins=\n"
 // without an answer are asked again by themselves until a call answers none of them. dnf keeps its own
 // metadata fresh, so the probe prints no index age. With `locks`, it also prints `held:<name>=` for
 // each package `dnf versionlock list` names (dnf4's `<name>-<epoch>:<version>-<release>.*` lines,
-// dnf5's `Package name: <name>`), or `versionlock=missing` where dnf has no `versionlock` command.
+// dnf5's `Package name: <name>`), `versionlock=missing` where dnf has no `versionlock` command, or
+// `versionlock-error=<dnf's last line>` where it cannot list them.
 dnfProbe(packages: Vector[(string, string)], locks: bool = false) -> string =
   "export LC_ALL=C\n"
     + "command -v rpm >/dev/null 2>&1 || { echo 'rpm is not on this host' >&2; exit 1; }\n"
@@ -282,12 +283,17 @@ dnfProbe(packages: Vector[(string, string)], locks: bool = false) -> string =
     + "exit 0"
 
 // The lines of dnf's probe that print what `dnf versionlock list` holds, each `held:<name>=` (a
-// probe's line is a key and a value).
+// probe's line is a key and a value). dnf4 loads every enabled repository before it lists the locks,
+// from root's cache with `-C`, which a login user may not be able to read and which may be empty; the
+// locks need none, so every repository is left out.
 val dnfLocks: string =
-  "if l=$(dnf -q -C versionlock list 2>/dev/null); then\n"
+  "if l=$(dnf -q -C '--disablerepo=*' versionlock list 2>&1); then\n"
     + "  printf '%s\\n' \"$l\" | awk '/^Package name: / { print \"held:\" $3 \"=\"; next } "
-    + "/^[#! ]/ || NF == 0 { next } { n = $1; sub(/-[0-9]+:.*$/, \"\", n); if (n != $1) print \"held:\" n \"=\" }'\n"
-    + "else echo versionlock=missing; fi\n"
+    + "/^[#! ]/ || NF != 1 { next } { n = $1; sub(/-[0-9]+:.*$/, \"\", n); if (n != $1) print \"held:\" n \"=\" }'\n"
+    + "else case \"$l\" in\n"
+    + "  *'No such command'*|*'Unknown argument'*) echo versionlock=missing ;;\n"
+    + "  *) echo \"versionlock-error=$(printf '%s\\n' \"$l\" | tail -n 1)\" ;;\n"
+    + "esac; fi\n"
 
 // The probe of `words` on an apk host whose files are under `root`: the installed versions from
 // apk's database, each name's entry in `/etc/apk/world` as `world:<name>=<entry>` (`nginx`, or
@@ -477,6 +483,9 @@ class PackageProvider(val root: string = ""): Provider
     if m == Dnf and hold and not versionlock and not versionlockComing(ctx) then return Err(
       versionlockMissing
     )
+    d.current.get("versionlock-error") match
+      Some(e) -> return Err(s"the packages dnf's versionlock holds cannot be read: $e")
+      None -> ()
     val held = heldOn(m, node.id.title, d.current)
     if held == hold then return Ok(d)
     val word = if hold then "hold" else "unhold"

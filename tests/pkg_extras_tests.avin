@@ -328,6 +328,53 @@ dnfLocksRun()
   assertEq(locksRead("").0, "")
   assertEq(locksRead("No such command: versionlock\n", 2).0, "versionlock=missing\n")
 
+@test("dnf's lock lines ask for no repository, whose metadata a login user may not be able to read")
+dnfLocksNoCache()
+  val dir = scratchDir("dnfcache")
+  // dnf4 as it answers a user who cannot read or write the metadata in root's cache.
+  _ = fs.writeText(
+    s"$dir/dnf",
+    "#!/bin/sh\ncase \"$*\" in\n" + "  *'--disablerepo=* versionlock list') echo 'nginx-1:1.20.1-14.el9.*' ;;\n"
+      + "  *) echo \"Error: Cache-only enabled but no cache for 'baseos'\" >&2; exit 1 ;;\nesac\n",
+  )
+  _ = local(s"chmod +x $dir/dnf")
+  assertEq(local(s"PATH=$dir:$$PATH\n$dnfLocks").out, "held:nginx=\n")
+  _ = fs.removeDirAll(dir)
+
+@test("locks dnf cannot read are an error with dnf's words, not a missing versionlock command")
+dnfLocksUnreadable()
+  val why = "Error: Unable to read version lock configuration: [Errno 13] Permission denied: '/etc/dnf/plugins/versionlock.list'"
+  assertEq(locksRead(s"$why\n", 1).0, s"versionlock-error=$why\n")
+  assertEq(locksRead(s"a warning\n$why\n", 1).0, s"versionlock-error=$why\n")
+  assertEq(locksRead("", 1).0, "versionlock-error=\n")
+  // dnf's own words for a command it lacks: dnf4's, over two lines, and dnf5's.
+  assertEq(
+    locksRead(
+      "No such command: versionlock. Please use /usr/bin/dnf --help\nIt could be a DNF plugin command, try: \"dnf install 'dnf-command(versionlock)'\"\n",
+      1,
+    ).0,
+    "versionlock=missing\n",
+  )
+  assertEq(
+    locksRead("Unknown argument \"versionlock\" for command \"dnf5\".\n", 2).0,
+    "versionlock=missing\n",
+  )
+  // Neither a hold nor a release can be planned without them; a package that sets no `hold` can.
+  val probe = s"installed:nginx=installed 1.20.1-14.el9\nversionlock-error=$why\n"
+  val refused = s"error: the packages dnf's versionlock holds cannot be read: $why"
+  assertEq(needs(pkg("nginx", 1, heldFields), "rocky93", probe), refused)
+  assertEq(needs(pkg("nginx", 1, releasedFields), "rocky93", probe), refused)
+  assertEq(needs(pkg("nginx", 1), "rocky93", probe), "=")
+
+@test("dnf's lock lines pass over what dnf says beside the locks")
+dnfLocksWarnings()
+  assertEq(
+    locksRead(
+      "Not root, Subscription Management repositories not updated\nnginx-1:1.20.1-14.el9.*\n"
+    ).0,
+    "held:nginx=\n",
+  )
+
 @test("the debconf probe reads the answer from debconf's database")
 debconfProbeRuns()
   val dir = scratchDir("debconf")
