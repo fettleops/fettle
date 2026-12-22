@@ -17,7 +17,7 @@ import dev.avinlang.fettle.kinds.{
   upgradeModeError, waitAddressError, waitContainsError, waitFieldError, waitStatusEmpty,
   waitStatusError, waitTargetOf, declaredHostKeys, knownHostError, knownHostName,
   knownHostPortError, kernelModuleError, moduleParamError, sebooleanError, sefcontextNoRoot,
-  sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError, setypeError
+  sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError, setypeError, commandGuards, nestedTry, outsideSection, sectionReboot
 }
 
 import dev.avinlang.fettle.fmt.{showExpr}
@@ -38,7 +38,7 @@ import dev.avinlang.fettle.syntax.{
   ResourceDecl, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, subExprs,
   Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValS, Variant, VariantP, WildP,
   WithE, lambdaNames, mentions, patternNames, ProgramKinds, ProgramTypes, Scopes, qualified,
-  shellHoles, shownType
+  shellHoles, shownType, Section, TryS
 }
 
 // The checker: every file of a project checked together, every mistake reported with its span, and
@@ -200,7 +200,9 @@ class Checker(
   // For each block being checked, innermost last, the sources of `on` written in it or in a block
   // inside it that name nothing visible where they stand: each name, its expression and the scope
   // there. A value the block binds later is what such a name means (decision 233).
-  private val laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
+  private var laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
+  // What was in scope where the section of a `try` being checked begins; `None` outside one.
+  private var outside: Option[List[Local]] = None
   // The calls each fn and role makes, for the cycle check, by their qualified names.
   private val calls = Table[string, Buffer[(string, Span)]]()
   // The names the `val`s of the kind being checked bind after the line being checked.
@@ -1267,6 +1269,7 @@ class Checker(
     ActionS(_, _, x) -> x
     NeedsS(_, x) -> x
     AssertS(_, _, x) -> x
+    TryS(_, x) -> x
 
   // Checks a block of statements; the bindings it makes end with it. A source of `on` that names a
   // value this block binds after it means that value; one it does not bind is left to the block
@@ -1353,6 +1356,13 @@ class Checker(
     NeedsS(_, sp) ->
       error("E0234", "`needs` belongs in a kind's block", sp, "no kind here")
       []
+    TryS(sections, sp) ->
+      if not where.inKind.isEmpty
+        error("E0234", "`try` belongs in a role's body, not in a resource's block", sp, "inside a resource")
+      if outside.isDefined then error("E0494", nestedTry, sp, "a `try` in a section")
+      for s in sections
+        if s.word == "try" then block(s.body, env, where) else section(s, env, where)
+      []
     AssertS(c, message, sp) ->
       if not where.inKind.isEmpty
         error(
@@ -1367,6 +1377,23 @@ class Checker(
         Some(m) -> mismatch(expr(m, env, Some(StrTy)), StrTy, m, "`assert`'s message")
         None -> ()
       []
+
+  // Checks the section `s` of a `try`, whose `on` and `after` name only what it declares itself.
+  private section(s: Section, env: List[Local], where: Where)
+    val (before, ons) = (outside, laterOns)
+    outside = Some(env)
+    laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
+    block(s.body, env, where)
+    outside = before
+    laterOns = ons
+
+  // Reports `e`, which `what` of a section names, when it is a value bound outside the section.
+  private inSection(e: Expr, env: List[Local], what: string) -> unit = (e, outside) match
+    (NameE(n, s), Some(outer)) -> lookupLocal(n, env) match
+      Some(l) if (l.ty is RefTy(_)) and outer.exists(o -> o.name == n and o.span == l.span) ->
+        error("E0493", outsideSection(what, n), s, "declared outside the section")
+      _ -> ()
+    _ -> ()
 
   // The type of what `for` ranges over, which must be a finite collection; answers the element.
   private forElement(over: Expr, env: List[Local]) -> Ty = expr(over, env, None) match
@@ -1385,6 +1412,12 @@ class Checker(
 
   // Checks a resource declaration, answering its reference type.
   private resource(r: ResourceDecl, env: List[Local], where: Where) -> Ty
+    if r.kind == "reboot" and outside.isDefined then error(
+      "E0494",
+      sectionReboot(""),
+      r.span,
+      "a `reboot` in a section",
+    )
     val spec = kindNamed(r.kind) match
       Some(k) -> k
       None ->
@@ -1468,7 +1501,8 @@ class Checker(
         other -> stmt(other, env, Where(where.role, r.kind))
     if (r.kind == "command"
         and not triggered
-        and not ["creates", "removes", "unless", "onlyIf", "always"].exists(
+        and outside.isEmpty
+        and not commandGuards.exists(
           f -> set.contains(f)
         ))
       error(
@@ -2631,6 +2665,7 @@ class Checker(
 
   // An expression `on` or `after` names: a resource reference, or for `after` a role's group.
   private refExpr(e: Expr, env: List[Local], what: string)
+    inSection(e, env, what)
     expr(e, env, None) match
       RefTy(_) | ErrTy -> ()
       GroupTy -> if what == "on" then error(

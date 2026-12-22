@@ -90,7 +90,12 @@ impl TriggerEdge
 
 // A host's desired state: its resources in the order they are to be applied, the ordering edges
 // between them (indices into `nodes`), and its triggers.
-data Graph(nodes: Vector[Node], edges: Vector[Edge], triggers: Vector[TriggerEdge])
+data Graph(
+    nodes: Vector[Node],
+    edges: Vector[Edge],
+    triggers: Vector[TriggerEdge],
+    tries: Vector[TryBlock] = [],
+)
 
 impl Graph
   // Whether `e` runs the other way round: `e.from` is removed, so it goes after `e.to` (section
@@ -176,6 +181,7 @@ showGraph(g: Graph) -> string
       val sources = t.sources.map(s -> g.nodes(s).id.shown).mkString(", ")
       val after = if t.runsAfter == t.target then "" else s"; runs after `${g.nodes(t.runsAfter).id.shown}`"
       out.write(s"  $sources -> ${g.nodes(t.target).id.shown} ${t.action}$after\n")
+  out.write(showTries(g))
   out.text
 
 // Builds one host's graph from the resources evaluation declares, in the order it declares them.
@@ -190,7 +196,26 @@ class GraphBuilder
   private val named = Buffer[(int, string, string, string, Span)]()
   // The services a resource's kind's `needs` names, recorded by `needs`, not yet made edges.
   private val needed = Buffer[(int, string, Span)]()
+  // The `try` blocks declared, an outer one before those in it, and those being evaluated.
+  private val tries = Buffer[TryBlock]()
+  private val openTries = Buffer[int]()
   val diagnostics = Buffer[Diagnostic]()
+
+  // Begins the `try` at `span`: every resource added until `closeTry` is one of its own.
+  openTry(span: Span)
+    openTries += tries.length
+    tries += TryBlock([], Graph([], [], []), Graph([], [], []), Graph([], [], []), span)
+
+  // Ends the innermost `try` begun, with the graphs of its sections.
+  closeTry(before: Graph, rescue: Graph, always: Graph)
+    val k = openTries.remove(openTries.length - 1)
+    tries(k) = tries(k) with {before = before, rescue = rescue, always = always}
+
+  // Makes the resource at `i` one of every open `try`.
+  private inTries(i: int) -> int
+    for k in openTries
+      if not tries(k).members.contains(i) then tries(k) = tries(k) with {members = tries(k).members ++ [i]}
+    i
 
   // Adds a resource, merging it with an identical earlier declaration of the same identity; one
   // that differs is an error showing both positions and the fields that differ. Answers its index.
@@ -215,12 +240,12 @@ class GraphBuilder
         nodes(i) = earlier with {
           calls = earlier.calls ++ node.calls.filter(c -> not earlier.calls.contains(c)),
         }
-        i
+        inTries(i)
       None ->
         val i = nodes.length
         nodes += node
         index(node.id) = i
-        i
+        inTries(i)
 
   // The index of the resource `id`, if it was declared.
   find(id: ResourceId) -> Option[int] = index.get(id)
@@ -323,7 +348,7 @@ class GraphBuilder
           Err(_) -> ()
         _ -> ()
       if root.field("recurse") == Some(BoolV(true))
-        val given = ["owner", "group", "mode", "fileMode", "timeout"].flatMap(
+        val given = ["owner", "group", "mode", "fileMode", "timeout", "mayFail"].flatMap(
           f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
         )
         val handed = add(
@@ -339,11 +364,13 @@ class GraphBuilder
         order(k, handed, Recurses, root.span)
         fresh += handed
       if root.field("purge") == Some(BoolV(true))
-        val timeout = root.field("timeout").map(v -> [("timeout", v)]).getOrElse([])
+        val policy = ["timeout", "mayFail"].flatMap(
+          f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
+        )
         val purge = add(
           Node(
             ResourceId("purge", root.id.title),
-            timeout.toList,
+            policy.toList,
             root.span,
             root.user,
             root.id.title,
@@ -354,6 +381,10 @@ class GraphBuilder
         fresh += purge
       if fresh.isEmpty then continue
       made(k) = fresh.toVector
+      for b in 0 ..< tries.length
+        if tries(b).members.contains(k)
+          val more = fresh.filter(m -> not tries(b).members.contains(m)).toVector
+          tries(b) = tries(b) with {members = tries(b).members ++ more}
       for e in edges.toVector
         if e.from == k and followsTree(e.why) and not fresh.contains(e.to)
           for m in fresh
@@ -373,11 +404,13 @@ class GraphBuilder
   private copied(root: Node, source: string, path: string, entry: TreeEntry) -> Node
     val mode = root.field(if entry.dir then "mode" else "fileMode").getOrElse(ModeV(entry.mode))
     val shared = ["owner", "group"].flatMap(f -> root.field(f).map(v -> [(f, v)]).getOrElse([]))
-    val timeout = root.field("timeout").map(v -> [("timeout", v)]).getOrElse([])
+    val policy = ["timeout", "mayFail"].flatMap(
+          f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
+        )
     val fields = (
-      if entry.dir then shared ++ [("mode", mode)] ++ timeout else [
+      if entry.dir then shared ++ [("mode", mode)] ++ policy else [
         ("source", PathV(source)),
-      ] ++ shared ++ [("mode", mode)] ++ timeout
+      ] ++ shared ++ [("mode", mode)] ++ policy
     ).toList
     val kind = if entry.dir then "directory" else "file"
     Node(identityOf(kind, path, fields), fields, root.span, root.user, root.id.title, root.calls)
@@ -426,6 +459,7 @@ class GraphBuilder
       triggers.map(
         t -> TriggerEdge(t.sources.map(s -> position(s)), position(t.target), t.action, t.span)
       ).toVector,
+      tries.map(b -> b with {members = b.members.map(m -> position(m)).sorted}).toVector,
     )
 
   // Orders each git checkout after the files of its account's SSH and git configuration that the

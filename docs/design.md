@@ -5300,3 +5300,96 @@ user.
     comment early, is E0471; both at `fettle check` when the marker (and for E0471 the text) are
     literals, in a template too, and at evaluation for computed ones. More than two arguments, a
     non-string or a named argument is E0267, as any built-in function's.
+360. **Recovery: `before`, `try`, `rescue` and `always`, blocks around resources** (2026-12-22;
+    Ansible's `block`/`rescue`/`always`). Review with the user. (a) A role's body may hold
+
+    ```
+    before
+      command "maintenance on"
+        run = cmd"/srv/app/bin/app down"
+    try
+      command "migrate"
+        run = cmd"/srv/app/bin/app migrate"
+        onlyIf = cmd"/srv/app/bin/app migrate --pending"
+    rescue
+      command "restore the database"
+        run = cmd"/srv/app/bin/restore"
+    always
+      command "maintenance off"
+        run = cmd"/srv/app/bin/app up"
+    ```
+
+    in that order, each block written once, `try` with at least one of the others. What `try` holds
+    is declared as anywhere else: planned, compared, counted and applied in the order of 4.4. The
+    other three are **sections**: steps the run takes around those resources, not part of the
+    host's desired state. (b) **The block begins** at the first resource of `try` that has something
+    to do at its turn: a change, a command that runs, a `waitFor` that does not hold yet, or an action.
+    `before` runs then, just ahead of it; a resource it leaves as declared (it is probed again) is
+    not changed. Where nothing in `try` has anything to do, no section runs, so a second apply of a
+    maintenance block changes nothing and `before` needs no guard repeating the migration's. (c)
+    `rescue` runs when a resource of `try`, or an action on one, has failed, after the last of them;
+    `always` runs after that whenever the block began or something in it failed. The block ends after
+    its last resource, a removal included, which runs with the host's other removals (135). (d) **A
+    section holds resources, not only actions**: restoring the previous file or link is a
+    resource. It is a small program of its own, probed when it runs, with its own ordering and
+    triggers, so it may declare again, with other fields, what `try` declares (`E0401` compares only
+    within one section), as putting the previous release back has to. A `command` in a section
+    needs neither a guard nor `always = true` (`E0222`): the block says when it runs. Values bound
+    before the block are visible in it, computed before anything is applied as all of fettle's are
+    (`host.file(…)` reads what was there before the deploy); those bound in `try` are not, as in any
+    block. (e) A section's `on` or `after` naming a resource declared outside it is `E0493`: that
+    resource is not applied with it, so the trigger could never fire. A `reboot`, or a `try`, in a
+    section, directly or through a role it calls, is `E0494`: a host is never restarted after a
+    failure (255), and recovery is straight steps. A `try` may stand inside a `try`; the inner one
+    ends first, and a failure in it is a failure of the outer one too. (f) The four words are
+    keywords only alone on their line, so a name, a field (`always = true`) or a kind's parameter
+    keeps them. (g) Not chosen: `on failed x -> action`, which can only run an action a kind
+    offers, so it cannot put a file back; and undoing by itself what `try` changed, which is
+    right for a file and wrong for a package, a database or a command.
+361. **A rescued failure is still a failure.** Review with the user. (a) The host is failed and the
+    exit status 1, where Ansible's `rescue` clears the failure: status 0 means the host is as the
+    program declares, and after a rescue it is not. The ending lists the failure with its command
+    and output as always, then `rescued: web1 the `try` at deploy.fettle:12: 2 changed`. The
+    resources that depend on the failed one are skipped as 5.5 says, and independent ones after the
+    block go on; a failure that stops the host (a `waitFor`, a timeout, `--stop-on-failure`) still
+    stops it, but the sections of a block that began run first, `--stop-on-failure` not cutting
+    them short. (b) The next plan shows what `try` still has to do, as the host is not as
+    declared, and nothing of the sections beyond their place around it. After a run in which
+    nothing failed the plan is clean. (c) An action the failed run left pending on a resource a
+    section declares too runs with the section, once (39): a service restarted by the rescue is
+    not restarted again for the release that was taken back. (d) **`before` failing** skips every
+    resource of `try` (`the `before` of its `try` … failed`), counts as the block failing, and
+    `rescue` and `always` run. **`rescue` failing** is reported beside the first failure, and
+    `always` still runs. **`always` failing** fails the host. (e) `retries` (235) are all spent
+    before a resource has failed, so before a rescue; a section's resources have their own.
+362. **`always` is owed until it has run.** Review with the user. Before the block's first step the
+    engine writes `{"always":"command maintenance off"}`, the resources of the section, to the
+    pending record (4.6), and clears it once `always` has run without a failure. Ctrl-C, a lost
+    machine or `--host-timeout` therefore leaves it on the host: the next plan shows the steps as
+    `pending from an earlier run`, exits 2, and the next apply runs them at the block's end, whether or
+    not `try` has anything left to do. After a timeout or a dropped connection the engine connects
+    again, once, before a section; where that fails the section does not run, the ending says so, and
+    `always` stays owed. `rescue` is never owed: the next apply works on `try` itself and rescues
+    again if that fails again. A record line no block of the program matches is kept, as another
+    program's (247); a fettle that does not know the line passes over it.
+363. **The plan shows sections at their place and counts them apart.** Review with the user.
+    `before`'s steps stand ahead of the first line of `try`, `rescue`'s and `always`'s after its
+    last: `>` for one that will run, `*` (260) for one that may, which a rescue's always is, `only if
+    the `try` at deploy.fettle:12 fails`. They are named, not probed: what they find depends on what
+    the block did. They are in no count of changes or actions; the summary adds `2 steps around a
+    `try`, 1 only if it fails.` `fettle graph` lists each block with the resources it holds and its
+    sections. The apply prints a line as each section starts (`web1  rescue  the `try` at
+    deploy.fettle:12: `waitFor …` failed`) and its steps as any resource's; what they changed and
+    what failed in them count in the ending. `--only` and `--skip` choose among the resources of
+    `try`; a section follows its block. `plan` and `apply` have no `--json` yet, so nothing is added.
+364. **`mayFail = true` on any resource** (Ansible's `ignore_errors`). Review with the user. A
+    failure of its change, or of an action on it, is reported in full, `failed, as `mayFail`
+    allows`, and counted apart; it does not fail the host or the exit status, skips nothing that depends on
+    it, starts no `rescue` and stops nothing, `--stop-on-failure` and a failed `waitFor` included.
+    Its change did not happen, so the actions it triggers do not run and stay pending; an action
+    that failed stays pending too. After a timeout the connection is made again first; where that
+    fails the host fails as ever. A resource that cannot be planned is an error with it or without.
+    The entries a `directory`'s `source` makes, its `recurse` and its `purge` take it from the
+    directory. Named for what it permits, on the resource it concerns: there is no `ignoreErrors`
+    for a whole block, which hides failures nobody expected. No parameter of a declared kind may take
+    the name (`E0280`).
