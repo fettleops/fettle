@@ -85,8 +85,8 @@ requireFettle(files: Iterable[string]) -> Result[unit, string]
   Ok(())
 
 // The manifest of the package `url` at `v`, whose tree is at `dir` and which `by` needs; none where it
-// has no `fettle.hocon`. An error names the file by the package's URL: what the package is named may
-// be in the file itself.
+// has no `fettle.hocon`; one that is a link is refused, never read. An error names the file by the
+// package's URL: what the package is named may be in the file itself.
 private packageManifest(
     dir: string,
     url: string,
@@ -94,6 +94,9 @@ private packageManifest(
     by: string,
 ) -> Result[Manifest, string]
   val file = fs.join(dir, manifestFile)
+  if fs.isLink(file) then return Err(
+    s"the package `$url` holds `$manifestFile`, a symbolic link; a package's files are its own, not links"
+  )
   if not fs.exists(file) then return Ok(emptyManifest)
   val text = fs.readText(file).mapErr(e -> e.message)?
   parseManifest(

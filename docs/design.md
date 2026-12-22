@@ -1390,8 +1390,8 @@ user.
     (`env NAME`, `file PATH`, `command TEXT`, `vault FILE NAME`), or for `literal` and `concat` the
     values it is made of. `secret.command` drops one final line end; `secret.file` expands `~/`
     and reads a relative path relative to the project, as `local(…)` does, wherever fettle is run
-    from; `secret.command` runs with the project's directory as its working directory (a package's
-    too, the project's being the one that reads it); an inventory's `key` that is a relative path
+    from; `secret.command` runs with the project's directory as its working directory (a
+    package has none of these three, decision 393); an inventory's `key` that is a relative path
     is the project's file likewise, an absolute path and `~/` standing as written.
     A vault is opened, and its passphrase asked for, only when a secret from it is actually read,
     so a run that reads none of its secrets never opens it. A step that carries a secret never shows its error output, and no secret's hash is put in a
@@ -2884,8 +2884,8 @@ user.
     (g) A package's templates, `local(…)` files and `source` paths (relative to the package there,
     not absolute) are read inside it: a literal path that is absolute or holds `..` is `E0282`, a
     computed one `E0324` at evaluation, and a link that leads out of the package is no file; a
-    `.fettle` or `.tmpl` link in a package is refused at load. A package reads no vault (`E0283`):
-    secrets are the project's, passed to its roles. A package declares no `group`, `apply` or
+    `.fettle` or `.tmpl` link in a package is refused at load. A package reads no vault, and no other
+    secret of the operator's (`E0283`, decision 393): secrets are the project's, passed to its roles. A package declares no `group`, `apply` or
     `connect` (`E0158`): hosts are the project's. (h) Trust: a package is fettle source checked by
     the same checker as the project's; nothing of it runs on the operator's machine at load time. The
     manifest is read by fettle's own reader, as avin has no HOCON library. Review with the user.
@@ -5615,3 +5615,27 @@ health check then keeps a broken server from its users.
     **Elsewhere there is nothing to wait for**: neither rpm's systemd scriptlets (Rocky 9, Fedora
     44, openSUSE Leap 16) nor Arch's packages mask a unit when they are removed, and OpenRC has no
     masking, so on those hosts a mask is an administrator's.
+393. **A package reads its own files and nothing else of the operator's machine** (found 2026-12-22 by
+    a run: a role in a package wrote `content = secret.command("…")`, and `fettle plan` ran it on the
+    operator's machine, as the operator, before anything was approved, with
+    `FETTLE_VAULT_PASSWORD` in its environment). Review with the user. (a) **`secret.command`,
+    `secret.file` and `secret.env` in a package are refused by the check**, as `secret.vault` is
+    (212g) and with its code, `E0283`, whose meaning is theirs: a package's secrets are the
+    project's. The help says what to write instead: a parameter of type `secret`, which the program
+    that uses the package fills. `secret.literal` and `secret.concat` read nothing and stay. (b)
+    **Where the expression is written decides**, not where it is evaluated: every expression of a
+    package's files is refused, a role's, a function's or a kind's body, a default value, a lambda
+    or a template, and a program's own expression handed to a package's role is not. A package
+    reached through another, by `path` or by `git`, is a package too. Its `examples/` are projects
+    of their own (258) and may use all of them, and so may the package's files while it is checked
+    as the project itself, as with `secret.vault`: nobody's machine but its author's is read then.
+    (c) **A `source` follows no link out of the package.** `local(…)` never did, but a `source` was
+    held only to its spelling, so a link committed in a package, `files/x` to `~/.ssh/id_ed25519` by
+    its whole path or by `..`, was read by the plan and written to the host; so was one anywhere in
+    the tree a `directory`'s `source` names. The link is now `E0282` in the check where the path is
+    written out, and `E0324` at evaluation where it is computed, naming the link. A link to another
+    file of the package is followed as before, and a project's own `source` may be any link. A
+    fetched package's `fettle.hocon` that is a link is refused unread, as its `.fettle` files are.
+    (d) A path the package only *names* is not held back: a program that writes `local(f())` or
+    `secret.file(f())` with a package's function `f` reads what `f` answers, as the reading is the
+    program's own.

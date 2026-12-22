@@ -69,15 +69,18 @@ vaultPath(from: string, file: string) -> string = templatePath(from, file)
 // follow "which" (`does not exist`, `is a directory`), and `None` for a file that can; `vaults` what
 // a vault holds, by its path relative to the project. `packages` are the prefixes of the packages'
 // files (`ufw@v1.2.0`): a file in a package reads `local(…)` and `source` inside the package, may not
-// name a path that leaves it, and reads no vault.
+// name a path that leaves it, and reads no secret of the operator's: `secret.vault`, `secret.command`,
+// `secret.file` and `secret.env` are the project's. `linkOut` answers, for a path in a package, the
+// link there that a `source` naming it would follow out of the package.
 check(
     files: List[SourceFile],
     missing: (string) -> Option[string] = _ -> None,
     templates: List[Template] = [],
     vaults: (string) -> VaultNames = _ -> Unopened,
     packages: List[string] = [],
+    linkOut: (string) -> Option[string] = _ -> None,
 ) -> Vector[Diagnostic]
-  val c = Checker(files, missing, templates, vaults, packages)
+  val c = Checker(files, missing, templates, vaults, packages, linkOut)
   c.run()
   c.diagnostics.toVector
 
@@ -135,6 +138,12 @@ templatePath(from: string, name: string) -> string
 // Whether the path `rel`, read in a package, would leave it: an absolute path, or one with a `..`.
 leavesPackage(rel: string) -> bool = rel.startsWith("/") or rel.split("/").contains("..")
 
+// What is wrong with a `source` in a package that names `rel`, where `link`, a path in the package too,
+// is a link out of it: `rel` itself, or a file of the tree it names.
+linkOutText(rel: string, link: string) -> string =
+  if link == rel then s"`source` in a package names `$rel`, a link that leads out of the package"
+  else s"`source` in a package names `$rel`, which holds `$link`, a link that leads out of the package"
+
 // The package whose files hold `path`, of the packages' prefixes `roots` (`ufw@v1.2.0`).
 packageOf(
     path: string,
@@ -175,6 +184,7 @@ class Checker(
     val templates: List[Template],
     val vaults: (string) -> VaultNames,
     val packages: List[string] = [],
+    val linkOut: (string) -> Option[string] = _ -> None,
 )
   val diagnostics = Buffer[Diagnostic]()
   // The path of the file being checked, for `render`.
@@ -232,8 +242,6 @@ class Checker(
     Some(n) -> s"did you mean `$n`?"
     None -> ""
 
-  // `secret.vault(file, name)`: two strings. Written as literals, the file must exist beside the
-  // declaring file, and where the vault can be opened it must hold `name`.
   // `what` (`local`, `render`, `source`) in a package names `file`, which would leave the package.
   private outside(what: string, file: string, s: Span)
     error(
@@ -255,9 +263,39 @@ class Checker(
     value match
       StrE(parts, _, s) -> literalText(parts) match
         Some(t) if leavesPackage(t) -> outside("source", t, s)
-        _ -> ()
+        Some(t) ->
+          val root = packageOf(currentFile, packages).getOrElse("")
+          linkOut(s"$root/$t") match
+            Some(link) -> error(
+              "E0282",
+              linkOutText(t, link),
+              s,
+              "leads out of the package",
+              "a package's files are its own: put the file in the package, not a link to it",
+            )
+            None -> ()
+        None -> ()
       _ -> ()
 
+  // Refuses `secret.command`, `secret.file` or `secret.env`, `fn`, in a package: each would run a
+  // command or read a file or a variable on the operator's machine. Where it is written decides, so
+  // the project's own, handed to a package's role, is no error.
+  private secretInPackage(fn: string, s: Span)
+    if packageOf(currentFile, packages).isEmpty then return
+    val does = fn match
+      "command" -> "runs no command on your machine"
+      "file" -> "reads no file of yours"
+      _ -> "reads no environment variable of yours"
+    error(
+      "E0283",
+      s"a package $does: its secrets are the project's",
+      s,
+      s"secret.$fn in a package",
+      "take a parameter of type `secret`, and let the program that uses the package say where it comes from",
+    )
+
+  // `secret.vault(file, name)`: two strings. Written as literals, the file must exist beside the
+  // declaring file, and where the vault can be opened it must hold `name`.
   private checkVault(args: List[Arg], env: List[Local], s: Span)
     if packageOf(currentFile, packages).isDefined
       error(
@@ -3875,6 +3913,7 @@ class Checker(
         "env" | "file" | "command" | "literal" ->
           for a in args
             mismatch(expr(a.value, env, Some(StrTy)), StrTy, a.value, s"`secret.$fn`'s argument")
+          if fn != "literal" then secretInPackage(fn, s)
           SecretTy
         "concat" ->
           for a in args
