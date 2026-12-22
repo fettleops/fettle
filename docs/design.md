@@ -5434,8 +5434,8 @@ health check then keeps a broken server from its users.
     begins a block only before a name or a string, so a value or a field may be called `at`; a kind
     may not (E0505), since `at "x"` would then be two things. (b) **A block is one node** of the
     declaring host's graph, of the kind `at` and titled by its target, holding the target's graph;
-    `fettle graph` prints that under it. Blocks at one target are told apart by their order (`at
-    lb1`, `at lb1 #2`), counted within a `once` block, so all hosts of a run name such a block alike.
+    `fettle graph` prints that under it. Blocks at one target are told apart by their order (messages
+    say `at lb1` and `at lb1 #2`), counted within a `once` block, so all hosts of a run name such a block alike.
     For the same reason a block in a `once` at the declaring host is a block at that host, not its
     body. (c) **A value names a resource and its graph**: where both hosts have a `package app`, `on
     app` is the one the name was bound to. (d) **An `on` in a block that names the declaring host's
