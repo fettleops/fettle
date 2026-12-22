@@ -101,7 +101,7 @@ private pinned(v: string) -> List[(string, Value)] = [("version", StrV(v))]
 
 private held(on: bool) -> List[(string, Value)] = [("hold", BoolV(on))]
 
-private val absent: List[(string, Value)] = [("present", BoolV(false))]
+private val declaredAbsent: List[(string, Value)] = [("present", BoolV(false))]
 
 // --- pacman ----------------------------------------------------------------------------------------
 
@@ -225,7 +225,7 @@ pacmanNeeds()
     "error: `xfce4` is a group of packages, not a package: declare the packages of it you want (`pacman -Sg xfce4` lists them)",
   )
   assertEq(
-    need(archHost, [pkg("virtual", 1, absent)], archProbe),
+    need(archHost, [pkg("virtual", 1, declaredAbsent)], archProbe),
     "- remove 1.0-1 (`virtual` is provided by `demo`, which is removed)",
   )
 
@@ -253,7 +253,7 @@ pacmanRefused()
 pacmanSteps()
   val up = upgradeOf("full")
   val nodes = [
-    pkg("virtual", 1, absent),
+    pkg("virtual", 1, declaredAbsent),
     pkg("nginx", 2, held(true)),
     pkg("tree", 3, pinned("2.1.0-1")),
     pkg("vim", 4, held(false)),
@@ -286,13 +286,16 @@ pacmanSteps()
   assertEq(need(archHost, [pkg("linux", 1, held(true))], archProbe), "=")
   // pacman removes a held package and keeps its IgnorePkg, unless the program releases it.
   val heldDemo = archProbe + "held:demo=demo\n"
-  assertEq(stepsOn(archHost, [pkg("demo", 1, absent)], heldDemo), "pacman -R --noconfirm demo")
   assertEq(
-    stepsOn(archHost, [pkg("demo", 1, absent ++ held(false))], heldDemo),
+    stepsOn(archHost, [pkg("demo", 1, declaredAbsent)], heldDemo),
+    "pacman -R --noconfirm demo",
+  )
+  assertEq(
+    stepsOn(archHost, [pkg("demo", 1, declaredAbsent ++ held(false))], heldDemo),
     "remove from IgnorePkg in /etc/pacman.conf: demo\npacman -R --noconfirm demo",
   )
   assertEq(
-    need(archHost, [pkg("demo", 1, absent ++ held(false))], archProbe + "held:demo=de*\n"),
+    need(archHost, [pkg("demo", 1, declaredAbsent ++ held(false))], archProbe + "held:demo=de*\n"),
     "error: `demo` is held by the pattern `de*` of `IgnorePkg` in pacman's configuration, which may hold other packages: release it there",
   )
 
@@ -507,11 +510,11 @@ zypperSteps()
   )
   // zypper removes nothing that is locked, and a package that is gone has nothing to hold.
   assertEq(
-    stepsOn(suseHost, [pkg("demo", 1, absent)], suseProbe),
+    stepsOn(suseHost, [pkg("demo", 1, declaredAbsent)], suseProbe),
     s"$zypper removelock demo\n$zypper remove demo",
   )
   // A lock by a pattern stops the change, and is not fettle's to lift.
-  for n in [pkg("demo", 1, absent), pkg("demo", 1, latest())] do assertEq(
+  for n in [pkg("demo", 1, declaredAbsent), pkg("demo", 1, latest())] do assertEq(
     need(suseHost, [n], suseProbe.replace("held:demo=demo", "held:demo=dem*")),
     "error: `demo` is held by the pattern `dem*` of a zypper lock, which may hold other packages: release it there",
   )
@@ -686,7 +689,7 @@ pkgNeeds()
     s"$pkgRun unlock -y demo\n$pkgRun install -y nginx-1.28.0,3 demo\n$pkgRun lock -y demo",
   )
   assertEq(
-    stepsOn(bsdHost, [pkg("tree", 1, pinned("2.1.0")), pkg("demo", 2, absent)], bsdProbe),
+    stepsOn(bsdHost, [pkg("tree", 1, pinned("2.1.0")), pkg("demo", 2, declaredAbsent)], bsdProbe),
     s"$pkgRun unlock -y demo\n$pkgRun delete -y demo\n$pkgRun install -y -f tree-2.1.0",
   )
 
