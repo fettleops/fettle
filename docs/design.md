@@ -5577,9 +5577,9 @@ health check then keeps a broken server from its users.
     not reload still uses what it read earlier. A search of the program for the directory's path
     would find some of these and miss the rest, and an `after` would leave every program to
     discover the hole by an outage. So a purge with something to remove is skipped when any other
-    resource or action of the host failed, or a `once` block's was not done by the host that was to do it (343),
-    as a restart of the host is (255). What it holds back is
-    only late: the next apply in which nothing fails removes it. (b) **It runs after every other
+    resource or action of the host failed, or a `once` block's was not done by the host that was to
+    do it (343), as a restart of the host is (255). What it holds back is only late: the next apply
+    in which nothing fails removes it. (b) **It runs after every other
     resource**, the other removals included, which 168 left on either side of it, so a link that
     could not be removed holds back the purge of what it points at. Purges run among themselves in
     the reverse of the declared order, and one that fails holds the next. (c) **It says why**:
