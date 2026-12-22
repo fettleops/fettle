@@ -729,7 +729,8 @@ text files under 256 KiB whose content is not a secret; otherwise sizes and `cha
 5. **Removals run in reverse.** A resource declared `present = false` is removed after everything that
    is created or changed, and the removals run in the reverse of the order above: whatever must exist
    before X to create it is removed after X (a user before its groups, a file before its directory, a
-   cron job before its user, a service stopped before its package goes) (decision 135).
+   cron job before its user, a service stopped before its package goes) (decision 135). A
+   directory's `purge` comes after every one of them (decision 390).
 
 A trigger is no ordering: it orders only its action, never the resource the action runs on (4.6,
 decision 233).
@@ -883,7 +884,9 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 
 - **Within a host:** a failed resource skips everything that depends on it (by any edge in 4.4,
   including triggers), and independent resources continue (Puppet's behaviour).
-  `--stop-on-failure` stops the host at its first failure.
+  `--stop-on-failure` stops the host at its first failure. Two things wait for the whole host: once
+  anything on it failed, it is not restarted (decision 255) and no directory is purged (decision
+  390).
 - **Across hosts:** other hosts continue; `--max-failures N` stops starting new hosts.
 - **Unreachable** (connection, handshake, host key, authentication) is its own outcome, so a summary
   separates "the network is wrong" from "the program is wrong".
@@ -2371,8 +2374,8 @@ user.
     directory declared absent takes neither `source` nor `purge``) where it is computed. Review
     with the user.
 168. **A purge is a resource of its own, `purge <path>`, which runs with the removals** (135): it is
-    made with the directory, ordered after it, and stands among what is removed, after everything
-    created or changed and in the reverse order, so a tree's new files are in place before its old
+    made with the directory, ordered after it, and stands last among what is removed (390), after
+    everything created or changed, so a tree's new files are in place before its old
     ones go. It counts as one resource to remove in the plan's summary however many entries
     it removes, applies as one `rm -rf -- <entries>` step, and probes again after it to verify that
     nothing undeclared is left. It is a source of every trigger on its directory, so a purge that
@@ -5300,3 +5303,51 @@ user.
     comment early, is E0471; both at `fettle check` when the marker (and for E0471 the text) are
     literals, in a template too, and at evaluation for computed ones. More than two arguments, a
     non-string or a named argument is E0267, as any built-in function's.
+390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
+    Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
+    it was refused by its `validate`, so the old one stayed, and the purge then deleted the old
+    certificate that Caddyfile still names. Caddy ran on from memory and would not have started
+    again). Review with the user. (a) **The rule is the whole host's.** What a purge removes is what
+    the program no longer declares, and it is safe to remove only once whatever used it has moved
+    on. Which resource that is cannot be known: a configuration names a file by its path, by a path
+    relative to a setting, through a link, by a pattern or by its directory, and a service that did
+    not reload still uses what it read earlier. A search of the program for the directory's path
+    would find some of these and miss the rest, and an `after` would leave every program to
+    discover the hole by an outage. So a purge with something to remove is skipped when any other
+    resource or action of the host failed, as a restart of the host is (255). What it holds back is
+    only late: the next apply in which nothing fails removes it. (b) **It runs after every other
+    resource**, the other removals included, which 168 left on either side of it, so a link that
+    could not be removed holds back the purge of what it points at. Purges run among themselves in
+    the reverse of the declared order, and one that fails holds the next. (c) **It says why**:
+    ``skipped: web1 purge /etc/caddy/sites: `file /etc/caddy/Caddyfile` did not apply, and may still
+    need what the purge removes``. The host has failed already, so the exit status is no different. A
+    purge with nothing to remove is `ok` whatever failed. (d) **A skipped purge holds back no
+    action.** It is a source of the triggers on its directory (168), and a skipped source leaves its
+    action pending; but it changed nothing the action is to follow, so `on site -> reload` runs for
+    the files that were written, unless the directory or one of its entries failed. (e) A run of
+    part of the program (`--only`, `--skip`) purges a directory it selects as the plan shows: what
+    it leaves out has not failed. No diagnostic code: these are outcomes of an apply.
+391. **A unit its package's removal masked waits for the package planned before it** (found
+    2026-12-22: `apt-get remove caddy`, then a plan whose `package "caddy"` was to install and whose
+    `service "caddy"` could not be planned, being masked). Review with the user. Some packages mask
+    their unit as they are removed and not purged, so that nothing starts what is no longer there
+    (Caddy's own package, and those built with older versions of debhelper; Debian 12's nginx and
+    cron do not). They do it with `deb-systemd-helper`, which records the unit under
+    `/var/lib/systemd/deb-systemd-helper-masked` (`deb-systemd-user-helper-masked` for users' units)
+    and, when the package is installed, unmasks what it recorded and nothing else. (a) **The
+    probe reads that record** (`masker=package`), so the plan knows whose mask it is. A recorded one is
+    left to a `package`, `command` or `archive` before the service that is still to apply, as 229
+    leaves a missing program: `~ service caddy start, enable (masked until its package is
+    installed)`. At its turn the service is probed again and judged as any other. (b) **An
+    administrator's mask is refused by the plan, as before**, even with a package to install before
+    it: that install would not unmask it. Deferring every mask to the apply, with no record read,
+    would have found that only after the packages and files before the service had changed. (c) With
+    no install before it, or a mask still there at the service's turn, the error says what
+    happened: ``the removal of its package left `caddy` masked, so it cannot be started or enabled;
+    install the package before it, or declare `masked = false` to unmask it``, or, where that
+    package failed, ``the removal of its package left `caddy` masked, and `package caddy` failed``.
+    (d) The install may start the unit before its configuration is written, so, as for a unit not
+    installed yet, its planned start is not taken to do the work of a reload or a restart. (e)
+    **Elsewhere there is nothing to wait for**: neither rpm's systemd scriptlets (Rocky 9, Fedora
+    44, openSUSE Leap 16) nor Arch's packages mask a unit when they are removed, and OpenRC has no
+    masking, so on those hosts a mask is an administrator's.

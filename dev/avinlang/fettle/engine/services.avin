@@ -8,7 +8,8 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // probe prints `load=` (`loaded`, `masked` or `not-found`), `enabled=` (systemd's `is-enabled` word,
 // or `enabled` or `disabled` for OpenRC's default runlevel), `active=` (`is-active`'s word, or
 // `active` or `inactive` from `rc-service … status`) and, on systemd, `reload=yes` when the unit's
-// file changed on disk since systemd last read it. A service of a user's own manager (`user`) is
+// file changed on disk since systemd last read it, and `masker=package` when a package's removal
+// masked the unit (decision 391). A service of a user's own manager (`user`) is
 // probed through that manager, after `account=`, `linger=` and `manager=` say whether the user
 // exists, lingers, and has its manager running.
 //
@@ -88,16 +89,25 @@ private unitsChanged(ctx: Context, user: Option[string]) -> bool
     i -= 1
   false
 
-// The probe of the service `s` (a shell word) on the system's systemd.
-systemdProbe(s: string) -> string = s"export LC_ALL=C\nu=$s\n" + unitLines("systemctl")
+// Where Debian's `deb-systemd-helper` keeps its records.
+val helperRecords: string = "/var/lib/systemd"
+
+// The probe of the service `s` (a shell word) on the system's systemd, `records` (a shell word too)
+// holding the records of `deb-systemd-helper`.
+systemdProbe(s: string, records: string = helperRecords) -> string =
+  s"export LC_ALL=C\nu=$s\n" + unitLines("systemctl", s"$records/deb-systemd-helper-masked")
 
 // The lines that print a unit's state, `ctl` running systemctl for its manager. `is-enabled` says
-// only `alias` of another name of a unit, enabled or not, so the unit itself (its `Id`) is asked.
-private unitLines(ctl: string) -> string =
+// only `alias` of another name of a unit, enabled or not, so the unit itself (its `Id`) is asked. A
+// package that masks its unit as it is removed does it with `deb-systemd-helper`, which records the
+// unit in the directory `masks` and unmasks what it recorded, and nothing else, when the package is
+// installed again: a mask an administrator made is not recorded there.
+private unitLines(ctl: string, masks: string) -> string =
   s"printf 'load=%s\\n' \"$$($ctl show -p LoadState --value \"$$u\" 2>/dev/null)\"\n"
     + s"e=$$($ctl is-enabled \"$$u\" 2>/dev/null)\n"
     + s"if [ \"$$e\" = alias ]; then e=$$($ctl is-enabled \"$$($ctl show -p Id --value \"$$u\")\" 2>/dev/null); fi\n"
     + "printf 'enabled=%s\\n' \"$e\"\n"
+    + s"if [ \"$$e\" = masked ] && [ -e $masks/\"$$($ctl show -p Id --value \"$$u\")\" ]; then echo masker=package; fi\n"
     + s"printf 'active=%s\\n' \"$$($ctl is-active \"$$u\" 2>/dev/null)\"\n"
     + s"printf 'reload=%s\\n' \"$$($ctl show -p NeedDaemonReload --value \"$$u\" 2>/dev/null)\""
 
@@ -115,7 +125,12 @@ private userPrelude(who: string, probe: bool) -> string =
 
 // The probe of the service `s` of the user `who` (both shell words), whose lingering is recorded in
 // `lingerDir`: the account, its lingering, its manager, and the unit's state when the manager runs.
-userProbe(s: string, who: string, lingerDir: string) -> string =
+userProbe(
+    s: string,
+    who: string,
+    lingerDir: string,
+    records: string = helperRecords,
+) -> string =
   s"export LC_ALL=C\nu=$s\n"
     + userPrelude(who, true)
     + "echo account=present\n"
@@ -123,7 +138,7 @@ userProbe(s: string, who: string, lingerDir: string) -> string =
     + "m=$(systemctl is-active \"user@$uid.service\" 2>/dev/null)\n"
     + "echo \"manager=$m\"\n"
     + "[ \"$m\" = active ] || exit 0\n"
-    + unitLines("sc")
+    + unitLines("sc", s"$records/deb-systemd-user-helper-masked")
 
 // The probe of the service `s` on OpenRC: whether its script exists, whether it is in the default
 // runlevel, and whether it is started.
@@ -136,7 +151,8 @@ openrcProbe(s: string) -> string =
 // What the probe found of a service: whether its unit or script exists, whether it is masked and
 // whether only until the next boot (`runtime`, a mask under `/run`), whether it is enabled (`None`
 // where the init system decides: a static, indirect, generated or transient unit), whether it runs,
-// and whether systemd must reload its units first.
+// whether systemd must reload its units first, and whether its mask is the one its package left when
+// it was removed (`leftover`), which installing the package takes away.
 data ServiceState(
     known: bool,
     masked: bool,
@@ -144,6 +160,7 @@ data ServiceState(
     enabled: Option[bool],
     running: bool,
     reload: bool,
+    leftover: bool = false,
 )
 
 // The state of a service in what its probe printed.
@@ -168,6 +185,7 @@ serviceState(p: Probed) -> ServiceState
     enabled,
     running,
     p.value("reload") == "yes",
+    masked and p.value("masker") == "package",
   )
 
 // The boolean field `field` of `node`, if set.
@@ -227,16 +245,24 @@ private linesFor(user: Option[string]) -> Result[(Lines, string), string] = user
     val who = quote(w)?
     Ok((Lines("sc", s"runuser -u $who -- systemctl --user"), userPrelude(who, false)))
 
-// The provider of `service`; a user's lingering is recorded in `lingerDir`, as logind keeps it.
-class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provider
+// The mask the removed package of the service `name` left, which installing it takes away.
+private leftoverMask(name: string) -> Lack =
+  Lack(s"the removal of its package left `$name` masked", n -> mayInstall(n), titled([name]))
+
+// The provider of `service`; a user's lingering is recorded in `lingerDir`, as logind keeps it, and
+// the units packages masked under `records`, as `deb-systemd-helper` keeps them.
+class ServiceProvider(
+    val lingerDir: string = "/var/lib/systemd/linger",
+    val records: string = helperRecords,
+): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     if not validServiceName(node.id.title) then return Err(s"`${node.id.title}` is not a service name")
     val s = quote(node.id.title)?
     val user = serviceUser(node)?
     initOf(ctx)? match
       "Systemd" -> user match
-        Some(w) -> Ok([Shell(userProbe(s, quote(w)?, quote(lingerDir)?))])
-        None -> Ok([Shell(systemdProbe(s))])
+        Some(w) -> Ok([Shell(userProbe(s, quote(w)?, quote(lingerDir)?, quote(records)?))])
+        None -> Ok([Shell(systemdProbe(s, quote(records)?))])
       _ -> Ok([Shell(openrcProbe(s))])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
@@ -299,9 +325,18 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
       return Ok(Delta(Modify, words.mkString(", ") + note, changes.toVector, None, p))
     val state = serviceState(p)
     if masked.isEmpty and state.masked and (running == Some(true) or enabled == Some(true))
-      return Err(
-        s"`$name` is masked, so it cannot be started or enabled; declare `masked = false` to unmask it"
-      )
+      if not state.leftover
+        return Err(
+          s"`$name` is masked, so it cannot be started or enabled; declare `masked = false` to unmask it"
+        )
+      // The package's install unmasks it, so the unit is judged once that has had its turn.
+      leftToEarlier(
+        node,
+        ctx,
+        leftoverMask(name),
+        s"the removal of its package left `$name` masked, so it cannot be started or enabled; install the package before it, or declare `masked = false` to unmask it",
+      )?
+      note = " (masked until its package is installed)"
     // A masked unit is read from no file, so what systemd says of its files is not a reason to
     // reload (systemd 252 says `NeedDaemonReload=yes` of a masked unit with a drop-in directory,
     // after a reload too).
@@ -406,10 +441,12 @@ class ServiceProvider(val lingerDir: string = "/var/lib/systemd/linger"): Provid
 
   // A change that starts the service does what a start, a restart or a reload would: the service
   // reads its configuration as it starts. A service not installed when it was probed may be started
-  // by its package's install, so only a start found to be needed once it is known counts.
+  // by its package's install, so only a start found to be needed once it is known counts; so may one
+  // whose package's removal left it masked, unless the change itself unmasks it.
   override changeDoes(node: Node, delta: Delta, action: string, ctx: Context) -> bool =
-    (action == "start" or action == "restart" or action == "reload") and serviceState(
-      delta.current
-    ).known and delta.changes.exists(
+    val state = serviceState(delta.current)
+    val unmasks = delta.changes.exists(c -> c.field == "masked")
+    val settled = state.known and (not state.leftover or unmasks)
+    (action == "start" or action == "restart" or action == "reload") and settled and delta.changes.exists(
       c -> c.field == "running" and c.after == "true"
     ) and not delta.changes.exists(c -> c.field == "masked" and c.after == "true")

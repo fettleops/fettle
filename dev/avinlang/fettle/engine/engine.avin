@@ -1094,7 +1094,8 @@ class Engine(
     folded.clear()
 
   // The resource that failed in this run, if one did. A host is not restarted after that: what failed
-  // may be what it needs to start again.
+  // may be what it needs to start again. Nor is a directory purged: what failed may be what was to
+  // stop using an entry the purge removes (decision 390).
   private failedBefore(outcomes: Buffer[Outcome]) -> Option[int]
     val k = outcomes.indexWhere(o -> o match
       Failed(_) -> true
@@ -1390,12 +1391,14 @@ class Engine(
 
   // The source of a trigger of the action `a` on the resource at `j`, or of an action whose work it
   // does, that failed or was skipped, if one did: the action does not run, and stays pending for the
-  // next run.
+  // next run. A `purge` that was skipped changed nothing the action is to follow, and the directory
+  // it is of, another source, says whether what the action needs is there.
   private sourceBlocked(g: Graph, j: int, a: string, outcomes: Buffer[Outcome]) -> Option[int]
     for t in g.triggers
       if t.target == j and (t.action == a or subsumes(j, g, a, t.action))
         for s in t.sources
-          if outcomes(s).blocks then return Some(s)
+          val heldPurge = g.nodes(s).id.kind == "purge" and outcomes(s) is Skipped(_)
+          if outcomes(s).blocks and not heldPurge then return Some(s)
     None
 
   // What the resource at `i` needs now: the plan's finding, or a fresh probe once the host has
@@ -1458,6 +1461,10 @@ class Engine(
       return Unchanged
     if delta.op == Wait then return poll(provider, node, delta)
     if delta.op == Reboot(false) then return restart(plan, i, provider, outcomes, record, fired)
+    if node.id.kind == "purge"
+      failedBefore(outcomes) match
+        Some(k) -> return Skipped(k)
+        None -> ()
     awaitedFailure(plan.entries(i).awaits) match
       Some(f) -> return Failed(f)
       None -> ()
