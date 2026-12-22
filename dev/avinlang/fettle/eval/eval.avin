@@ -35,10 +35,11 @@ import dev.avinlang.fettle.syntax.{
   CallS, CmdE, ConnectD, commandWords, DataD, DataDecl, Decl, Diagnostic, DurationE, Expr, ExprP,
   FailE, FieldE, FieldInit, FieldS, FnD, FnDecl, ForE, ForS, GroupD, GroupDecl, HostDecl, IfE, IfS,
   IntE, IsE, KindDecl, LambdaE, LineP, ListE, LitP, MapE, MatchE, MatchS, ModeE, NameE, NamedT,
-  ListOfT, MapOfT, NeedsS, NoneE, OnS, OptionalT, Param, Pattern, Pos, ReE, RefT, ResourceDecl,
-  ResourceS, RoleD, RoleDecl, Scopes, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, Template,
-  TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValDecl, ValS, Variant, VariantP, WildP,
-  WithE, lambdaNames, mentions, patternNames, qualified, ProgramKinds, ProgramTypes, shellHoles
+  ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, Pos, ReE, RefT,
+  ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, ShE, SizeE, SourceFile, Span, Stmt, StrE,
+  StrPart, Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValDecl, ValS,
+  Variant, VariantP, WildP, WithE, lambdaNames, mentions, patternNames, qualified, ProgramKinds,
+  ProgramTypes, shellHoles
 }
 
 // The evaluator: a checked program, the inventory in it and one host's facts, into that host's
@@ -128,6 +129,8 @@ class Evaluator(
   private var made = Buffer[ResourceId]()
   // The qualified names of the roles being called, the outermost first.
   private var calling: List[string] = []
+  // The place in the program of the `once` block being run, empty outside one (decision 343).
+  private var once = ""
   // For each block being run, innermost last, the triggers written in it or in a block inside it
   // that name a value the block binds after them (decision 233), made once the block has bound it.
   private val laterOns = Buffer[Buffer[LaterOn]]()
@@ -799,6 +802,9 @@ class Evaluator(
       val who = text(expr(u, env))
       block(body, env, who)
       env
+    OnceS(body, name, sp) ->
+      val ids = onceBlock(body, env, user, sp)
+      if name.isEmpty then env else (name, GroupV(ids)) :: env
     AssertS(c, message, sp) ->
       // A condition or a message that stops on its own (`fail`, an overflow) has reported already.
       if not truth(expr(c, env)) and not stopped
@@ -806,6 +812,28 @@ class Evaluator(
         if not stopped then error("E0315", m, sp, "`assert`")
       env
     _ -> env
+
+  // Runs the `once` block written at `span`, whose resources one host of the run applies for all of
+  // them, and which is a barrier (decisions 340 and 343); answers the resources it declared. One in a
+  // role called in another `once` block is part of that one.
+  private onceBlock(
+      body: List[Stmt],
+      env: List[(string, Value)],
+      user: string,
+      span: Span,
+  ) -> List[ResourceId]
+    val outer = made
+    made = Buffer[ResourceId]()
+    val around = once
+    if once.isEmpty then once = span.place
+    val start = builder.count
+    block(body, env, user)
+    once = around
+    val mine = made.toList
+    outer ++= mine
+    made = outer
+    builder.barrier(start, mine.flatMap(id -> builder.find(id).toList).toVector.distinct, span)
+    mine
 
   // Declares a resource: its title and fields evaluated, its references, triggers and `after`s made
   // edges. Answers its identity.
@@ -844,7 +872,7 @@ class Evaluator(
         _ -> ()
     val fields = spec.allFields.flatMap(f -> given.get(f.name).map((v, _) -> (f.name, v)).toList)
     val id = identityOf(r.kind, title, fields)
-    val index = builder.add(Node(id, fields, r.span, user, calls = [calling]))
+    val index = builder.add(Node(id, fields, r.span, user, calls = [calling], once = once))
     made += id
     for t in titleRefs
       builder.find(t).foreach(from -> builder.order(from, index, Reference("title"), r.span))
@@ -951,7 +979,7 @@ class Evaluator(
       p -> (p.name, bound.find((n, _) -> n == p.name).map((_, v) -> text(v)).getOrElse(""))
     )
     val id = ownKeyResource(kind, title, keys)
-    val index = builder.add(Node(id, fields, r.span, user, calls = [calling]))
+    val index = builder.add(Node(id, fields, r.span, user, calls = [calling], once = once))
     made += id
     for (field, t) in refs
       builder.find(t).foreach(from -> builder.order(from, index, Reference(field), r.span))

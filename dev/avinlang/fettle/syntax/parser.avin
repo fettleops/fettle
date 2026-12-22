@@ -919,6 +919,7 @@ object Grammar: TokenParsers[Token]
     | forStmt
     | matchStmt
     | asStmt
+    | onceStmt
     | onStmt
     | afterStmt
     | assertStmt
@@ -971,6 +972,7 @@ object Grammar: TokenParsers[Token]
   lazy val valStmt: P[Stmt] = kw("val") ~! (typedVal | untypedVal) ^^ (match (v, s) -> s match
     ResourceS(r, n, x) -> ResourceS(r, n, v.extent.through(x))
     CallS(c, after, n, x) -> CallS(c, after, n, v.extent.through(x))
+    OnceS(b, n, x) -> OnceS(b, n, v.extent.through(x))
     ValS(p, t, e, x) -> ValS(p, t, e, v.extent.through(x))
     other -> other)
 
@@ -982,14 +984,15 @@ object Grammar: TokenParsers[Token]
       match ((p, t), e) -> ValS(p, Some(t), e, e.extent)
     )
 
-  // `pattern = value`, after a `val`: a value, a resource or a role call.
-  lazy val untypedVal: P[Stmt] = pattern ~ (sym("=") ~> (valResource | valBlock | valValue)) ^^ (match (p, rhs) ->
+  // `pattern = value`, after a `val`: a value, a resource, a role call or a `once` block.
+  lazy val untypedVal: P[Stmt] = pattern ~ (sym("=") ~> (valResource | valOnce | valBlock | valValue)) ^^ (match (p, rhs) ->
     val bound = p match
       BindP(n, _) -> n
       _ -> ""
     rhs match
       ResourceS(r, _, s) -> ResourceS(r, bound, s)
       CallS(c, after, _, s) -> CallS(c, after, bound, s)
+      OnceS(b, _, s) -> OnceS(b, bound, s)
       ValS(_, _, e, s) -> ValS(p, None, e, s)
       other -> other)
 
@@ -1041,6 +1044,18 @@ object Grammar: TokenParsers[Token]
   lazy val asStmt: P[Stmt] = kw("as") ~! (expr ~ (newline ~> block))
     ^^ (
       match (a, (u, body)) -> AsS(u, body, blockSpan(a.extent.through(u.extent), body))
+    )
+
+  // `once` alone on its line, and its block. The word is no keyword: nothing else that starts a
+  // statement is one name alone on its line, so a value, a field or a role may be called `once`.
+  lazy val onceStmt: P[Stmt] = guard(kw("once") ~ newline) ~> onceBlock
+
+  // `once` as a `val`'s value: the block when one is indented under it, else the value of that name.
+  lazy val valOnce: P[Stmt] = guard(kw("once") ~ newline ~ indent) ~> onceBlock
+
+  lazy val onceBlock: P[Stmt] = kw("once") ~! (newline ~> block)
+    ^^ (
+      match (o, body) -> OnceS(body, "", blockSpan(o.extent, body))
     )
 
   lazy val onStmt: P[Stmt] = kw("on") ~! (refs ~ (sym("->") ~> name) <~ newline)

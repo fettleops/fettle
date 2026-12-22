@@ -9,7 +9,9 @@ import dev.avinlang.fettle.syntax.{Diagnostic, Span}
 // them, where it was declared, the user it runs as (`as "postgres"`), empty for the default, and the
 // path of the `directory` whose `source`, `purge` or `recurse` made it, empty for a resource declared
 // itself (decisions 163, 166 and 252). `calls` holds, for each place the program declares it, the qualified names
-// of the roles being called there, the outermost first (decision 248).
+// of the roles being called there, the outermost first (decision 248). `once` is the place in the
+// program of the `once` block that holds it (`site.fettle:12:3`), which tells the block apart on every
+// host of a run, and empty for a resource outside one (decision 343).
 data Node(
     id: ResourceId,
     fields: List[(string, Value)],
@@ -17,6 +19,7 @@ data Node(
     user: string,
     tree: string = "",
     calls: List[List[string]] = [],
+    once: string = "",
 )
 
 impl Node
@@ -74,6 +77,9 @@ data Why
   Answers
   // `from` is a package held from upgrades, which the `upgrade` `to` comes after (decision 298).
   Holds
+  // One of them is in a block that what is declared before it comes before, and what is declared after
+  // it after (decision 340). It holds as it stands, a removal's too.
+  Barrier
 
 // `to` comes after `from`, because of `why`, as written at `span`.
 data Edge(from: int, to: int, why: Why, span: Span)
@@ -94,8 +100,8 @@ data Graph(nodes: Vector[Node], edges: Vector[Edge], triggers: Vector[TriggerEdg
 
 impl Graph
   // Whether `e` runs the other way round: `e.from` is removed, so it goes after `e.to` (section
-  // 4.4, decision 135).
-  reversed(e: Edge) -> bool = removal(nodes(e.from))
+  // 4.4, decision 135). A block's barrier never does.
+  reversed(e: Edge) -> bool = e.why != Barrier and removal(nodes(e.from))
 
   // The resource `e` makes run first.
   earlier(e: Edge) -> int = if reversed(e) then e.to else e.from
@@ -150,23 +156,27 @@ impl Why
     Needs -> "its probe needs that service running"
     Answers -> "it answers a question the package asks"
     Holds -> "an upgrade comes after the packages held from it"
+    Barrier -> "a block comes after what is declared before it, and before what is declared after it"
 
-// The graph as `fettle graph` prints it: one line per resource in order, its fields indented under
-// it, then the edges and the triggers, each naming the resource its action runs after when that is
-// not its target.
+// The graph as `fettle graph` prints it: one line per resource in order, one of a `once` block
+// saying so, its fields indented under it, then the edges and the triggers, each naming the resource
+// its action runs after when that is not its target. A block's barrier is left out of the edges: the
+// order shows it, and it joins the block to most of what the host declares.
 showGraph(g: Graph) -> string
   val out = StringWriter()
   var i = 0
   for n in g.nodes
     val who = if n.user.isEmpty then "" else s" as ${quote(n.user)}"
     val from = if n.tree.isEmpty then "" else s" (from directory ${quote(n.tree)})"
-    out.write(s"${i + 1}. ${n.id.kind} ${quote(n.id.title)}$who$from\n")
+    val once = if n.once.isEmpty then "" else " (once)"
+    out.write(s"${i + 1}. ${n.id.kind} ${quote(n.id.title)}$who$from$once\n")
     for (k, v) in n.fields
       out.write(s"     $k = ${v.shown}\n")
     i += 1
-  if not g.edges.isEmpty
+  val edges = g.edges.filter(e -> e.why != Barrier)
+  if not edges.isEmpty
     out.write("edges:\n")
-    for e in g.edges
+    for e in edges
       val (from, to) = (g.nodes(e.from).id.shown, g.nodes(e.to).id.shown)
       val turned = if g.reversed(e) then s"; removed, so `$from` goes after `$to`" else ""
       out.write(s"  $from -> $to: ${e.why.shown}$turned\n")
@@ -178,8 +188,13 @@ showGraph(g: Graph) -> string
       out.write(s"  $sources -> ${g.nodes(t.target).id.shown} ${t.action}$after\n")
   out.text
 
+// A block whose resources, `members`, come after every resource declared before it, which are those
+// before the index `start`, and before every one declared after it; written at `span`.
+private data Fence(members: Vector[int], start: int, span: Span)
+
 // Builds one host's graph from the resources evaluation declares, in the order it declares them.
 class GraphBuilder
+  private val fences = Buffer[Fence]()
   private val nodes = Buffer[Node]()
   private val index = Table[ResourceId, int]()
   private val edges = Buffer[Edge]()
@@ -212,6 +227,18 @@ class GraphBuilder
             false,
             [(earlier.span, "first declared here")],
           )
+        if earlier.once != node.once
+          val both = not earlier.once.isEmpty and not node.once.isEmpty
+          diagnostics += Diagnostic(
+            "E0474",
+            s"`${node.id.shown}` is declared ${if both then "in two `once` blocks" else "both inside a `once` block and outside it"}",
+            node.span,
+            if node.once.isEmpty then "outside a `once` block" else "inside a `once` block",
+            [],
+            "declare it in one place: one host of a run applies what a `once` block holds, and every host what is outside one",
+            false,
+            [(earlier.span, "first declared here")],
+          )
         nodes(i) = earlier with {
           calls = earlier.calls ++ node.calls.filter(c -> not earlier.calls.contains(c)),
         }
@@ -227,6 +254,16 @@ class GraphBuilder
 
   // The resource declared at index `i`.
   nodeAt(i: int) -> Node = nodes(i)
+
+  // How many resources are declared so far: the index the next new one gets.
+  count -> int = nodes.length
+
+  // Makes the resources `members`, a block's, a barrier (decision 340): every resource declared before
+  // the block, which are those before the index `start`, comes before each of them, and every one
+  // declared after it, now or later, comes after each. What a directory's declaration makes stands
+  // where the directory does.
+  barrier(start: int, members: Vector[int], span: Span)
+    if not members.isEmpty then fences += Fence(members, start, span)
 
   // Orders `to` after `from`.
   order(from: int, to: int, why: Why, span: Span)
@@ -334,6 +371,7 @@ class GraphBuilder
             root.user,
             root.id.title,
             root.calls,
+            root.once,
           )
         )
         order(k, handed, Recurses, root.span)
@@ -348,6 +386,7 @@ class GraphBuilder
             root.user,
             root.id.title,
             root.calls,
+            root.once,
           )
         )
         order(k, purge, Purges, root.span)
@@ -380,12 +419,21 @@ class GraphBuilder
       ] ++ shared ++ [("mode", mode)] ++ timeout
     ).toList
     val kind = if entry.dir then "directory" else "file"
-    Node(identityOf(kind, path, fields), fields, root.span, root.user, root.id.title, root.calls)
+    Node(
+      identityOf(kind, path, fields),
+      fields,
+      root.span,
+      root.user,
+      root.id.title,
+      root.calls,
+      root.once,
+    )
 
   // The graph: known relationships added, every resource ordered after what it needs and otherwise
   // in declaration order (what a directory's declaration made right after it), the resources
-  // declared absent after the rest and in the reverse of that order, and every ordering cycle
-  // reported with each of its edges.
+  // declared absent after the rest and in the reverse of that order, each block's resources held
+  // between what is declared before and after it (`barrier`), and every ordering cycle reported with
+  // each of its edges.
   finish() -> Graph
     resolveNames()
     resolveNeeds()
@@ -499,7 +547,9 @@ class GraphBuilder
   // what it needs, else in the order `forward` creates it; then what is removed, in the reverse of
   // `forward`, as every edge out of a resource being removed is reversed: what had to exist before
   // it is removed after it. Nothing that is not removed then waits for a removal, and the removals
-  // wait for each other in the reverse of an order that has no cycle, so this order has none.
+  // wait for each other in the reverse of an order that has no cycle, so this order has none. A block's
+  // barrier is then laid over it (`raise`), which holds a removal in its place too: one declared
+  // before the block is done before it.
   private removalsReversed(forward: Vector[int]) -> Vector[int]
     val n = nodes.length
     val at = Buffer[int]()
@@ -512,7 +562,72 @@ class GraphBuilder
     val runs = edges.map(
       e -> if removal(nodes(e.from)) then Edge(e.to, e.from, e.why, e.span) else e
     ).toVector
-    arrange(runs, k -> if removal(nodes(k)) then 2 * n - 1 - at(k) else at(k))
+    val rank = (k: int) -> if removal(nodes(k)) then 2 * n - 1 - at(k) else at(k)
+    val order = arrange(runs, rank)
+    val held = raise(runs, order)
+    if held.isEmpty then order else arrange(runs ++ held, rank)
+
+  // The edges that make each block's resources a barrier (`barrier`), over `runs`, which put each
+  // edge's `from` before its `to` and have no cycle, `order` being an order they allow: each resource
+  // declared before the block before each of the block's, and each of these before each one declared
+  // after it. One that `runs` order the other way already, at any remove, stays so, and one they or an
+  // earlier edge order this way needs no edge. The edges join `edges`, and make no cycle.
+  private raise(runs: Vector[Edge], order: Vector[int]) -> Vector[Edge]
+    val out = Buffer[Edge]()
+    if fences.isEmpty then return []
+    val n = nodes.length
+    // The resource whose declaration put each one there: itself, or the directory that made it.
+    val origin = Vector.tabulate(n, k -> k).toBuffer()
+    for (root, ms) in made
+      for m in ms
+        origin(m) = root
+    val next: Vector[Buffer[int]] = Vector.tabulate(n, _ -> Buffer[int]())
+    val prior: Vector[Buffer[int]] = Vector.tabulate(n, _ -> Buffer[int]())
+    for e in runs
+      next(e.from) += e.to
+      prior(e.to) += e.from
+    val join = (from: int, to: int, span: Span) ->
+      out += Edge(from, to, Barrier, span)
+      next(from) += to
+      prior(to) += from
+    for f in fences
+      val (inside, outside) = order.partition(k -> f.members.contains(origin(k)))
+      val (before, after) = outside.partition(k -> origin(k) < f.start)
+      // From the first of the block's own on, so that what comes before one is known to come before
+      // those after it; and from the last back, for what comes after.
+      for m in inside
+        val later = reach(m, next)
+        val earlier = reach(m, prior)
+        for k in before.reverse
+          if not later(k) and not earlier(k)
+            join(k, m, f.span)
+            spread(k, prior, earlier)
+      for m in inside.reverse
+        val later = reach(m, next)
+        val earlier = reach(m, prior)
+        for k in after
+          if not later(k) and not earlier(k)
+            join(m, k, f.span)
+            spread(k, next, later)
+    edges ++= out
+    out.toVector
+
+  // For each resource, whether it is `start` or is reached from it over `links`, at any remove.
+  private reach(start: int, links: Vector[Buffer[int]]) -> Buffer[bool]
+    val out = nodes.map(_ -> false).toBuffer()
+    spread(start, links, out)
+    out
+
+  // Marks in `seen` the resource `start` and what is reached from it over `links`, past none marked.
+  private spread(start: int, links: Vector[Buffer[int]], seen: Buffer[bool])
+    val left = Buffer[int]()
+    seen(start) = true
+    left += start
+    while not left.isEmpty
+      for k in links(left.remove(left.length - 1))
+        if not seen(k)
+          seen(k) = true
+          left += k
 
   // The resources in an order that puts each edge of `runs` `from` before `to`, choosing among the
   // ready resources the one `rank` answers least; those left in a cycle are reported and follow in
