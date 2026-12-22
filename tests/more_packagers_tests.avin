@@ -1,0 +1,738 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  InSync, Context, Full, Pacman, PackageProvider, Pkg, Safe, UpgradeProvider, Zypper, heldOn,
+  pacmanProbe, pacmanUpgradeProbe, pendingUpgrades, pkgProbe, pkgUpgradeProbe, readProbed,
+  rebootNeedLines, zypperProbe, zypperUpgradeProbe
+}
+
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.graph.{BoolV, DurationV, Node, StrV, Value}
+import dev.avinlang.fettle.transport.{LocalTransport}
+
+// `package` and `upgrade` on pacman, zypper and FreeBSD's pkg: what each probe reads from the
+// manager's own words, what a package then needs, and the commands of its steps. The words the stubs
+// here print were copied from pacman 7.1 and zypper 1.14.102 (the targets `arch` and `leap16` run the
+// same against them); pkg's are those its manual pages and source give, as no FreeBSD host has run
+// these.
+
+private hostFacts(distro: string, version: string) -> Facts =
+  Facts(
+    if version == "freebsd" then "FreeBsd" else "Linux",
+    distro,
+    version,
+    "Arm64",
+    if version == "freebsd" then "NoInit" else "Systemd",
+    2,
+    1,
+    "h",
+    "root",
+    true,
+  )
+
+private val archHost: Facts = hostFacts("Arch", "")
+
+private val suseHost: Facts = hostFacts("Suse", "16.0")
+
+private val bsdHost: Facts = hostFacts("Other", "freebsd")
+
+private on(host: Facts, nodes: Vector[Node]) -> Context
+  val c = testContext()
+  c.facts = Some(host)
+  c.graph = Some(graphOf(nodes))
+  c
+
+// What the first of `nodes` needs on `host` whose package probe printed `text`.
+private need(host: Facts, nodes: Vector[Node], text: string) -> string =
+  PackageProvider().delta(nodes(0), stubbed(text), on(host, nodes)) match
+    Ok(d) -> s"${opMark(d.op)} ${d.summary}".trim
+    Err(e) -> s"error: $e"
+
+// Why the first of `nodes` has no probe on `host`, or `ok`.
+private refused(host: Facts, nodes: Vector[Node]) -> string =
+  PackageProvider().probes(nodes(0), on(host, nodes)) match
+    Ok(_) -> "ok"
+    Err(e) -> e
+
+// The command lines that bring `nodes` together on `host`, each as the probe's `text` finds it.
+private stepsOn(host: Facts, nodes: Vector[Node], text: string) -> string
+  val ctx = on(host, nodes)
+  val items = nodes.map(n -> (n, deltaFor(n, ctx, text)))
+  PackageProvider().together(items, ctx) match
+    Ok(s) -> shownOf(s)
+    Err(e) -> s"error: $e"
+
+private upgradeOf(mode: string, fields: List[(string, Value)] = []) -> Node = node(
+  "upgrade",
+  mode,
+  9,
+  fields,
+)
+
+// A directory of programs, each a name and the body of its `sh` script, which logs how it was run.
+private programs(name: string, bodies: Vector[(string, string)]) -> string
+  val dir = scratchDir(name)
+  _ = fs.createDirAll(s"$dir/bin")
+  for (n, body) in bodies
+    _ = fs.writeText(
+      s"$dir/bin/$n",
+      s"#!/bin/sh\necho \"$n $$*\" >>${sq(dir)}/log\n$body\n",
+    )
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  _ = fs.writeText(s"$dir/log", "")
+  dir
+
+// What `script` prints with the programs of `dir` first on `PATH`, blank lines left out.
+private ran(dir: string, script: string) -> string =
+  outOf(LocalTransport(), s"PATH=${sq(dir)}/bin:$$PATH\nexport PATH\n$script").lines.filter(
+    l -> l.nonEmpty
+  ).mkString("\n")
+
+// Everything but `index-age=`, whose number is the time that has passed.
+private ageless(text: string) -> string = text.lines.filter(
+  l -> not l.startsWith("index-age=")
+).mkString("\n")
+
+private latest() -> List[(string, Value)] = [("version", StrV("latest"))]
+
+private pinned(v: string) -> List[(string, Value)] = [("version", StrV(v))]
+
+private held(on: bool) -> List[(string, Value)] = [("hold", BoolV(on))]
+
+private val declaredAbsent: List[(string, Value)] = [("present", BoolV(false))]
+
+// --- pacman ----------------------------------------------------------------------------------------
+
+private val pacmanStub: string = raw"""
+  case "$$*" in
+    "-Q") printf 'demo 1.0-1\nbefore 1.0-1\nbash 5.3.20-1\n' ;;
+    "-Q demo"|"-Q virtual") echo 'demo 1.0-1' ;;
+    "-Q bash") echo 'bash 5.3.20-1' ;;
+    "-Q "*) echo "error: package '$$2' was not found" >&2; exit 1 ;;
+    "-Qu demo") echo 'demo 1.0-1 -> 2.0-1 [ignored]' ;;
+    "-Qu "*) exit 1 ;;
+    "-Si"*)
+      shift
+      for n; do case $$n in
+        nginx) printf 'Repository      : extra\nName            : nginx\nVersion         : 1.30.9-1\nDescription     : Version : of it\n\n'
+          printf 'Repository      : other\nName            : nginx\nVersion         : 1.29.0-1\n\n' ;;
+        demo) printf 'Repository      : extra\nName            : demo\nVersion         : 2.0-1\n\n' ;;
+        *) echo "error: package '$$n' was not found" >&2 ;;
+      esac; done; exit 1 ;;
+    "-Sg xfce4") printf 'xfce4 exo\nxfce4 garcon\n' ;;
+    "-Sg"*) exit 1 ;;
+    "-Sddp"*cron) echo 'target 1.8.0-1' ;;
+    "-Sddp"*) echo 'error: target not found' >&2; exit 1 ;;
+    "-Sup"*) printf 'target after 1.0-1 before<2 other\ntarget demo 2.0-1 \n' ;;
+  esac
+  """
+
+private pacmanDir(name: string, holds: string = "") -> string
+  val dir = programs(
+    name,
+    [
+      ("pacman", pacmanStub),
+      (
+        "pacman-conf",
+        s"case $$1 in --repo-list) echo core ;; IgnorePkg) printf '%s' ${sq(holds)} ;; esac",
+      ),
+    ],
+  )
+  _ = fs.createDirAll(s"$dir/root/var/lib/pacman/sync")
+  put(dir, "root/var/lib/pacman/sync/core.db", "x")
+  dir
+
+@test(
+  "pacman's probe: installed, provided, missing, pinned and latest packages, a group, and what is held"
+)
+pacmanProbed()
+  val dir = pacmanDir("pacman-probe", "demo\nba*\n")
+  val out = ran(
+    dir,
+    pacmanProbe(
+      [
+        ("bash", "present"),
+        ("demo", "latest"),
+        ("virtual", "=1.0"),
+        ("nginx", "present"),
+        ("cron", "present"),
+        ("xfce4", "present"),
+        ("nosuch", "=1"),
+        ("gone", "absent"),
+      ],
+      s"$dir/root",
+    ),
+  )
+  assert(out.startsWith("index-age="))
+  assertEq(
+    ageless(out),
+    [
+      "installed:bash=installed 5.3.20-1",
+      "provider:bash=bash",
+      "installed:demo=installed 1.0-1",
+      "provider:demo=demo",
+      "candidate:demo=2.0-1",
+      "installed:virtual=installed 1.0-1",
+      "provider:virtual=demo",
+      "candidate:nginx=1.30.9-1",
+      "candidate:cron=1.8.0-1",
+      "group:xfce4=",
+      "held:bash=ba*",
+      "held:demo=demo",
+    ].mkString("\n"),
+  )
+  // Everything in place asks the index nothing.
+  _ = fs.writeText(s"$dir/log", "")
+  _ = ran(dir, pacmanProbe([("bash", "present"), ("demo", "=1.0-1")], s"$dir/root"))
+  assertEq(textAt(s"$dir/log").contains("-S"), false)
+  // A repository with no database yet: the index has no age.
+  _ = fs.remove(s"$dir/root/var/lib/pacman/sync/core.db")
+  assertEq(ran(dir, pacmanProbe([("bash", "absent")], s"$dir/root")).contains("index-age"), false)
+  _ = fs.removeDirAll(dir)
+
+private val archProbe: string = "index-age=864000\n"
+  + "installed:demo=installed 1.0-1\nprovider:demo=demo\ncandidate:demo=2.0-1\n"
+  + "installed:virtual=installed 1.0-1\nprovider:virtual=demo\n"
+  + "candidate:nginx=1.30.9-1\ngroup:xfce4=\nheld:linux=linux*\ninstalled:linux=installed 6.1-1\nheld:vim=vim\ninstalled:vim=installed 9-1\n"
+
+private val archOnlyUpgrade: string = "; only an `upgrade \"full\"` refreshes pacman's index: declare one before this if the package is new"
+
+@test(
+  "pacman: a package is installed from the index as it stands, however old, and what it cannot do is an error"
+)
+pacmanNeeds()
+  assertEq(need(archHost, [pkg("nginx", 1)], archProbe), "+ install 1.30.9-1")
+  assertEq(need(archHost, [pkg("nginx", 1, pinned("1.30.9"))], archProbe), "+ install 1.30.9")
+  assertEq(need(archHost, [pkg("demo", 1)], archProbe), "=")
+  assertEq(need(archHost, [pkg("demo", 1, pinned("1.0"))], archProbe), "=")
+  assertEq(need(archHost, [pkg("demo", 1, pinned("2.0-1"))], archProbe), "~ 1.0-1 -> 2.0-1")
+  assertEq(
+    need(archHost, [pkg("nginx", 1, pinned("1.26"))], archProbe),
+    s"error: there is no version `1.26` of package `nginx` in the host's repositories, which hold one version of a package: `1.30.9-1`$archOnlyUpgrade",
+  )
+  assertEq(
+    need(archHost, [pkg("nosuch", 1)], archProbe),
+    s"error: there is no package `nosuch` in the host's repositories$archOnlyUpgrade",
+  )
+  assertEq(
+    need(archHost, [pkg("nosuch", 1)], ""),
+    "error: there is no package `nosuch` in the host's repositories; it has no index, or lacks one of a repository: declare `upgrade \"full\"` before this, which fetches it",
+  )
+  assertEq(
+    need(archHost, [pkg("xfce4", 1)], archProbe),
+    "error: `xfce4` is a group of packages, not a package: declare the packages of it you want (`pacman -Sg xfce4` lists them)",
+  )
+  assertEq(
+    need(archHost, [pkg("virtual", 1, declaredAbsent)], archProbe),
+    "- remove 1.0-1 (`virtual` is provided by `demo`, which is removed)",
+  )
+
+@test("pacman: `latest` needs an `upgrade \"full\"`, and a package's `refresh` is refused")
+pacmanRefused()
+  val up = upgradeOf("full")
+  assertEq(
+    refused(archHost, [pkg("demo", 1, latest())]),
+    "`version = \"latest\"` on pacman is the newest version in the host's index, which only an `upgrade \"full\"` refreshes: declare one before this",
+  )
+  assertEq(refused(archHost, [pkg("demo", 1, latest()), up]), "ok")
+  assertEq(
+    need(archHost, [pkg("demo", 1, latest()), up], archProbe),
+    "~ upgrade 1.0-1 -> 2.0-1",
+  )
+  assertEq(
+    refused(archHost, [pkg("demo", 1, [("refresh", DurationV(1000))])]),
+    "a package's `refresh` cannot be kept on pacman: an index refreshed for one package makes the next install a partial upgrade, which Arch Linux does not support; `upgrade \"full\"` refreshes it with every package",
+  )
+  // Elsewhere both are as they were.
+  assertEq(refused(suseHost, [pkg("demo", 1, latest())]), "ok")
+  assertEq(refused(suseHost, [pkg("demo", 1, [("refresh", DurationV(1000))])]), "ok")
+
+@test("pacman's steps: no refresh, one removal and one install, holds in IgnorePkg")
+pacmanSteps()
+  val up = upgradeOf("full")
+  val nodes = [
+    pkg("virtual", 1, declaredAbsent),
+    pkg("nginx", 2, held(true)),
+    pkg("tree", 3, pinned("2.1.0-1")),
+    pkg("vim", 4, held(false)),
+  ]
+  val text = archProbe + "candidate:tree=2.1.0-1\n"
+  assertEq(
+    stepsOn(archHost, nodes, text),
+    [
+      "remove from IgnorePkg in /etc/pacman.conf: vim",
+      "pacman -R --noconfirm demo",
+      "pacman -S --needed --noconfirm nginx 'tree=2.1.0-1'",
+      "add to IgnorePkg in /etc/pacman.conf: nginx",
+    ].mkString("\n"),
+  )
+  val ctx = on(archHost, [pkg("demo", 1, latest()), up])
+  val d = deltaFor(ctx.graph.get.nodes(0), ctx, archProbe)
+  val s = PackageProvider("/r").together([(ctx.graph.get.nodes(0), d)], ctx).ok.get
+  assertEq(shownOf(s), "pacman -S --needed --noconfirm demo")
+  // pacman does not wait for its lock, so the step does.
+  assert(
+    s(0).script.contains(
+      "while [ -e /r/var/lib/pacman/db.lck ] && [ \"$i\" -lt 300 ]; do sleep 1;"
+    )
+  )
+  // A hold by a pattern covers other packages, so it is not fettle's to release.
+  assertEq(
+    need(archHost, [pkg("linux", 1, held(false))], archProbe),
+    "error: `linux` is held by the pattern `linux*` of `IgnorePkg` in pacman's configuration, which may hold other packages: release it there",
+  )
+  assertEq(need(archHost, [pkg("linux", 1, held(true))], archProbe), "=")
+  // pacman removes a held package and keeps its IgnorePkg, unless the program releases it.
+  val heldDemo = archProbe + "held:demo=demo\n"
+  assertEq(
+    stepsOn(archHost, [pkg("demo", 1, declaredAbsent)], heldDemo),
+    "pacman -R --noconfirm demo",
+  )
+  assertEq(
+    stepsOn(archHost, [pkg("demo", 1, declaredAbsent ++ held(false))], heldDemo),
+    "remove from IgnorePkg in /etc/pacman.conf: demo\npacman -R --noconfirm demo",
+  )
+  assertEq(
+    need(archHost, [pkg("demo", 1, declaredAbsent ++ held(false))], archProbe + "held:demo=de*\n"),
+    "error: `demo` is held by the pattern `de*` of `IgnorePkg` in pacman's configuration, which may hold other packages: release it there",
+  )
+
+@test(
+  "a hold is written to pacman.conf's [options] and taken out of its IgnorePkg lines, nothing else"
+)
+pacmanHolds()
+  val dir = pacmanDir("pacman-hold")
+  val conf = "# IgnorePkg = x\n[options]\nHoldPkg = pacman\nIgnorePkg = one two\n IgnorePkg=vim\n[core]\nServer = x\n"
+  put(dir, "root/etc/pacman.conf", conf.trim)
+  _ = shOut(s"chmod 600 ${sq(dir)}/root/etc/pacman.conf")
+  val text = "installed:nginx=installed 1-1\ninstalled:vim=installed 9-1\nheld:vim=vim\ninstalled:two=installed 1-1\nheld:two=two\n"
+  val run = (nodes: Vector[Node]) ->
+    val ctx = on(archHost, nodes)
+    val items = nodes.map(n -> (n, deltaFor(n, ctx, text)))
+    for s in PackageProvider(s"$dir/root").together(items, ctx).ok.get
+      _ = ran(dir, s.script)
+  run([pkg("nginx", 1, held(true))])
+  assertEq(
+    textAt(s"$dir/root/etc/pacman.conf"),
+    conf.replace("[options]\n", "[options]\nIgnorePkg = nginx\n"),
+  )
+  run([pkg("vim", 1, held(false)), pkg("two", 2, held(false))])
+  assertEq(
+    textAt(s"$dir/root/etc/pacman.conf"),
+    "# IgnorePkg = x\n[options]\nIgnorePkg = nginx\nHoldPkg = pacman\nIgnorePkg = one\n[core]\nServer = x\n",
+  )
+  assertEq(shOut(s"ls -l ${sq(dir)}/root/etc").contains("-rw-------"), true)
+  assertEq(shOut(s"ls ${sq(dir)}/root/etc").trim, "pacman.conf")
+  _ = fs.removeDirAll(dir)
+
+// What an upgrade in `mode` on `host` needs when its probe printed `text`, and its commands.
+private upgradeNeeds(host: Facts, mode: string, text: string) -> string
+  val n = upgradeOf(mode)
+  val ctx = on(host, [n])
+  val p = UpgradeProvider()
+  p.probes(n, ctx) match
+    Err(e) -> s"error: $e"
+    Ok(_) -> p.delta(n, stubbed(text), ctx) match
+      Err(e) -> s"error: $e"
+      Ok(d) if d.op == InSync -> "="
+      Ok(d) -> s"${opMark(d.op)} ${d.summary}\n${shownOf(p.steps(n, d, ctx).ok.get)}".trim
+
+@test("pacman's upgrade is full only, refreshes in the same command, and shows what is replaced")
+pacmanUpgrades()
+  val dir = pacmanDir("pacman-upgrade")
+  val out = ran(dir, pacmanUpgradeProbe(s"$dir/root"))
+  assertEq(
+    pendingUpgrades(readProbed(out)),
+    ["+ after 1.0-1", "- before 1.0-1", "~ demo 1.0-1 -> 2.0-1"],
+  )
+  // With a repository's database missing nothing is simulated, and the index has no age.
+  _ = fs.remove(s"$dir/root/var/lib/pacman/sync/core.db")
+  assertEq(ran(dir, pacmanUpgradeProbe(s"$dir/root")), "")
+  _ = fs.removeDirAll(dir)
+  assertEq(
+    upgradeNeeds(archHost, "full", ageless(out) + "\nindex-age=60"),
+    "~ 1 to upgrade, 1 to install, 1 to remove\npacman -Su --noconfirm",
+  )
+  assertEq(
+    upgradeNeeds(archHost, "full", ""),
+    "~ refresh the index (older than 1h) for newer versions\npacman -Syu --noconfirm",
+  )
+  assertEq(
+    upgradeNeeds(archHost, "safe", ""),
+    "error: pacman has no upgrade that promises to remove nothing, as `safe` does: write `upgrade \"full\"` for Arch Linux",
+  )
+
+// --- zypper ----------------------------------------------------------------------------------------
+
+private val zypperStub: string = raw"""
+  [ "$$ZYPP_READONLY_HACK" = 1 ] || { echo 'System management is locked' >&2; exit 7; }
+  solvable() { printf '<solvable status="%s" name="%s" kind="package" edition="%s" arch="noarch" repository="%s"/>\n' "$$1" "$$2" "$$3" "$$4"; }
+  case "$$*" in
+    *" info "*)
+      echo 'Loading repository data...'
+      for n; do case $$n in
+        demo) printf 'Information for package demo:\n----\nRepository     : base\nName           : demo\nVersion        : 2.0-1\nStatus         : out-of-date (version 1.0-1 installed)\nDescription    : \n    Version : 9\n\n' ;;
+        nginx) printf 'Information for package nginx:\n----\nRepository     : base\nName           : nginx\nVersion        : 1.27.2-160000.8.1\n\n' ;;
+      esac; done ;;
+    *"--provides smtp_daemon") echo '<solvable-list>'; solvable not-installed exim 4.98-1 base; solvable not-installed postfix 3.11-1 base ;;
+    *"--provides "*) exit 104 ;;
+    *" search "*tree*) solvable installed tree 2.3-1 '(System Packages)'; solvable other-version tree 2.2.1-2 base; solvable other-version tree 2.1-1 base ;;
+    *" update "*|*" dist-upgrade "*)
+      printf '<to-upgrade>\n<solvable type="package" name="demo" edition="2.0-1" arch="noarch" repository="base" edition-old="1.0-1" arch-old="noarch" summary="a &quot;b&quot;">\n<description>x</description></solvable>\n<solvable type="pattern" name="fips" edition="2" edition-old="1"/>\n</to-upgrade>\n'
+      case "$$*" in *dist-upgrade*) printf '<to-install>\n<solvable type="package" name="after" edition="1.0-1"/>\n</to-install>\n<to-remove>\n<solvable type="package" name="before" edition="1.0-1"/>\n</to-remove>\n' ;; esac ;;
+    *list-updates*) echo '<update-list>'; echo '<update kind="package" name="demo" edition="2.0-1" arch="noarch" edition-old="1.0-1"><summary>s</summary></update><update kind="package" name="b" edition="3-1" edition-old="2-1"><summary>s</summary></update>' ;;
+    needs-rebooting) exit "$${REBOOT:-0}" ;;
+  esac
+  """
+
+private val rpmListStub: string = raw"""
+  for n; do :; done
+  case "$$n" in
+    demo|virtual) v=1.0-1; p=demo ;;
+    tree) v=2.3-1; p=tree ;;
+    *) echo "no package provides $$n"; exit 1 ;;
+  esac
+  case "$$*" in
+    *installed:*) printf 'installed:%s=installed %s\nprovider:%s=%s\n' "$$n" "$$v" "$$n" "$$p" ;;
+    *) echo "$$p" ;;
+  esac
+  """
+
+private zypperDir(name: string, uid: int = 0) -> string
+  val dir = programs(
+    name,
+    [("zypper", zypperStub), ("rpm", rpmListStub), ("id", s"echo $uid")],
+  )
+  _ = fs.createDirAll(s"$dir/root/var/cache/zypp/raw")
+  dir
+
+@test(
+  "zypper's probe: installed, provided, missing, pinned and latest packages, and its locks, taking no lock"
+)
+zypperProbed()
+  val dir = zypperDir("zypper-probe")
+  put(
+    dir,
+    "root/etc/zypp/locks",
+    "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: ngin*\n\n" + "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: tree\nversion: > 2\n\n"
+      + "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: demo\n",
+  )
+  val out = ran(
+    dir,
+    zypperProbe(
+      [
+        ("demo", "present"),
+        ("virtual", "latest"),
+        ("nginx", "present"),
+        ("smtp_daemon", "present"),
+        ("nosuch", "present"),
+        ("tree", "=2.1"),
+        ("gone", "absent"),
+      ],
+      s"$dir/root",
+    ),
+  )
+  assert(out.startsWith("index-age="))
+  assertEq(
+    ageless(out),
+    [
+      "installed:demo=installed 1.0-1",
+      "provider:demo=demo",
+      "installed:virtual=installed 1.0-1",
+      "provider:virtual=demo",
+      "installed:tree=installed 2.3-1",
+      "provider:tree=tree",
+      "candidate:virtual=2.0-1",
+      "candidate:nginx=1.27.2-160000.8.1",
+      "candidate:smtp_daemon=4.98-1",
+      "version:tree=2.2.1-2",
+      "version:tree=2.1-1",
+      "held:demo=demo",
+      "held:nginx=ngin*",
+    ].mkString("\n"),
+  )
+  // Everything in place starts no zypper.
+  _ = fs.writeText(s"$dir/log", "")
+  _ = ran(dir, zypperProbe([("demo", "=1.0"), ("gone", "absent")], s"$dir/root"))
+  assertEq(textAt(s"$dir/log").contains("zypper"), false)
+  _ = fs.removeDirAll(dir)
+
+private val suseProbe: string = "index-age=60\n"
+  + "installed:demo=installed 1.0-1\nprovider:demo=demo\ncandidate:demo=2.0-1\nheld:demo=demo\n"
+  + "installed:virtual=installed 1.0-1\nprovider:virtual=demo\ncandidate:virtual=2.0-1\n"
+  + "candidate:nginx=1.27.2-1\ninstalled:tree=installed 2.3-1\nversion:tree=2.2.1-2\nversion:tree=2.1-1\n"
+
+@test("zypper: what a package needs, an older version it holds, and an index to refresh")
+zypperNeeds()
+  assertEq(need(suseHost, [pkg("nginx", 1)], suseProbe), "+ install 1.27.2-1")
+  assertEq(need(suseHost, [pkg("tree", 1, pinned("2.1"))], suseProbe), "~ 2.3-1 -> 2.1")
+  assertEq(
+    need(suseHost, [pkg("tree", 1, pinned("1.0"))], suseProbe),
+    "error: there is no version `1.0` of package `tree` in the host's repositories",
+  )
+  assertEq(
+    need(suseHost, [pkg("nosuch", 1)], suseProbe),
+    "error: there is no package `nosuch` in the host's repositories",
+  )
+  assertEq(
+    need(suseHost, [pkg("nosuch", 1)], ""),
+    "+ install (not in the index yet; it is refreshed first)",
+  )
+  assertEq(
+    need(suseHost, [pkg("tree", 1, latest())], "installed:tree=installed 2.3-1\n"),
+    "~ 2.3-1; refresh the index (older than 1h) for a newer version",
+  )
+  assertEq(
+    need(suseHost, [pkg("nginx", 1, held(false))], suseProbe + "held:nginx=ngin*\n"),
+    "error: `nginx` is held by the pattern `ngin*` of a zypper lock, which may hold other packages: release it there",
+  )
+
+@test("zypper's steps: a refresh when stale, the lock waited for, a lock lifted and laid again")
+zypperSteps()
+  val zypper = "ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive"
+  val install = s"$zypper install --no-recommends --auto-agree-with-licenses"
+  assertEq(
+    stepsOn(suseHost, [pkg("nginx", 1), pkg("virtual", 2, latest())], suseProbe),
+    s"$install nginx demo",
+  )
+  assertEq(
+    stepsOn(
+      suseHost,
+      [pkg("nginx", 1, held(true)), pkg("tree", 2, pinned("2.1"))],
+      "installed:tree=installed 2.3-1\n",
+    ),
+    s"$zypper refresh\n$install --oldpackage nginx 'tree=2.1'\n$zypper addlock nginx",
+  )
+  assertEq(
+    stepsOn(suseHost, [pkg("demo", 1, latest())], suseProbe),
+    s"$zypper removelock demo\n$install demo\n$zypper addlock demo",
+  )
+  // zypper removes nothing that is locked, and a package that is gone has nothing to hold.
+  assertEq(
+    stepsOn(suseHost, [pkg("demo", 1, declaredAbsent)], suseProbe),
+    s"$zypper removelock demo\n$zypper remove demo",
+  )
+  // A lock by a pattern stops the change, and is not fettle's to lift.
+  for n in [pkg("demo", 1, declaredAbsent), pkg("demo", 1, latest())] do assertEq(
+    need(suseHost, [n], suseProbe.replace("held:demo=demo", "held:demo=dem*")),
+    "error: `demo` is held by the pattern `dem*` of a zypper lock, which may hold other packages: release it there",
+  )
+
+@test("zypper's exit statuses: what is done but for something to tell of is done, the rest fails")
+zypperStatuses()
+  val ctx = on(suseHost, [pkg("nginx", 1)])
+  val n = ctx.graph.get.nodes(0)
+  val step = PackageProvider().together([(n, deltaFor(n, ctx, suseProbe))], ctx).ok.get(0)
+  for (code, want) in [
+    (0, 0),
+    (4, 4),
+    (7, 7),
+    (8, 8),
+    (102, 0),
+    (103, 0),
+    (104, 104),
+    (105, 105),
+    (106, 0),
+    (107, 107),
+  ]
+    val dir = programs("zypper-status", [("zypper", s"exit $code")])
+    val out = ran(dir, s"( ${step.script}) 2>&1; echo \"status $$?\"")
+    assertEq(out.lines.last, s"status $want")
+    assertEq(out.contains("left out a repository"), code == 106)
+    _ = fs.removeDirAll(dir)
+
+@test(
+  "zypper's upgrades: `safe` replaces nothing, `full` is a dist-upgrade, patterns are not listed"
+)
+zypperUpgrades()
+  val dir = zypperDir("zypper-upgrade")
+  val safe = ran(dir, zypperUpgradeProbe(Safe, s"$dir/root"))
+  assertEq(pendingUpgrades(readProbed(safe)), ["~ demo 1.0-1 -> 2.0-1"])
+  val full = ran(dir, zypperUpgradeProbe(Full, s"$dir/root"))
+  assertEq(
+    pendingUpgrades(readProbed(full)),
+    ["~ demo 1.0-1 -> 2.0-1", "+ after 1.0-1", "- before 1.0-1"],
+  )
+  assert(textAt(s"$dir/log").contains("--xmlout update --no-allow-name-change "))
+  assert(textAt(s"$dir/log").contains("--xmlout dist-upgrade "))
+  _ = fs.removeDirAll(dir)
+  // Only root may simulate an upgrade; another user is told of the safe one.
+  val user = zypperDir("zypper-upgrade-user", 1000)
+  assertEq(
+    pendingUpgrades(
+      readProbed(ran(user, zypperUpgradeProbe(Safe, s"$user/root")))
+    ),
+    ["~ demo 1.0-1 -> 2.0-1", "~ b 2-1 -> 3-1"],
+  )
+  assert(
+    ran(user, s"( ${zypperUpgradeProbe(Full, s"$user/root")}\n) 2>&1; echo $$?").endsWith(
+      "for root only: set `become`\n1"
+    )
+  )
+  _ = fs.removeDirAll(user)
+  val run = "ZYPP_LOCK_TIMEOUT=1800 zypper --non-interactive"
+  assertEq(
+    upgradeNeeds(suseHost, "safe", "index-age=60\nupgrade:demo=1.0-1 2.0-1\n"),
+    s"~ 1 to upgrade\n$run update --no-allow-name-change --auto-agree-with-licenses",
+  )
+  assertEq(
+    upgradeNeeds(suseHost, "full", "upgrade:demo=1.0-1 2.0-1\n"),
+    s"~ 1 to upgrade; the index (older than 1h) is refreshed first\n$run refresh\n$run dist-upgrade --auto-agree-with-licenses",
+  )
+  assertEq(
+    upgradeNeeds(suseHost, "safe", "index-age=60\nremove:before=1.0-1\n"),
+    "error: the upgrade would remove `before`, which `safe` does not: `upgrade \"full\"` does",
+  )
+
+@test("a zypper host asks for a reboot by `needs-rebooting`, and one without it cannot tell")
+zypperReboots()
+  val dir = zypperDir("zypper-reboot")
+  val lines = rebootNeedLines(Zypper, "/nonexistent")
+  assertEq(ran(dir, lines), "")
+  assertEq(ran(dir, s"export REBOOT=102\n$lines"), "reboot=")
+  assertEq(ran(dir, s"export REBOOT=2\n$lines"), "reboot-unknown=")
+  _ = fs.removeDirAll(dir)
+
+// --- FreeBSD's pkg ---------------------------------------------------------------------------------
+
+private val pkgStub: string = raw"""
+  case "$$*" in
+    -N) exit "$${NOPKG:-0}" ;;
+    "query -a "*) printf 'pkg 2.4.2 0\ndemo 1.0_1,3 1\ntree 2.2.1 0\n' ;;
+    "update -q") ;;
+    "version -t "*)
+      a=$$3; b=$$4
+      if [ "$$a" = "$$b" ]; then echo '='; elif [ "$$(printf '%s\n%s\n' "$$a" "$$b" | sort | head -n 1)" = "$$a" ]; then echo '<'; else echo '>'; fi ;;
+    "rquery -U %n %v demo") printf 'demo 1.0_1,3\ndemo 1.2,3\nDemo 9\ndemo 1.1,3\n' ;;
+    "rquery -U %n %v nginx") echo 'nginx 1.28.0,3' ;;
+    "rquery -U %n %v tree") echo 'tree 2.2.1' ;;
+    "upgrade -n") if [ -n "$$NOTHING" ]; then printf 'Checking for upgrades (0 candidates): . done\nYour packages are up to date.\n'; else
+      printf 'Updating FreeBSD repository catalogue...\nFreeBSD repository is up to date.\nChecking integrity... done (0 conflicting)\n'
+      printf 'The following 6 package(s) will be affected (of 0 checked):\n\n'
+      printf 'Installed packages LOCKED:\n\tPackage held-1.0 is locked and may not be upgraded to version 2.0\n\n'
+      printf 'Installed packages to be REMOVED:\n\tbefore: 1.0\n\nNew packages to be INSTALLED:\n\tafter: 1.0 [FreeBSD]\n\n'
+      printf 'Installed packages to be UPGRADED:\n\tdemo: 1.0_1,3 -> 1.2,3 [FreeBSD]\n\n'
+      printf 'Installed packages to be DOWNGRADED:\n\told: 2.0 -> 1.9\n\n'
+      printf 'Installed packages to be REINSTALLED:\n\tpy311-x-3.0_2 (options changed)\n\nNumber of packages to be removed: 1\n'; exit 1; fi ;;
+  esac
+  """
+
+private bsdDir(name: string) -> string = programs(
+  name,
+  [
+    ("pkg", pkgStub),
+    ("id", "echo 0"),
+    ("uname", "echo 14.3-RELEASE-p1"),
+    ("freebsd-version", "echo \"${KERNEL:-14.3-RELEASE-p1}\""),
+  ],
+)
+
+@test(
+  "pkg's probe: installed, missing, pinned, latest and locked packages, and a host with no pkg yet"
+)
+pkgProbed()
+  val dir = bsdDir("pkg-probe")
+  assertEq(
+    ran(
+      dir,
+      pkgProbe(
+        [
+          ("demo", "latest"),
+          ("tree", "latest"),
+          ("nginx", "=1.28.0,3"),
+          ("nosuch", "present"),
+          ("gone", "absent"),
+        ]
+      ),
+    ),
+    [
+      "installed:demo=installed 1.0_1,3",
+      "held:demo=demo",
+      "version:demo=1.0_1,3",
+      "version:demo=1.2,3",
+      "version:demo=1.1,3",
+      "candidate:demo=1.2,3",
+      "installed:tree=installed 2.2.1",
+      "version:tree=2.2.1",
+      "version:nginx=1.28.0,3",
+      "candidate:nginx=1.28.0,3",
+    ].mkString("\n"),
+  )
+  // The catalogue is brought up to date once, and not at all when nothing is asked of it.
+  assertEq(textAt(s"$dir/log").split("pkg update -q").length, 2)
+  _ = fs.writeText(s"$dir/log", "")
+  _ = ran(dir, pkgProbe([("demo", "present"), ("tree", "=2.2.1")]))
+  assertEq(textAt(s"$dir/log").contains("update"), false)
+  assertEq(ran(dir, s"export NOPKG=1\n${pkgProbe([("demo", "present")])}"), "pkg=missing")
+  _ = fs.removeDirAll(dir)
+
+private val bsdProbe: string = "installed:demo=installed 1.0_1,3\nheld:demo=demo\ncandidate:demo=1.2,3\n"
+  + "installed:tree=installed 2.2.1\nversion:tree=2.1.0\ncandidate:tree=2.1.0\nversion:nginx=1.28.0,3\ncandidate:nginx=1.28.0,3\n"
+
+@test("pkg: what a package needs, its commands waiting for the lock, a lock lifted and laid again")
+pkgNeeds()
+  assertEq(need(bsdHost, [pkg("nginx", 1)], bsdProbe), "+ install 1.28.0,3")
+  assertEq(need(bsdHost, [pkg("nginx", 1)], "pkg=missing"), "+ install")
+  assertEq(
+    need(bsdHost, [pkg("nosuch", 1)], bsdProbe),
+    "error: there is no package `nosuch` in the host's repositories",
+  )
+  // The whole version is compared: a port's revision and epoch are part of it.
+  assertEq(
+    need(bsdHost, [pkg("nginx", 1, pinned("1.28.0"))], bsdProbe),
+    "error: there is no version `1.28.0` of package `nginx` in the host's repositories, which hold one version of a package: `1.28.0,3`",
+  )
+  val pkgRun = "ASSUME_ALWAYS_YES=yes LOCK_RETRIES=300 LOCK_WAIT=1 pkg"
+  assertEq(
+    stepsOn(bsdHost, [pkg("nginx", 1, pinned("1.28.0,3")), pkg("demo", 2, latest())], bsdProbe),
+    s"$pkgRun unlock -y demo\n$pkgRun install -y nginx-1.28.0,3 demo\n$pkgRun lock -y demo",
+  )
+  assertEq(
+    stepsOn(bsdHost, [pkg("tree", 1, pinned("2.1.0")), pkg("demo", 2, declaredAbsent)], bsdProbe),
+    s"$pkgRun unlock -y demo\n$pkgRun delete -y demo\n$pkgRun install -y -f tree-2.1.0",
+  )
+
+@test("pkg's upgrade is full only, its words read whatever its exit status")
+pkgUpgrades()
+  val dir = bsdDir("pkg-upgrade")
+  assertEq(
+    pendingUpgrades(readProbed(ran(dir, pkgUpgradeProbe("/nonexistent")))),
+    [
+      "- before 1.0", "+ after 1.0", "~ demo 1.0_1,3 -> 1.2,3", "~ old 2.0 -> 1.9",
+      "~ py311-x 3.0_2 -> 3.0_2"
+    ],
+  )
+  assertEq(ran(dir, s"export NOTHING=1\n${pkgUpgradeProbe("/nonexistent")}"), "")
+  assertEq(
+    ran(dir, s"export KERNEL=14.3-RELEASE-p2\n${rebootNeedLines(Pkg, "/nonexistent")}"),
+    "reboot=14.3-RELEASE-p1",
+  )
+  _ = fs.removeDirAll(dir)
+  val broken = programs(
+    "pkg-broken",
+    [("pkg", "[ \"$1\" = -N ] || { echo 'pkg: no repository' >&2; exit 1; }")],
+  )
+  assert(
+    ran(
+      broken,
+      s"( ${pkgUpgradeProbe("/nonexistent")}\n) 2>&1; echo $$?",
+    ).endsWith("pkg: no repository\n1")
+  )
+  _ = fs.removeDirAll(broken)
+  assertEq(upgradeNeeds(bsdHost, "full", ""), "=")
+  assertEq(
+    upgradeNeeds(bsdHost, "full", "upgrade:demo=1 2\n"),
+    "~ 1 to upgrade\nASSUME_ALWAYS_YES=yes LOCK_RETRIES=1800 LOCK_WAIT=1 pkg upgrade -y",
+  )
+  assertEq(
+    upgradeNeeds(bsdHost, "safe", ""),
+    "error: pkg has no upgrade that promises to remove nothing, as `safe` does: write `upgrade \"full\"` for FreeBSD",
+  )
+
+@test("a hold is read from what each manager's probe prints")
+holdsRead()
+  for m in [Pacman, Zypper, Pkg]
+    assertEq(heldOn(m, "demo", readProbed("held:demo=de*\n")), true)
+    assertEq(heldOn(m, "demo", readProbed("held:demos=demos\n")), false)

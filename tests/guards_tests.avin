@@ -2,9 +2,10 @@ module tests
 
 import avin.fs
 
-import dev.avinlang.fettle.engine.{Provider, builtinProvider}
-import dev.avinlang.fettle.graph.{CommandV, Graph, GraphBuilder, PathV, StrV, Value}
+import dev.avinlang.fettle.engine.{Provider, builtinProvider, resourceGuards}
+import dev.avinlang.fettle.graph.{CommandV, Graph, GraphBuilder, MapV, Node, PathV, StrV, Value}
 import dev.avinlang.fettle.project.{checkProject}
+import dev.avinlang.fettle.shell.{Shell}
 
 // `unless` and `onlyIf` on a resource of any kind (decision 303): commands of the host's batch probe
 // whose success, or failure, leaves the resource alone, its actions included.
@@ -106,6 +107,37 @@ guardOnlyIf()
     true,
   )
   _ = fs.removeDirAll(dir)
+
+@test(
+  "another kind's own `user` and `environment` are not its guards': they run as the login or `as` user"
+)
+guardsKeepTheirUser()
+  val fields: List[(string, Value)] = [
+    ("schedule", StrV("0 3 * * *")),
+    ("run", StrV("backup")),
+    ("user", StrV("deploy")),
+    ("environment", MapV([(StrV("MODE"), StrV("fast"))])),
+    ("unless", guardSh("test -e /off")),
+  ]
+  val cron = graphOf([resourceOf("cron", "backup", fields)]).nodes(0)
+  assertEq(
+    resourceGuards(cron).map(
+      cs -> cs.length == 1 and cs(0) == Shell("/bin/sh -c 'test -e /off'")
+    ),
+    Ok(true),
+  )
+  assertEq(
+    resourceGuards(Node(cron.id, cron.fields, cron.span, "postgres")).map(
+      cs -> cs.length == 1
+        and cs(0) == Shell(
+          "su -s /bin/sh postgres -c '/bin/sh -c '\\''test -e /off'\\'''"
+        )
+    ),
+    Ok(true),
+  )
+  // A `command` judges its own guards, in its own setting.
+  val own = graphOf([resourceOf("command", "c", [("unless", guardSh("true"))])])
+  assertEq(resourceGuards(own.nodes(0)).map(cs -> cs.length), Ok(0))
 
 @test("a guard that cannot be run makes the resource one that cannot be planned")
 guardUnrunnable()

@@ -127,6 +127,15 @@ holdDnf()
     stepsFor([pkg("nginx", 1, releasedFields)], "rocky93", installed + "held:nginx=\n"),
     "dnf versionlock delete nginx",
   )
+  // dnf removes a locked package and keeps the lock, unless the program releases it.
+  assertEq(
+    stepsFor(
+      [pkg("nginx", 1, releasedFields ++ [("present", BoolV(false))])],
+      "rocky93",
+      installed + "held:nginx=\n",
+    ),
+    "dnf versionlock delete nginx\ndnf remove -y nginx",
+  )
 
 @test("the versionlock plugin declared in the program lets a hold be planned, and comes first")
 holdDnfPlugin()
@@ -234,6 +243,19 @@ debconfElsewhere()
     ),
   )
   assertEq(DebconfProvider().probes(etc, contextOn("alpine320", g)).isErr, true)
+
+@test("a debconf answer is a string or a secret, at check as at plan, and nothing else")
+debconfValueChecked()
+  val answer = (value: string) -> baseDiags(
+    [
+      "debconf \"mysql-server/root_password\"",
+      "  type = \"password\"",
+      s"  value = $value",
+    ]
+  )
+  assertEq(answer("secret.file(\"root_password\")"), "")
+  assertEq(answer("\"plain\""), "")
+  assert(answer("3").contains("E0207"))
 
 @test("a secret or a password question's answer is never shown, nor printed by the probe")
 debconfSecret()

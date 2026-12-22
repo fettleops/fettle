@@ -11,6 +11,8 @@ Containers that fettle's integration tests connect to over SSH, run in their own
 | `alpine3` | `alpine:3.20` | OpenRC | `sshd` |
 | `fedora44` | `fedora:44` (dnf5) | systemd | `sshd` |
 | `rocky9` | `rockylinux/rockylinux:9` (dnf4) | systemd | `sshd` |
+| `leap16` | `opensuse/leap:16.0` (zypper) | systemd | `sshd` |
+| `arch` | Arch Linux ARM, made here (pacman) | systemd | `sshd` |
 
 `ubuntu2604` is what a 26.04 server is: its `sudo` is sudo-rs (the others have classic sudo, and
 alpine3 doas as well), systemd 259 and OpenSSH 10. sudo-rs ignores `Defaults requiretty`, so the
@@ -24,6 +26,21 @@ several versions, with a provided name, an obsoleted package and a signed one. A
 another package adds it there, and `reset` rebuilds. Neither has Python beyond the one Rocky's dnf is
 written in, so a test that needs it belongs on another target. Out of reach in a container: an
 upgraded kernel and the reboot it asks for, SELinux, and firewalld, which is not installed.
+
+`leap16` and `arch` install from a repository inside the image too; `images/zypper/make-repo.sh` and
+`images/arch/make-repo.sh` list what each holds. A pacman repository holds one version of a package, so
+`arch` keeps the older ones as files, which a test installs with `pacman -U`.
+
+`arch` is Arch Linux ARM. Arch Linux's own container image is for amd64 only, which the targets' arm64
+machine could only run under emulation, systemd with it, and Arch Linux ARM publishes no container
+image. The image's root is therefore made by Alpine's `pacman` from the project's packages, each checked
+against its signing key, whose fingerprint `images/arch/Dockerfile` pins. pacman, its configuration and
+systemd are those of Arch Linux; its mirrors, its kernel and its `ID` (`archarm`) are not. Out of reach
+on both: an upgraded kernel and the reboot it asks for.
+
+FreeBSD has no target, as a container has the kernel of its host. What fettle runs there is tested
+against stubs that print what pkg's own source and manual say it prints, and has not been run on a
+FreeBSD host.
 
 Each has two users, both with key-only SSH login (password login is off):
 
@@ -82,7 +99,7 @@ keeps its state in `tests/integration/.state`.
     Host fettle-debian12-pw         user fettlepw, sudo with a password
 
 (and likewise `fettle-ubuntu2404`, `fettle-ubuntu2604`, `fettle-alpine3`, `fettle-fedora44`,
-`fettle-rocky9`). Each block names the mapped port, the test
+`fettle-rocky9`, `fettle-leap16`, `fettle-arch`). Each block names the mapped port, the test
 private key, `StrictHostKeyChecking accept-new`, and a known_hosts file in the state directory. A test run
 reads the file, or runs `ssh -F "$(./targets.zsh state-dir)/ssh_config" fettle-debian12 ...`, and
 uses `reset <name>` to
@@ -93,7 +110,7 @@ The state directory is inside the git directory, and `.state/` is git-ignored; n
 committed.
 
 fettle's own SSH tests (`tests/ssh_integration_tests.avin`, and `tests/dnf_integration_tests.avin` for
-the dnf targets, `tests/apps_integration_tests.avin` for what pip and npm install,
+the dnf targets, `tests/more_packagers_integration_tests.avin` for leap16 and arch, `tests/apps_integration_tests.avin` for what pip and npm install,
 `tests/pkg_extras_integration_tests.avin` for debconf, held packages and `host.hasPackage`; every
 test named `ssh target: …`) read
 the state directory's `ssh_config`, finding it as `targets.zsh` does. Without it, or with a target that does not answer, each says it is skipped and
