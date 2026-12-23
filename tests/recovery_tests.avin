@@ -217,7 +217,7 @@ maintenanceWorks()
   assertEq(applyStatus([r.applied]), 0)
   assertEq(
     r.lines,
-    "web1  before  the `try` at main.fettle:2\nweb1  changed command on\nweb1  changed command migrate\nweb1  always  the `try` at main.fettle:2\nweb1  changed command off\n",
+    "web1  before  the `try` at main.fettle:5\nweb1  changed command on\nweb1  changed command migrate\nweb1  always  the `try` at main.fettle:5\nweb1  changed command off\n",
   )
   assertEq(r.applied.changed, 3)
   assertEq(record(dir), "")
@@ -293,7 +293,7 @@ beforeFails()
   assertEq((r.applied.failed, r.applied.skipped), (1, 1))
   assert(
     showApplied([r.applied], 0).contains(
-      "\nskipped: web1 command work: the `before` of the `try` at main.fettle:2 failed\n"
+      "\nskipped: web1 command work: the `before` of the `try` at main.fettle:5 failed\n"
     )
   )
   _ = fs.removeDirAll(dir)
@@ -428,9 +428,9 @@ planShows()
       l -> l.contains("command")
     ).map(l -> l.trim),
     [
-      "> command on before the `try` at main.fettle:2",
-      "* command undo only if the `try` at main.fettle:2 fails",
-      "> command off always after the `try` at main.fettle:2",
+      "> command on before the `try` at main.fettle:5",
+      "* command undo only if the `try` at main.fettle:5 fails",
+      "> command off always after the `try` at main.fettle:5",
     ],
   )
   val text = showPlan([tryPlan(dir, body)])
@@ -485,7 +485,7 @@ skippedBlock()
     Err(m) -> fail(m)
   assert(
     planText(p, dir).contains(
-      "? command off always after the `try` at main.fettle:2 (pending from an earlier run): not selected, so it stays pending"
+      "? command off always after the `try` at main.fettle:5 (pending from an earlier run): not selected, so it stays pending"
     )
   )
   assertEq(planStatus([p]), 0)
@@ -545,7 +545,7 @@ staysOwed()
   assertEq(record(dir), "{\"always\":\"command off\"}")
   assert(
     showApplied([r.applied], 0).contains(
-      "failed: web1 the `always` of the `try` at main.fettle:2: the connection was lost and could not be made again: no route to host"
+      "failed: web1 the `always` of the `try` at main.fettle:5: the connection was lost and could not be made again: no route to host"
     )
   )
   // Whoever ran the migration meanwhile, maintenance mode is ended.
@@ -568,12 +568,12 @@ cannotBegin()
   val text = showApplied([r.applied], 0)
   assert(
     text.contains(
-      "failed: web1 the `before` of the `try` at main.fettle:2: the pending record cannot be written"
+      "failed: web1 the `before` of the `try` at main.fettle:5: the pending record cannot be written"
     )
   )
   assert(
     text.contains(
-      "skipped: web1 command migrate: the `try` at main.fettle:2 could not begin: the pending record cannot be written"
+      "skipped: web1 command migrate: the `try` at main.fettle:5 could not begin: the pending record cannot be written"
     )
   )
   // With the record writable again, nothing is owed and the block runs whole.
@@ -697,7 +697,7 @@ purgeHeldInBlocks()
     // Nothing of the `try` was tried.
     (
       "  before\n" + step("on", "exit 1") + "  try\n" + step("work") + "      always = true\n" + off,
-      "something in the `before` of the `try` at main.fettle:4 failed", 1,
+      "something in the `before` of the `try` at main.fettle:7 failed", 1,
     ),
     (
       "  try\n" + step("work") + "      always = true\n  always\n" + step("off", "exit 1"),
@@ -733,7 +733,7 @@ purgeAfterAlways()
   // Only the purge has anything to do, so no section runs and the plan names none.
   _ = fs.writeText(s"$dir/worked", "")
   val p = tryPlan(dir, body)
-  assertEq(planText(p, dir).contains("try"), false)
+  assertEq(planText(p, dir).contains("`try`"), false)
   _ = tryRun(dir, body)
   assertEq(logged(dir), "")
   assertEq(fs.exists(s"$dir/conf/old"), false)
@@ -757,8 +757,8 @@ purgeActsAgain()
   assertEq(logged(dir), "on reload new old off reload new")
   assertEq(record(dir), "")
   assertEq(applyStatus([r.applied]), 0)
-  // The file, the purge, and the action, which counts once though it ran twice.
-  assert(showApplied([r.applied], 0).contains("[3/3]"))
+  // The file, the purge, the action, which counts once though it ran twice, and the two sections' steps.
+  assertEq(showApplied([r.applied], 0).lines(0), "web1  [5/5]  changed 6")
   // Where only the purge has something to remove, the action runs after it, and no block begins.
   _ = fs.remove(s"$dir/log")
   _ = fs.writeText(s"$dir/conf/old", "x")
