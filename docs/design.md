@@ -897,8 +897,9 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 The login user is `connect.user`. `become = Sudo | SudoPassword(secret) | Doas | NoBecome` sets how a
 resource runs as another user, `root` by default; `as "postgres"` changes the user for a lexical block.
 `Sudo` runs `sudo -n` (no password, failing at once rather than hanging on a prompt);
-`SudoPassword` passes the secret on standard input with `sudo -S -p ''`. A file's content reaches a
-root-owned path through the same channel (4.3), so no SFTP permission question arises.
+`SudoPassword` passes the secret on standard input with `sudo -S -p ''`, once `sudo -n` has been
+refused, and keeps it from the script whether sudo reads it or not (decision 392). A file's content
+reaches a root-owned path through the same channel (4.3), so no SFTP permission question arises.
 
 ### 5.7 Connection and authentication
 
@@ -1543,8 +1544,8 @@ user.
     an inner script that prints a random marker line on standard error and then `exec`s the script,
     passed as `$1`. No marker means the script never ran: that is a `BecomeRefused` error naming why
     (password wanted, password refused, terminal wanted, not permitted, not installed), never a
-    `Ran`. `-k` makes sudo read the password every time, so the password line can never reach the
-    script. `SudoPassword` checks the password once, alone, before the first script, so a wrong one
+    `Ran`. `-k` makes sudo ignore an authentication it remembers; that does not make it ask, so 392
+    keeps the password line from the script. `SudoPassword` checks the password once, alone, before the first script, so a wrong one
     never has the script's input read as further attempts. Review with the user.
 62. **`requiretty`**: once sudo says it wants a terminal, every later run of that `BecomeTransport`
     goes through a pseudo-terminal for sudo alone, the script's input, output and error output through
@@ -5615,3 +5616,30 @@ health check then keeps a broken server from its users.
     **Elsewhere there is nothing to wait for**: neither rpm's systemd scriptlets (Rocky 9, Fedora
     44, openSUSE Leap 16) nor Arch's packages mask a unit when they are removed, and OpenRC has no
     masking, so on those hosts a mask is an administrator's.
+392. **The password of `SudoPassword` reaches sudo or nothing** (found 2026-12-22: the password line
+    went ahead of every script's input, and sudo reads it only where it asks, so on a host whose sudo
+    did not ask, a managed file began with the password). Review with the user. Whether sudo asks is
+    decided at each call: not for an account with `NOPASSWD`, for root, for the login user itself, or
+    where its PAM stack is satisfied otherwise, and that can change during a run. So each call is
+    guarded by itself, and nothing is concluded from an earlier one. (a) **A marker line follows the
+    password line**, a new random one for each call, and the script's input follows that. The shell
+    sudo starts reads lines up to the marker and only then becomes the script: a password line sudo
+    did not read is dropped there. POSIX `read` takes a pipe one byte at a time, so the input after
+    the marker is the script's, byte for byte (tried on dash, bash and busybox ash). The line is held
+    in a variable that is not exported and compared with `case`, so it is in no process's arguments
+    or environment. Where the marker never comes, the script does not run. (b) **The password is not
+    sent until `sudo -k -n` has been refused.** A refusal says the script never ran, so the call is
+    made again with the password, as are the later ones. This is not what keeps the password from the
+    script, (a) is; it is for sudo's own log of its commands' input (`log_input`), which would keep a
+    password line that sudo passes on before any shell could drop it. It costs a host whose sudo asks
+    one refused `sudo -n` for each connection, which sudo logs as `a password is required`. What is
+    left: with `log_input` on, a call for which `sudo -n` is refused, or was earlier on the
+    connection, and whose sudo then does not ask, leaves the password in that log, which is root's
+    alone. (c) **The password is first checked alone**, as before (61), and again after a call that
+    was refused and before a script that is held, so a wrong password is one failed attempt and neither a marker nor input is tried as
+    a password. Only the call during which the password stops being right can have sudo read on; it
+    is refused, and its script does not run. (d) **On a terminal** (62) the same lines are piped to
+    sudo, for `hold` too, which typed them at sudo before: a sudo that reads a password from a
+    terminal drops what was typed after it. A held script's input goes through the scratch directory
+    of 62, removed once read. The refusals' texts are unchanged. `Sudo` and `Doas` send nothing ahead
+    of the input and are as they were.
