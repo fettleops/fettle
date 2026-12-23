@@ -29,7 +29,7 @@ private programGraph(dir: string, body: string) -> Graph
   e.graph
 
 // A clock whose pauses take no time.
-private class QuickClock(): Clock
+class QuickClock(): Clock
   private var at: long = 0
 
   override now() -> long = at
@@ -649,7 +649,8 @@ mayFailTimeout()
       "  command \"slow\"\n    run = sh\"sleep 5\"\n    always = true\n    timeout = 1s\n    mayFail = true\n  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n",
       t,
     )
-    assertEq(t.renewed, 1)
+    // At once, and then as any lost connection is tried again.
+    assertEq(t.renewed, if back then 1 else 1 + givenUp)
     assertEq(logged(dir), if back then "next" else "")
     assertEq(applyStatus([r.applied]), if back then 0 else 1)
     _ = fs.removeDirAll(dir)
@@ -803,3 +804,256 @@ mayFailWait()
   assertEq(logged(dir), "next")
   assertEq(applyStatus([r.applied]), 0)
   _ = fs.removeDirAll(dir)
+
+// --- Failures that pass, and lost connections (decisions 350 to 352) -------------------------------
+
+// This machine, over a connection that is lost at the first step holding each of `words`, which has run
+// in full by then where `ran`; `back` says whether it can be made again.
+class Cuts(val words: Vector[string], val ran: bool, val back: bool = true): Transport
+  private val inner = LocalTransport()
+  private val met = Buffer[string]()
+  private var down = false
+  var renewed = 0
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if down then return Err(TransportError("not connected"))
+    if script.startsWith("fettle_input=")
+      for w in words
+        if script.contains(w) and not met.contains(w)
+          met += w
+          down = true
+          if ran then _ = inner.run(script, input)
+          return Err(TransportError("the session broke"))
+    inner.run(script, input)
+
+  override close() -> Result[unit, TransportError] = inner.close()
+
+  override renewable -> bool = true
+
+  override renew() -> Result[unit, TransportError]
+    renewed += 1
+    if back
+      down = false
+      Ok(())
+    else Err(TransportError("no route to host"))
+
+// How often a connection that stays lost is tried: once for the host, not once for each section.
+private val givenUp: int = 6
+
+// A stub host whose server answers 503 to the first `fails` downloads.
+private flakyHost(name: string, fails: int) -> string
+  val dir = pollHost(name)
+  _ = fs.writeText(s"$dir/bin/curl", passingCurl)
+  _ = fs.writeText(s"$dir/fails", s"$fails\n")
+  dir
+
+private val fetched: string = "    download \"D/app\"\n      url = \"https://app.example.com/app\"\n"
+  + "      sha256 = \"98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4\"\n"
+
+@test("a failure that passes in a `try` is tried again first, and only one that remains is rescued")
+passesInTry()
+  val body = "  try\n" + fetched + "  rescue\n" + step("undo") + "  always\n" + step("off")
+  val dir = flakyHost("try-passes", 2)
+  val r = tryRun(dir, body, StubTransport(dir), stopOnFailure = true)
+  assertEq(logged(dir), "off")
+  assertEq((r.applied.failed, r.applied.retried), (0, 2))
+  _ = fs.removeDirAll(dir)
+  val out = flakyHost("try-remains", 99)
+  val q = tryRun(out, body, StubTransport(out))
+  assertEq(logged(out), "undo off")
+  assertEq((q.applied.failed, q.applied.retried), (1, 3))
+  _ = fs.removeDirAll(out)
+
+@test("a failure that passes in a section is tried again there, and the ending counts it once")
+passesInSection()
+  val body = "  try\n" + step("bad", "exit 1") + "      always = true\n  rescue\n" + fetched
+    + step(
+      "undo"
+    )
+  val dir = flakyHost("rescue-passes", 2)
+  val r = tryRun(dir, body, StubTransport(dir))
+  assertEq(logged(dir), "bad undo")
+  assertEq(textAt(s"$dir/app"), "hi\n")
+  assertEq(
+    showApplied([r.applied], 0).lines(0),
+    "web1  [3/3]  changed 2, failed 1, retried 2",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a `mayFail` failure that passes is tried again first; one that remains is allowed")
+passesMayFail()
+  val body = "  try\n" + fetched + "      mayFail = true\n" + step("next")
+    + "      always = true\n  rescue\n"
+    + step(
+      "undo"
+    )
+  for (fails, allowed, retried) in [(2, 0, 2), (99, 1, 3)]
+    val dir = flakyHost("may-pass", fails)
+    val a = tryRun(dir, body, StubTransport(dir)).applied
+    assertEq(logged(dir), "next")
+    assertEq((a.failed, a.allowed, a.retried), (0, allowed, retried))
+    _ = fs.removeDirAll(dir)
+
+@test("a purge runs after a failure that passed, and is held back by one that remains")
+passesBeforePurge()
+  for (fails, held) in [(2, false), (99, true)]
+    val dir = flakyHost("purge-passes", fails)
+    _ = fs.createDirAll(s"$dir/conf")
+    _ = fs.writeText(s"$dir/conf/old", "x")
+    _ = tryRun(
+      dir,
+      purged("  ") + "  try\n" + fetched + "  rescue\n" + step("undo"),
+      StubTransport(dir),
+    )
+    assertEq(fs.exists(s"$dir/conf/old"), held)
+    _ = fs.removeDirAll(dir)
+
+@test("a purge whose connection is lost is resumed; one that cannot be leaves the host failed")
+purgeCutOff()
+  for (ran, back) in [(true, true), (false, true), (false, false)]
+    val dir = withOld("purge-cut")
+    val t = Cuts(["/conf/old"], ran, back)
+    val a = tryRun(
+      dir,
+      "  try\n" + purged("    ") + step("work") + "      always = true\n  rescue\n" + step("undo"),
+      t,
+    ).applied
+    assertEq(logged(dir), "work")
+    assertEq(fs.exists(s"$dir/conf/old"), not back)
+    assertEq((a.failed, a.reconnected), if back then (0, 1) else (1, 0))
+    _ = fs.removeDirAll(dir)
+
+// A maintenance block whose `try` writes a file and migrates, with a rescue.
+private val releasing: string = "  before\n" + step("on") + "  try\n"
+  + "    file \"D/release\"\n      content = \"v2\"\n"
+  + step("migrate", "touch D/migrated")
+  + "      creates = \"D/migrated\"\n  rescue\n"
+  + step("undo")
+  + "  always\n"
+  + step("off")
+  + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n"
+
+@test("a connection lost in a `try` and made again: the block goes on and nothing is rescued")
+cutInTry()
+  // The file's step, and a command whose guard shows that it ran.
+  for (word, ran, retried) in [
+    ("/release", true, 1),
+    ("/release", false, 1),
+    ("echo migrate", true, 0),
+  ]
+    val dir = scratchDir("cut-try")
+    val a = tryRun(dir, releasing, Cuts([word], ran)).applied
+    assertEq(logged(dir), "on migrate off next")
+    assertEq(textAt(s"$dir/release"), "v2")
+    assertEq((applyStatus([a]), a.reconnected, a.retried), (0, 1, retried))
+    assertEq(record(dir), "")
+    _ = fs.removeDirAll(dir)
+
+@test(
+  "a connection lost in a `try` for good: no section runs, `always` stays owed, the next apply pays"
+)
+cutInTryForGood()
+  val dir = scratchDir("cut-try-lost")
+  val t = Cuts(["/release"], false, false)
+  val a = tryRun(dir, releasing, t).applied
+  assertEq(logged(dir), "on")
+  assertEq(t.renewed, givenUp)
+  assertEq((applyStatus([a]), a.reconnected, a.severed), (1, 0, true))
+  assertEq(record(dir), "{\"always\":\"command off\"}")
+  val text = showApplied([a], 0)
+  for word in ["rescue", "always"]
+    assert(
+      text.contains(
+        s"failed: web1 the `$word` of the `try` at main.fettle:5: the connection was lost and could not be made again: no route to host"
+      )
+    )
+  assert(text.contains("note: web1 the `always` of the `try` at main.fettle:5 stays pending"))
+  _ = tryRun(dir, releasing)
+  assertEq(logged(dir), "on on migrate off next")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+// A `try` that fails, whose sections each write a file and then log.
+private val recovering: string = "  try\n" + step(
+  "bad", "exit 1"
+) + "      always = true\n  rescue\n"
+  + "    val p = file \"D/previous\"\n      content = \"v1\"\n"
+  + step("undo")
+  + "      after p\n  always\n    val m = file \"D/mode\"\n      content = \"off\"\n"
+  + step("off")
+  + "      after m\n"
+
+@test("a connection lost in a section and made again: it goes on, no finished step runs twice")
+cutInSection()
+  for ran in [true, false]
+    val dir = scratchDir("cut-section")
+    val a = tryRun(dir, recovering, Cuts(["/previous", "/mode"], ran)).applied
+    assertEq(logged(dir), "bad undo off")
+    assertEq((textAt(s"$dir/previous"), textAt(s"$dir/mode")), ("v1", "off"))
+    assertEq((a.failed, a.reconnected, a.retried), (1, 2, 2))
+    assertEq(record(dir), "")
+    _ = fs.removeDirAll(dir)
+
+@test(
+  "a command of `always` cut off is not run again blindly: `always` stays owed until it is done"
+)
+cutInAlways()
+  val dir = scratchDir("cut-always")
+  val body = maintenance("touch D/migrated")
+  val a = tryRun(dir, body, Cuts(["echo off"], true)).applied
+  assertEq(logged(dir), "on migrate off")
+  assertEq((a.failed, a.reconnected), (1, 1))
+  assertEq(record(dir), "{\"always\":\"command off\"}")
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "on migrate off off")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+@test("a connection lost while the debt of `always` is written or cleared leaves a true record")
+cutAtRecord()
+  val body = maintenance("touch D/migrated")
+  for (word, ran) in [("$f.new", true), ("$f.new", false), ("rm -f ", true), ("rm -f ", false)]
+    val dir = scratchDir("cut-record")
+    val a = tryRun(dir, body, Cuts([word], ran)).applied
+    assertEq((word, logged(dir)), (word, "on migrate off"))
+    assertEq((word, a.failed, a.reconnected, record(dir)), (word, 0, 1, ""))
+    _ = fs.removeDirAll(dir)
+  // Lost for good before the record is cleared: `always` ran, and runs again rather than never.
+  val dir = scratchDir("cut-record-lost")
+  val a = tryRun(dir, body, Cuts(["rm -f "], false, false)).applied
+  assertEq((a.failed, record(dir)), (1, "{\"always\":\"command off\"}"))
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "on migrate off off")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+@test("a connection lost in a `rescue` for good stops the host, `always` staying owed")
+cutInRescueForGood()
+  val dir = scratchDir("cut-rescue-lost")
+  val t = Cuts(["/previous"], false, false)
+  val a = tryRun(
+    dir,
+    recovering + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n",
+    t,
+  ).applied
+  assertEq(logged(dir), "bad")
+  assertEq((t.renewed, a.severed), (givenUp, true))
+  assert(record(dir).contains("\"always\""))
+  assertEq(applyStatus([a]), 1)
+  _ = fs.removeDirAll(dir)
+
+@test("`mayFail` allows a command cut off, but not a connection that is lost for good")
+cutMayFail()
+  val body = "  command \"warm\"\n    run = sh\"echo warm >>D/log\"\n    always = true\n    mayFail = true\n"
+    + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n"
+  val dir = scratchDir("cut-may-fail")
+  val a = tryRun(dir, body, Cuts(["echo warm"], true)).applied
+  assertEq(logged(dir), "warm next")
+  assertEq((a.failed, a.allowed, a.reconnected), (0, 1, 1))
+  _ = fs.removeDirAll(dir)
+  val lost = scratchDir("cut-may-fail-lost")
+  val t = Cuts(["echo warm"], true, false)
+  val b = tryRun(lost, body, t).applied
+  assertEq(logged(lost), "warm")
+  assertEq((b.failed, b.allowed, t.renewed), (1, 0, givenUp))
+  _ = fs.removeDirAll(lost)

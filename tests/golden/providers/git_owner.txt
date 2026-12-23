@@ -19,6 +19,8 @@ git init -q "$w"
 r=0123456789abcdef0123456789abcdef01234567
 u=https://e.com/a.git
 g() { git -c safe.directory='\''*'\'' -C "$w" "$@"; }
+k=$(g rev-parse --absolute-git-dir)/fettle-checkout
+printf '\''%s\n'\'' "$r" >"$k"
 if [ "$(g config --get remote.origin.url || true)" != "$u" ]; then
   if g config --get remote.origin.url >/dev/null; then g remote set-url origin "$u"; else g remote add origin "$u"; fi
 fi
@@ -34,6 +36,7 @@ if ! g cat-file -e "$r^{commit}" 2>/dev/null; then
 fi
 g update-ref refs/fettle/revision "$r"
 g -c advice.detachedHead=false checkout -q --detach "$r"
+rm -f "$k"
 '
 cd /
 chgrp -hR web "$t"
@@ -55,6 +58,12 @@ w=/srv/app
 r=0123456789abcdef0123456789abcdef01234567
 u=https://e.com/a.git
 g() { git -c safe.directory='\''*'\'' -C "$w" "$@"; }
+k=$(g rev-parse --absolute-git-dir)/fettle-checkout
+if [ -e "$k" ]; then
+  for l in index HEAD config shallow packed-refs; do rm -f "${k%/*}/$l.lock"; done
+  if c=$(cat "$k") && g cat-file -e "$c^{commit}" 2>/dev/null; then g reset -q --hard "$c"; fi
+  rm -f "$k"
+fi
 if [ -n "$(g status --porcelain --untracked-files=no)" ]; then
   printf '\''fettle: %s has local changes to tracked files, which fettle never discards: commit, stash or undo them\n'\'' "$w" >&2
   exit 1
@@ -63,6 +72,7 @@ if [ "$(g rev-parse -q --verify '\''HEAD^{commit}'\'' || true)" != "$r" ] && [ -
   printf '\''fettle: %s has commits that no remote-tracking ref, tag or fettle record holds, which checking out another commit would leave behind\n'\'' "$w" >&2
   exit 1
 fi
+printf '\''%s\n'\'' "$r" >"$k"
 if [ "$(g config --get remote.origin.url || true)" != "$u" ]; then
   if g config --get remote.origin.url >/dev/null; then g remote set-url origin "$u"; else g remote add origin "$u"; fi
 fi
@@ -78,6 +88,7 @@ if ! g cat-file -e "$r^{commit}" 2>/dev/null; then
 fi
 g update-ref refs/fettle/revision "$r"
 g -c advice.detachedHead=false checkout -q --detach "$r"
+rm -f "$k"
 '
 chgrp -hR web "$d"
 ## input

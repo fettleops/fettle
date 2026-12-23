@@ -7,7 +7,7 @@ import avin.time.{Duration, seconds}
 import dev.avinlang.fettle.cli.{HostApplied, HostPlan, hostStages}
 
 import dev.avinlang.fettle.engine.{
-  Claim, Did, DidNot, Draft, Engine, NotDone, OnceBoard, OnceKey, builtinProvider
+  Claim, Did, DidNot, Draft, Engine, NotDone, OnceBoard, OnceKey, SystemClock, builtinProvider
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -43,12 +43,15 @@ private class Breaking(word: string): Transport
 // the hosts that have no plan and why, the word in a script that breaks a host's connection, and the
 // part of the program it is of.
 private data Setting(
-    parallel: int = 8,
-    rollout: Rollout = Rollout(),
-    limit: Option[Duration] = None,
-    down: Map[string, Unplanned] = {},
-    breaks: Map[string, string] = {},
-    part: Selection = Selection(),
+  parallel: int = 8,
+  rollout: Rollout = Rollout(),
+  limit: Option[Duration] = None,
+  down: Map[string, Unplanned] = {},
+  breaks: Map[string, string] = {},
+  // A host whose connection is lost at the step holding a word, that step having run, and whether
+  // it can be made again; its pauses then take no time.
+  cuts: Map[string, (string, bool)] = {},
+  part: Selection = Selection(),
 )
 
 // The program `lines`, `/T` in them written for `dir`, with an inventory applying its role `r` to
@@ -96,7 +99,9 @@ private hostOf(
 ) -> HostWork[HostPlan, HostApplied] = _ ->
   val t: Transport = setting.breaks.get(name) match
     Some(word) -> Breaking(word)
-    None -> LocalTransport()
+    None -> setting.cuts.get(name) match
+      Some((word, back)) -> Cuts([word], true, back)
+      None -> LocalTransport()
   val draft: () -> Result[(Engine, Draft), Unplanned] = () -> setting.down.get(name) match
     Some(u) -> Err(u)
     None ->
@@ -106,6 +111,7 @@ private hostOf(
         testContext(),
         s"$dir/state-$name/pending",
         k -> builtinProvider(k),
+        clock = if setting.cuts.contains(name) then QuickClock() else SystemClock(),
         board = board,
         place = place,
       )
@@ -304,6 +310,44 @@ onceDoerCutOff()
     _ -> fail("the host was not applied")
   assertEq(fs.exists(s"$lost/restarted"), false)
   _ = fs.removeDirAll(lost)
+
+@test(
+  "once: the connection of the host that does it lost and made again: the others get what it did"
+)
+onceDoerReconnected()
+  for s in orders
+    val dir = scratchDir("once-again")
+    val f = fleet(dir, ["a", "b"], migration, s with {cuts = {"a": ("/migrated", true)}})
+    assertEq(textAt(s"$dir/migrated"), "a\n")
+    assertEq(sortedAt(s"$dir/restarted"), ["a", "b"])
+    f.applied(0) match
+      Some(Ok(a)) -> assertEq((a.failed, a.reconnected), (0, 1))
+      _ -> fail("the host was not applied")
+    _ = fs.removeDirAll(dir)
+    // Not made again: the others are told that it was not done, though its command had run.
+    val lost = scratchDir("once-gone")
+    val g = fleet(lost, ["a", "b"], migration, s with {cuts = {"a": ("/migrated", false)}})
+    g.applied(1) match
+      Some(Ok(a)) -> assertEq(a.outcomes(0), NotDone("a"))
+      _ -> fail("the host was not applied")
+    assertEq(fs.exists(s"$lost/restarted"), false)
+    _ = fs.removeDirAll(lost)
+
+@test("once in a try: the host that does it lost for good owes its always, and the others rescue")
+onceInTryLost()
+  for s in orders
+    val dir = scratchDir("once-try-lost")
+    _ = fleet(dir, ["a", "b"], rolling, s with {cuts = {"a": (":migrate", false)}})
+    assertEq(heard(dir, "a"), "out upgrade migrate")
+    assertEq(heard(dir, "b"), "out upgrade undo back")
+    assertEq(textAt(s"$dir/state-a/pending"), "{\"always\":\"command back\"}\n")
+    _ = fs.removeDirAll(dir)
+    // Made again, its guard shows that it ran, and nobody rescues.
+    val back = scratchDir("once-try-again")
+    _ = fleet(back, ["a", "b"], rolling, s with {cuts = {"a": (":migrate", true)}})
+    assertEq(heard(back, "a"), "out upgrade migrate health back")
+    assertEq(heard(back, "b"), "out upgrade health back")
+    _ = fs.removeDirAll(back)
 
 @test("once: the time a host waits for another does not count in its own limit")
 onceWaitUncounted()
