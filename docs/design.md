@@ -438,6 +438,7 @@ part      = ("probe" | "ok" | "apply" | "show") "=" expr   // each once
 block     = INDENT {stmt} DEDENT
 stmt      = resource | "val" pattern "=" expr | if | for | match | call [after]
           | "as" expr block | "on" refs "->" action | "after" refs | field
+          | "val" name "=" (for | if | match | "as" expr block)   // decision 400
 resource  = kindName expr [block]                      // title, then fields
 field     = name "=" expr
 expr      = literal | name | expr "." name | call | "if" … "then" … "else" …
@@ -449,7 +450,9 @@ string    = "…" with $name and ${expr} interpolation, $$ a $; """…""" over l
 ```
 
 `val x = <resource>` binds a reference to the resource (its fields are readable: `tls.path`). A role
-call in statement position adds its resources; in `val` position it binds the group.
+call in statement position adds its resources; in `val` position it binds the group. So does
+`val x =` before a `for`, `if`, `match`, `as` or `once` block: `x` is every resource the block
+declares (decision 400).
 
 ### 3.2 Types
 
@@ -3398,8 +3401,8 @@ user.
     out to the role's (or kind's) body; the first block that binds it gives it its meaning, which the
     checker then checks as a source (`E0213` for one that is not a resource). A name bound nowhere
     on that path — in another role, inside a later `if` or `for` block, or nowhere — is `E0201`,
-    its help the names in scope at the `on`. An expression other than a bare name (a field
-    of a record) is evaluated where it stands. A value used only by such a trigger is used, so no
+    its help the names in scope at the `on`, or the block to name (401). An expression other than
+    a bare name (a field of a record) is evaluated where it stands. A value used only by such a trigger is used, so no
     `W0216`. (e) A trigger whose sources hold the resource it runs on, which a later name makes
     writable (`val web = service "nginx"` with `on web -> reload`, or a second declaration of the
     same identity naming the first), is `E0405`, ``service nginx` triggers its own `reload``. (f) No
@@ -6056,3 +6059,52 @@ stays out too, its `rescue` having run.
     change or an action. Where nothing does, `before` does not run and the answer stands. A step's
     change is always `may change first`. An action left pending by an earlier run is not foreseen here,
     though it begins a block too.
+
+400. **`val name =` before a block names every resource the block declares** (found 2026-12-22: a
+    resource declared in a `for` could not be named by a later `on` or `after`; only a role made to
+    hold the loop could be). Review with the user.
+
+    ```
+    val confs = for site in sites
+      file "/etc/nginx/conf.d/$site.conf"
+        content = config(site)
+    service "nginx"
+      on confs -> reload
+    ```
+
+    (a) **One form for every block**: `for`, `if` (with its `else if` and `else`), `match` and `as`,
+    as `once` had it (343) and a role call has (16). The value is the same group: `on` fires once when
+    any member changed, `after` waits for all, and a member that failed or was skipped leaves the
+    action pending and skips what comes after. An `if` has the loop's gap, since a name bound in a
+    branch ends with it. (b) **What it holds**: every resource declared while the block runs, each
+    once: an inner block's, a role's it calls, a `once` block's, and a `try`'s own (not those of its
+    `before`, `rescue` and `always`, which only their section may name, 360). In a section the group
+    is of that section, and naming one from outside is `E0493`. (c) **It may be empty**: a loop over
+    nothing, a branch not taken. Then the action never runs, `after` waits for nothing, and neither is
+    an error, as the program is right for the hosts that have members. `fettle graph` shows `nothing
+    -> service nginx reload`. (d) **The name** is a `val`'s: one already bound there is `E0246`, and it
+    is seen from its own line on, and by an `on` before it too (233 (d)); an `after` before it is
+    `E0201`, and an `on` in the block that names the block's own group is `E0405`. The loop's
+    variables are the block's, so `val n = for n in …` is two names.
+    (e) **A value is still a value.** `for … yield` has no block. An `if` or a `match` that reads as a
+    value is one, so a branch that is only a role call makes a group by either reading; any other is a
+    block when its first line begins a statement, which also decides how a mistake in it is reported.
+    (f) **Rejected**: a word before the block (`group confs`), a second way to bind a name, and
+    letting an inner name be seen outside the loop as all its values, since the same name would be one
+    resource inside and many outside. A `try` takes no name: what its group would be after a rescue is
+    a question of its own, and a block inside it can be named there.
+
+401. **An inner name used after its block is answered with the block to name** (2026-12-22). Review
+    with the user. `on conf` where `conf` is bound in a `for` above stays `E0201`, and its help says
+    ``conf` is bound in the `for` on line 2 and ends with it: name the whole block, `val all = for …`,
+    and write `on all``, or the name the block already has. Of nested blocks it is the outermost that
+    does not hold the use, since only its name is in scope there. A group cannot be taken apart: a
+    pattern that is not one name, before a block or a resource, is `E0555`; it was accepted, the names
+    dropped, and by `fmt` the pattern too.
+
+402. **A resource's block holds fields, `on` and `after`, and anything else in it is `E0234`** (found
+    2026-12-22). A resource, a `for`, an `if`, a `match`, an `as` or a `val` there passed the check
+    and was dropped without a word, so a program could declare a file no host ever got. The help says
+    to move it out. And a role called inside a `val`'s expression (`val g = if c then a() else b()`)
+    in an `as` block now declares its resources as that user; it declared them as none, so they were
+    applied as the login user. Review with the user.
