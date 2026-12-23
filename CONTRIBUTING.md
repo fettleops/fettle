@@ -32,7 +32,10 @@ avin run . -- facts --local
 `tests/examples/site` holds the design's examples 2.1, 2.2, 2.3 and 2.5 as one project, and
 `tests/golden` the graphs they evaluate to on Debian and Alpine. `tests/golden/synopsis.txt` is
 every form `fettle --help` prints; the documentation site's build checks its command line page
-against it.
+against it. `tests/golden/codes.txt` is every diagnostic code in the source with a title, one a line;
+the site's build checks its [error index](https://fettleops.sh/reference/errors/) against that. A
+change that adds a code adds its line there, and its entry to the site's
+`docs/content/reference/errors.md`.
 
 The SSH tests run against containers (`tests/integration/README.md`). Without them they say they
 are skipped and pass; with them, one command brings them up and runs only those tests, failing where
