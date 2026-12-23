@@ -188,3 +188,46 @@ atFormatted()
     ]
   )
   assertEq(reformat(text), text)
+
+@test("at: a role called in a block is applied to its target, in a section of a try too")
+roleInSection()
+  val e = onWeb1(
+    [
+      "role say(word: string)",
+      "  command \"$word at ${host.name}\"",
+      "    run = cmd\"true\"",
+      "    always = true",
+      "role r()",
+      "  before",
+      "    say(\"here\")",
+      "    at lb1",
+      "      say(\"there\")",
+      "  try",
+      "    say(\"in try\")",
+    ],
+    [("lb1", facts("debian12"))],
+  )
+  assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
+  val before = e.graph.tries(0).before
+  assertEq(before.nodes.map(n -> n.id.title).toVector, ["here at web1", "lb1"])
+  assertEq(before.nodes(1).block.get.nodes.map(n -> n.id.title).toVector, ["there at lb1"])
+  assertEq(e.graph.nodes.map(n -> n.id.title).toVector, ["in try at web1"])
+
+@test("at: a trigger in a section's block from a resource outside the section is E0493")
+blockInSectionNamesOutside()
+  val lines = [
+    "role r()",
+    "  val app = file \"/etc/app\"",
+    "    content = \"x\"",
+    "  try",
+    "    command \"go\"",
+    "      run = cmd\"true\"",
+    "      always = true",
+    "  rescue",
+    "    at lb1",
+    "      command \"tell\"",
+    "        run = cmd\"true\"",
+    "        on app -> run",
+  ]
+  val p = projectOf([("main.fettle", src(lines ++ fleetOfThree))])
+  assertEq(checkProject(p).map(d -> d.code).toVector.distinct, ["E0493"])

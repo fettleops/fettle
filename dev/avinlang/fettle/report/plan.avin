@@ -5,7 +5,7 @@ import avin.diff.{diffLines, renderUnified}
 import dev.avinlang.fettle.engine.{
   Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Failure, Held, Kept, Modify, Needed,
   NotDone, NotTried, Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Retry, Run, Skipped,
-  Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, tryPlans
+  Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, isBlock, tryPlans
 }
 
 import dev.avinlang.fettle.facts.{Facts}
@@ -122,8 +122,13 @@ private withHost(e: Entry, text: string) -> string = e.claim match
 // no mark, where that host has something to do for it. Last, a warning of each file that holds a secret
 // and that everyone on the host can read, in sync or not (decision 394).
 showHostPlan(p: Plan) -> string
+  val (lines, rest) = planBody(p)
+  hostHeading(p.host, p.facts) + "\n" + (if lines.isEmpty then "  no changes\n" else lines) + rest
+
+// The lines of the plan `p` that say what is done, and those after them. An `at` block with something
+// to do stands at its place in the order, under `at` and its target (decision 349).
+private planBody(p: Plan) -> (string, string)
   val out = StringWriter()
-  out.write(hostHeading(p.host, p.facts) + "\n")
   var lines = 0
   var i = 0
   if tryPlans(p).exists(t -> t.shows) then lines += 1
@@ -132,6 +137,12 @@ showHostPlan(p: Plan) -> string
     out.write(beforeLines(p, i))
     e.delta match
       _ if not e.selected -> ()
+      _ if e.within.isDefined and not e.elsewhere ->
+        val (inner, rest) = planBody(e.within.get)
+        if (inner + rest).nonEmpty
+          out.write(s"  ${withHost(e, resourceLabel(e.node.id))}\n")
+          out.write((inner + rest).lines.map(l -> s"  $l\n").mkString(""))
+          lines += 1
       _ if e.elsewhere ->
         if e.claim.exists(c -> c.works)
           out.write(planLine(" ", e.node.id, withHost(e, "")))
@@ -191,16 +202,17 @@ showHostPlan(p: Plan) -> string
   for d in p.dropped
     out.write(planLine(">", d.id, s"${d.action} (pending, but no longer declared: dropped)"))
     lines += 1
-  if lines == 0 then out.write("  no changes\n")
+  val done = if lines == 0 then "" else out.text
+  val rest = StringWriter()
   for a in p.asides
-    out.write(asideLine(p, a))
+    rest.write(asideLine(p, a))
   for e in p.entries
     if e.selected and not e.elsewhere
       e.delta.toOption.flatMap(d -> exposedSecret(e.node, d.current)).foreach(
-        why -> out.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n")
+        why -> rest.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n")
       )
-  out.write(leftLines(p))
-  out.text
+  rest.write(leftLines(p))
+  (done, rest.text)
 
 // `n` and a noun, plural unless `n` is 1.
 counted(n: int, noun: string) -> string = if n == 1 then s"1 $noun" else s"$n ${noun}s"
@@ -241,7 +253,7 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   val creates = plans.map(p -> p.count(Create)).sum
   val changes = plans.map(p -> p.count(Modify)).sum
   val removes = plans.map(p -> p.count(Remove)).sum
-  val actions = plans.map(p -> p.actions.length + p.commandRuns).sum
+  val actions = plans.map(p -> p.parts.map(x -> x.actions.length).sum + p.commandRuns).sum
   val errors = plans.map(p -> p.errors).sum
   val unreachable = troubled(hosts, Unreached)
   val unplanned = troubled(hosts, NotPlanned)
@@ -254,15 +266,15 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   if waits > 0 then out.write(s" ${counted(waits, "condition")} to wait for.")
   // What may change or run by what is applied before it (decision 260), counted apart from the rest.
   val mayChange = plans.map(p -> p.mayChange).sum
-  val mayRun = plans.map(p -> p.mayActions.length).sum
+  val mayRun = plans.flatMap(p -> p.parts).map(p -> p.mayActions.length).sum
   val maybe = Buffer[string]()
   if mayChange > 0 then maybe += s"${counted(mayChange, "resource")} may change"
   if mayRun > 0 then maybe += s"${counted(mayRun, "action")} may run"
   if not maybe.isEmpty then out.write(s" ${maybe.mkString(", ")}.")
-  out.write(trySummary(plans))
-  val will = plans.count(p -> p.willReboot)
+  out.write(trySummary(plans.flatMap(p -> p.parts)))
+  val will = plans.flatMap(p -> p.parts).count(p -> p.willReboot)
   if will > 0 then out.write(s" ${counted(will, "host")} will reboot.")
-  val may = plans.count(p -> p.mayReboot)
+  val may = plans.flatMap(p -> p.parts).count(p -> p.mayReboot)
   if may > 0 then out.write(s" ${counted(may, "host")} may reboot.")
   if errors > 0 then out.write(s" ${counted(errors, "resource")} cannot be planned.")
   val unselected = plans.map(p -> p.unselected).sum
@@ -328,6 +340,8 @@ private outcomeColumn(o: Outcome) -> string
 // did, whose own line says so.
 progressLine(host: string, node: Node, action: string, o: Outcome) -> string = o match
   Unchanged | Elsewhere(_) -> ""
+  // What a block changed has had its own lines.
+  Changed if isBlock(node) -> ""
   _ ->
     val what = if action.nonEmpty then s": $action" else ""
     val allowed = if o.tolerated then " (`mayFail`)" else ""
@@ -419,7 +433,10 @@ private unapplied(a: Applied) -> string
   var i = 0
   for o in a.outcomes
     val node = a.plan.graph.nodes(i)
+    val inner = a.ran(i)
+    inner.foreach(b -> out.write(unapplied(b.result)))
     o match
+      Failed(_) if inner.exists(b -> b.result.failed > 0) -> ()
       Failed(f) ->
         out.write(
           failureText(
@@ -541,7 +558,7 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
         s"\n${troubleWord(TimedOut)}: ${u.host}: ${u.why}\n"
       )
       Err(_) -> ()
-  for a in results
+  for a in results.flatMap(x -> [x] ++ x.blocks.map(b -> b.result))
     for (k, n) in a.notes
       out.write(s"\nnote: ${a.plan.host} ${resourceLabel(a.plan.graph.nodes(k).id)}: $n\n")
     for x in a.plan.asides

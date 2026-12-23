@@ -1,0 +1,320 @@
+module tests
+
+import avin.fs
+import avin.threads.{withTimeout}
+import avin.time.{seconds}
+
+import dev.avinlang.fettle.cli.{HostApplied, HostPlan, hostStages}
+
+import dev.avinlang.fettle.engine.{
+  Draft, Engine, OnceBoard, Others, Pending, Turns, builtinProvider
+}
+
+import dev.avinlang.fettle.eval.{evaluate}
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.project.{Project, checkProject}
+import dev.avinlang.fettle.report.{NotPlanned, Unplanned, showApplied, showHostPlan}
+import dev.avinlang.fettle.runner.{HostWork, fanOut}
+import dev.avinlang.fettle.transport.{LocalTransport}
+
+// Applying `at` blocks (decisions 341, 342 and 346 to 349): runs of several hosts, each an engine on
+// this machine with a state directory of its own. Every run is cut off after a minute, so hosts that
+// wait for each other for ever fail their test and do not hang it.
+
+private debianFacts() -> Facts = facts("debian12")
+
+// The targets of a test run: this machine under every name but those of `down`, which are not reached.
+private class Here(
+    dir: string,
+    host: string,
+    place: int,
+    shared: Turns,
+    down: Vector[string],
+): Others
+  override turns -> Turns = shared
+  override who -> int = place
+
+  override facts(target: string) -> Result[Facts, string] =
+    if down.contains(target) then Err("unreachable: no route to host") else Ok(debianFacts())
+
+  override engine(
+      target: string,
+      change: bool,
+      faulted: Option[string],
+      lent: Vector[Pending],
+  ) -> Result[Engine, string] = Ok(
+    Engine(
+      LocalTransport(),
+      testContext(),
+      s"$dir/state-$target/pending-for/$host",
+      k -> builtinProvider(k),
+      faulted = faulted,
+      lent = lent,
+    )
+  )
+
+private data AtRun(plans: Vector[HostPlan], applied: Vector[HostApplied])
+
+// The program `lines` applied to `hosts`, `/T` in it written for `dir`, over an inventory of them, of
+// `lb1` and of `lb2`, which are not in the run.
+private atRun(
+    dir: string,
+    hosts: Vector[string],
+    lines: Vector[string],
+    parallel: int = 8,
+    down: Vector[string] = [],
+    apply: bool = true,
+) -> AtRun
+  val inventory = ["", "group lb"] ++ ["lb1", "lb2"].filter(h -> not hosts.contains(h)).map(
+    h -> s"  host $h at \"203.0.113.10\""
+  ) ++ ["group web"] ++ hosts.map(h -> s"  host $h at \"203.0.113.11\"") ++ ["", "apply web -> r()"]
+  val p = projectOf([("main.fettle", src(lines.map(l -> l.replace("/T", dir)) ++ inventory))])
+  assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
+  val (board, turns) = (OnceBoard(), Turns())
+  val work = hosts.zipWithIndex.map((name, k) -> atHost(p, dir, name, k, board, turns, down))
+  withTimeout(
+    60.seconds,
+    _ -> fanOut(
+      parallel,
+      work,
+      (plans: Vector[HostPlan]) -> plans.map(h -> apply and h.exists(x -> x.errors == 0)),
+    ),
+  ) match
+    Some((plans, applied)) -> AtRun(plans, applied)
+    None -> fail("the run did not end: a host was left waiting")
+
+private atHost(
+    p: Project,
+    dir: string,
+    name: string,
+    place: int,
+    board: OnceBoard,
+    turns: Turns,
+    down: Vector[string],
+) -> HostWork[HostPlan, HostApplied] = _ ->
+  val t = LocalTransport()
+  val draft: () -> Result[(Engine, Draft), Unplanned] = () ->
+    val e = evaluate(p.files, name, facts("debian12"), x -> p.read(x), p.templates)
+    val engine = Engine(
+      t,
+      testContext(),
+      s"$dir/state-$name/pending",
+      k -> builtinProvider(k),
+      board = board,
+      place = place,
+      others = Some(Here(dir, name, place, turns, down)),
+    )
+    engine.draft(name, facts("debian12"), e.graph).map(d -> (engine, d)).mapErr(
+      why -> Unplanned(name, NotPlanned, why)
+    )
+  hostStages(name, None, board, place, draft, () ->
+    turns.giveAll(place)
+    _ = t.close())
+
+private planAt(r: AtRun, k: int, dir: string) -> Vector[string] = r.plans(k) match
+  Ok(p) -> squeeze(showHostPlan(p).replace(dir, "/T")).lines.drop(1)
+  Err(u) -> [u.why]
+
+private ending(r: AtRun, dir: string) -> string = showApplied(
+  r.applied.flatMap(h -> h.toVector.flatMap(x -> x.toOption.toVector)),
+  0,
+).replace(dir, "/T")
+
+private logAt(dir: string) -> Vector[string] =
+  if fs.exists(s"$dir/log") then textAt(s"$dir/log").lines else []
+
+// A command called `name` that writes it to the log once.
+private stepAt(indent: string, name: string) -> Vector[string] = [
+  s"${indent}command \"$name $${host.name}\"",
+  s"$indent  run = sh\"echo $name $${host.name} >> /T/log; touch /T/$name-$${host.name}\"",
+  s"$indent  unless = sh\"test -e /T/$name-$${host.name}\"",
+]
+
+@test("at apply: a block runs at its place in the order, both hosts are named, a replan is clean")
+atOrder()
+  val dir = scratchDir("at-order")
+  val lines = ["role r()"] ++ stepAt("  ", "one") ++ ["  at lb1"] ++ stepAt("    ", "two") ++ stepAt(
+    "  ", "three",
+  )
+  val r = atRun(dir, ["web1"], lines)
+  assertEq(logAt(dir), ["one web1", "two web1", "three web1"])
+  assertEq(planAt(r, 0, dir).map(l -> l.trim).exists(l -> l == "at lb1"), true)
+  assertEq(r.applied(0).get.exists(a -> a.changed == 3 and a.failed == 0), true)
+  assertEq(planAt(atRun(dir, ["web1"], lines), 0, dir), [" no changes"])
+  _ = fs.removeDirAll(dir)
+
+@test("at apply: a plan alone changes nothing at the target")
+atPlanOnly()
+  val dir = scratchDir("at-plan")
+  val r = atRun(dir, ["web1"], ["role r()", "  at lb1"] ++ stepAt("    ", "two"), apply = false)
+  assertEq(logAt(dir), [])
+  assertEq(r.plans(0).exists(p -> p.hasWork and p.commandRuns == 1), true)
+  _ = fs.removeDirAll(dir)
+
+@test("at apply: two hosts with blocks at each other, and many at one, end at any --parallel")
+atNoDeadlock()
+  for parallel in [1, 2, 8]
+    val dir = scratchDir("at-mutual")
+    val each = [
+      "role r()",
+      "  val other = if host.name == \"web1\" then \"web2\" else \"web1\"",
+    ] ++ stepAt("  ", "own") ++ ["  at other"] ++ stepAt("    ", "there") ++ stepAt("  ", "after")
+    val r = atRun(dir, ["web1", "web2"], each, parallel)
+    assertEq(r.applied.forall(h -> h.exists(x -> x.exists(a -> a.changed == 3))), true)
+    _ = fs.removeDirAll(dir)
+    val many = scratchDir("at-many")
+    // Each block finds nobody else at the target.
+    val alone = [
+      "role r()",
+      "  at lb1",
+      "    command \"alone\"",
+      "      run = sh\"mkdir /T/busy && sleep 0.2 && rmdir /T/busy && echo ok >> /T/log\"",
+      "      always = true",
+    ]
+    val m = atRun(many, ["a", "b", "c", "d"], alone, parallel)
+    assertEq(ending(m, many).contains("failed:"), false)
+    assertEq(logAt(many).length, 4)
+    _ = fs.removeDirAll(many)
+
+@test("at apply: a target in the run is not changed by two at once")
+atTargetInRun()
+  val dir = scratchDir("at-member")
+  val lines = [
+    "role r()",
+    "  command \"own\"",
+    "    run = sh\"mkdir /T/busy-${host.name} && sleep 0.1 && rmdir /T/busy-${host.name}\"",
+    "    always = true",
+    "  at web1",
+    "    command \"there\"",
+    "      run = sh\"mkdir /T/busy-web1 && sleep 0.1 && rmdir /T/busy-web1\"",
+    "      always = true",
+  ]
+  val r = atRun(dir, ["web1", "web2", "web3"], lines)
+  assertEq(ending(r, dir).contains("failed:"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("at apply: a target not reached leaves its host unplanned, and other hosts go on")
+atUnreached()
+  val dir = scratchDir("at-down")
+  val lines = ["role r()", "  if host.name == \"web1\"", "    at lb1"] ++ stepAt("      ", "two") ++ stepAt(
+    "  ", "own",
+  )
+  val r = atRun(dir, ["web1", "web2"], lines, down = ["lb1"])
+  assertEq(planAt(r, 0, dir)(0).contains("cannot be planned: unreachable: no route to host"), true)
+  assertEq(r.applied(0).isEmpty, true)
+  assertEq(logAt(dir), ["own web2"])
+  _ = fs.removeDirAll(dir)
+
+@test("at apply: a failure in a block is its host's, skips what comes after, and names both hosts")
+atFails()
+  val dir = scratchDir("at-fails")
+  val lines = [
+    "role r()", "  at lb1", "    command \"break\"", "      run = sh\"exit 3\"",
+    "      always = true",
+  ] ++ stepAt("  ", "after")
+  val r = atRun(dir, ["web1"], lines)
+  val a = r.applied(0).get.toOption.get
+  assertEq((a.failed, a.skipped, logAt(dir)), (1, 1, []))
+  assertEq(ending(r, dir).contains("failed: web1 at lb1 command break"), true)
+  _ = fs.removeDirAll(dir)
+
+// A drain in `before`, the way back in at the end of `try`, and `rescue`, with `health` as the check.
+private rollingAt(health: string) -> Vector[string] = [
+  "role r()",
+  "  before",
+  "    at lb1",
+  "      command \"out\"",
+  "        run = sh\"echo out >> /T/log; touch /T/out\"",
+  "  try",
+  "    command \"upgrade\"",
+  "      run = sh\"echo upgrade >> /T/log; touch /T/new\"",
+  "      unless = sh\"test -e /T/new\"",
+  "    command \"health\"",
+  s"      run = sh\"$health\"",
+  "      always = true",
+  "    at lb1",
+  "      command \"back\"",
+  "        run = sh\"echo back >> /T/log; rm /T/out\"",
+  "        unless = sh\"test ! -e /T/out\"",
+  "  rescue",
+  "    at lb1",
+  "      command \"tell\"",
+  "        run = sh\"echo tell >> /T/log\"",
+]
+
+@test(
+  "at apply: blocks in before, try and rescue: drained, back after the check, left out if it fails"
+)
+atRecovery()
+  val dir = scratchDir("at-roll")
+  _ = atRun(dir, ["web1"], rollingAt("true"))
+  assertEq(logAt(dir), ["out", "upgrade", "back"])
+  _ = fs.removeDirAll(dir)
+  val bad = scratchDir("at-roll-bad")
+  _ = atRun(bad, ["web1"], rollingAt("false"))
+  assertEq(logAt(bad), ["out", "upgrade", "tell"])
+  _ = fs.removeDirAll(bad)
+
+@test("at apply: a block's own work begins the try, whose before is at the same target")
+atBeginsTry()
+  val dir = scratchDir("at-begins")
+  val lines = [
+    "role r()",
+    "  before",
+    "    at lb1",
+    "      command \"first\"",
+    "        run = sh\"echo first >> /T/log\"",
+    "  try",
+    "    at lb1",
+  ] ++ stepAt("      ", "second")
+  _ = atRun(dir, ["web1"], lines)
+  assertEq(logAt(dir), ["first", "second web1"])
+  _ = fs.removeDirAll(dir)
+
+@test("at apply: a failure mayFail allows in a block holds the host's purges back")
+atHoldsPurges()
+  val dir = scratchDir("at-purge")
+  _ = fs.createDirAll(s"$dir/d")
+  _ = fs.writeText(s"$dir/d/old", "x")
+  val lines = [
+    "role r()", "  directory \"/T/d\"", "    purge = true", "  at lb1", "    command \"break\"",
+    "      run = sh\"exit 3\"", "      always = true", "      mayFail = true",
+  ]
+  val r = atRun(dir, ["web1"], lines)
+  assertEq(r.applied(0).get.toOption.map(a -> (a.failed, a.allowed)), Some((0, 1)))
+  assertEq(fs.exists(s"$dir/d/old"), true)
+  _ = fs.removeDirAll(dir)
+
+@test("at apply: an action called from outside runs in the block, and stays owed here until it has")
+atLent()
+  val dir = scratchDir("at-lent")
+  val lines = (check: string) -> [
+    "role r()",
+    "  val app = file \"/T/app\"",
+    "    content = \"new\"",
+    "  command \"check\"",
+    s"    run = sh\"$check\"",
+    "    always = true",
+    "  at lb1",
+    "    command \"reload\"",
+    "      run = sh\"echo reload >> /T/log\"",
+    "      on app -> run",
+  ]
+  _ = atRun(dir, ["web1"], lines("false"))
+  assertEq(logAt(dir), [])
+  assertEq(textAt(s"$dir/state-web1/pending").contains("reload"), true)
+  _ = atRun(dir, ["web1"], lines("true"))
+  assertEq(logAt(dir), ["reload"])
+  assertEq(fs.exists(s"$dir/state-web1/pending"), false)
+  assertEq(fs.exists(s"$dir/state-lb1/pending-for/web1"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("turns: one holder at a time, and one that ends gives back what it held")
+turnsHeld()
+  val t = Turns()
+  assertEq((t.tryTake("a", 0), t.tryTake("a", 1), t.tryTake("a", 0)), (true, false, true))
+  t.give("a", 1)
+  assertEq(t.tryTake("a", 1), false)
+  t.giveAll(0)
+  assertEq(t.tryTake("a", 1), true)
+  assertEq(t.seen("a"), (1, 0))

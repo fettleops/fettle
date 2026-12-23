@@ -1,13 +1,20 @@
 module dev.avinlang.fettle.report
 
 import dev.avinlang.fettle.engine.{Plan, SectionRun, TryPlan, leftOwed, tryPlans}
-import dev.avinlang.fettle.graph.{Graph, TryBlock}
+import dev.avinlang.fettle.graph.{Graph, Node, TryBlock}
 
 // The sections of `try` blocks in the plan, the progress lines and the apply's ending (decision 363).
 
+// The resources of `g`, a section, those of its `at` blocks in place of them, each with the block it is
+// in, empty for the section's own.
+private stepsOf(g: Graph) -> Vector[(Node, string)] = g.nodes.toVector.flatMap(n -> n.block match
+  Some(b) -> b.nodes.toVector.map(m -> (m, s"${n.id.shown}, "))
+  None -> [(n, "")])
+
 // A line for each resource of `g`, a section: `>` for one that will run, `*` for one that may.
-private stepLines(g: Graph, certain: bool, why: string) -> string =
-  g.nodes.map(n -> planLine(if certain then ">" else "*", n.id, why)).mkString("")
+private stepLines(g: Graph, certain: bool, why: string) -> string = stepsOf(g).map(
+  (n, at) -> planLine(if certain then ">" else "*", n.id, at + why)
+).mkString("")
 
 // The lines of the plan `p` that stand ahead of what it says of the resource at `i`: the `before` of
 // each block that begins there.
@@ -33,6 +40,7 @@ afterLines(p: Plan, i: int) -> string = tryPlans(p).filter(t -> t.until == i and
     elif t.waits then fails
     else s"always after the $name, if it begins"
   rescue + stepLines(t.block.always, t.begins or t.owed, always)
+
 ).mkString("")
 
 // The lines of the owed `always` sections a run of part of the program leaves owed.
@@ -51,14 +59,14 @@ leftLines(p: Plan) -> string = leftOwed(p).flatMap(
 trySummary(plans: Vector[Plan]) -> string
   val shown = plans.flatMap(p -> tryPlans(p).filter(t -> t.shows))
   val began = shown.filter(t -> t.begins or t.may)
-  val around = shown.filter(t -> t.owed or not t.waits).map(t -> t.block.always.nodes.length).sum
+  val around = shown.filter(t -> t.owed or not t.waits).map(t -> stepsOf(t.block.always).length).sum
     + began.map(
-      t -> t.block.before.nodes.length
+      t -> stepsOf(t.block.before).length
     ).sum
   // Where a block only waits for another host, its `always` too runs only if that host fails.
   val waiting = shown.filter(t -> t.waits)
-  val rescues = (began ++ waiting).map(t -> t.block.rescue.nodes.length).sum
-    + waiting.filter(t -> not t.owed).map(t -> t.block.always.nodes.length).sum
+  val rescues = (began ++ waiting).map(t -> stepsOf(t.block.rescue).length).sum
+    + waiting.filter(t -> not t.owed).map(t -> stepsOf(t.block.always).length).sum
   if around + rescues == 0 then return ""
   val steps = s"${counted(around + rescues, "step")} around a `try`"
   if rescues == 0 then s" $steps." else s" $steps, $rescues only if it fails."

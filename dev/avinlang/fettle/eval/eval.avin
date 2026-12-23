@@ -162,6 +162,8 @@ class Evaluator(
   private val blocks = Buffer[Block]()
   // Whether an `at` block is being run, one at the host itself too.
   private var inAt = false
+  // The host the `at` block being run is for, where that is another one.
+  private var atTarget: Option[string] = None
   // The host evaluated for, and whether it is the machine fettle runs on.
   private var thisHost = ""
   private var onThisMachine = false
@@ -722,7 +724,7 @@ class Evaluator(
         calling = callers ++ [q]
         // A role called in an `at` block is applied to its target.
         val declaring = hostValue
-        if at > 0 then hostValue = targetHost(blocks(at - 1).target, s)
+        atTarget.foreach(x -> hostValue = targetHost(x, s))
         if not stopped then block(r.body, bound, user)
         hostValue = declaring
         calling = callers
@@ -1051,7 +1053,9 @@ class Evaluator(
     once = ""
     enter()
     blocks += Block(at, target, home, node)
+    atTarget = Some(target)
     block(body, named, user)
+    atTarget = None
     builder = own
     at = home
     once = outerOnce

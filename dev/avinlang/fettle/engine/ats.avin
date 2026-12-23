@@ -1,0 +1,156 @@
+module dev.avinlang.fettle.engine
+
+import avin.collections.mutable.{Map as Table}
+import avin.threads.{Mutex}
+
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.graph.{atKind, Node, readAction, ResourceId}
+
+// The `at` blocks of an apply (decisions 340 to 342 and 346 to 349): whose turn it is to change a
+// host, and how a block reaches the host it is for.
+//
+// Whoever changes a host of a run holds that host's turn: its own engine for one resource, or for the
+// actions after one, and a block for the whole of its work there. Nobody waits for a turn, or for
+// another host's answer to a `once` block, while holding one, and a block holds only its target's, as
+// blocks do not nest. So whoever holds a turn goes on to its end, and no host waits for ever.
+
+// Whether `n` is an `at` block.
+isBlock(n: Node) -> bool = n.id.kind == atKind
+
+// What the hosts of a run have done to one of them: who holds its turn, how often a block has changed
+// and restarted it, and whether the run holds its apply lock.
+private class HostTurn()
+  var holder: Option[int] = None
+  var changed = 0
+  var restarted = 0
+  var locked = false
+  // Why its apply lock was not had when a block last waited for it.
+  var refused = false
+
+// The turns of one run's hosts, by their names. Who takes one is known by a number of its own, its
+// place in the run's order.
+class Turns(): Sendable
+  private val hosts: Mutex[Table[string, HostTurn]] = Mutex(Table[string, HostTurn]())
+  private val news = hosts.condition()
+
+  private of(t: Table[string, HostTurn], host: string) -> HostTurn = t.get(host) match
+    Some(s) -> s
+    None ->
+      val s = HostTurn()
+      t(host) = s
+      s
+
+  // Takes the turn of `host` for `who` where nobody else holds it; whether `who` holds it now.
+  tryTake(host: string, who: int) -> bool = hosts.with(t ->
+    val s = of(t, host)
+    if s.holder.isEmpty then s.holder = Some(who)
+    s.holder == Some(who)
+  )
+
+  // Takes the turn of `host` for `who`, waiting until nobody else holds it.
+  take(host: string, who: int) = hosts.with(t ->
+    val s = of(t, host)
+    while s.holder.exists(h -> h != who)
+      news.wait()
+    s.holder = Some(who)
+  )
+
+  // Waits until nobody holds the turn of `host`.
+  awaitFree(host: string) = hosts.with(t ->
+    while of(t, host).holder.isDefined
+      news.wait()
+  )
+
+  // `who` gives back the turn of `host`, if it holds it.
+  give(host: string, who: int) = hosts.with(t ->
+    val s = of(t, host)
+    if s.holder == Some(who) then s.holder = None
+    news.notifyAll()
+  )
+
+  // `who` gives back every turn it holds, as it has ended. One cut off at work may have changed the host.
+  giveAll(who: int) = hosts.with(t ->
+    for (_, s) in t
+      if s.holder == Some(who)
+        s.holder = None
+        s.changed += 1
+    news.notifyAll()
+  )
+
+  // A block has changed `host`, and `restarted` it.
+  changed(host: string, restarted: bool) = hosts.with(t ->
+    val s = of(t, host)
+    s.changed += 1
+    if restarted then s.restarted += 1
+  )
+
+  // How often blocks have changed `host`, and restarted it.
+  seen(host: string) -> (int, int) = hosts.with(t ->
+    val s = of(t, host)
+    (s.changed, s.restarted)
+  )
+
+  // Says whether the run holds the apply lock of `host`, as its own engine works under it.
+  setLocked(host: string, locked: bool) = hosts.with(t -> of(t, host).locked = locked)
+
+  // Whether the run holds the apply lock of `host`.
+  locked(host: string) -> bool = hosts.with(t -> of(t, host).locked)
+
+  // Says whether another run kept the apply lock of `host` from a block for the whole of its wait.
+  setRefused(host: string, refused: bool) = hosts.with(t -> of(t, host).refused = refused)
+
+  // Whether it did when a block last asked, so that the next does not wait as long again.
+  refused(host: string) -> bool = hosts.with(t -> of(t, host).refused)
+
+// What a host's engine asks of the run for its `at` blocks.
+trait Others
+  // The turns of the run's hosts, and who this host is among those that take them.
+  turns -> Turns
+  who -> int
+
+  // The facts of `target`, gathered once a run, or why there are none.
+  facts(target: string) -> Result[Facts, string]
+
+  // An engine for a block at `target`, over a connection of its own, which the caller closes; with
+  // `change`, one that may change the host, under its apply lock. `faulted` is as `Engine`'s, and
+  // `lent` are the actions the declaring host owes there.
+  engine(
+      target: string,
+      change: bool,
+      faulted: Option[string],
+      lent: Vector[Pending],
+  ) -> Result[Engine, string]
+
+// What applying the block at `node` of a host's graph did at `target`.
+data BlockRun(node: int, target: string, result: Applied)
+
+// The actions among `actions`, those of an `at` block's node, as what they are at the target.
+lentActions(actions: Vector[string]) -> Vector[Pending] =
+  actions.flatMap(a -> readAction(a).map((id, x) -> Pending(id, x)).toVector)
+
+// How the block's ending names the resource `id` at `target`.
+private thereShown(id: ResourceId, target: string) -> string = s"`${id.shown}` at $target"
+
+// The outcome, for the host that declares it, of a block at `target` that did `a`: failed where
+// anything in it failed, with the first failure as its reason. A failure that ends the target's part
+// there and then ends the declaring host's as well (decision 347).
+blockOutcome(target: string, a: Applied) -> Outcome
+  for (o, k) in a.outcomes.zipWithIndex
+    o match
+      Failed(f) -> return Failed(
+        Failure(
+          s"${thereShown(a.plan.graph.nodes(k).id, target)}: ${f.reason}",
+          f.command,
+          f.ending,
+          f.stderr,
+          false,
+          f.stops or f.timedOut,
+        )
+      )
+      _ -> ()
+  if a.failed > 0
+    val why = a.sections.find(s -> s.broke).map(
+      s -> s"the `${s.word}` of the ${s.block.shown}"
+    ).getOrElse("something")
+    return Failed(Failure(s"$why at $target failed", "", "", []))
+  if a.changed > 0 then Changed else Unchanged

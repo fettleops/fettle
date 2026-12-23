@@ -5534,8 +5534,8 @@ stays out too, its `rescue` having run.
     host the other wants, end as 294 says: one names the holder and fails after its wait. (d)
     **Places**: the target takes no place of `--parallel` and none in a rollout's batch, and need
     not be selected: `apply web1` with a block at lb1 gathers lb1's facts, does the block there and
-    nothing else of lb1's. (e) **Facts** of a target are gathered once a run, by the first host to
-    need them, in rounds as `host.file`'s reads are (302). A target that cannot be reached then
+    nothing else of lb1's. (e) **Facts** of a target, once gathered, are kept for the whole run (two hosts
+    that need them at one moment may both ask), in rounds as `host.file`'s reads are (302). A target that cannot be reached then
     leaves the declaring host not planned, naming the target and the block, and other hosts go on.
     One lost at apply fails the block, which skips what comes after it on that host only. (f)
     **Probed again at its turn**: a block is always planned afresh when its turn comes, as another
@@ -5602,6 +5602,37 @@ stays out too, its `rescue` having run.
     resource and its action, and orders the block after the source. (e) **Facts of a target** are
     asked for only where the program reads them, by `as` or by a role called in the block; where
     they are not given, `fettle graph` answers E0506.
+346. **A turn is held for one resource, for the actions after it, or for one block** (2026-12-23;
+    makes 341b exact). Review with the user. (a) Each host of a run, and each target outside it, has
+    one turn. A host's own engine holds its turn for one resource (or batch), gives it back, and takes
+    it again for the actions after that resource. A block holds its target's for as long as it works
+    there, and never its own host's. (b) A `waitFor` holds none while it polls, since what it waits
+    for may be another host's block to do there. (c) A section of a `try` starts with no turn held, as
+    it may hold blocks. A block whose work begins a `try` therefore gives its target's turn back, lets
+    `before` run, and is planned again. (d) Waiting for a turn between resources is outside
+    `--host-timeout`, as waiting at a `once` is; inside a section it counts. (e) A host that ends, or is
+    cut off, gives back what it held. It takes its own turn before it lets its apply lock go, so a
+    block at work there under that lock ends first. (f) A host changed by a block probes again, and
+    one a block may have restarted connects again.
+347. **What a block's end means for the host that declares it.** Review with the user. (a) A failure in
+    a block is the declaring host's: it skips what comes after, starts the `rescue` of a `try` around
+    the block, and holds back a restart and purges. A timeout or a failed `waitFor` there stops the
+    declaring host, as one of its own does. (b) One that `mayFail` allows in a block fails nothing,
+    and holds back the purges of both hosts, as 365e has it for one host. (c) The target's own part of
+    the run, if it has one, does not fail for it. (d) A block counts as the resources it holds, in the
+    plan's summary and in the apply's counts, never as one more.
+348. **Targets that are not simply another host of the run.** Review with the user. (a) One the run does
+    not select is reached all the same, nothing of its own is applied, and it is in no count of hosts.
+    (b) One that cannot be reached while planning leaves the declaring host not applied, as any
+    resource that cannot be planned does; the others go on, and those with a block there are told the
+    same, without each waiting for the connection to fail. (c) `plan` reads the target and takes no lock on it.
+    (d) With `--local` a block at another host cannot be planned; `at localhost` is the host itself.
+    (e) Where another run keeps the target's lock for the whole wait (294), the block fails, and later
+    blocks there wait two seconds. (f) Each target is reached by its own `connect` and `become`: no
+    host is given another's passwords, and what a block sends goes to its target only.
+349. **Both hosts are named.** Review with the user. In the declaring host's plan a block's lines are
+    indented under `at lb1`, at its place. An apply names its lines, its failures and its notes `web1
+    at lb1`. The steps of a section that are in a block are listed as `at lb1, before the …`.
 
 390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
     Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
