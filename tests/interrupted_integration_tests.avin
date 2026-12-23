@@ -63,6 +63,12 @@ private appliedOn(t: Transport, g: Graph) -> Applied
   val e = engineOn(t)
   e.apply(boxPlan(e, t, g))
 
+// `t` with the apply lock of the box held by `holder`.
+private lockedBy(t: Transport, holder: string) -> Transport =
+  locked(t, s"$stateBox/lock", holder, 60.seconds, _ -> ()) match
+    Ok(l) -> l
+    Err(why) -> fail(s"$holder: $why")
+
 // `node` applied on `target`, its step killed with `cut` before `at`; then a fresh apply under the
 // lock, which must end as declared and leave nothing to do and no scratch file under `/opt/it`.
 private killedAndRerun(target: SshTarget, node: Node, at: string, cut: string)
@@ -72,7 +78,7 @@ private killedAndRerun(target: SshTarget, node: Node, at: string, cut: string)
   val killer = Killer(t, at, cut)
   assertEq((kind, outcomesOf(appliedOn(killer, g))), (kind, "failed"))
   assertEq((kind, killer.fired), (kind, true))
-  val l = locked(t, s"$stateBox/lock", "rerun", 60.seconds, _ -> ()).ok.get
+  val l = lockedBy(t, "rerun")
   assertEq((kind, outcomesOf(appliedOn(l, g))), (kind, "changed"))
   assertEq((kind, boxPlan(engineOn(l), l, g).hasWork), (kind, false))
   assertEq((kind, outOf(t, "find /opt/it -name '.fettle.*'")), (kind, ""))
@@ -164,7 +170,7 @@ private interruptedOn(image: string)
   )
   // The connection dies under a step that goes on: it is waited for, and not run a second time.
   val root = rootOn(target)
-  val l = locked(root, s"$stateBox/lock", "drop", 60.seconds, _ -> ()).ok.get
+  val l = lockedBy(root, "drop")
   val a = appliedOn(
     Killer(l, "t=$(mktemp", cutConnection, false),
     graphOf([resourceOf("file", "/opt/it/late", [("content", StrV("late\n"))])]),
@@ -189,7 +195,10 @@ private interruptedOn(image: string)
   assertEq(applyCommand(boxArgs(dir, kh) ++ ["--yes", "--host-timeout", "15s"]), 1)
   val took = (time.monotonic() - began).toSeconds
   assert(took >= 10 and took < 60, s"it took $took s")
-  assertEq(outOf(t, "ls /opt/it/began"), "/opt/it/began\n")
+  // The cut ended the connections of before.
+  val after = rootOn(target)
+  assertEq(outOf(after, "ls /opt/it/began"), "/opt/it/began\n")
+  _ = after.close()
   _ = t.close()
   _ = fs.removeDirAll(dir)
 
@@ -220,16 +229,17 @@ interruptedPacman()
   )
   assertEq(outcomesOf(appliedOn(both, graphOf([slow]))), "failed")
   assertEq((both.fired, there()), (true, "there"))
-  val l = locked(t, s"$stateBox/lock", "rerun", 60.seconds, _ -> ()).ok.get
+  val l = lockedBy(t, "rerun")
   assertEq(there(), "free")
   assertEq(outcomesOf(appliedOn(l, graphOf([slow]))), "changed")
   _ = l.close()
-  // A lock that is no step's of fettle's is not fettle's to remove.
-  _ = outOf(t, s"touch $lock")
-  val again = locked(t, s"$stateBox/lock", "again", 60.seconds, _ -> ()).ok.get
-  assertEq(there(), "there")
+  // A lock that is no step's of fettle's is not fettle's to remove. The connection closed with the
+  // apply lock on it.
+  val other = rootOn(target)
+  assertEq(outOf(other, s"touch $lock && echo made"), "made\n")
+  val again = lockedBy(other, "again")
+  assertEq(outOf(other, s"test -e $lock && echo there || echo free"), "there\n")
   _ = again.close()
-  _ = t.close()
   _ = fs.removeDirAll(dir)
 
 @test("ssh target: applies killed midway on debian12 end as declared when run again")
