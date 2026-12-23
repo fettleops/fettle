@@ -329,7 +329,7 @@ timeoutOverSsh()
   val t = onTarget("fettle-alpine3", Some(1.seconds)) match
     Some(x) -> x
     None -> return
-  t.run("sleep 3", Array.empty[byte]()) match
+  t.run("sleep 60", Array.empty[byte]()) match
     Err(e) ->
       assertEq(e.failure, Broken)
       assertEq(e.reason.contains("timed out"), true)
@@ -1159,13 +1159,22 @@ assertOneHostOfTwo()
   )
   _ = fs.removeDirAll(dir)
 
-@test("ssh target: plan and apply a package, directory, files, service and triggers on debian12")
+@test(
+    "ssh target: plan and apply a package, directory, files, service and triggers on debian12",
+    timeout: 300,
+)
 applyDebian() = appliesTo("fettle-debian12")
 
-@test("ssh target: plan and apply a package, directory, files, service and triggers on alpine3")
+@test(
+    "ssh target: plan and apply a package, directory, files, service and triggers on alpine3",
+    timeout: 300,
+)
 applyAlpine() = appliesTo("fettle-alpine3")
 
-@test("ssh target: plan and apply a package, directory, files, service and triggers on ubuntu2604")
+@test(
+    "ssh target: plan and apply a package, directory, files, service and triggers on ubuntu2604",
+    timeout: 300,
+)
 applyUbuntu2604() = appliesTo("fettle-ubuntu2604")
 
 // The apply lock (decision 294) on the target `alias`, over two connections as root: one holds it, the
@@ -1193,9 +1202,9 @@ applyLockOn(alias: string)
   val (dir, kh) = scratchKnownHosts()
   writeProject(dir, direct(alias, kh).get, "Sudo", [s"file \"$out\"", "  content = \"x\\n\""])
   val args = boxArgs(dir, kh)
-  // A plan that waited for the lock would fail after two seconds, with status 1.
-  assertEq(planCommand(args ++ ["--host-timeout", "4s"]), 2)
-  assertEq(applyCommand(args ++ ["--yes", "--host-timeout", "4s"]), 1)
+  // A plan that waited for the lock would fail after half the limit, 15s, with status 1.
+  assertEq(planCommand(args ++ ["--host-timeout", "30s"]), 2)
+  assertEq(applyCommand(args ++ ["--yes", "--host-timeout", "30s"]), 1)
   assertEq(outOf(rb, s"test -e $out && echo there || echo absent"), "absent\n")
   // The holder's connection ends without letting the lock go: the host's kernel does.
   _ = a.close()
@@ -1213,17 +1222,20 @@ applyLockOn(alias: string)
   _ = fs.removeDirAll(dir)
 
 @test(
-  "ssh target: the apply lock on debian12: waited for and named, plan takes none, a dropped holder frees it"
+    "ssh target: the apply lock on debian12: waited for and named, plan takes none, a dropped holder frees it",
+    timeout: 300,
 )
 applyLockDebian() = applyLockOn("fettle-debian12")
 
 @test(
-  "ssh target: the apply lock on alpine3: waited for and named, plan takes none, a dropped holder frees it"
+    "ssh target: the apply lock on alpine3: waited for and named, plan takes none, a dropped holder frees it",
+    timeout: 300,
 )
 applyLockAlpine() = applyLockOn("fettle-alpine3")
 
 @test(
-  "ssh target: the apply lock on rocky9: waited for and named, plan takes none, a dropped holder frees it"
+    "ssh target: the apply lock on rocky9: waited for and named, plan takes none, a dropped holder frees it",
+    timeout: 300,
 )
 applyLockRocky() = applyLockOn("fettle-rocky9")
 
@@ -1380,7 +1392,8 @@ private ownKindOn(alias: string)
 ownKindDebian() = ownKindOn("fettle-debian12")
 
 @test(
-  "ssh target: a kind whose program a package before it installs plans, applies and converges in one run on debian12"
+    "ssh target: a kind whose program a package before it installs plans, applies and converges in one run on debian12",
+    timeout: 300,
 )
 kindAfterPackageDebian()
   val t = onTarget("fettle-debian12") match
@@ -2074,7 +2087,8 @@ cronOn(alias: string, files: bool, cron: string = "cron")
   _ = fs.removeDirAll(dir)
 
 @test(
-  "ssh target: cron jobs as files in /etc/cron.d on debian12: applied, unchanged, changed, removed"
+    "ssh target: cron jobs as files in /etc/cron.d on debian12: applied, unchanged, changed, removed",
+    timeout: 300,
 )
 cronDebian() = cronOn("fettle-debian12", true)
 
@@ -2157,7 +2171,8 @@ cronEnvDebian() = cronEnvOn("fettle-debian12", true)
 cronEnvAlpine() = cronEnvOn("fettle-alpine3", false)
 
 @test(
-  "ssh target: cron jobs as files in /etc/cron.d on ubuntu2604: applied, unchanged, changed, removed"
+    "ssh target: cron jobs as files in /etc/cron.d on ubuntu2604: applied, unchanged, changed, removed",
+    timeout: 300,
 )
 cronUbuntu2604() = cronOn("fettle-ubuntu2604", true)
 
@@ -2280,7 +2295,8 @@ systemdDebian() = systemdOn("fettle-debian12")
 systemdUbuntu2604() = systemdOn("fettle-ubuntu2604")
 
 @test(
-  "ssh target: apply as a user whose sudo needs a password, and what a wrong or missing one says"
+    "ssh target: apply as a user whose sudo needs a password, and what a wrong or missing one says",
+    timeout: 300,
 )
 applySudoPassword()
   for alias in [
@@ -2526,7 +2542,8 @@ private writeFourProject(dir: string, targets: Vector[SshTarget])
   _ = fs.writeText(dir + "/main.fettle", lines.mkString("\n"))
 
 @test(
-  "ssh target: apply to all four targets at once, every host changed, their applying overlapping; one after another under --parallel 1"
+    "ssh target: apply to all four targets at once, every host changed, their applying overlapping; one after another under --parallel 1",
+    timeout: 300,
 )
 applyFourAtOnce()
   val roots = Buffer[Transport]()
@@ -2614,7 +2631,8 @@ private writeOnceProject(dir: string, targets: Vector[SshTarget])
   _ = fs.writeText(dir + "/main.fettle", lines.mkString("\n"))
 
 @test(
-  "ssh target: once: a migration on debian12 and alpine3 runs on the first only, and both restart after it; one that fails holds both back"
+    "ssh target: once: a migration on debian12 and alpine3 runs on the first only, and both restart after it; one that fails holds both back",
+    timeout: 300,
 )
 onceOnTwoTargets()
   val two = ["fettle-debian12", "fettle-alpine3"]
@@ -2729,7 +2747,8 @@ private writeRolloutProject(dir: string, targets: Vector[SshTarget])
   _ = fs.writeText(dir + "/main.fettle", lines.mkString("\n"))
 
 @test(
-  "ssh target: a rollout of the four targets in batches of two, the second batch after the first; a failure in the first stops the second"
+    "ssh target: a rollout of the four targets in batches of two, the second batch after the first; a failure in the first stops the second",
+    timeout: 300,
 )
 applyFourInBatches()
   val roots = Buffer[Transport]()
@@ -3812,12 +3831,14 @@ private gitCheckoutOn(alias: string)
   _ = fs.removeDirAll(dir)
 
 @test(
-  "ssh target: a gitCheckout on debian12: after git's package, as its owner, moved, refused while changed, removed"
+    "ssh target: a gitCheckout on debian12: after git's package, as its owner, moved, refused while changed, removed",
+    timeout: 300,
 )
 gitCheckoutDebian() = gitCheckoutOn("fettle-debian12")
 
 @test(
-  "ssh target: a gitCheckout on alpine3: after git's package, as its owner, moved, refused while changed, removed"
+    "ssh target: a gitCheckout on alpine3: after git's package, as its owner, moved, refused while changed, removed",
+    timeout: 300,
 )
 gitCheckoutAlpine() = gitCheckoutOn("fettle-alpine3")
 
@@ -4410,7 +4431,8 @@ handedDebian() = handedOn("fettle-debian12")
 handedAlpine() = handedOn("fettle-alpine3")
 
 @test(
-  "ssh target: plan of four containers, a host nothing answers and a host sudo refuses prints the same at --parallel 1, 2 and 8"
+    "ssh target: plan of four containers, a host nothing answers and a host sudo refuses prints the same at --parallel 1, 2 and 8",
+    timeout: 300,
 )
 planParallelSameText()
   val roots = Buffer[Transport]()

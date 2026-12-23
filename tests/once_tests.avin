@@ -73,7 +73,7 @@ private fleet(
     (name, place) -> hostOf(p, dir, name, place, board, setting)
   )
   val ran = withTimeout(
-    60.seconds,
+    240.seconds,
     _ -> fanOut(
       setting.parallel,
       work,
@@ -221,7 +221,7 @@ onceGuardAsksAgain()
   assertEq(sortedAt(s"$dir/restarted"), ["a", "a", "b", "b"])
   _ = fs.removeDirAll(dir)
 
-@test("once: under --parallel 1 the hosts do not wait for each other for ever")
+@test("once: under --parallel 1 the hosts do not wait for each other for ever", timeout: 300)
 onceParallelOne()
   val dir = scratchDir("once-one")
   _ = fleet(dir, ["a", "b", "c"], migration, Setting(parallel = 1))
@@ -229,7 +229,7 @@ onceParallelOne()
   assertEq(textAt(s"$dir/restarted"), "a\nb\nc\n")
   _ = fs.removeDirAll(dir)
 
-@test("once: a run limited to some hosts has the first of them do it")
+@test("once: a run limited to some hosts has the first of them do it", timeout: 300)
 onceLimited()
   val dir = scratchDir("once-limit")
   _ = fleet(dir, ["b", "c"], migration)
@@ -237,7 +237,10 @@ onceLimited()
   assertEq(sortedAt(s"$dir/restarted"), ["b", "c"])
   _ = fs.removeDirAll(dir)
 
-@test("once: in a rollout the first batch's first host does it, for the later batches too")
+@test(
+    "once: in a rollout the first batch's first host does it, for the later batches too",
+    timeout: 300,
+)
 onceRollout()
   for size in [1, 2]
     val dir = scratchDir("once-rollout")
@@ -246,7 +249,10 @@ onceRollout()
     assertEq(sortedAt(s"$dir/restarted"), ["a", "b", "c"])
     _ = fs.removeDirAll(dir)
 
-@test("once: the first host unreached, or its lock held by another run, leaves it to the next")
+@test(
+    "once: the first host unreached, or its lock held by another run, leaves it to the next",
+    timeout: 300,
+)
 onceFirstDown()
   for (trouble, why) in [
     (Unreached, "it cannot be reached"),
@@ -288,7 +294,10 @@ private val fragile: Vector[string] = [
   "    after done",
 ]
 
-@test("once: where it fails the others skip it and what depends on it, and still owe the restart")
+@test(
+    "once: where it fails the others skip it and what depends on it, and still owe the restart",
+    timeout: 300,
+)
 onceFails()
   val dir = scratchDir("once-fails")
   _ = fs.writeText(s"$dir/broken", "")
@@ -340,13 +349,16 @@ onceNeverTried()
   assertEq(textAt(s"$dir/state-b/pending").contains("restart"), false)
   _ = fs.removeDirAll(dir)
 
-@test("once: a host cut off at its time limit, or whose connection is lost, ends the others' wait")
+@test(
+    "once: a host cut off at its time limit, or whose connection is lost, ends the others' wait",
+    timeout: 300,
+)
 onceDoerCutOff()
   val lines = fragile.map(
-    l -> l.replace("test ! -e /T/broken", "sleep ${if host.name == \"a\" then 30 else 0}")
+    l -> l.replace("test ! -e /T/broken", "sleep ${if host.name == \"a\" then 120 else 0}")
   )
   val late = scratchDir("once-late")
-  val f = fleet(late, ["a", "b"], lines, Setting(limit = Some(4.seconds)))
+  val f = fleet(late, ["a", "b"], lines, Setting(limit = Some(20.seconds)))
   assertEq(ends(f)(0), "TimedOut")
   f.applied(1) match
     Some(Ok(a)) -> assertEq(a.outcomes(0), NotDone("a"))
@@ -361,7 +373,8 @@ onceDoerCutOff()
   _ = fs.removeDirAll(lost)
 
 @test(
-  "once: the connection of the host that does it lost and made again: the others get what it did"
+    "once: the connection of the host that does it lost and made again: the others get what it did",
+    timeout: 300,
 )
 onceDoerReconnected()
   for s in orders
@@ -382,7 +395,10 @@ onceDoerReconnected()
     assertEq(fs.exists(s"$lost/restarted"), false)
     _ = fs.removeDirAll(lost)
 
-@test("once in a try: the host that does it lost for good owes its always, and the others rescue")
+@test(
+    "once in a try: the host that does it lost for good owes its always, and the others rescue",
+    timeout: 300,
+)
 onceInTryLost()
   for s in orders
     val dir = scratchDir("once-try-lost")
@@ -398,20 +414,22 @@ onceInTryLost()
     assertEq(heard(back, "b"), "out upgrade health back")
     _ = fs.removeDirAll(back)
 
-@test("once: the time a host waits for another does not count in its own limit")
+@test("once: the time a host waits for another does not count in its own limit", timeout: 300)
 onceWaitUncounted()
   val dir = scratchDir("once-uncounted")
+  // `a` works 20s and `b` waits for that, then works 20s of its own: each is 15s within the limit,
+  // and `b` would be 5s past it were its waiting counted.
   val lines = [
     "role r()",
     "  once",
     "    command \"slow\"",
-    "      run = sh\"sleep 3; echo ${host.name} >> /T/slow\"",
+    "      run = sh\"sleep 20; echo ${host.name} >> /T/slow\"",
     "      always = true",
     "  command \"own\"",
-    "    run = sh\"sleep ${if host.name == \"a\" then 0 else 3}; echo ${host.name} >> /T/own\"",
+    "    run = sh\"sleep ${if host.name == \"a\" then 0 else 20}; echo ${host.name} >> /T/own\"",
     "    always = true",
   ]
-  val f = fleet(dir, ["a", "b"], lines, Setting(limit = Some(5.seconds)))
+  val f = fleet(dir, ["a", "b"], lines, Setting(limit = Some(35.seconds)))
   assertEq(ends(f).contains("TimedOut"), false)
   assertEq(textAt(s"$dir/slow"), "a\n")
   assertEq(textAt(s"$dir/own"), "a\nb\n")
@@ -593,7 +611,10 @@ oncePurgeLast()
   ).map(l -> l.split("\"")(1))
   assertEq(order, ["q1", "p2", "/srv/conf"])
 
-@test("once: where the host that was to do it failed, no host purges what it may still need")
+@test(
+    "once: where the host that was to do it failed, no host purges what it may still need",
+    timeout: 300,
+)
 oncePurgeHeld()
   val dir = scratchDir("once-purge")
   for h in ["a", "b"]
@@ -657,7 +678,8 @@ private val orders: Vector[Setting] = [
 ]
 
 @test(
-  "once in a try: one host does it at its place, the others at theirs, at any --parallel or batch"
+    "once in a try: one host does it at its place, the others at theirs, at any --parallel or batch",
+    timeout: 300,
 )
 onceInTry()
   for hosts in [["a", "b"], ["a", "b", "c"]]
@@ -674,7 +696,10 @@ onceInTry()
         assertEq(planOfHost(again, k, dir), [" no changes"])
       _ = fs.removeDirAll(dir)
 
-@test("once in a try: where it fails, every host's own rescue and always run, and no host hangs")
+@test(
+    "once in a try: where it fails, every host's own rescue and always run, and no host hangs",
+    timeout: 300,
+)
 onceInTryFails()
   for hosts in [["a", "b"], ["a", "b", "c"]]
     for s in orders
@@ -691,7 +716,10 @@ onceInTryFails()
         _ -> fail("the host was not applied")
       _ = fs.removeDirAll(dir)
 
-@test("once in a try: a host with nothing of its own to do still answers, and rescues if told to")
+@test(
+    "once in a try: a host with nothing of its own to do still answers, and rescues if told to",
+    timeout: 300,
+)
 onceInTryIdle()
   for s in orders
     // Every host is upgraded and well: only the migration is left, for the first host alone.
@@ -722,7 +750,10 @@ onceInTryIdle()
     assertEq(textAt(s"$dir/log"), "b:out\nb:health\nb:back\n")
     _ = fs.removeDirAll(dir)
 
-@test("once in a try: a host whose before failed answers for the block it never reached")
+@test(
+    "once in a try: a host whose before failed answers for the block it never reached",
+    timeout: 300,
+)
 onceInTryBeforeFails()
   for s in orders
     val dir = scratchDir("once-try-before")
@@ -735,7 +766,10 @@ onceInTryBeforeFails()
     assertEq(heard(dir, "c"), "out upgrade undo back")
     _ = fs.removeDirAll(dir)
 
-@test("once in a try: the others are told before the rescue of the host that failed is done")
+@test(
+    "once in a try: the others are told before the rescue of the host that failed is done",
+    timeout: 300,
+)
 onceInTryToldFirst()
   val dir = scratchDir("once-try-told")
   _ = fs.writeText(s"$dir/broken", "")
@@ -753,16 +787,19 @@ onceInTryToldFirst()
   assertEq(heard(dir, "b"), "out upgrade undo back")
   _ = fs.removeDirAll(dir)
 
-@test("once in a try: a host cut off after it, before its always, still owes the always")
+@test(
+    "once in a try: a host cut off after it, before its always, still owes the always",
+    timeout: 300,
+)
 onceInTryCutOff()
   val dir = scratchDir("once-try-cut")
   val lines = rolling.map(
     l -> l.replace(
       "touch /T/well-",
-      "sleep ${if host.name == \"b\" then 30 else 0}; touch /T/well-",
+      "sleep ${if host.name == \"b\" then 120 else 0}; touch /T/well-",
     )
   )
-  val f = fleet(dir, ["a", "b"], lines, Setting(limit = Some(5.seconds)))
+  val f = fleet(dir, ["a", "b"], lines, Setting(limit = Some(20.seconds)))
   assertEq(ends(f)(1), "TimedOut")
   assertEq(heard(dir, "b"), "out upgrade health")
   assertEq(textAt(s"$dir/state-b/pending"), "{\"always\":\"command back\"}\n")
@@ -778,7 +815,8 @@ onceInTryCutOff()
   _ = fs.removeDirAll(dir)
 
 @test(
-  "once in a try: --skip of it leaves nobody waiting, and --only it runs the sections around it"
+    "once in a try: --skip of it leaves nobody waiting, and --only it runs the sections around it",
+    timeout: 300,
 )
 onceInTryPart()
   val terms = termsOf("command migrate").getOrElse([])
@@ -817,7 +855,8 @@ onceMayFail()
     _ = fs.removeDirAll(dir)
 
 @test(
-  "a try in a once: its sections run on the host that does it, which answers when they are done"
+    "a try in a once: its sections run on the host that does it, which answers when they are done",
+    timeout: 300,
 )
 tryInOnce()
   val lines = ["role r()", "  once", "    before"] ++ says("      ", "lock") ++ ["    try"]

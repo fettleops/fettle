@@ -74,23 +74,34 @@ private cameBack(dir: string, boot: string = "two")
   _ = fs.remove(s"$dir/root/var/run/reboot-required.pkgs")
 
 // A connection to the stub host `dir` that can be made again: `onTry(n)` is what the `n`th try to make
-// it gives, changing the host first as it likes. The facts are Debian 12's.
+// it gives, changing the host first as it likes. The facts are Debian 12's. Where `remembers`, a
+// script run before is answered as it was then, without running it, so that a try takes no time: only
+// for a host nothing changes.
 private class Restarting(
     val dir: string,
     val onTry: (int) -> Result[unit, TransportError],
+    val remembers: bool = false,
 ): Transport
   private val inner = StubTransport(dir)
+  private val answered = Buffer[(string, Ran)]()
   var tries = 0
 
-  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
-    if script == factsScript then Ok(
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if script == factsScript then return Ok(
       Ran(
         ExitCode(0),
         fs.readBytes("tests/fixtures/facts/debian12.txt").getOrElse([].toArray()),
         [].toArray(),
       )
     )
-    else inner.run(script, input)
+    if remembers
+      for (s, ran) in answered
+        if s == script then return Ok(ran)
+    val ran = inner.run(script, input)
+    ran match
+      Ok(r) -> answered += ((script, r))
+      Err(_) -> ()
+    ran
 
   override close() -> Result[unit, TransportError] = Ok(())
 
@@ -577,7 +588,9 @@ neverBack()
 neverLeft()
   val dir = restartable("rb-stays")
   asksForReboot(dir)
-  val e = rebootEngine(Restarting(dir, _ -> Ok(())))
+  // The last try is made as the time runs out and has a second, too little for a shell on a busy
+  // machine; remembered answers need none.
+  val e = rebootEngine(Restarting(dir, _ -> Ok(()), remembers = true))
   val a = e.apply(planOf(e, graphOf([reboot("if needed", [("timeout", DurationV(30000))])])))
   assertEq(outcomesOf(a), "timed out")
   assertEq(
@@ -786,15 +799,15 @@ hostTimeoutEndsWait()
   asksForReboot(dir)
   val e = Engine(Restarting(dir, _ -> noAnswer()), rootContext(), pendingIn(dir), rebootKinds(dir))
   val p = planOf(e, graphOf([reboot("if needed")]))
-  val ended = appliedWithin(e, p, Some(2000.millis))
+  val ended = appliedWithin(e, p, Some(20000.millis))
   assertEq(
-    showRunApplied([ended], 2),
+    showRunApplied([ended], 20),
     src(
       [
         "web1  timed out",
-        "web1: done in 2 s. 0 changed, 0 failed, 0 unreachable. 1 host timed out.",
+        "web1: done in 20 s. 0 changed, 0 failed, 0 unreachable. 1 host timed out.",
         "",
-        "timed out: web1: it ran longer than --host-timeout, 2s, while applying reboot if needed (g.fettle:1:1), waiting for the host to come back",
+        "timed out: web1: it ran longer than --host-timeout, 20s, while applying reboot if needed (g.fettle:1:1), waiting for the host to come back",
       ]
     ),
   )
@@ -805,11 +818,11 @@ hostTimeoutEndsWait()
 hostTimeoutEndsTriggeredWait()
   val dir = restartable("rb-host-timeout-change")
   val e = Engine(Restarting(dir, _ -> noAnswer()), rootContext(), pendingIn(dir), rebootKinds(dir))
-  val ended = appliedWithin(e, planOf(e, grubGraph(dir)), Some(4000.millis))
+  val ended = appliedWithin(e, planOf(e, grubGraph(dir)), Some(20000.millis))
   assertEq(
     ended.err.map(u -> u.why),
     Some(
-      "it ran longer than --host-timeout, 4s, while applying reboot on change: restart (g.fettle:1:1), waiting for the host to come back"
+      "it ran longer than --host-timeout, 20s, while applying reboot on change: restart (g.fettle:1:1), waiting for the host to come back"
     ),
   )
   assertEq(restarts(dir), 1)

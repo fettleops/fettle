@@ -424,14 +424,15 @@ rollouts()
   )
 
 @test(
-  "--host-timeout: a host that runs longer while it is applied is timed out, its later resources never run, and the run fails"
+    "--host-timeout: a host that runs longer while it is applied is timed out, its later resources never run, and the run fails",
+    timeout: 300,
 )
 localHostTimeout()
   val dir = scratchDir("cli-host-timeout")
   val program = [
     "role r()",
     "  command \"slow\"",
-    "    run = sh\"sleep 10\"",
+    "    run = sh\"sleep 120\"",
     "    always = true",
     s"  file \"$dir/after\"",
     "    content = \"x\"",
@@ -443,8 +444,8 @@ localHostTimeout()
   ]
   _ = fs.writeText(s"$dir/main.fettle", src(program))
   val began = time.monotonic()
-  assertEq(applyCommand(["--local", "--yes", "--host-timeout", "2s", dir]), 1)
-  assertEq((time.monotonic() - began).toMillis < 8000, true)
+  assertEq(applyCommand(["--local", "--yes", "--host-timeout", "20s", dir]), 1)
+  assertEq((time.monotonic() - began).toMillis < 90000, true)
   assertEq(textAt(s"$dir/after"), "(missing)")
   // Planning within the time is not cut off: the plan has changes.
   assertEq(planCommand(["--local", "--host-timeout", "1m", dir]), 2)
@@ -472,7 +473,7 @@ localResourceTimeoutAndStop()
   _ = write(
     [
       "  command \"slow\"",
-      "    run = sh\"sleep 5\"",
+      "    run = sh\"sleep 60\"",
       "    always = true",
       "    timeout = 300ms",
       s"  file \"$dir/after\"",

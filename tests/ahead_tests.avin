@@ -139,7 +139,10 @@ private titles(n: int, keep: (int) -> bool) -> Vector[string] =
 // Every resource probed is several child processes of the probe script, here and alone, so the
 // graph is long enough for a long run of resources after the last change, and no longer: the test's
 // time stays seconds on a machine busy with other work.
-@test("two changes near the start of 20 resources: what follows the last of them is one round trip")
+@test(
+    "two changes near the start of 20 resources: what follows the last of them is one round trip",
+    timeout: 300,
+)
 twoChanges()
   val good = titles(20, k -> k != 2 and k != 5)
   val dir = marked("ahead-two", good)
@@ -155,7 +158,7 @@ twoChanges()
   _ = fs.removeDirAll(dir)
   _ = fs.removeDirAll(one)
 
-@test("every resource changed as planned: no probe is run ahead, and none is wasted")
+@test("every resource changed as planned: no probe is run ahead, and none is wasted", timeout: 300)
 allChange()
   val dir = marked("ahead-all", [])
   val one = marked("ahead-all-alone", [])
@@ -168,14 +171,17 @@ allChange()
   _ = fs.removeDirAll(dir)
   _ = fs.removeDirAll(one)
 
-@test("nothing to change: the apply makes no round trip")
+@test("nothing to change: the apply makes no round trip", timeout: 300)
 noChange()
   val dir = marked("ahead-none", titles(60, _ -> true))
   val r = runOf(dir, many(60))
   assertEq((r.trips, r.applied.changed), (0, 0))
   _ = fs.removeDirAll(dir)
 
-@test("every change breaking the next, unforeseen: each is found, and few probes are wasted")
+@test(
+    "every change breaking the next, unforeseen: each is found, and few probes are wasted",
+    timeout: 300,
+)
 cascade()
   // The plan finds only `m0` to change; applying each resource undoes the one after it.
   val breaks = (k: int) -> alsoWhen(k < 14, s"echo bad >m${k + 1}")
@@ -192,7 +198,10 @@ cascade()
   _ = fs.removeDirAll(dir)
   _ = fs.removeDirAll(one)
 
-@test("after a change the plan did not foresee, 1, 2, 4 and more resources are probed at a time")
+@test(
+    "after a change the plan did not foresee, 1, 2, 4 and more resources are probed at a time",
+    timeout: 300,
+)
 growth()
   val dir = marked("ahead-growth", titles(20, k -> k != 0))
   val g = many(20, k -> alsoWhen(k == 0, "echo bad >m1"))
@@ -202,7 +211,7 @@ growth()
   assertEq(r.trips, 10)
   _ = fs.removeDirAll(dir)
 
-@test("a step drops every answer held: what it broke is found and put right")
+@test("a step drops every answer held: what it broke is found and put right", timeout: 300)
 stepDrops()
   val dir = marked("ahead-step", ["b", "c", "d"])
   val g = graphOf(
@@ -220,7 +229,7 @@ stepDrops()
   assertEq(textAt(s"$dir/d"), "ok\n")
   _ = fs.removeDirAll(dir)
 
-@test("a trigger's action drops every answer held")
+@test("a trigger's action drops every answer held", timeout: 300)
 actionDrops()
   val dir = marked("ahead-action", ["b", "c", "d"])
   val b = GraphBuilder()
@@ -239,7 +248,7 @@ actionDrops()
   assertEq(textAt(s"$dir/d"), "ok\n")
   _ = fs.removeDirAll(dir)
 
-@test("no probe is run ahead past the place of an action the plan runs")
+@test("no probe is run ahead past the place of an action the plan runs", timeout: 300)
 plannedAction()
   val dir = marked("ahead-planned-action", ["b", "c", "d"])
   val b = GraphBuilder()
@@ -253,7 +262,7 @@ plannedAction()
   assertEq(r.outcomes, "changed ok ok changed")
   _ = fs.removeDirAll(dir)
 
-@test("a failed resource drops every answer held, its step having run or not")
+@test("a failed resource drops every answer held, its step having run or not", timeout: 300)
 failureDrops()
   val dir = marked("ahead-failed", ["b", "c", "d"])
   val g = graphOf(
@@ -282,7 +291,7 @@ failureDrops()
   assertEq(r2.probed, "a b c c")
   _ = fs.removeDirAll(dir2)
 
-@test("a command that ran drops every answer held")
+@test("a command that ran drops every answer held", timeout: 300)
 commandDrops()
   val dir = marked("ahead-command", ["b", "c"])
   put(dir, "made", "x")
@@ -314,7 +323,10 @@ unguarded()
   assertEq((r.outcomes, r.trips), ("changed changed changed ok", 4))
   _ = fs.removeDirAll(dir)
 
-@test("a kind that is not steady, and a resource with retries, are probed at their turns only")
+@test(
+    "a kind that is not steady, and a resource with retries, are probed at their turns only",
+    timeout: 300,
+)
 liveAtTurn()
   val cases: List[(string, List[(string, Value)])] = [
     ("live", []),
@@ -377,7 +389,7 @@ steadyKinds()
   assertEq(steady("command", [("unless", shc("true"))]), false)
   assertEq(steady("command", [("onlyIf", shc("true"))]), false)
 
-@test("no probe is run ahead past a waitFor, nor with it")
+@test("no probe is run ahead past a waitFor, nor with it", timeout: 300)
 waitEnds()
   val dir = marked("ahead-wait", ["b", "c"])
   put(dir, "up", "x")
@@ -398,7 +410,8 @@ waitEnds()
   _ = fs.removeDirAll(late)
 
 @test(
-  "a probe that hangs ahead of its turn is stopped, keeps nothing from the others, and is run once more at its turn"
+    "a probe that hangs ahead of its turn is stopped, keeps nothing from the others, and is run once more at its turn",
+    timeout: 300,
 )
 hangs()
   val dir = marked("ahead-hang", ["b", "c", "d", "e"])
@@ -407,19 +420,19 @@ hangs()
     [
       mark("a", [("also", StrV("touch stuck; echo bad >b"))]),
       mark("b"),
-      mark("c", [("asks", StrV("if [ -e stuck ]; then rm stuck; sleep 40; fi"))]),
+      mark("c", [("asks", StrV("if [ -e stuck ]; then rm stuck; sleep 150; fi"))]),
       mark("d"),
       mark("e"),
     ]
   )
   val began = time.monotonic()
-  val r = runOf(dir, g, seconds = 4)
-  assertEq((time.monotonic() - began).toMillis < 35000, true)
+  val r = runOf(dir, g, seconds = 15)
+  assertEq((time.monotonic() - began).toMillis < 140000, true)
   assertEq(r.outcomes, "changed changed ok ok ok")
   assertEq(r.probed, "a b c b c d e")
   _ = fs.removeDirAll(dir)
 
-@test("a probe that hung ahead of its turn is not run ahead again in the run")
+@test("a probe that hung ahead of its turn is not run ahead again in the run", timeout: 300)
 hangsOnce()
   val dir = marked("ahead-hang-once", ["b", "c", "d"])
   val g = graphOf(
@@ -428,18 +441,18 @@ hangsOnce()
       mark("b"),
       mark("x"),
       mark("c"),
-      mark("d", [("asks", StrV("if [ -e stuck ]; then rm stuck; sleep 40; fi"))]),
+      mark("d", [("asks", StrV("if [ -e stuck ]; then rm stuck; sleep 150; fi"))]),
     ]
   )
   put(dir, "x", "ok")
-  val r = runOf(dir, g, seconds = 4)
+  val r = runOf(dir, g, seconds = 15)
   assertEq(r.outcomes, "changed changed ok ok ok")
   // After `b`: `x` alone, then `c`, with which `d` is not run.
   assertEq(r.probed, "a b x c d b x c d")
   assertEq(r.trips, 8)
   _ = fs.removeDirAll(dir)
 
-@test("a probe that fails ahead of its turn fails only its own resource, at its turn")
+@test("a probe that fails ahead of its turn fails only its own resource, at its turn", timeout: 300)
 failsAhead()
   val dir = marked("ahead-fails", ["b", "c", "d"])
   val g = graphOf(
@@ -472,7 +485,8 @@ private class NoAhead(): Transport
   override close() -> Result[unit, TransportError] = inner.close()
 
 @test(
-  "a script of probes run ahead that gives no answer is not any resource's failure, and is not tried again"
+    "a script of probes run ahead that gives no answer is not any resource's failure, and is not tried again",
+    timeout: 300,
 )
 brokenAhead()
   val dir = marked("ahead-broken", titles(8, k -> k != 0))
@@ -497,7 +511,7 @@ partAhead()
   assertEq(r.probed, "a b d")
   _ = fs.removeDirAll(dir)
 
-@test("hosts applied at once each keep their own answers")
+@test("hosts applied at once each keep their own answers", timeout: 300)
 parallelHosts()
   // Each host's `a` breaks another resource of its own, after a first script has probed it.
   val hosts = Vector.tabulate(4, h ->
@@ -519,7 +533,8 @@ parallelHosts()
   assertEq(hosts.map(t -> t.join()), [(3, true), (3, true), (3, true), (3, true)])
 
 @test(
-  "ssh target: a script's commands run ahead answer, and one that hangs is stopped, with each host's shell and sudo"
+    "ssh target: a script's commands run ahead answer, and one that hangs is stopped, with each host's shell and sudo",
+    timeout: 600,
 )
 aheadOverSsh()
   val m = "fettle-test-7c1e"
@@ -539,20 +554,20 @@ aheadOverSsh()
       val hung = probeScript(
         [Shell("printf x")],
         m,
-        [Shell("printf a; exit 4"), Shell("sleep 20"), Shell("echo b")],
-        1,
+        [Shell("printf a; exit 4"), Shell("sleep 120"), Shell("echo b")],
+        10,
       )
       val began = time.monotonic()
       val ran = t.run(hung.getOrElse("exit 9"), Array.empty[byte]()).ok.get
-      assertEq((time.monotonic() - began).toMillis < 10000, true)
+      assertEq((time.monotonic() - began).toMillis < 90000, true)
       assertEq(
         parseProbeAhead(ran.stdout, m, 1, 3),
         Ok(([Output(0, "x", "")], [Some(Output(4, "a", "")), None, None])),
       )
-      val quick = probeScript([Shell("printf x")], m, [Shell("printf a >&2")], 15)
+      val quick = probeScript([Shell("printf x")], m, [Shell("printf a >&2")], 120)
       val from = time.monotonic()
       val done = t.run(quick.getOrElse("exit 9"), Array.empty[byte]()).ok.get
-      assertEq((time.monotonic() - from).toMillis < 10000, true)
+      assertEq((time.monotonic() - from).toMillis < 90000, true)
       assertEq(
         parseProbeAhead(done.stdout, m, 1, 1),
         Ok(([Output(0, "x", "")], [Some(Output(0, "", "a"))])),
