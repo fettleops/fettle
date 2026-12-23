@@ -7,7 +7,7 @@ import avin.time.{Duration}
 import avin.threads.{Mutex, withTimeout}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Checksums, Context, Draft, Engine, OnceBoard, Plan, applyLockAt, locked, lockWait,
+  Applied, Checksums, Context, Draft, Engine, OnceBoard, Plan, Turns, applyLockAt, locked, lockWait,
   pendingRecordAt, providersWith, reveal, thisBoot, thisRun, waitingLine
 }
 
@@ -386,7 +386,15 @@ targetLogin(t: Target, config: Option[ssh.SshConfig]) -> Option[string] = (t.rem
 // The transport a run against `t` uses: this machine, or the host over SSH under the SSH
 // configuration `config` (a run with a remote host has one), connected, logged in and able to run a
 // script, as root where `become` says so (`connected`); or the host as unusable.
-transportOf(t: Target, config: Option[ssh.SshConfig], become: bool = true) -> Result[Transport, Unplanned] = (
+transportOf(
+    t: Target,
+    config: Option[ssh.SshConfig],
+    become: bool = true,
+) -> Result[Transport, Unplanned] =
+  transportTo(t, config, become).mapErr(e -> unusable(t.name, e))
+
+// `transportOf`'s transport, or how the host could not be reached.
+transportTo(t: Target, config: Option[ssh.SshConfig], become: bool = true) -> Result[Transport, TransportError] = (
   t.remote,
   config,
 ) match
@@ -396,7 +404,7 @@ transportOf(t: Target, config: Option[ssh.SshConfig], become: bool = true) -> Re
       target = reach.target with {passphrase = key -> typed.with(p -> p.of(key))},
     }
     val open = () -> connected(known, c, become).flatMap(x -> readied(x))
-    val first = open().mapErr(e -> unusable(t.name, e))?
+    val first = open()?
     typed.with(p -> p.done = true)
     Ok(RenewableTransport(first, open))
   _ -> Ok(LocalTransport())
@@ -550,6 +558,7 @@ appliedWithin(
     var left = d
     while true
       val began = time.monotonic()
+      engine.cutOffAt = Some(began + left)
       withTimeout(left, _ -> engine.proceed()) match
         None -> return Err(
           Unplanned(
@@ -567,20 +576,28 @@ appliedWithin(
 // `t`, the host `name`, with the apply lock on it taken (decision 294), or why it was not: waiting
 // at most `lockWait(hostTimeout)`, and saying so at once on standard error where it waits. The lock
 // sits beside the pending record, in the state directory of the account the scripts run as, root's
-// where `root` (`stateDirAt`).
+// where `root` (`stateDirAt`). `run` names the run in it (`thisRun`), and the host with it, so that what
+// an earlier connection of this run to the host left is known (`lockScript`), and another host's of the
+// inventory that is the same machine is not taken for it. `turns` is told while it is held.
 lockedFor(
     name: string,
     t: Transport,
     root: bool,
     hostTimeout: Option[Duration],
+    run: string,
+    turns: Turns,
 ) -> Result[Transport, string] =
   locked(
     t,
     applyLockAt(t, root),
-    thisRun(),
+    holderFor(run, name),
     lockWait(hostTimeout),
     holder -> eprintln(waitingLine(name, holder)),
+    held -> turns.setLocked(name, held),
   )
+
+// What the lock on the host `name` says while the run `run` holds it.
+holderFor(run: string, name: string) -> string = s"$run, for $name"
 
 // The work of the host `t` in a run (`fanOut`): reached as `config` says, planned, and applied
 // once its turn says so. Its transport is made, used and closed on the host's own thread, and is
@@ -609,7 +626,6 @@ private hostWork(
     others.close()
     turns.giveAll(place)
     turns.take(t.name, place)
-    turns.setLocked(t.name, false)
     opened.foreach(x -> _ = x.close())
     turns.give(t.name, place)
   val reachAndDraft = () -> transportOf(t, config) match
@@ -619,9 +635,8 @@ private hostWork(
       val lockFor: Option[(bool) -> Result[Transport, string]] = if not lock then None
       else
         Some(root ->
-          lockedFor(t.name, transport, root, a.hostTimeout).map(x ->
+          lockedFor(t.name, transport, root, a.hostTimeout, shared.run, turns).map(x ->
             opened = Some(x)
-            turns.setLocked(t.name, true)
             x
           )
         )

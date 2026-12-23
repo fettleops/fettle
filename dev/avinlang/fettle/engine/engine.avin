@@ -528,7 +528,8 @@ private hostPath(file: string) -> Result[string, string] =
 // to change a host; without it a block cannot be planned. `lent` are the actions the host that declares
 // a block owes at its target, in the engine of that block: it runs them as pending ones, and the host
 // that lent them keeps the record of them. A connection that is lost is made again (decision 351), and
-// `onReconnect` hears of it.
+// `onReconnect` hears of it. `stepFile` names the step at work on the host, where that is not beside the
+// pending record (decision 352).
 class Engine(
     val transport: Transport,
     val ctx: Context,
@@ -548,7 +549,16 @@ class Engine(
     val faulted: Option[string] = None,
     val others: Option[Others] = None,
     val lent: Vector[Pending] = [],
+    val stepFile: Option[string] = None,
 )
+  // The engine whose apply this one works for, as a section of its or a block: what is tried and made
+  // again here counts there too.
+  var above: Option[Engine] = None
+
+  // When the host's time runs out, by the monotonic clock, where it has a limit: its apply is cut off
+  // then, whatever it is at work on.
+  var cutOffAt: Option[time.Duration] = None
+
   // The apply under way, or the last one.
   private var course: Option[Course] = None
 
@@ -673,6 +683,11 @@ class Engine(
     ctx.facts = Some(facts)
     ctx.graph = Some(graph)
     thisHost = host
+    // What blocks do to the host from here on is not in this plan. A section goes on from what the apply
+    // it is part of has taken in.
+    seen = above.map(e -> e.seen).getOrElse(
+      others.map(o -> o.turns.seen(host)).getOrElse((0, 0))
+    )
     setReach(graph)
     val standings = graph.nodes.map(n -> selection.standing(n))
     ctx.left.clear()
@@ -853,11 +868,40 @@ class Engine(
       Some(x) -> x
       None -> return Err(s"no other host is reached from here, `$target` neither")
     val facts = o.facts(target)?
-    val e = o.engine(target, change, faulted, lent)?
+    val e = engineAt(o, target, change, faulted, lent)?
     // Its plan and report name both hosts.
     val d = e.draft(s"$thisHost at $target", facts, node.block.getOrElse(Graph([], [], [])), part)
     if not change or d.isErr then _ = e.transport.close()
     d.map(x -> (e, x))
+
+  // An engine for a block at `target` (`Others.engine`), or why there is none. The run has reached the
+  // target before a block is to `change` it, so it is connected to again as after a lost connection
+  // (decision 351); a target that stayed away for all that time is tried once by the blocks after.
+  private engineAt(
+      o: Others,
+      target: string,
+      change: bool,
+      faulted: Option[string],
+      lent: Vector[Pending],
+  ) -> Result[Engine, string]
+    val away = (r: Result[Engine, TransportError]) -> r.err.exists(
+      e -> e.failure == Broken or e.failure == Unreachable
+    )
+    var last = o.engine(target, change, faulted, lent)
+    var tries = 1
+    if change and not o.turns.lost(target)
+      for ms in connectPauses
+        if not away(last) then break
+        clock.pause(ms)
+        last = o.engine(target, change, faulted, lent)
+        tries += 1
+    if change then o.turns.setLost(target, away(last))
+    val e = last.mapErr(x -> x.reason)?
+    e.above = Some(self)
+    if tries > 1
+      connectedAgain()
+      e.onReconnect()
+    Ok(e)
 
   // `entries` with the plan of each `at` block of `d` in it. An action a resource before the block
   // fires there, or an earlier run left owed, is part of the block's plan (decision 342).
@@ -1308,9 +1352,9 @@ class Engine(
     var last = ""
     for ms in connectPauses
       clock.pause(ms)
-      transport.renew() match
+      inTurn(() -> transport.renew()) match
         Ok(_) ->
-          reconnects += 1
+          connectedAgain()
           onReconnect()
           return Ok(())
         Err(e) ->
@@ -1319,6 +1363,37 @@ class Engine(
     sever(last)
     Err(s"the connection could not be made again: $last")
 
+  // Makes the connection again, at once and then as `reconnect` does; whether it could be.
+  private renewed() -> bool = inTurn(() -> transport.renew()) match
+    Ok(_) -> true
+    Err(e) if mayReconnect(e) -> reconnect().isOk
+    Err(e) ->
+      sever(e.message)
+      false
+
+  // What `body`, which makes the connection again, answers. The apply lock goes with the connection, and
+  // a block of another host may be at work under it, so the host's own turn is held meanwhile.
+  private inTurn[T](body: () -> T) -> T
+    val free = not mine and others.isDefined
+    if free
+      others.foreach(o -> o.turns.take(thisHost, o.who))
+      mine = true
+    val out = body()
+    if free then giveTurn()
+    out
+
+  // Counts a try made again, and a connection, here and in the apply this one is part of.
+  private triedAgain()
+    retries += 1
+    above.foreach(e -> e.triedAgain())
+
+  private connectedAgain()
+    reconnects += 1
+    above.foreach(e -> e.connectedAgain())
+
+  // Why nothing more can be done on the host, once its connection is lost for good.
+  private goneFor -> string = s"the connection was lost and could not be made again: $severedBy"
+
   // Keeps that the connection is lost for good, because of `why`.
   private sever(why: string)
     severed = true
@@ -1326,7 +1401,8 @@ class Engine(
 
   // The failure of the step `shown` that `e` cut off, the connection made again where it can be.
   private lostStep(e: TransportError, shown: string) -> Failure =
-    if not mayReconnect(e) then Failure(e.message, shown, "", [])
+    if severed then Failure(goneFor, shown, "", [])
+    else if not mayReconnect(e) then Failure(e.message, shown, "", [])
     else reconnect() match
       Ok(_) -> Failure(lostWhile, shown, "", [], lost = true)
       Err(why) -> Failure(s"$lostWhile (${e.message}); $why", shown, "", [], false, true)
@@ -1335,7 +1411,7 @@ class Engine(
   private run(step: Step, of: Option[Node] = None) -> Option[Failure]
     forget()
     running = step.shown
-    val prologue = hostPath(stepFileBeside(pendingFile)).map(
+    val prologue = hostPath(stepFile.getOrElse(stepFileBeside(pendingFile))).map(
       f -> stepPrologue(f, of.exists(n -> repeatable(n)), step.input.length, secondsLeft)
     ).getOrElse("")
     transport.run(prologue + step.script, step.input) match
@@ -1374,9 +1450,15 @@ class Engine(
           )
         else None
 
-  // How many seconds the resource or action at work has left of its time, rounded up, if one is.
-  private secondsLeft -> Option[long] =
-    allowance.map((ms, began) -> (ms - (time.monotonic() - began).toMillis + 999).max(0) / 1000)
+  // How many seconds the step at work has left until fettle gives it up, rounded up: at the end of its
+  // resource's or action's time, or of the host's (`cutOffAt`) where that is sooner.
+  private secondsLeft -> Option[long]
+    val own = allowance.map((ms, began) -> ms - (time.monotonic() - began).toMillis)
+    val host = hostEnds.map(at -> (at - time.monotonic()).toMillis)
+    (own.toVector ++ host.toVector).minOption.map(ms -> (ms + 999).max(0) / 1000)
+
+  // `cutOffAt` of the host whose apply this one is, or is part of.
+  private hostEnds -> Option[time.Duration] = cutOffAt.orElse(above.flatMap(e -> e.hostEnds))
 
   // Writes the pending record as `record` holds it, removing it when it is empty.
   private writeRecord(record: Buffer[Pending]) -> Option[Failure]
@@ -1432,7 +1514,6 @@ class Engine(
     noted.clear()
     thisHost = plan.host
     mine = false
-    seen = others.map(o -> o.turns.seen(plan.host)).getOrElse((0, 0))
     // The providers read the host's facts and graph from the plan, whichever engine made it.
     ctx.facts = Some(plan.facts)
     ctx.graph = Some(plan.graph)
@@ -1629,12 +1710,13 @@ class Engine(
   private noticed(o: Others)
     val now = o.turns.seen(thisHost)
     if now == seen then return
-    val restarted = now.1 != seen.1
+    val unsettled = now.1 != seen.1
     seen = now
     touched = true
     forget()
-    // A connection that a restart ended is made again; where it cannot be, the next step says so.
-    if restarted and transport.renewable then _ = transport.renew()
+    // A block that restarted the host, was cut off there or took the lock over ended this connection or
+    // its lock; where they cannot be had again, the next step says so.
+    if unsettled and transport.renewable and not severed then _ = renewed()
 
   // Applies the `at` block at `i` (decisions 341 and 347), planned afresh as its turn comes; `None`
   // while another holds its target's turn. The `before` of a `try` it begins may hold a block at the
@@ -1694,8 +1776,8 @@ class Engine(
         None -> ()
       there = Some(e)
       val a = e.apply(p)
-      val restarted = p.willReboot or p.mayReboot
-      if a.changed > 0 or a.failed > 0 or a.allowed > 0 then o.turns.changed(target, restarted)
+      val unsettled = p.willReboot or p.mayReboot or e.cutOff or e.severed
+      if a.changed > 0 or a.failed > 0 or a.allowed > 0 then o.turns.changed(target, unsettled)
       leave()
       c.blocks += BlockRun(i, target, a)
       val left = a.recorded.filter(x -> lent.contains(x))
@@ -1814,9 +1896,7 @@ class Engine(
   // then as `reconnect` does; why it could not be, if it could not. One that was given up is not tried
   // again.
   private reconnected() -> Option[Failure]
-    val lost = () -> Some(
-      Failure(s"the connection was lost and could not be made again: $severedBy", "", "", [])
-    )
+    val lost = () -> Some(Failure(goneFor, "", "", []))
     if severed then return lost()
     val broken = if cutOff then None else transport.run(":", Array.empty[byte]()).err
     if not cutOff and broken.isEmpty then return None
@@ -1824,20 +1904,10 @@ class Engine(
       cutOff = false
       return broken.map(e -> Failure(e.message, "", "", []))
     forget()
-    if cutOff
-      transport.renew() match
-        Ok(_) ->
-          cutOff = false
-          return None
-        Err(e) ->
-          if not mayReconnect(e)
-            sever(e.message)
-            return lost()
-    reconnect() match
-      Ok(_) ->
-        cutOff = false
-        None
-      Err(_) -> lost()
+    val back = if cutOff then renewed() else reconnect().isOk
+    if not back then return lost()
+    cutOff = false
+    None
 
   // Applies the section `word` of `t`, because of `why`: a graph of its own, planned from the host as
   // it is now and applied by an engine of its own over the same connection and pending record
@@ -1863,22 +1933,21 @@ class Engine(
       providers,
       listener,
       false,
-      // The apply's own counts hold what is tried and made again in its sections, while they are
-      // planned too.
-      onRetry = r ->
-        retries += 1
-        onRetry(r)
-      , clock = clock, aheadSeconds = aheadSeconds, onReboot = onReboot, ownBoot = ownBoot, onReconnect = () ->
-        reconnects += 1
-        onReconnect()
-      ,
+      onRetry,
+      clock,
+      aheadSeconds,
+      onReboot,
+      ownBoot,
+      onReconnect,
       faulted = heldBy(c, true).map(o -> o match
         Skipped(k) -> s"`${plan.graph.nodes(k).id.shown}` did not apply"
         NotTried(x) -> x
         _ -> ""
       ),
       others = others,
+      stepFile = stepFile,
       )
+    e.above = Some(self)
     inSection = Some(e)
     touched = true
     forget()
@@ -1887,10 +1956,11 @@ class Engine(
     )
     inSection = None
     if e.severed then sever(e.severedBy)
+    seen = e.seen
     if held
       others.foreach(o -> o.turns.take(thisHost, o.who))
       mine = true
-    others.foreach(o -> noticed(o))
+      others.foreach(o -> noticed(o))
     result.toOption.foreach(a ->
       record.clear()
       record ++= a.recorded
@@ -2194,7 +2264,7 @@ class Engine(
   // Tells of the try `r`, waits its pause and runs what repairs the host before the next, if anything
   // does; a repair that fails leaves the next try to say why.
   private tryAgain(r: Retry)
-    retries += 1
+    triedAgain()
     onRetry(r)
     clock.pause(r.delay)
     val repair = if r.attempts == 0 then r.failure.passing.map(p -> p.repair).getOrElse("") else ""
@@ -2496,7 +2566,7 @@ class Engine(
           )
           // One pause, and one repair, for the group.
           if i + 1 < failing.length
-            retries += 1
+            triedAgain()
             onRetry(r)
           else tryAgain(r)
       forget()

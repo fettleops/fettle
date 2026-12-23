@@ -13,7 +13,7 @@ import dev.avinlang.fettle.report.{render}
 import dev.avinlang.fettle.project.{Project, checkProject, findFiles, load, under}
 import dev.avinlang.fettle.fmt.{format, sameProgram}
 import dev.avinlang.fettle.eval.{evaluate}
-import dev.avinlang.fettle.facts.{factsJson, gather, readFacts, showFacts}
+import dev.avinlang.fettle.facts.{Facts, factsJson, gather, readFacts, showFacts}
 import dev.avinlang.fettle.graph.{showGraph}
 import dev.avinlang.fettle.select.{AppliedRoles}
 import dev.avinlang.fettle.hosts.{Reach, adHoc, inInventory, loginOf, reachOf as hostReach}
@@ -49,7 +49,9 @@ val commands: Vector[Command] = [
   ),
   Command(
     "graph",
-    ["fettle graph --facts <fixture.json> --host <name> [--ssh-config f] [<vault options>] [dir]"],
+    [
+      "fettle graph --facts <fixture.json> [--facts <host>=<fixture.json>]... --host <name> [--ssh-config f] [<vault options>] [dir]",
+    ],
     "Checks the project in `dir` (the current directory by default), evaluates it for one host against\nthe facts in a fixture, and prints the resource graph.",
     true,
   ),
@@ -424,9 +426,18 @@ fmtAnswer(args: Vector[string]) -> Answer
             code = 1
   Answer(code, out.mkString(""), err.mkString(""))
 
-// `fettle graph --facts <fixture.json> --host <name> [--ssh-config f] [dir]`: the project checked,
-// then evaluated for one host against the facts in a fixture, `host.login` read from the inventory
-// and the SSH configuration (`f` in place of `~/.ssh/config`), and its graph printed.
+// The host and the file of a `--facts` that names a host, `lb1=lb1.json`; `None` for a file alone, as
+// is every one with a `/` before its first `=`.
+private factsFor(v: string) -> Option[(string, string)]
+  val k = v.indexOf('=')
+  if k <= 0 or v.slice(0, k).contains("/") then None
+  else Some((v.slice(0, k), v.slice(k + 1, v.byteLength)))
+
+// `fettle graph --facts <fixture.json> [--facts <host>=<fixture.json>]... --host <name> [--ssh-config f]
+// [dir]`: the project checked, then evaluated for one host against the facts in a fixture, `host.login`
+// read from the inventory and the SSH configuration (`f` in place of `~/.ssh/config`), and its graph
+// printed. The facts of a target of an `at` block whose program reads them are given under its name
+// (decision 345).
 graph(given: Vector[string]) -> int
   val (opts, args) = vaultOptions(given, "graph") match
     Ok(x) -> x
@@ -434,6 +445,7 @@ graph(given: Vector[string]) -> int
       eprintln(e)
       return 2
   var facts = ""
+  val others = Buffer[(string, string)]()
   var host = ""
   var sshConfig: Option[string] = None
   val dirs = Buffer[string]()
@@ -446,7 +458,9 @@ graph(given: Vector[string]) -> int
         return 2
       val v = args(i + 1)
       a match
-        "--facts" -> facts = v
+        "--facts" -> factsFor(v) match
+          Some(x) -> others += x
+          None -> facts = v
         "--host" -> host = v
         _ -> sshConfig = Some(v)
       i += 2
@@ -456,6 +470,8 @@ graph(given: Vector[string]) -> int
     else
       dirs += a
       i += 1
+  // The host's own may be given under its name too.
+  others.find(x -> x.0 == host).foreach(x -> facts = x.1)
   if facts.isEmpty or host.isEmpty
     eprintln(refused("graph", "graph needs --facts <fixture.json> and --host <name>"))
     return 2
@@ -468,11 +484,24 @@ graph(given: Vector[string]) -> int
     None -> return 1
   val vaults = Vaults(dir, opts.sources, true)
   if report(p, checkProject(p, x -> vaults.known(x))) > 0 then return 1
-  val f = localfile.readText(facts).mapErr(e -> s"$e").flatMap(t -> readFacts(t)) match
+  val read = (file: string) -> localfile.readText(file).mapErr(e -> s"$e").flatMap(
+    t -> readFacts(t)
+  )
+  val f = read(facts) match
     Ok(x) -> x
     Err(e) ->
       eprintln(s"fettle: $facts: $e")
       return 1
+  var targets: List[(string, Facts)] = []
+  for (name, file) in others
+    if name != "localhost" and not inInventory(p.files, name)
+      eprintln(s"fettle: --facts $name=$file: the inventory has no host `$name`")
+      return 1
+    read(file) match
+      Ok(x) -> targets = (name, x) :: targets
+      Err(e) ->
+        eprintln(s"fettle: $file: $e")
+        return 1
   // The account the host is logged in to as, from the inventory and the SSH configuration, as a run
   // finds it without connecting; a host the inventory does not hold is reported by `evaluate`.
   val login = if inInventory(p.files, host)
@@ -496,6 +525,7 @@ graph(given: Vector[string]) -> int
     x -> vaults.known(x),
     login = login,
     packages = p.mounts,
+    targets = targets,
   )
   if report(p, e.diagnostics) > 0 then return 1
   print(showGraph(e.graph))

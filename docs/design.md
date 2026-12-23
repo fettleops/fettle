@@ -4995,9 +4995,9 @@ user.
     The script holds the lock until its input ends, which happens when fettle closes it and when the
     connection drops however the run ended, so the kernel lets go of a killed run's lock and no
     stale file ever blocks. On this machine fettle locks the file itself (`fs.lock`), which also
-    ends with the process. The holder writes `<controller>, pid <pid>, since <UTC time>` in the
-    file. A second apply says once, at once, on standard error, `fettle: waiting for another fettle
-    apply on web1 (ctl1, pid 4242, since 2026-12-17T10:00:00Z)…`, and where the wait runs out the
+    ends with the process. The holder writes `<controller>, pid <pid>, since <UTC time>, for <host>` in
+    the file, the time being the run's start (414c). A second apply says once, at once, on standard error, `fettle: waiting for another fettle
+    apply on web1 (ctl1, pid 4242, since 2026-12-17T10:00:00Z, for web1)…`, and where the wait runs out the
     host is not planned: `another fettle apply holds its lock (…), and did not let it go in 10m`.
     The wait is ten minutes, or half `--host-timeout` where that is shorter, so the failure names
     the holder before the host's timeout ends and the other half is left for the plan; as with a
@@ -5612,8 +5612,10 @@ stays out too, its `rescue` having run.
     `before` run, and is planned again. (d) Waiting for a turn between resources is outside
     `--host-timeout`, as waiting at a `once` is; inside a section it counts. (e) A host that ends, or is
     cut off, gives back what it held. It takes its own turn before it lets its apply lock go, so a
-    block at work there under that lock ends first. (f) A host changed by a block probes again, and
-    one a block may have restarted connects again.
+    block at work there under that lock ends first. (f) A host changed by a block since it was planned
+    probes again, and one a block unsettled (restarted, or left a step at work on) connects again.
+    (g) A host makes its connection again only while it holds its own turn, as its apply lock goes
+    with the connection and a block may be at work under it.
 347. **What a block's end means for the host that declares it.** Review with the user. (a) A failure in
     a block is the declaring host's: it skips what comes after, starts the `rescue` of a `try` around
     the block, and holds back a restart and purges. A timeout or a failed `waitFor` there stops the
@@ -5628,11 +5630,40 @@ stays out too, its `rescue` having run.
     same, without each waiting for the connection to fail. (c) `plan` reads the target and takes no lock on it.
     (d) With `--local` a block at another host cannot be planned; `at localhost` is the host itself.
     (e) Where another run keeps the target's lock for the whole wait (294), the block fails, and later
-    blocks there wait two seconds. (f) Each target is reached by its own `connect` and `become`: no
+    blocks there wait two seconds. One that could not be connected to in all the tries of 351 is
+    likewise tried once by the blocks after. (f) Each target is reached by its own `connect` and `become`: no
     host is given another's passwords, and what a block sends goes to its target only.
 349. **Both hosts are named.** Review with the user. In the declaring host's plan a block's lines are
     indented under `at lb1`, at its place. An apply names its lines, its failures and its notes `web1
-    at lb1`. The steps of a section that are in a block are listed as `at lb1, before the …`.
+    at lb1`. The steps of a section that are in a block are listed as `at lb1, before the …`. The exact
+    text is in `tests/golden/at`.
+
+414. **A target in trouble: what 350 to 352 mean for a block** (2026-12-23). Review with the user. (a)
+    **A failure that passes and a lost connection** are dealt with at the target as on any host. The
+    lines name both (`web1 at lb1  retry   the connection was lost; connected again`), and `retried`
+    and `reconnected` count in the ending of the declaring host, whose block it is. A target that
+    does not answer when a block's turn comes, having answered while the run was planned, is
+    connected to again in the same way: the block that puts a server back is worth a minute's wait.
+    (b) **One that is given up** fails the block and stops the declaring host, as a timeout there does
+    (347a). That host's own connection is sound, so its `rescue` and `always` run; a block of theirs
+    at the same target fails, and `always` stays owed. (c) **A step left at work at the target** is
+    named in the target's own `step` (352), never beside the declaring host's record there. The
+    next to go on at that host, a block or its own engine, connects and takes the lock again, which
+    ends a step the run has given up and waits for another. So a run writes one text in every lock it
+    takes on a host, by which it knows its own; the host's name is in it, as two names of the
+    inventory may be one machine. (d) A block works under the lock of the target's own apply. If its
+    connection is made again, it takes that lock over, since what broke the connection (a
+    `reboot`, say) may have ended the other's hold; the target's own engine takes it back at its turn.
+
+415. **`step` says when the host's time runs out too** (2026-12-23; extends 352). Review with the user.
+    With `--host-timeout`, a step is given up at the end of the host's time where that is sooner
+    than the resource's, so what takes the lock next ends it. Before, a block cut off by its declaring
+    host's limit left the target's own apply waiting for a step nobody wanted, and failing.
+
+416. **`fettle graph` takes a target's facts as `--facts lb1=lb1.json`** (2026-12-23; completes 345e).
+    Review with the user. It may be given for each target, and for the host itself. A value with a
+    `/` before its first `=` is a file, so `./a=b.json` names a file called so. A host the inventory
+    lacks is an error. E0506 names the option.
 
 390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
     Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming

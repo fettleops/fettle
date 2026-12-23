@@ -5,6 +5,7 @@ import avin.threads.{Mutex}
 
 import dev.avinlang.fettle.facts.{Facts}
 import dev.avinlang.fettle.graph.{atKind, Node, readAction, ResourceId}
+import dev.avinlang.fettle.transport.{TransportError}
 
 // The `at` blocks of an apply (decisions 340 to 342 and 346 to 349): whose turn it is to change a
 // host, and how a block reaches the host it is for.
@@ -18,14 +19,16 @@ import dev.avinlang.fettle.graph.{atKind, Node, readAction, ResourceId}
 isBlock(n: Node) -> bool = n.id.kind == atKind
 
 // What the hosts of a run have done to one of them: who holds its turn, how often a block has changed
-// and restarted it, and whether the run holds its apply lock.
+// and unsettled it, and whether the run holds its apply lock.
 private class HostTurn()
   var holder: Option[int] = None
   var changed = 0
-  var restarted = 0
+  var unsettled = 0
   var locked = false
-  // Why its apply lock was not had when a block last waited for it.
+  // Whether its apply lock was not had when a block last waited for it.
   var refused = false
+  // Whether it could not be connected to when a block last tried for as long as `connectPauses` say.
+  var lost = false
 
 // The turns of one run's hosts, by their names. Who takes one is known by a number of its own, its
 // place in the run's order.
@@ -68,26 +71,34 @@ class Turns(): Sendable
     news.notifyAll()
   )
 
-  // `who` gives back every turn it holds, as it has ended. One cut off at work may have changed the host.
+  // `who` gives back every turn it holds, as it has ended. One cut off at work may have changed the
+  // host, and left a step at work there.
   giveAll(who: int) = hosts.with(t ->
     for (_, s) in t
       if s.holder == Some(who)
         s.holder = None
-        s.changed += 1
+        unsettle(s)
     news.notifyAll()
   )
 
-  // A block has changed `host`, and `restarted` it.
-  changed(host: string, restarted: bool) = hosts.with(t ->
-    val s = of(t, host)
+  // The host has changed, and whoever goes on there connects and takes its apply lock again.
+  private unsettle(s: HostTurn)
     s.changed += 1
-    if restarted then s.restarted += 1
+    s.unsettled += 1
+    s.locked = false
+
+  // A block has changed `host`; and `unsettled` it, where it may have restarted it, left a step at work
+  // there or taken over its apply lock. Until the host's own engine has the lock again a block there
+  // takes it for itself, which waits for such a step.
+  changed(host: string, unsettled: bool) = hosts.with(t ->
+    val s = of(t, host)
+    if unsettled then unsettle(s) else s.changed += 1
   )
 
-  // How often blocks have changed `host`, and restarted it.
+  // How often blocks have changed `host`, and unsettled it.
   seen(host: string) -> (int, int) = hosts.with(t ->
     val s = of(t, host)
-    (s.changed, s.restarted)
+    (s.changed, s.unsettled)
   )
 
   // Says whether the run holds the apply lock of `host`, as its own engine works under it.
@@ -102,6 +113,12 @@ class Turns(): Sendable
   // Whether it did when a block last asked, so that the next does not wait as long again.
   refused(host: string) -> bool = hosts.with(t -> of(t, host).refused)
 
+  // Says whether `host` could not be connected to in all the time a block tries for.
+  setLost(host: string, lost: bool) = hosts.with(t -> of(t, host).lost = lost)
+
+  // Whether it could not when a block last tried, so that the next tries once.
+  lost(host: string) -> bool = hosts.with(t -> of(t, host).lost)
+
 // What a host's engine asks of the run for its `at` blocks.
 trait Others
   // The turns of the run's hosts, and who this host is among those that take them.
@@ -113,13 +130,14 @@ trait Others
 
   // An engine for a block at `target`, over a connection of its own, which the caller closes; with
   // `change`, one that may change the host, under its apply lock. `faulted` is as `Engine`'s, and
-  // `lent` are the actions the declaring host owes there.
+  // `lent` are the actions the declaring host owes there. Where the host is not reached, the error's
+  // `reason` is all that is told of it.
   engine(
       target: string,
       change: bool,
       faulted: Option[string],
       lent: Vector[Pending],
-  ) -> Result[Engine, string]
+  ) -> Result[Engine, TransportError]
 
 // What applying the block at `node` of a host's graph did at `target`.
 data BlockRun(node: int, target: string, result: Applied)

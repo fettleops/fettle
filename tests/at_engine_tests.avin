@@ -15,7 +15,7 @@ import dev.avinlang.fettle.facts.{Facts}
 import dev.avinlang.fettle.project.{Project, checkProject}
 import dev.avinlang.fettle.report.{NotPlanned, Unplanned, showApplied, showHostPlan}
 import dev.avinlang.fettle.runner.{HostWork, fanOut}
-import dev.avinlang.fettle.transport.{LocalTransport}
+import dev.avinlang.fettle.transport.{LocalTransport, TransportError}
 
 // Applying `at` blocks (decisions 341, 342 and 346 to 349): runs of several hosts, each an engine on
 // this machine with a state directory of its own. Every run is cut off after a minute, so hosts that
@@ -42,7 +42,7 @@ private class Here(
       change: bool,
       faulted: Option[string],
       lent: Vector[Pending],
-  ) -> Result[Engine, string] = Ok(
+  ) -> Result[Engine, TransportError] = Ok(
     Engine(
       LocalTransport(),
       testContext(),
@@ -193,6 +193,27 @@ atTargetInRun()
   assertEq(ending(r, dir).contains("failed:"), false)
   _ = fs.removeDirAll(dir)
 
+@test("at apply: what a block did to a host after that host was planned is found at its own turn")
+atSincePlanned()
+  val dir = scratchDir("at-since-planned")
+  _ = fs.writeText(s"$dir/x", "a")
+  val lines = [
+    "role r()",
+    "  if host.name == \"web1\"",
+    "    at web2",
+    "      command \"theirs\"",
+    "        run = sh\"echo b > /T/x\"",
+    "        always = true",
+    "  else",
+    "    file \"/T/x\"",
+    "      content = \"a\"",
+  ]
+  // Planned as declared already, before web1's block is at work.
+  val r = atRun(dir, ["web1", "web2"], lines, parallel = 1)
+  assertEq(r.plans(1).exists(p -> not p.hasWork), true)
+  assertEq((textAt(s"$dir/x"), r.applied(1).get.exists(a -> a.changed == 1)), ("a", true))
+  _ = fs.removeDirAll(dir)
+
 @test("at apply: a target not reached leaves its host unplanned, and other hosts go on")
 atUnreached()
   val dir = scratchDir("at-down")
@@ -317,4 +338,4 @@ turnsHeld()
   assertEq(t.tryTake("a", 1), false)
   t.giveAll(0)
   assertEq(t.tryTake("a", 1), true)
-  assertEq(t.seen("a"), (1, 0))
+  assertEq(t.seen("a"), (1, 1))

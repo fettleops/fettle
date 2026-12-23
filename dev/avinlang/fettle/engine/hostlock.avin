@@ -256,13 +256,16 @@ private localLock(
 
 // `inner` with the apply lock on its host held (`take`, which took `first`) until it is closed. Where the
 // connection is made again after the host restarts, which ended the script that held the lock, the
-// lock is taken again before anything else runs, waiting for it as at first.
+// lock is taken again before anything else runs, waiting for it as at first. `onHeld` hears that the
+// lock is taken again (true) and let go (false). Without `first` the lock is another connection's of this
+// run, and is taken over from it only where this connection is made again (`underLock`).
 class LockedTransport(
     private val inner: Transport,
-    first: HostLock,
+    first: Option[HostLock],
     private val take: () -> Result[HostLock, string],
+    private val onHeld: (bool) -> unit = _ -> (),
 ): Transport
-  private var lock: Option[HostLock] = Some(first)
+  private var lock: Option[HostLock] = first
 
   override run(
       script: string,
@@ -278,13 +281,19 @@ class LockedTransport(
 
   override renewable -> bool = inner.renewable
 
-  override renew() -> Result[unit, TransportError]
+  // Lets the lock go, where this connection holds it.
+  private letGo()
+    if lock.isDefined then onHeld(false)
     lock.foreach(l -> l.release())
     lock = None
+
+  override renew() -> Result[unit, TransportError]
+    letGo()
     inner.renew()?
     take() match
       Ok(l) ->
         lock = Some(l)
+        onHeld(true)
         Ok(())
       Err(why) ->
         // A connection that still works was refused the lock, for which this has waited already.
@@ -294,14 +303,32 @@ class LockedTransport(
         Err(TransportError(why, if refused then LockRefused else Broken))
 
   override close() -> Result[unit, TransportError]
-    lock.foreach(l -> l.release())
-    lock = None
+    letGo()
     inner.close()
 
-// `t` with the apply lock on `file` taken (`takeLock`) and held until it is closed, or why it was not.
-locked(t: Transport, file: string, holder: string, wait: Duration, onWait: (string) -> unit) -> Result[
-  LockedTransport,
-  string,
-]
+// `t` with the apply lock on `file` taken (`takeLock`) and held until it is closed, or why it was not;
+// `onHeld` as in `LockedTransport`.
+locked(
+    t: Transport,
+    file: string,
+    holder: string,
+    wait: Duration,
+    onWait: (string) -> unit,
+    onHeld: (bool) -> unit = _ -> (),
+) -> Result[LockedTransport, string]
   val first = takeLock(t, file, holder, wait, onWait)?
-  Ok(LockedTransport(t, first, () -> takeLock(t, file, holder, wait, onWait)))
+  onHeld(true)
+  Ok(LockedTransport(t, Some(first), () -> takeLock(t, file, holder, wait, onWait), onHeld))
+
+// `t`, under the apply lock on `file` that another connection of this run holds as `holder`. Once `t`
+// is made again it takes the lock over: the restart or the loss that broke it may have ended the other's
+// hold too, and a step it left at work is waited for as whoever takes the lock does.
+underLock(
+    t: Transport,
+    file: string,
+    holder: string,
+    wait: Duration,
+    onWait: (string) -> unit,
+    onHeld: (bool) -> unit,
+) -> LockedTransport =
+  LockedTransport(t, None, () -> takeLock(t, file, holder, wait, onWait), onHeld)
