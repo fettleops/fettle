@@ -4,7 +4,11 @@ import avin.fs
 
 import dev.avinlang.fettle.engine.{NodeModulesProvider, NpmPackageProvider}
 import dev.avinlang.fettle.graph.{After, BoolV, Graph, GraphBuilder, Node, StrV, Value}
-import dev.avinlang.fettle.kinds.{BoolT, PathT, StringT, kindNamed, npmNameError, npmVersionError}
+import dev.avinlang.fettle.project.{checkProject}
+
+import dev.avinlang.fettle.kinds.{
+  BoolT, PathT, StringT, kindNamed, npmNameError, npmVersionError, npmVersionMeant
+}
 
 // The `nodeModules` and `npmPackage` kinds (decision 256): their schemas and checks, their order, what
 // they find a host to need, the scripts they run, and installs made here with this machine's npm from
@@ -79,12 +83,72 @@ npmNames()
     "main.fettle:2:14 E0553 `@angular/cli@latest` names a version: write `npmPackage \"@angular/cli\"` with `version = \"latest\"`",
   )
 
+@test("the advice of E0553 for a name with a version in it is a program without errors")
+npmNameAdvice()
+  val said = (n: string) -> npmNameError(n).getOrElse("")
+  for (given, version) in [
+    ("pm2@5.4.2", "5.4.2"),
+    ("pm2@latest", "latest"),
+    ("pm2@v5.4.2", "5.4.2"),
+    ("@angular/cli@=19.0.0", "19.0.0"),
+  ]
+    assertEq((given, said(given).endsWith(s"with `version = \"$version\"`")), (given, true))
+    assertEq((version, npmVersionError(version)), (version, None))
+  // A range, a tag or nothing is no version to repeat.
+  for v in ["5", "^5.4.0", "next", ""]
+    assertEq(
+      said(s"pm2@$v"),
+      s"`pm2@$v` names a version: write `npmPackage \"pm2\"` and in `version` one exact version (`5.4.2`) or `latest`",
+    )
+
+@test("E0554 advises the version meant, or how to find one; what it advises is accepted")
+npmVersionAdvice()
+  val helps = (name: string, v: string) -> checkProject(
+    projectOf(
+      [("main.fettle", src(["role r()", s"  npmPackage \"$name\"", s"    version = \"$v\""]))]
+    )
+  ).filter(d -> d.code == "E0554").map(d -> d.help).mkString("\n")
+  for (given, meant) in [
+    ("v5.4.2", "5.4.2"),
+    ("V5.4.2", "5.4.2"),
+    ("=5.4.2", "5.4.2"),
+    ("= v5.4.2", "5.4.2"),
+    (" 5.4.2 ", "5.4.2"),
+    ("5.4.2+build.7", "5.4.2"),
+    ("v5.0.0-beta.1+x", "5.0.0-beta.1"),
+    ("Latest", "latest"),
+    ("latest ", "latest"),
+  ]
+    assertEq((given, npmVersionMeant(given)), (given, Some(meant)))
+    assertEq((given, helps("pm2", given)), (given, s"write `version = \"$meant\"`"))
+    assertEq((meant, helps("pm2", meant)), (meant, ""))
+  val rest = "`latest` for the newest, or leave `version` out where any version will do"
+  for v in ["5", "5.4", "5.x", "^5.4.0", ">=5.0.0 <6", "next", "vlatest", "5.4.2+"]
+    assertEq((v, npmVersionMeant(v)), (v, None))
+    for n in ["pm2", "@angular/cli"]
+      assertEq(
+        helps(n, v),
+        s"write one of the versions that `npm view \"$n@$v\" version` lists, or $rest",
+      )
+  for v in ["", " "]
+    assertEq(helps("pm2", v), s"write one version, or $rest")
+  // A text that a shell would read otherwise, and a package whose name is not known, get no command.
+  assertEq(helps("pm2", "`id`"), s"write one version in full, or $rest")
+  assertEq(helps("PM2", "5"), s"write one version in full, or $rest")
+  assertEq(errorsIn(["role r()", "  npmPackage \"pm2\""]), "")
+  val computed = checkProject(
+    projectOf(
+      [("main.fettle", src(["role r(n: string)", "  npmPackage \"$n\"", "    version = \"5\""]))]
+    )
+  )
+  assertEq(computed.map(d -> d.help).mkString("\n"), s"write one version in full, or $rest")
+
 @test("an npmPackage's version written out must be one exact version or latest (E0554)")
 npmVersions()
   val errors = (v: string) -> errorsIn(
     ["role r()", "  npmPackage \"pm2\"", s"    version = \"$v\""]
   )
-  for v in ["5.4.2", "latest", "5.0.0-beta.1"]
+  for v in ["5.4.2", "latest", "5.0.0-beta.1", "0.0.0", "10.20.30-rc-1.x--y.0"]
     assertEq((v, npmVersionError(v)), (v, None))
     assertEq(errors(v), "")
   for v in [
@@ -99,6 +163,9 @@ npmVersions()
     "next",
     "5.4.2-",
     "5.4.2+build",
+    "05.4.2",
+    "5.4.2-a..b",
+    "5.4.2-01",
   ]
     assertEq(
       errors(v),

@@ -5869,9 +5869,8 @@ stays out too, its `rescue` having run.
     **Where the expression is written decides**, not where it is evaluated: every expression of a
     package's files is refused, a role's, a function's or a kind's body, a default value, a lambda
     or a template, and a program's own expression handed to a package's role is not. A package
-    reached through another, by `path` or by `git`, is a package too. Its `examples/` are projects
-    of their own (258) and may use all of them, and so may the package's files while it is checked
-    as the project itself, as with `secret.vault`: nobody's machine but its author's is read then.
+    reached through another, by `path` or by `git`, is a package too, and so is one checked where
+    it stands (410). Its `examples/` are projects of their own (258) and may use all of them.
     (c) **A `source` follows no link out of the package.** `local(…)` never did, but a `source` was
     held only to its spelling, so a link committed in a package, `files/x` to `~/.ssh/id_ed25519` by
     its whole path or by `..`, was read by the plan and written to the host; so was one anywhere in
@@ -5936,3 +5935,18 @@ stays out too, its `rescue` having run.
     plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
     keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
     `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.
+410. **A package checked where it stands is held to a package's rules** (2026-12-22; changes 393b).
+    Review with the user. `fettle check` in a package's own directory took it for a project, so what
+    a package may not do was seen only through a program that uses it. (a) **What makes the tree at
+    the root a package**: its `fettle.hocon` has a `package` block that gives something, and none of
+    its files declares a `group`. The block alone does not decide, as a project may have one (258);
+    without a `group` no host of it can be planned, so nothing that ran is refused. (b) **The rules**:
+    the operator's secrets (`E0283`), a `local(…)`, `render(…)` or `source` that leaves the package
+    by its path (`E0282`) or through a link (`E0282`, `E0211`), `apply` and `connect` (`E0158`), and a
+    `.fettle`, `.tmpl` or `fettle.hocon` that is a link, refused at load. Each diagnostic has a note
+    saying why the files are taken for a package's, since a project whose hosts are not written yet
+    looks the same. (c) **A `name` in the block and a `group`** may be either, so the first `group`
+    is `E0158` as a warning and nothing else changes; its help gives both ways out: hosts in a
+    project of their own, or no `name`, which does nothing in a project. (d) **Not reported there**:
+    a dependency by `path`, which only a package fetched by `git` may not have, as a package used by
+    `path` may.

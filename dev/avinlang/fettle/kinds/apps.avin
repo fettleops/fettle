@@ -137,19 +137,67 @@ npmNameError(name: string) -> Option[string]
     else word(name)
   if good and name.byteLength <= 214 then return None
   val at = name.lastIndexOf("@")
-  if at > 0 and npmNameError(name.slice(0, at)).isEmpty then Some(
-    s"`$name` names a version: write `npmPackage \"${name.slice(0, at)}\"` with `version = \"${name.slice(at + 1, name.byteLength)}\"`"
-  )
+  if at > 0 and npmNameError(name.slice(0, at)).isEmpty
+    val bare = name.slice(0, at)
+    val version = name.slice(at + 1, name.byteLength)
+    val meant = if npmVersionError(version).isEmpty then Some(version) else npmVersionMeant(version)
+    val field = meant match
+      Some(v) -> s"with `version = \"$v\"`"
+      None -> "and in `version` one exact version (`5.4.2`) or `latest`"
+    Some(s"`$name` names a version: write `npmPackage \"$bare\"` $field")
   else Some(s"`$name` is not the name of a package of the npm registry (`pm2`, `@angular/cli`)")
+
+// Whether `n` is a number as a version writes it: digits, with no `0` before others.
+private versionNumber(n: string) -> bool =
+  n.nonEmpty and n.forall(c -> asciiDigit(c)) and (n == "0" or not n.startsWith("0"))
+
+// Whether `w` is a part between the dots of what follows a version's `-`: letters, digits and `-`,
+// and where it is all digits, a number.
+private preRelease(w: string) -> bool =
+  if w.forall(c -> asciiDigit(c)) then versionNumber(w)
+  else w.forall(c -> asciiLetter(c) or asciiDigit(c) or c == '-')
+
+// The version that `version`, which `npmVersionError` refuses, spells in another way: `5.4.2` for
+// `v5.4.2`, `=5.4.2` and `5.4.2+build`, which the registry holds without its build, and `latest` for
+// `Latest`; `None` where it names no one version.
+npmVersionMeant(version: string) -> Option[string]
+  val t = version.trim
+  val bare = (if t.startsWith("=") then t.slice(1, t.byteLength) else t).trim
+  val digits =
+    if bare.startsWith("v") or bare.startsWith("V") then bare.slice(1, bare.byteLength) else bare
+  val build = digits.indexOf("+")
+  val built = build >= 0 and build + 1 < digits.byteLength
+    and digits.slice(build + 1, digits.byteLength).split(".").forall(
+      w -> w.nonEmpty and w.forall(c -> asciiLetter(c) or asciiDigit(c) or c == '-')
+    )
+  val core = if built then digits.slice(0, build) else digits
+  if t.toLower == "latest" then Some("latest")
+  else if core != "latest" and npmVersionError(core).isEmpty then Some(core)
+  else None
+
+// What to write for `version`, which `npmVersionError` refuses, for the package `name` where that is
+// known: the version meant, or how to find one. The command is given only for a text that a shell's
+// double quotes hold as it is.
+npmVersionHelp(name: Option[string], version: string) -> string
+  val any = "leave `version` out where any version will do"
+  npmVersionMeant(version) match
+    Some(v) -> return s"write `version = \"$v\"`"
+    None -> ()
+  if version.trim.isEmpty then return s"write one version, or `latest` for the newest, or $any"
+  val quotable = version.forall(
+    c -> asciiLetter(c) or asciiDigit(c) or " .-+^~<>=*|".contains(s"$c")
+  )
+  name match
+    Some(n) if quotable ->
+      s"write one of the versions that `npm view \"$n@$version\" version` lists, or `latest` for the newest, or $any"
+    _ -> s"write one version in full, or `latest` for the newest, or $any"
 
 // Why `version` is neither `latest` nor one exact version npm knows (`5.4.2`, `5.0.0-beta.1`).
 npmVersionError(version: string) -> Option[string]
   val core = version.takeWhile(c -> c != '-')
   val rest = version.slice(core.byteLength, version.byteLength)
   val parts = core.split(".")
-  val exact = parts.length == 3 and parts.forall(p -> p.nonEmpty and p.forall(c -> asciiDigit(c)))
-    and rest.forall(
-      c -> asciiLetter(c) or asciiDigit(c) or c == '-' or c == '.'
-    ) and rest.byteLength != 1
+  val exact = parts.length == 3 and parts.forall(p -> versionNumber(p))
+    and (rest.isEmpty or rest.slice(1, rest.byteLength).split(".").forall(w -> preRelease(w)))
   if version == "latest" or exact then None
   else Some(s"`version` is one exact version (`5.4.2`) or `latest`, and `$version` is neither")

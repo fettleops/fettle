@@ -9,8 +9,8 @@ import dev.avinlang.fettle.kinds.{
   gitRevisionError, gitTargetFields, hostnameError, iniFieldCode, iniFieldError, keyOptionsError,
   keyPathError, kindNamed, linePatternError, localeBuiltin, localeBuiltinAbsent,
   localeDefaultAbsent, localeError, mountNumberError, mountPointError, mountWordError, noRemove,
-  mountedAbsent, normalAbsolute, npmNameError, npmVersionError, okStatusError, PathWait,
-  pythonError, rebootOnChange, rebootRetriesError, rebootWhenError, recurseFileModeError,
+  mountedAbsent, normalAbsolute, npmNameError, npmVersionError, npmVersionHelp, okStatusError,
+  PathWait, pythonError, rebootOnChange, rebootRetriesError, rebootWhenError, recurseFileModeError,
   recurseModeError, recurseNothing, refusedPurge, refusedRecurse, RegexT, ReplacementT,
   requirementError, requirementName, requirementTwice, retriesError, serviceMaskedConflict,
   sha256BothError, sha256Error, sha256FromError, sysctlKeyError, sysctlValueError, timezoneError,
@@ -71,7 +71,8 @@ vaultPath(from: string, file: string) -> string = templatePath(from, file)
 // files (`ufw@v1.2.0`): a file in a package reads `local(…)` and `source` inside the package, may not
 // name a path that leaves it, and reads no secret of the operator's: `secret.vault`, `secret.command`,
 // `secret.file` and `secret.env` are the project's. `linkOut` answers, for a path in a package, the
-// link there that a `source` naming it would follow out of the package.
+// link there that a `source` naming it would follow out of the package. With `isPackage` the project
+// is itself a package checked where it stands, and its own files are held to the same.
 check(
     files: List[SourceFile],
     missing: (string) -> Option[string] = _ -> None,
@@ -79,8 +80,9 @@ check(
     vaults: (string) -> VaultNames = _ -> Unopened,
     packages: List[string] = [],
     linkOut: (string) -> Option[string] = _ -> None,
+    isPackage: bool = false,
 ) -> Vector[Diagnostic]
-  val c = Checker(files, missing, templates, vaults, packages, linkOut)
+  val c = Checker(files, missing, templates, vaults, packages, linkOut, isPackage)
   c.run()
   c.diagnostics.toVector
 
@@ -150,6 +152,11 @@ packageOf(
     roots: List[string],
 ) -> Option[string] = roots.find(r -> path.startsWith(s"$r/"))
 
+// What an error says besides where a package's rule is broken in a package checked where it stands,
+// whose author may take it for a project.
+val packageNote: string =
+  "this is checked as a package: its `fettle.hocon` has a `package` block, and it declares no `group`"
+
 // A name bound in a scope: a parameter, a `val`, a pattern's binding. `used` is set when it is read.
 class Local(val name: string, val ty: Ty, val span: Span, val warnUnused: bool)
   var used = false
@@ -185,6 +192,7 @@ class Checker(
     val vaults: (string) -> VaultNames,
     val packages: List[string] = [],
     val linkOut: (string) -> Option[string] = _ -> None,
+    val isPackage: bool = false,
 )
   val diagnostics = Buffer[Diagnostic]()
   // The path of the file being checked, for `render`.
@@ -244,9 +252,23 @@ class Checker(
     Some(n) -> s"did you mean `$n`?"
     None -> ""
 
+  // The prefix of the package whose file is being checked, empty where the project itself is the
+  // package; `None` in a project's own file.
+  private packageHere() -> Option[string] =
+    packageOf(currentFile, packages).orElse(if isPackage then Some("") else None)
+
+  // `file` of the package with the prefix `pkg`, as the project names it.
+  private inPackage(pkg: string, file: string) -> string =
+    if pkg.isEmpty then file else s"$pkg/$file"
+
+  // Reports a rule of packages broken in the file being checked.
+  private packageError(code: string, message: string, span: Span, label: string, help: string)
+    val notes: List[string] = if packageHere() == Some("") then [packageNote] else []
+    error(code, message, span, label, help, notes)
+
   // `what` (`local`, `render`, `source`) in a package names `file`, which would leave the package.
   private outside(what: string, file: string, s: Span)
-    error(
+    packageError(
       "E0282",
       s"`$what` in a package names `$file`, which is outside the package",
       s,
@@ -266,9 +288,8 @@ class Checker(
       StrE(parts, _, s) -> literalText(parts) match
         Some(t) if leavesPackage(t) -> outside("source", t, s)
         Some(t) ->
-          val root = packageOf(currentFile, packages).getOrElse("")
-          linkOut(s"$root/$t") match
-            Some(link) -> error(
+          linkOut(inPackage(packageHere().getOrElse(""), t)) match
+            Some(link) -> packageError(
               "E0282",
               linkOutText(t, link),
               s,
@@ -283,12 +304,12 @@ class Checker(
   // command or read a file or a variable on the operator's machine. Where it is written decides, so
   // the project's own, handed to a package's role, is no error.
   private secretInPackage(fn: string, s: Span)
-    if packageOf(currentFile, packages).isEmpty then return
+    if packageHere().isEmpty then return
     val does = fn match
       "command" -> "runs no command on your machine"
       "file" -> "reads no file of yours"
       _ -> "reads no environment variable of yours"
-    error(
+    packageError(
       "E0283",
       s"a package $does: its secrets are the project's",
       s,
@@ -299,8 +320,8 @@ class Checker(
   // `secret.vault(file, name)`: two strings. Written as literals, the file must exist beside the
   // declaring file, and where the vault can be opened it must hold `name`.
   private checkVault(args: List[Arg], env: List[Local], s: Span)
-    if packageOf(currentFile, packages).isDefined
-      error(
+    if packageHere().isDefined
+      packageError(
         "E0283",
         "a package reads no vault: its secrets are the project's",
         s,
@@ -1513,10 +1534,7 @@ class Checker(
               "unknown field",
               didYouMean(name, spec.allFields.map(f -> f.name)),
             )
-            Some(f) if name == "source" and fieldTy(f.kind) == PathTy and packageOf(
-              currentFile,
-              packages,
-            ).isDefined ->
+            Some(f) if name == "source" and fieldTy(f.kind) == PathTy and packageHere().isDefined ->
               packageSource(value, env)
             // `replaceFields` checks a pattern and a replacement, which read each other.
             Some(f) if f.kind == RegexT or f.kind == ReplacementT -> ()
@@ -2289,6 +2307,9 @@ class Checker(
   // An `npmPackage`'s name (`E0553`) and `version` (`E0554`) written out. Computed ones are checked
   // when the host is planned, in the same words (decision 256).
   private npmPackage(r: ResourceDecl)
+    val name = r.title match
+      StrE(parts, _, _) -> literalText(parts).filter(t -> npmNameError(t).isEmpty)
+      _ -> None
     r.title match
       StrE(parts, _, sp) ->
         literalText(parts).flatMap(t -> npmNameError(t)).foreach(
@@ -2298,13 +2319,9 @@ class Checker(
     for s in r.body
       s match
         FieldS("version", StrE(parts, _, sp), _) ->
-          literalText(parts).flatMap(t -> npmVersionError(t)).foreach(
-            e -> error(
-              "E0554",
-              e,
-              sp,
-              "not one version",
-              "the program names the version it wants, so that every run installs the same",
+          literalText(parts).foreach(
+            t -> npmVersionError(t).foreach(
+              e -> error("E0554", e, sp, "not one version", npmVersionHelp(name, t))
             )
           )
         _ -> ()
@@ -3900,11 +3917,11 @@ class Checker(
     NameE("local", _) ->
       args match
         [Arg(_, StrE([TextP(file)], _, fs), _)] ->
-          val pkg = packageOf(currentFile, packages)
+          val pkg = packageHere()
           if pkg.isDefined and leavesPackage(file)
             outside("local", file, fs)
           else
-            val path = pkg.map(p -> s"$p/$file").getOrElse(file)
+            val path = pkg.map(p -> inPackage(p, file)).getOrElse(file)
             missing(path) match
               Some(why) -> error(
                 "E0211",
@@ -3924,7 +3941,7 @@ class Checker(
         Arg("", StrE([TextP(file)], _, fs), _) :: rest ->
           val wanted = templatePath(currentFile, file)
           val t = templates.find(x -> x.path == wanted)
-          if packageOf(currentFile, packages).isDefined and leavesPackage(file)
+          if packageHere().isDefined and leavesPackage(file)
             outside("render", file, fs)
           else if t.isEmpty
             error(
