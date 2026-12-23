@@ -6000,3 +6000,59 @@ stays out too, its `rescue` having run.
     plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
     keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
     `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.
+397. **A guard whose program a checkout, a directory or a file brings waits for it** (found 2026-12-22
+    documenting `once`: with `unless = cmd"/srv/app/bin/migrate --check"` after the `gitCheckout` of
+    `/srv/app`, a new host could not be planned). Review with the user. Extends 229 and 303, for
+    `unless`, `onlyIf` and a declared kind's `probe` that exit 126 or 127. (a) **What brings it**,
+    beside 229's package, command and archive: a resource still to apply before it that writes the
+    program's own path. A `gitCheckout`, a `venv`, a `nodeModules`, a `symlink` or a `directory` with
+    a `source` brings what is at or under its path; a `file` or a `download` its path. A program
+    looked up by its bare name is brought by a `file`, `symlink` or `download` whose path ends in that
+    name. One declared absent brings nothing. (b) **Only by the path**, so a mistyped program is still
+    refused by `plan`: `cmd"pythn3 /srv/app/check.py"` does not wait for the checkout. (c) **The
+    program** is the one 229 names, and the program of the guard's own `cmd(…)`; a relative one is
+    under the command's `dir`. For shell text the path a shell reports as missing or not executable is
+    read too, as bash says `No such file or directory` of a path. (d) The plan's words and the apply
+    are 229's: `> command migrate  (/srv/app/bin/migrate is not installed yet)`.
+398. **A command whose guard may answer otherwise by an earlier change is shown `*` may run** (found
+    2026-12-22 with 397: the old release answered that no migration was due, the plan showed none, and
+    the apply, which asks again at the command's turn, ran it). Review with the user. Extends 260 to
+    `unless` and `onlyIf`. (a) **What may change the answer**: a resource before the command that the
+    plan changes, that may change, or that waits to be judged, and that writes a path the guard looks
+    at. These are the absolute paths in the guard's text, with what is under them; the command's
+    `dir`, with what is under it; and the paths in its `environment`, without what is under them, as
+    `PATH` names directories that hold much else. `/` and a URL are none. (b) **An owner or a mode**
+    alone counts only on the very path a guard names. (c) **All that keeps it from running must be in
+    doubt**: a command whose `creates` is there, and is not touched, is not shown because its `unless`
+    is. (d) **A command or a package is not counted**, as in 260: what it writes is not known, and
+    counting it would put every guard after one in doubt. What a guard reads and does not name, such
+    as a database, is not known either. There the apply may still run what the plan did not show. (e)
+    **Never "certain"**: fettle cannot foresee an answer. A command its guard lets run on the host as
+    it is stays `>`, though the apply may find at its turn that it need not. (f) The actions the
+    command starts are `*` too, a `try` it is in may begin, and a `once` block's is told to every
+    host, all as 260 has it. A host with nothing to change has no `*` line. (g) **A resource of
+    another kind** keeps 303: guards that leave it alone when planned leave it alone in the apply, so
+    its plan already says what the apply does.
+411. **What a block's sections run ahead of a resource comes before it** (found 2026-12-23: a guard in
+    a `try` whose program the block's own `before` installs could not be planned). Review with the
+    user. Changes 360(b) for a resource that cannot be asked yet, and extends 229, 397 and 398. (a)
+    **A guard whose program is missing, and may be brought by the `before` of its block or of one
+    around it, begins the block**: it plans as 229's `> command migrate  (/srv/app/bin/migrate is not
+    installed yet)`; at its turn `before` runs, the guard is asked again, and it decides. So the
+    sections run though the guard may then find nothing to do. On the next plan the program is there
+    and the guard answers without them; where `always` takes the program away again, the block begins
+    on every apply, and its plan says so. (b) The same holds for whatever else a resource lacks that
+    229's rule covers (a `probe`'s program, a user, a command's `dir`), and for the directory a path
+    is to be made in, which a `directory` in the `before` makes. (c) **What may bring it** is what may
+    anywhere: a package, a command, an archive, or what writes the program's path (397), so a mistyped
+    path is still refused. A section is not probed for the plan, so a package in it that is installed
+    already counts too; the apply then fails the resource, naming the program. (d)
+    **After a block that has something to do**, its `before` and its `always` have run, and count for
+    what follows; so does an `always` still owed. (e) **What never counts**: a block's
+    own `rescue` and `always` for its `try`, which run after it, and a `rescue` for what follows, as a
+    plan foresees no failure. In a section, everything the `try` did has been done, as it is planned
+    when it runs. (f) **`*` may run** (260, 398): a step of a `before` that writes what a later
+    resource reads puts it in doubt only where something ahead of that resource begins the block, a
+    change or an action. Where nothing does, `before` does not run and the answer stands. A step's
+    change is always `may change first`. An action left pending by an earlier run is not foreseen here,
+    though it begins a block too.
