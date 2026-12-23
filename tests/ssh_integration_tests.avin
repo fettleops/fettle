@@ -31,7 +31,8 @@ import dev.avinlang.fettle.facts.{factsScript, gather, parseFacts}
 import dev.avinlang.fettle.transport.{
   BecomeRefused, BecomeTransport, Broken, ChangedKey, Doas, ExitCode, HostKeyRefused, HostKeyState,
   KilledBy, KnownKey, LocalTransport, LoginRefused, PinnedKey, TransportError, Sudo, SudoPassword,
-  SshTarget, SshTransport, Transport, UnknownKey, Unreachable, connectSsh, hostKeyOf, trustHostKey
+  SshTarget, SshTransport, Transport, UnknownKey, Unreachable, connectSsh, hostKeyOf, trustHostKey,
+  whyNotOpened
 }
 
 import dev.avinlang.ssh
@@ -920,17 +921,29 @@ passphraseKeys()
     Ok(t) -> _ = t.close()
     Err(e) -> assertEq(e.reason, "logged in")
   assertEq(asked.with(b -> b.toVector), [dir + "/locked"])
-  assertEq(
-    connectSsh(
-      locked with {passphrase = _ -> Some("wrong")},
-      config,
-    ).map(_ -> ()).mapErr(e -> e.failure),
-    Err(LoginRefused),
-  )
-  assertEq(
-    connectSsh(locked with {passphrase = _ -> None}, config).map(_ -> ()).mapErr(e -> e.failure),
-    Err(LoginRefused),
-  )
+  // Why each login with the keys `names` of the scratch directory is refused, `given` the passphrase.
+  _ = fs.writeText(dir + "/corrupt", "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n")
+  val refusal = (names: Vector[string], given: Option[string]) -> connectSsh(
+    target with {keys = names.map(n -> s"$dir/$n"), passphrase = _ -> given},
+    config,
+  ) match
+    Ok(t) ->
+      _ = t.close()
+      "logged in"
+    Err(e) ->
+      assertEq(e.failure, LoginRefused)
+      e.reason
+  val key = s"ssh ${target.user.get}@${target.host}:${target.port.get}: cannot use the private key $dir"
+  val wrong = whyNotOpened(Some("wrong"))
+  assertEq(refusal(["locked"], Some("wrong")), s"$key/locked: $wrong")
+  assertEq(refusal(["locked"], Some("")), s"$key/locked: ${whyNotOpened(Some(""))}")
+  assertEq(refusal(["locked"], None), s"$key/locked: ${whyNotOpened(None)}")
+  assertEq(refusal(["corrupt"], Some("wrong")), s"$key/corrupt: $wrong")
+  assertEq(refusal(["corrupt", "locked"], Some("pass phrase")), "logged in")
+  // The target's own key is under no passphrase, so a wrong one changes nothing.
+  connectSsh(target with {passphrase = _ -> Some("wrong")}, config) match
+    Ok(t) -> _ = t.close()
+    Err(e) -> assertEq(e.reason, "logged in")
   _ = fs.removeDirAll(dir)
 
 // `fettle plan <host>` and `fettle apply <host>` against the targets: a project in a scratch
