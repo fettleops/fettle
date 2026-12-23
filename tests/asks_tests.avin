@@ -35,7 +35,7 @@ private whyLast(entries: Vector[Entry]) -> string
 
 private val moved: Entry = entry(node("gitCheckout", "/srv/app", 1), Modify, ["revision"])
 
-private val check: Value = CommandV("/srv/app/bin/migrate", [StrV("--check")], None, false)
+private val dueCheck: Value = CommandV("/srv/app/bin/migrate", [StrV("--check")], None, false)
 
 @test("the paths a guard's text names: cut at a pattern, without a URL's, `/`, or what is relative")
 pathsNamed()
@@ -98,12 +98,15 @@ programsNamedByPath()
 
 @test("a guard may answer otherwise when a path it names, or runs in, is written before it")
 guardFollows()
-  val held = heldBy(["unless"], [("unless", check)])
+  val held = heldBy(["unless"], [("unless", dueCheck)])
   assertEq(
     whyLast([moved, held]),
     "its `unless` reads /srv/app/bin/migrate, in `gitCheckout /srv/app`, which changes first",
   )
-  val inDir = [("dir", PathV("/srv/app")), ("onlyIf", CommandV("bin/check", [], None, false))]
+  val inDir: List[(string, Value)] = [
+    ("dir", PathV("/srv/app")),
+    ("onlyIf", CommandV("bin/check", [], None, false)),
+  ]
   assertEq(
     whyLast([moved, heldBy(["onlyIf"], inDir)]),
     "its `onlyIf` runs in /srv/app, which `gitCheckout /srv/app` changes first",
@@ -121,7 +124,7 @@ guardFollows()
   "what a guard does not look at leaves it alone: another path, a command, a package, PATH's files"
 )
 guardUntouched()
-  val held = heldBy(["unless"], [("unless", check)])
+  val held = heldBy(["unless"], [("unless", dueCheck)])
   for other in [
     entry(node("file", "/etc/motd", 1), Modify, ["content"]),
     entry(node("file", "/srv/app/README", 1), Modify, ["content"]),
@@ -138,7 +141,7 @@ guardUntouched()
 guardModes()
   val f = entry(node("file", "/srv/app/bin/migrate", 1), Modify, ["mode"])
   assertEq(
-    whyLast([f, heldBy(["unless"], [("unless", check)])]),
+    whyLast([f, heldBy(["unless"], [("unless", dueCheck)])]),
     "its `unless` reads /srv/app/bin/migrate, which `file /srv/app/bin/migrate` changes first",
   )
 
@@ -146,14 +149,14 @@ guardModes()
   "a guard that still keeps the command from running, and reads nothing that changes, settles it"
 )
 guardSettled()
-  val both = [("creates", PathV("/var/done")), ("unless", check)]
+  val both: List[(string, Value)] = [("creates", PathV("/var/done")), ("unless", dueCheck)]
   assertEq(whyLast([moved, heldBy(["creates", "unless"], both)]), "same")
   assertEq(whyLast([moved, heldBy(["creates"], both)]), "same")
   assert(whyLast([moved, heldBy(["unless"], both)]).startsWith("its `unless` reads"), "unless")
 
 @test("a guard follows a change that is itself in doubt: deferred, or one that may be")
 guardFollowsDeferred()
-  val held = heldBy(["unless"], [("unless", check)])
+  val held = heldBy(["unless"], [("unless", dueCheck)])
   val waiting = Entry(
     moved.node,
     Ok(Delta(Modify, "(x is not installed yet)", [], None, Probed([], None))),
@@ -168,9 +171,10 @@ guardFollowsDeferred()
 private roleGraph(dir: string, lines: Vector[string]) -> Graph
   val text = ["role r()"] ++ lines.map(l -> "  " + l.replace("/T", dir)) ++ [
     "",
-    "host web1 at \"203.0.113.10\"",
+    "group web",
+    "  host web1 at \"203.0.113.10\"",
     "",
-    "apply web1 -> r()",
+    "apply web -> r()",
   ]
   val p = projectOf([("main.fettle", src(text))])
   assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
