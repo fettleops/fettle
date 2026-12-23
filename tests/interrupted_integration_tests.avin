@@ -1,0 +1,179 @@
+module tests
+
+// Integration tests of applies that are killed midway (decisions 350 to 353), each on a container of
+// its own made from a target's image: a kind's step is killed at its worst moment, the next apply ends
+// at the declared state, and a plan after it has nothing to do. Then a connection cut under a step.
+import avin.fs
+import avin.time.{seconds}
+
+import dev.avinlang.fettle.engine.{Applied, Engine, Plan, builtinProvider, locked}
+import dev.avinlang.fettle.facts.{gather}
+import dev.avinlang.fettle.graph.{Graph, Node, StrV}
+
+import dev.avinlang.fettle.transport.{
+  BecomeTransport, Ran, RenewableTransport, SshTarget, Sudo, Transport, TransportError, connectSsh
+}
+
+private val stateBox: string = "/var/lib/fettle-it"
+
+// `inner` with `cut` put before the first occurrence of `at` in the one step's script that holds it;
+// where `drops`, that script is the last the connection runs, as when fettle is killed.
+private class Killer(
+    val inner: Transport,
+    val at: string,
+    val cut: string,
+    val drops: bool = true,
+): Transport
+  var fired = false
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if fired and drops then return Err(TransportError("fettle was killed"))
+    val k = script.indexOf(at)
+    if fired or k < 0 or not script.startsWith("fettle_input=") then return inner.run(script, input)
+    fired = true
+    val r = inner.run(script.slice(0, k) + cut + script.slice(k, script.byteLength), input)
+    if drops then Err(TransportError("fettle was killed")) else r
+
+  override renewable -> bool = not drops and inner.renewable
+
+  override renew() -> Result[unit, TransportError] = inner.renew()
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+// A connection to `target` as root.
+private becomeRoot(target: SshTarget) -> Result[Transport, TransportError] =
+  connectSsh(target, emptyConfig()).map(t -> BecomeTransport(t, Sudo))
+
+// A connection to `target` as root, which can be made again.
+private rootOn(target: SshTarget) -> Transport =
+  RenewableTransport(becomeRoot(target).ok.get, () -> becomeRoot(target))
+
+private engineOn(t: Transport) -> Engine =
+  Engine(t, testContext(), s"$stateBox/pending", k -> builtinProvider(k))
+
+// `g` planned over `t`, by `e`.
+private boxPlan(e: Engine, t: Transport, g: Graph) -> Plan =
+  e.plan("box", gather(t).ok.get, g).ok.get
+
+// `g` planned and applied over `t`.
+private appliedOn(t: Transport, g: Graph) -> Applied
+  val e = engineOn(t)
+  e.apply(boxPlan(e, t, g))
+
+// `node` applied on `target`, its step killed with `cut` before `at`; then a fresh apply under the
+// lock, which must end as declared and leave nothing to do and no scratch file under `/opt/it`.
+private killedAndRerun(target: SshTarget, node: Node, at: string, cut: string)
+  val g = graphOf([node])
+  val kind = node.id.kind
+  val t = rootOn(target)
+  val killer = Killer(t, at, cut)
+  assertEq((kind, outcomesOf(appliedOn(killer, g))), (kind, "failed"))
+  assertEq((kind, killer.fired), (kind, true))
+  val l = locked(t, s"$stateBox/lock", "rerun", 60.seconds, _ -> ()).ok.get
+  assertEq((kind, outcomesOf(appliedOn(l, g))), (kind, "changed"))
+  assertEq((kind, boxPlan(engineOn(l), l, g).hasWork), (kind, false))
+  assertEq((kind, outOf(t, "find /opt/it -name '.fettle.*'")), (kind, ""))
+  _ = l.close()
+
+// Kills every process whose name matches `names`, a shell pattern, once `file` exists.
+private killOnce(file: string, names: string) -> string =
+  s"( until [ -e $file ]; do :; done; for p in /proc/[0-9]*; do read -r n <$$p/comm || continue; "
+    + s"case $$n in $names) kill -9 $${p#/proc/};; esac; done ) 2>/dev/null &\n"
+
+// Cuts the connection a second into a step that goes on for three more, noting that the step ran.
+private val cutConnection: string = "echo run >>/opt/it/runs\n"
+  + "( sleep 1; for p in /proc/[0-9]*; do case $(tr '\\0' ' ' <$p/cmdline) in "
+  + "'sshd: fettle'*|'sshd-session: fettle'*) kill -9 ${p#/proc/};; esac; done ) >/dev/null 2>&1 &\n"
+  + "sleep 4\n"
+
+private interruptedOn(image: string)
+  val (dir, kh) = scratchKnownHosts()
+  val (target, name) = restartableOf(image, kh, "cut") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val die = "kill -9 $$; exit 1\n"
+  val t = rootOn(target)
+  val apt = outOf(t, "command -v apt-get").nonEmpty
+  _ = outOf(
+    t,
+    if apt then "command -v git || { apt-get update; apt-get install -y git; }" else "command -v git || apk add git",
+  )
+  val made = outOf(
+    t,
+    s"mkdir -p $stateBox && " + "mkdir -p /opt/it /opt/src && cd /opt/src && git init -q . && git config user.name t && git config user.email t@example.com && "
+      + "for i in 1 2; do echo v$i >f; git add f; git commit -q -m c$i; git rev-parse HEAD; done",
+  ).lines
+  assertEq(made.length, 2)
+  killedAndRerun(
+    target,
+    resourceOf("file", "/opt/it/a.conf", [("content", StrV("hello\n"))]),
+    "mv -f \"$t\"",
+    die,
+  )
+  // The account is made, and the kill comes before its password is set.
+  killedAndRerun(
+    target,
+    resourceOf(
+      "user",
+      "cutoff",
+      [
+        (
+          "password",
+          StrV(
+            "$6$saltsalt$fCrh8nUGWG1kaWS0cBxg4tHqtdI/.vguU6L92utUDE2uuLboegIJMic.sfv7QYLSrG3dfTzYL584/rt2BJn400"
+          ),
+        ),
+      ],
+    ),
+    "chpasswd -e",
+    die,
+  )
+  val checkout = (rev: string) -> resourceOf(
+    "gitCheckout",
+    "/opt/it/app",
+    [("repo", StrV("/opt/src")), ("revision", StrV(rev))],
+  )
+  val move = "g -c advice.detachedHead=false checkout"
+  killedAndRerun(target, checkout(made(0)), move, die)
+  // The checkout is moving, one file half written and git's lock held.
+  killedAndRerun(
+    target,
+    checkout(made(1)),
+    move,
+    "echo half >\"$w/f\"; : >\"$w/.git/index.lock\"; " + die,
+  )
+  assertEq(outOf(t, "cat /opt/it/app/f"), "v2\n")
+  // The package manager itself dies with files unpacked.
+  if apt
+    killedAndRerun(
+      target,
+      resourceOf("package", "nginx"),
+      "DEBIAN_FRONTEND=noninteractive apt-get install",
+      killOnce("/var/lib/dpkg/info/nginx-common.list", "dpkg|apt-get"),
+    )
+    assertEq(outOf(t, "dpkg --audit"), "")
+  else killedAndRerun(
+    target,
+    resourceOf("package", "nginx"),
+    "apk add",
+    killOnce("/usr/sbin/nginx", "apk"),
+  )
+  // The connection dies under a step that goes on: it is waited for, and not run a second time.
+  val root = rootOn(target)
+  val l = locked(root, s"$stateBox/lock", "drop", 60.seconds, _ -> ()).ok.get
+  val a = appliedOn(
+    Killer(l, "t=$(mktemp", cutConnection, false),
+    graphOf([resourceOf("file", "/opt/it/late", [("content", StrV("late\n"))])]),
+  )
+  assertEq((outcomesOf(a), a.reconnected), ("changed", 1))
+  assertEq(outOf(root, "cat /opt/it/late /opt/it/runs"), "late\nrun\n")
+  _ = l.close()
+  _ = t.close()
+  _ = fs.removeDirAll(dir)
+
+@test("ssh target: applies killed midway on debian12 end as declared when run again")
+interruptedDebian() = interruptedOn("debian12")
+
+@test("ssh target: applies killed midway on alpine3 end as declared when run again")
+interruptedAlpine() = interruptedOn("alpine3")

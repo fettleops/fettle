@@ -12,7 +12,7 @@ import avin.time
 import avin.time.{Duration, minutes, now}
 import dev.avinlang.fettle.graph.{durationText}
 import dev.avinlang.fettle.shell.{quote}
-import dev.avinlang.fettle.transport.{Holding, Ran, Transport, TransportError}
+import dev.avinlang.fettle.transport.{ExitCode, Holding, Ran, Transport, TransportError}
 
 // The environment variable a test run sets on the controller to keep a run's state apart from every
 // other run's on shared hosts: a plain name (letters, digits, `-`, `_`, `.`), the directory under the
@@ -106,10 +106,14 @@ private heldBy(holder: string) -> string = if holder.trim.isEmpty then "" else s
 // waiting at most `waitSeconds` for another holder to let it go; then it holds the lock until its input
 // ends. It prints one line for each thing the taker is told: `fettle-lock: busy <holder>` once where it
 // waits, `fettle-lock: held <holder>` where the wait ran out, `fettle-lock: taken`, or
-// `fettle-lock: no flock`. `flock -n` is tried once a second, as busybox's `flock` has no `-w`.
+// `fettle-lock: no flock`. With the lock taken, a step an earlier run left at work on the host is
+// waited for in the same way, and what it left is removed (`leftoverLines`). A holder of this very
+// run, left by a connection it lost, is ended: its process is the file's second line. `flock -n` is tried once a second, as busybox's `flock` has no `-w`.
 lockScript(file: string, holder: string, waitSeconds: long) -> Result[string, string]
   val f = hostPath(file)?
   val h = quote(holder)?
+  val busy = "printf 'fettle-lock: busy %s\\n' \"$(head -n 1 \"$f\")\""
+  val held = "printf 'fettle-lock: held %s\\n' \"$(head -n 1 \"$f\")\"; exit 4"
   Ok(
     [
       "umask 022",
@@ -117,18 +121,23 @@ lockScript(file: string, holder: string, waitSeconds: long) -> Result[string, st
       "mkdir -p \"$(dirname \"$f\")\" || exit 1",
       "command -v flock >/dev/null 2>&1 || { echo 'fettle-lock: no flock'; exit 3; }",
       "exec 9>>\"$f\" || exit 1",
+      s"n=$waitSeconds",
       "if ! flock -n 9; then",
-      "  printf 'fettle-lock: busy %s\\n' \"$(head -n 1 \"$f\")\"",
-      s"  n=$waitSeconds",
+      s"  if [ \"$$(head -n 1 \"$$f\")\" = $h ]; then kill \"$$(tail -n +2 \"$$f\")\" 2>/dev/null || :; fi",
+      s"  $busy",
       "  until flock -n 9; do",
-      "    if [ \"$n\" -le 0 ]; then printf 'fettle-lock: held %s\\n' \"$(head -n 1 \"$f\")\"; exit 4; fi",
+      s"    if [ \"$$n\" -le 0 ]; then $held; fi",
       "    sleep 1",
       "    n=$((n - 1))",
       "  done",
       "fi",
-      s"printf '%s\\n' $h >\"$f\"",
+      leftoverLines("${f%/*}/step", busy, held),
+      s"printf '%s\\n%s\\n' $h $$$$ >\"$$f\"",
       "echo 'fettle-lock: taken'",
-      "cat >/dev/null",
+      // The shell alone holds the lock, so ending it ends the lock; with `cat` as its last command
+      // busybox's would become it, and let go.
+      "cat >/dev/null 9>&-",
+      ":",
     ].mkString("\n")
   )
 
@@ -156,13 +165,24 @@ takeLock(
     wait: Duration,
     onWait: (string) -> unit,
 ) -> Result[HostLock, string] =
-  if t.thisMachine then localLock(file, holder, wait, onWait) else heldLock(
-    t,
-    file,
-    holder,
-    wait,
-    onWait,
+  if t.thisMachine then localLock(file, holder, wait, onWait).flatMap(l ->
+    afterLeftover(t, file, wait).map(_ -> l).mapErr(e ->
+      l.release()
+      e
+    )
   )
+  else heldLock(t, file, holder, wait, onWait)
+
+// Waits for a step an earlier run left at work on this machine and removes what it left, the lock
+// `file` being held, or why it cannot: it was still at work after `wait`.
+private afterLeftover(t: Transport, file: string, wait: Duration) -> Result[unit, string]
+  val step = hostPath(stepFileBeside(file)).mapErr(e -> cannotLock(e))?
+  val script = s"n=${wait.toSeconds}\n" + leftoverLines(step, ":", "exit 4") + "\n"
+  val ran = t.run(script, Array.empty[byte]()).mapErr(e -> cannotLock(e.message))?
+  if ran.ending == ExitCode(4) then Err(
+    s"a step an earlier apply left at work on it was still running after ${durationText(wait.toMillis)}"
+  )
+  else Ok(())
 
 private cannotLock(why: string) -> string = s"its apply lock cannot be taken: $why"
 
