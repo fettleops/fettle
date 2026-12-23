@@ -6005,7 +6005,6 @@ stays out too, its `rescue` having run.
     plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
     keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
     `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.
-<<<<<<< HEAD
 397. **A guard whose program a checkout, a directory or a file brings waits for it** (found 2026-12-22
     documenting `once`: with `unless = cmd"/srv/app/bin/migrate --check"` after the `gitCheckout` of
     `/srv/app`, a new host could not be planned). Review with the user. Extends 229 and 303, for
