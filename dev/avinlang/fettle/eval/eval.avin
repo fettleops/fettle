@@ -35,9 +35,9 @@ import dev.avinlang.fettle.project.{linkOut}
 import dev.avinlang.fettle.syntax.{
   ActionS, AfterS, AltP, ApplyD, Arg, Arm, AscribeE, AsS, AssertS, BinaryE, BindP, BoolE, CallE,
   CallS, CmdE, ConnectD, commandWords, DataD, DataDecl, Decl, Diagnostic, DurationE, Expr, ExprP,
-  FailE, FieldE, FieldInit, FieldS, FnD, FnDecl, ForE, ForS, GroupD, GroupDecl, HostDecl, IfE, IfS,
-  IntE, IsE, KindDecl, LambdaE, LineP, ListE, LitP, MapE, MatchE, MatchS, ModeE, NameE, NamedT,
-  ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, Pos, ReE, RefT,
+  FailE, FieldE, FieldInit, FieldS, FnD, FnDecl, ForE, ForS, GroupD, GroupDecl, GroupS, HostDecl,
+  IfE, IfS, IntE, IsE, KindDecl, LambdaE, LineP, ListE, LitP, MapE, MatchE, MatchS, ModeE, NameE,
+  NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, Pos, ReE, RefT,
   ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, Section, ShE, SizeE, SourceFile, Span, Stmt,
   StrE, StrPart, Template, TextP, TryS, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValDecl,
   ValS, Variant, VariantP, WildP, WithE, ValE, lambdaNames, mentions, patternNames, qualified,
@@ -132,6 +132,9 @@ class Evaluator(
   private val touched = Buffer[ResourceId]()
   // The resources the role being called has declared, for `after` and `val g = role(…)`.
   private var made = Buffer[ResourceId]()
+  // The user of the `as` around the statement being run, empty outside one: a role called inside an
+  // expression declares its resources as that user, as one called on a line of its own does.
+  private var acting = ""
   // The qualified names of the roles being called, the outermost first.
   private var calling: List[string] = []
   // The place in the program of the `once` block being run, empty outside one (decision 343).
@@ -614,6 +617,16 @@ class Evaluator(
     val found = types.variants(n, at.file)
     if other and not found.own then None else found.owners.headOption
 
+  // Runs `body`, answering the resources it declared, each once, in the order they were declared.
+  private declaredBy(body: () -> unit) -> List[ResourceId]
+    val outer = made
+    made = Buffer[ResourceId]()
+    body()
+    val mine = made.toList.distinct
+    outer ++= mine
+    made = outer
+    mine
+
   // A role call in statement position; answers the resources it declared.
   private callStatement(
       call: Expr,
@@ -623,17 +636,12 @@ class Evaluator(
     CallE(NameE(n, ns), args, s) -> roleAt(n, ns) match
       Some(q) ->
         val r = roles(q)
-        val outer = made
-        made = Buffer[ResourceId]()
-        val bound = bindArgs(r.params, args, env)
-        val callers = calling
-        calling = callers ++ [q]
-        block(r.body, bound, user)
-        calling = callers
-        val mine = made.toList
-        outer ++= mine
-        made = outer
-        mine
+        declaredBy(() ->
+          val bound = bindArgs(r.params, args, env)
+          val callers = calling
+          calling = callers ++ [q]
+          block(r.body, bound, user)
+          calling = callers)
       None ->
         error("E0311", s"there is no role `$n`", s)
         []
@@ -707,6 +715,8 @@ class Evaluator(
   // Runs a block of statements. A trigger in it naming a value it binds later is made once the
   // block has run; one naming a value it does not bind is left to the block around it.
   private block(stmts: List[Stmt], outer: List[(string, Value)], user: string)
+    val before = acting
+    acting = user
     laterOns += Buffer[LaterOn]()
     var env = outer
     for s in stmts
@@ -727,6 +737,7 @@ class Evaluator(
         o.span,
       )
       else if not laterOns.isEmpty then laterOns.last += o with {found = found, names = left}
+    acting = before
 
   // Makes the trigger `on sources -> action` on the resource at `target`, written at `span`, or, when
   // a source names a value not yet bound, leaves it to the end of the block (`block`).
@@ -813,6 +824,13 @@ class Evaluator(
       if not around.isEmpty then error("E0495", sectionOnce, sp, "a `once` block in a section")
       val ids = onceBlock(body, env, user, sp)
       if name.isEmpty then env else (name, GroupV(ids)) :: env
+    GroupS(p, of, _) ->
+      val ids = declaredBy(() ->
+        stmt(of, env, user)
+        ())
+      p match
+        BindP(n, _) -> (n, GroupV(ids)) :: env
+        _ -> env
     TryS(sections, sp) ->
       if not around.isEmpty then error("E0494", nestedTry, sp, "a `try` in a section")
       // Plans and reports name the block by the line of its `try`, whatever stands before it.
@@ -844,16 +862,11 @@ class Evaluator(
       user: string,
       span: Span,
   ) -> List[ResourceId]
-    val outer = made
-    made = Buffer[ResourceId]()
     val around = once
     if once.isEmpty then once = span.place
     val start = builder.count
-    block(body, env, user)
+    val mine = declaredBy(() -> block(body, env, user))
     once = around
-    val mine = made.toList
-    outer ++= mine
-    made = outer
     builder.barrier(start, mine.flatMap(id -> builder.find(id).toList).toVector.distinct, span)
     mine
 
@@ -1529,7 +1542,7 @@ class Evaluator(
           return expr(f.body, bindArgs(f.params, args, env))
         None -> ()
       if roleAt(n, ns).isDefined
-        return GroupV(callStatement(CallE(callee, args, s), env, ""))
+        return GroupV(callStatement(CallE(callee, args, s), env, acting))
       val record = typeAt(n, ns)
       variantAt(n, ns, record.isDefined) match
         Some((owner, v)) -> return VariantV(owner, n, bindArgs(v.params, args, env).reverse)

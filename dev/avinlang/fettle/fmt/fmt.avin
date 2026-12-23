@@ -5,10 +5,10 @@ import avin.regex.{Regex}
 import dev.avinlang.fettle.syntax.{
   ActionS, AfterS, AltP, ApplyD, Arg, AscribeE, Arm, AsS, AssertS, BinaryE, BindP, BoolE, CallE,
   CallS, CmdE, Comment, ConnectD, DataD, Decl, DurationE, Expr, ExprP, LineP, FailE, FieldE, FieldS,
-  FnD, ForE, ForS, GroupD, HostDecl, IfE, KindD, IfS, Import, IntE, IsE, LambdaE, ListE, LitP, MapE,
-  MatchE, MatchS, ModeE, NameE, NamedT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, ReE,
-  ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, TextP, TupleE, TupleP, TryS,
-  TypeExpr, UnaryE, ValD, ValE, ValS, VariantP, WildP, WithE, octal, rawText
+  FnD, ForE, ForS, GroupD, GroupS, HostDecl, IfE, KindD, IfS, Import, IntE, IsE, LambdaE, ListE,
+  LitP, MapE, MatchE, MatchS, ModeE, NameE, NamedT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param,
+  Pattern, ReE, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, TextP, TupleE,
+  TupleP, TryS, TypeExpr, UnaryE, ValD, ValE, ValS, VariantP, WildP, WithE, octal, rawText
 }
 
 // The canonical text of a file: two spaces a level, nothing aligned, operators spaced. One blank line
@@ -404,27 +404,33 @@ class Printer(
       stmt(s, level)
 
   private stmt(s: Stmt, level: int)
+    gap(s.extent.start.line, level, false)
+    written(s, level, "")
+
+  // Writes the statement `s` after `named`: `val pattern = ` where the statement is one a `val` binds
+  // the resources of, else nothing.
+  private written(s: Stmt, level: int, named: string)
     val at = s.extent.start.line
-    gap(at, level, false)
     s match
+      GroupS(p, of, _) -> written(of, level, s"val ${showPattern(p)} = ")
       ResourceS(r, name, _) ->
-        val bind = if name.isEmpty then "" else s"val $name = "
+        val bind = if name.isEmpty then named else s"val $name = "
         line(level, s"$bind${r.kind} ${showExpr(r.title)}", at)
         block(r.body, level + 1)
       ValS(p, t, v, _) -> assigned(s"val ${showPattern(p)}${declared(t)} = ", v, level, at)
       CallS(call, after, name, _) ->
-        val bind = if name.isEmpty then "" else s"val $name = "
+        val bind = if name.isEmpty then named else s"val $name = "
         val a = if after.isEmpty then "" else s" after ${after.map(e -> showExpr(e)).mkString(", ")}"
         value(bind, call, level, at, a)
       IfS(c, t, e, _) ->
-        opening("if ", c, level, at)
+        opening(s"${named}if ", c, level, at)
         block(t, level + 1)
         writeElse(e, level)
       ForS(p, over, body, _) ->
-        opening(s"for ${showPattern(p)} in ", over, level, at)
+        opening(s"${named}for ${showPattern(p)} in ", over, level, at)
         block(body, level + 1)
       MatchS(scrutinee, arms, _) ->
-        opening("match ", scrutinee, level, at)
+        opening(s"${named}match ", scrutinee, level, at)
         for a in arms
           gap(a.span.start.line, level + 1, false)
           a.body match
@@ -448,10 +454,10 @@ class Printer(
               line(level + 1, s"${showPattern(a.pattern)} ->", a.span.start.line)
               block(a.body, level + 2)
       AsS(user, body, _) ->
-        line(level, s"as ${showExpr(user)}", at)
+        line(level, s"${named}as ${showExpr(user)}", at)
         block(body, level + 1)
       OnceS(body, name, _) ->
-        line(level, if name.isEmpty then "once" else s"val $name = once", at)
+        line(level, if name.isEmpty then s"${named}once" else s"val $name = once", at)
         block(body, level + 1)
       OnS(sources, action, _) -> line(
         level,

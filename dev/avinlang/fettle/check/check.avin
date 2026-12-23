@@ -34,12 +34,12 @@ import dev.avinlang.fettle.syntax.{
   ActionS, AfterS, AltP, ApplyD, Arg, AscribeE, AsS, AssertS, BinaryE, BindP, BoolE, CallE, CallS,
   CmdE, ConnectD, commandWords, DataD, DataDecl, Decl, FnDecl, GroupDecl, HostDecl, RoleDecl,
   ValDecl, Diagnostic, DurationE, Expr, ExprP, LineP, FailE, FieldE, FieldS, FnD, ForE, ForS,
-  GroupD, IfE, IfS, Import, IntE, IsE, KindD, KindDecl, LambdaE, ListE, LitP, MapE, MatchE, MatchS,
-  ModeE, NameE, NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, ReE,
-  RefT, ResourceDecl, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, subExprs,
-  Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValS, Variant, VariantP, WildP,
-  WithE, ValE, resultOf, lambdaNames, mentions, patternNames, ProgramKinds, ProgramTypes, Scopes,
-  qualified, shellHoles, shownType, Section, TryS
+  GroupD, GroupS, IfE, IfS, Import, IntE, IsE, KindD, KindDecl, LambdaE, ListE, LitP, MapE, MatchE,
+  MatchS, ModeE, NameE, NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param,
+  Pattern, ReE, RefT, ResourceDecl, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE,
+  StrPart, subExprs, Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValS,
+  Variant, VariantP, WildP, WithE, ValE, resultOf, lambdaNames, mentions, patternNames,
+  ProgramKinds, ProgramTypes, Scopes, qualified, shellHoles, shownType, Section, TryS
 }
 
 // The checker: every file of a project checked together, every mistake reported with its span, and
@@ -174,6 +174,10 @@ class Module(val name: string)
 
   kindOf(name: string) -> string = kinds.getOrElse(name, "a name")
 
+// A resource's name, or a group's, that ended with the block `word` begins at `block`, whose own
+// group is bound to `group` where that is not empty.
+data Ended(name: string, word: string, block: Span, group: string)
+
 // What a statement may hold where it stands: the role around it, the kind of the resource whose block
 // it is in (empty for none), and whether a `once` block is written around it.
 data Where(role: string, inKind: string, inOnce: bool = false)
@@ -215,6 +219,9 @@ class Checker(
   private var laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
   // What was in scope where the section of a `try` being checked begins; `None` outside one.
   private var around: Option[List[Local]] = None
+  // The names of resources bound inside the blocks of the role being checked that have been read, the
+  // latest first and a block before those it holds.
+  private var ended: List[Ended] = []
   // The calls each fn and role makes, for the cycle check, by their qualified names.
   private val calls = Table[string, Buffer[(string, Span)]]()
   // The names the `val`s of the kind being checked bind after the line being checked.
@@ -801,6 +808,7 @@ class Checker(
       caller = qualified(current.name, x.name)
       checkParams(x.params, if x.isPrivate then "" else s"the role `${x.name}`")
       val env = bindParams(x.params)
+      ended = []
       block(x.body, env, Where(x.name, ""))
       duplicateTitles(x.body)
       caller = ""
@@ -1296,6 +1304,7 @@ class Checker(
     MatchS(_, _, x) -> x
     AsS(_, _, x) -> x
     OnceS(_, _, x) -> x
+    GroupS(_, _, x) -> x
     OnS(_, _, x) -> x
     AfterS(_, x) -> x
     FieldS(_, _, x) -> x
@@ -1306,8 +1315,8 @@ class Checker(
 
   // Checks a block of statements; the bindings it makes end with it. A source of `on` that names a
   // value this block binds after it means that value; one it does not bind is left to the block
-  // around it, and one no block binds is an unknown name.
-  private block(stmts: List[Stmt], outer: List[Local], where: Where)
+  // around it, and one no block binds is an unknown name. Answers the bindings.
+  private block(stmts: List[Stmt], outer: List[Local], where: Where) -> List[Local]
     laterOns += Buffer[(string, Expr, List[Local])]()
     var env = outer
     val mine = Buffer[Local]()
@@ -1321,6 +1330,21 @@ class Checker(
       else if laterOns.isEmpty then refExpr(src, at, "on")
       else laterOns.last += (n, src, at)
     unusedVals(mine.toList)
+    mine.toList
+
+  // Checks the statements of the block `word` begins, written at `at`, noting the resources it names,
+  // whose names end with it.
+  private inner(stmts: List[Stmt], env: List[Local], where: Where, word: string, at: Span)
+    val own = block(stmts, env, where).filter(
+      l -> l.ty is RefTy(_) or l.ty == GroupTy
+    ).map(l -> l.name)
+    val deeper = ended.filter(e -> covers(at, e.block)).map(e -> e.name)
+    ended = (own ++ deeper).distinct.map(n -> Ended(n, word, at, "")) ++ ended
+
+  // Whether `outer` holds the whole of `s`.
+  private covers(outer: Span, s: Span) -> bool = outer.file == s.file
+    and outer.start.offset <= s.start.offset
+    and s.end.offset <= outer.end.offset
 
   // Warns of each of `bound`, what a block's `val`s bind, that nothing read.
   private unusedVals(bound: List[Local])
@@ -1349,12 +1373,12 @@ class Checker(
       if name.isEmpty then [] else [Local(name, GroupTy, sp, true)]
     IfS(c, t, e, _) ->
       mismatch(expr(c, env, Some(BoolTy)), BoolTy, c, "an `if` condition")
-      block(t, env, where)
-      block(e, env, where)
+      inner(t, env, where, "if", s.extent)
+      inner(e, env, where, "if", s.extent)
       []
-    ForS(p, over, body, _) ->
+    ForS(p, over, body, sp) ->
       val element = forElement(over, env)
-      block(body, scoped(bindPattern(p, element, false), env), where)
+      inner(body, scoped(bindPattern(p, element, false), env), where, "for", sp)
       []
     MatchS(scrutinee, arms, sp) ->
       val t = expr(scrutinee, env, None)
@@ -1362,16 +1386,18 @@ class Checker(
       exhaustive(t, patterns, sp)
       var before: List[Pattern] = []
       for a in arms
-        block(
+        inner(
           a.body,
           scoped(bindPattern(a.pattern, armType(t, before, a.pattern), false), env),
           where,
+          "match",
+          sp,
         )
         before = before ++ [a.pattern]
       []
-    AsS(user, body, _) ->
+    AsS(user, body, sp) ->
       mismatch(expr(user, env, Some(StrTy)), StrTy, user, "`as`")
-      block(body, env, where)
+      inner(body, env, where, "as", sp)
       []
     OnceS(body, name, sp) ->
       if not where.inKind.isEmpty
@@ -1385,8 +1411,25 @@ class Checker(
           "inside a `once` block",
           "drop the inner `once`: one host does the whole of the outer block already",
         )
-      block(body, env, where with {inOnce = true})
+      inner(body, env, where with {inOnce = true}, "once", sp)
       if name.isEmpty then [] else [Local(name, GroupTy, sp, true)]
+    GroupS(p, of, sp) ->
+      stmt(of, env, where)
+      p match
+        BindP(n, _) ->
+          ended = ended.map(e -> if e.block == of.extent then e with {group = n} else e)
+          [Local(n, GroupTy, sp, true)]
+        WildP(_) -> []
+        _ ->
+          val one = of is ResourceS(_, _, _)
+          error(
+            "E0555",
+            if one then "a resource cannot be taken apart by a pattern" else "a group of resources cannot be taken apart by a pattern",
+            p.extent,
+            "not one name",
+            if one then "bind it to one name, `val name = …`, and read its fields as `name.field`" else "bind it to one name, `val name = …`, which `on` and `after` take",
+          )
+          patternNames(p).map(n -> Local(n, ErrTy, sp, false))
     OnS(_, _, sp) ->
       error("E0234", "`on` belongs in a resource's block", sp, "outside a resource")
       []
@@ -1417,7 +1460,12 @@ class Checker(
         )
       if around.isDefined then error("E0494", nestedTry, sp, "a `try` in a section")
       for s in sections
-        if s.word == "try" then block(s.body, env, where) else section(s, env, where)
+        if s.word == "try"
+          block(s.body, env, where)
+          ()
+        else section(s, env, where)
+        // A group of a block in one section ends with that section, so none is worth offering after it.
+        ended = ended.filter(e -> not covers(s.span, e.block))
       []
     AssertS(c, message, sp) ->
       if not where.inKind.isEmpty
@@ -1433,6 +1481,27 @@ class Checker(
         Some(m) -> mismatch(expr(m, env, Some(StrTy)), StrTy, m, "`assert`'s message")
         None -> ()
       []
+
+  // Checks `s`, a statement in the block of a resource of `kind` that is no field, `on` or `after` of
+  // it. The block declares nothing and binds nothing, so a statement that would is refused whole.
+  private misplaced(s: Stmt, env: List[Local], where: Where, kind: string)
+    val what = s match
+      ResourceS(r, _, _) -> s"the `${r.kind}`"
+      ValS(_, _, _, _) -> "the `val`"
+      GroupS(_, _, _) -> "the `val`"
+      IfS(_, _, _, _) -> "the `if`"
+      ForS(_, _, _, _) -> "the `for`"
+      MatchS(_, _, _) -> "the `match`"
+      AsS(_, _, _) -> "the `as`"
+      _ -> ""
+    if what.isEmpty then stmt(s, env, Where(where.role, kind))
+    else error(
+      "E0234",
+      s"a resource's block holds its fields, `on` and `after`, and nothing else",
+      s.extent,
+      "inside a resource",
+      s"move $what out of the block, before the `$kind`",
+    )
 
   // Checks the section `s` of a `try`, whose `on` and `after` name only what it declares itself.
   private section(s: Section, env: List[Local], where: Where)
@@ -1556,7 +1625,7 @@ class Checker(
         AfterS(refs, _) ->
           for a in refs
             refExpr(a, env, "after")
-        other -> stmt(other, env, Where(where.role, r.kind))
+        other -> misplaced(other, env, where, r.kind)
     if (r.kind == "command"
         and not triggered
         and around.isEmpty
@@ -1683,7 +1752,7 @@ class Checker(
         AfterS(refs, _) ->
           for a in refs
             refExpr(a, env, "after")
-        other -> stmt(other, env, Where(where.role, r.kind))
+        other -> misplaced(other, env, where, r.kind)
     for p in fields
       if p.default.isEmpty and not set.contains(p.name)
         error(
@@ -2746,10 +2815,25 @@ class Checker(
       or findRole(n).isDefined
       or findFn(n).isDefined
 
-  // An expression `on` or `after` names: a resource reference, or the group of a role call's or a
-  // `once` block's resources.
+  // How `what` names what the block of `x` declares, whose own names end with it (decision 401).
+  private endedHelp(x: Ended, what: string) -> string
+    val bound = s"`${x.name}` is bound in the `${x.word}` on line ${x.block.start.line} and ends with it"
+    if x.group.isEmpty then s"$bound: name the whole block, `val all = ${x.word} …`, and write `$what all`"
+    else s"$bound: write `$what ${x.group}` for all that block declares"
+
+  // An expression `on` or `after` names: a resource reference, or the group of the resources of a role
+  // call or a block.
   private refExpr(e: Expr, env: List[Local], what: string)
     inSection(e, env, what)
+    e match
+      NameE(n, s) if not visible(n, env) -> ended.find(
+        x -> x.name == n and not covers(x.block, s)
+      ) match
+        Some(x) ->
+          error("E0201", s"there is no value `$n`", s, "unknown name", endedHelp(x, what))
+          return
+        None -> ()
+      _ -> ()
     expr(e, env, None) match
       RefTy(_) | GroupTy | ErrTy -> ()
       t -> error(
