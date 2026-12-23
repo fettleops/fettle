@@ -4,7 +4,10 @@ module tests
 // its own made from a target's image: a kind's step is killed at its worst moment, the next apply ends
 // at the declared state, and a plan after it has nothing to do. Then a connection cut under a step.
 import avin.fs
+import avin.time
 import avin.time.{seconds}
+
+import dev.avinlang.fettle.cli.{apply as applyCommand}
 
 import dev.avinlang.fettle.engine.{Applied, Engine, Plan, builtinProvider, locked}
 import dev.avinlang.fettle.facts.{gather}
@@ -169,6 +172,63 @@ private interruptedOn(image: string)
   assertEq((outcomesOf(a), a.reconnected), ("changed", 1))
   assertEq(outOf(root, "cat /opt/it/late /opt/it/runs"), "late\nrun\n")
   _ = l.close()
+  // Connected again, the lock is had again from this run's own old holder, and the step left at work
+  // is waited for only as long as the host's timeout lets it.
+  writeProject(
+    dir,
+    target,
+    "Sudo",
+    [
+      "command \"long\"",
+      s"  run = sh\"touch /opt/it/began; sh /opt/it/cut; sleep 90\"",
+      "  always = true",
+    ],
+  )
+  _ = root.run("cat >/opt/it/cut", cutConnection.replace("sleep 4\n", "").utf8)
+  val began = time.monotonic()
+  assertEq(applyCommand(boxArgs(dir, kh) ++ ["--yes", "--host-timeout", "15s"]), 1)
+  val took = (time.monotonic() - began).toSeconds
+  assert(took >= 10 and took < 60, s"it took $took s")
+  assertEq(outOf(t, "ls /opt/it/began"), "/opt/it/began\n")
+  _ = t.close()
+  _ = fs.removeDirAll(dir)
+
+// A pacman killed at work, alone and with the step that runs it, on Arch Linux: the lock it leaves is
+// removed as this run's own, and the next apply installs the package.
+@test("ssh target: the lock of a killed pacman does not stop the next apply on arch")
+interruptedPacman()
+  val (dir, kh) = scratchKnownHosts()
+  val (target, name) = restartableOf("arch", kh, "cut") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val t = rootOn(target)
+  _ = outOf(t, s"mkdir -p $stateBox /opt/it")
+  val lock = "/var/lib/pacman/db.lck"
+  val there = () -> outOf(t, s"test -e $lock && echo there || echo free").trim
+  val slow = resourceOf("package", "fettle-slow")
+  // pacman alone: its step sees to the lock itself.
+  val alone = Killer(t, "pacman -S", killOnce("/run/fettle-slow", "pacman"), false)
+  assertEq(outcomesOf(appliedOn(alone, graphOf([slow]))), "failed")
+  assertEq((alone.fired, there()), (true, "free"))
+  // The step as well: the next run does.
+  _ = outOf(t, "rm -f /run/fettle-slow")
+  val both = Killer(
+    t,
+    "pacman -S",
+    "( until [ -e /run/fettle-slow ]; do :; done; kill -9 $$; for p in /proc/[0-9]*; do read -r n <$p/comm || continue; " + "case $n in pacman) kill -9 ${p#/proc/};; esac; done ) 2>/dev/null &\n",
+  )
+  assertEq(outcomesOf(appliedOn(both, graphOf([slow]))), "failed")
+  assertEq((both.fired, there()), (true, "there"))
+  val l = locked(t, s"$stateBox/lock", "rerun", 60.seconds, _ -> ()).ok.get
+  assertEq(there(), "free")
+  assertEq(outcomesOf(appliedOn(l, graphOf([slow]))), "changed")
+  _ = l.close()
+  // A lock that is no step's of fettle's is not fettle's to remove.
+  _ = outOf(t, s"touch $lock")
+  val again = locked(t, s"$stateBox/lock", "again", 60.seconds, _ -> ()).ok.get
+  assertEq(there(), "there")
+  _ = again.close()
   _ = t.close()
   _ = fs.removeDirAll(dir)
 
