@@ -5936,9 +5936,8 @@ stays out too, its `rescue` having run.
     **Where the expression is written decides**, not where it is evaluated: every expression of a
     package's files is refused, a role's, a function's or a kind's body, a default value, a lambda
     or a template, and a program's own expression handed to a package's role is not. A package
-    reached through another, by `path` or by `git`, is a package too. Its `examples/` are projects
-    of their own (258) and may use all of them, and so may the package's files while it is checked
-    as the project itself, as with `secret.vault`: nobody's machine but its author's is read then.
+    reached through another, by `path` or by `git`, is a package too, and so is one checked where
+    it stands (410). Its `examples/` are projects of their own (258) and may use all of them.
     (c) **A `source` follows no link out of the package.** `local(…)` never did, but a `source` was
     held only to its spelling, so a link committed in a package, `files/x` to `~/.ssh/id_ed25519` by
     its whole path or by `..`, was read by the plan and written to the host; so was one anywhere in
@@ -6003,6 +6002,7 @@ stays out too, its `rescue` having run.
     plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
     keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
     `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.
+<<<<<<< HEAD
 397. **A guard whose program a checkout, a directory or a file brings waits for it** (found 2026-12-22
     documenting `once`: with `unless = cmd"/srv/app/bin/migrate --check"` after the `gitCheckout` of
     `/srv/app`, a new host could not be planned). Review with the user. Extends 229 and 303, for
@@ -6036,29 +6036,6 @@ stays out too, its `rescue` having run.
     host, all as 260 has it. A host with nothing to change has no `*` line. (g) **A resource of
     another kind** keeps 303: guards that leave it alone when planned leave it alone in the apply, so
     its plan already says what the apply does.
-411. **What a block's sections run ahead of a resource comes before it** (found 2026-12-23: a guard in
-    a `try` whose program the block's own `before` installs could not be planned). Review with the
-    user. Changes 360(b) for a resource that cannot be asked yet, and extends 229, 397 and 398. (a)
-    **A guard whose program is missing, and may be brought by the `before` of its block or of one
-    around it, begins the block**: it plans as 229's `> command migrate  (/srv/app/bin/migrate is not
-    installed yet)`; at its turn `before` runs, the guard is asked again, and it decides. So the
-    sections run though the guard may then find nothing to do. On the next plan the program is there
-    and the guard answers without them; where `always` takes the program away again, the block begins
-    on every apply, and its plan says so. (b) The same holds for whatever else a resource lacks that
-    229's rule covers (a `probe`'s program, a user, a command's `dir`), and for the directory a path
-    is to be made in, which a `directory` in the `before` makes. (c) **What may bring it** is what may
-    anywhere: a package, a command, an archive, or what writes the program's path (397), so a mistyped
-    path is still refused. A section is not probed for the plan, so a package in it that is installed
-    already counts too; the apply then fails the resource, naming the program. (d)
-    **After a block that has something to do**, its `before` and its `always` have run, and count for
-    what follows; so does an `always` still owed. (e) **What never counts**: a block's
-    own `rescue` and `always` for its `try`, which run after it, and a `rescue` for what follows, as a
-    plan foresees no failure. In a section, everything the `try` did has been done, as it is planned
-    when it runs. (f) **`*` may run** (260, 398): a step of a `before` that writes what a later
-    resource reads puts it in doubt only where something ahead of that resource begins the block, a
-    change or an action. Where nothing does, `before` does not run and the answer stands. A step's
-    change is always `may change first`. An action left pending by an earlier run is not foreseen here,
-    though it begins a block too.
 
 400. **`val name =` before a block names every resource the block declares** (found 2026-12-22: a
     resource declared in a `for` could not be named by a later `on` or `after`; only a role made to
@@ -6108,3 +6085,42 @@ stays out too, its `rescue` having run.
     to move it out. And a role called inside a `val`'s expression (`val g = if c then a() else b()`)
     in an `as` block now declares its resources as that user; it declared them as none, so they were
     applied as the login user. Review with the user.
+
+410. **A package checked where it stands is held to a package's rules** (2026-12-22; changes 393b).
+    Review with the user. `fettle check` in a package's own directory took it for a project, so what
+    a package may not do was seen only through a program that uses it. (a) **What makes the tree at
+    the root a package**: its `fettle.hocon` has a `package` block that gives something, and none of
+    its files declares a `group`. The block alone does not decide, as a project may have one (258);
+    without a `group` no host of it can be planned, so nothing that ran is refused. (b) **The rules**:
+    the operator's secrets (`E0283`), a `local(…)`, `render(…)` or `source` that leaves the package
+    by its path (`E0282`) or through a link (`E0282`, `E0211`), `apply` and `connect` (`E0158`), and a
+    `.fettle`, `.tmpl` or `fettle.hocon` that is a link, refused at load. Each diagnostic has a note
+    saying why the files are taken for a package's, since a project whose hosts are not written yet
+    looks the same. (c) **A `name` in the block and a `group`** may be either, so the first `group`
+    is `E0158` as a warning and nothing else changes; its help gives both ways out: hosts in a
+    project of their own, or no `name`, which does nothing in a project. (d) **Not reported there**:
+    a dependency by `path`, which only a package fetched by `git` may not have, as a package used by
+    `path` may.
+411. **What a block's sections run ahead of a resource comes before it** (found 2026-12-23: a guard in
+    a `try` whose program the block's own `before` installs could not be planned). Review with the
+    user. Changes 360(b) for a resource that cannot be asked yet, and extends 229, 397 and 398. (a)
+    **A guard whose program is missing, and may be brought by the `before` of its block or of one
+    around it, begins the block**: it plans as 229's `> command migrate  (/srv/app/bin/migrate is not
+    installed yet)`; at its turn `before` runs, the guard is asked again, and it decides. So the
+    sections run though the guard may then find nothing to do. On the next plan the program is there
+    and the guard answers without them; where `always` takes the program away again, the block begins
+    on every apply, and its plan says so. (b) The same holds for whatever else a resource lacks that
+    229's rule covers (a `probe`'s program, a user, a command's `dir`), and for the directory a path
+    is to be made in, which a `directory` in the `before` makes. (c) **What may bring it** is what may
+    anywhere: a package, a command, an archive, or what writes the program's path (397), so a mistyped
+    path is still refused. A section is not probed for the plan, so a package in it that is installed
+    already counts too; the apply then fails the resource, naming the program. (d)
+    **After a block that has something to do**, its `before` and its `always` have run, and count for
+    what follows; so does an `always` still owed. (e) **What never counts**: a block's
+    own `rescue` and `always` for its `try`, which run after it, and a `rescue` for what follows, as a
+    plan foresees no failure. In a section, everything the `try` did has been done, as it is planned
+    when it runs. (f) **`*` may run** (260, 398): a step of a `before` that writes what a later
+    resource reads puts it in doubt only where something ahead of that resource begins the block, a
+    change or an action. Where nothing does, `before` does not run and the answer stands. A step's
+    change is always `may change first`. An action left pending by an earlier run is not foreseen here,
+    though it begins a block too.
