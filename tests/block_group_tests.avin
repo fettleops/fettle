@@ -68,8 +68,8 @@ loopAfter()
       ],
     ),
     [
-      "file /srv/a -> file /etc/z: after",
-      "file /srv/b -> file /etc/z: after",
+      "file /srv/a -> file /etc/z: `after` says so",
+      "file /srv/b -> file /etc/z: `after` says so",
     ],
   )
 
@@ -87,8 +87,8 @@ loopAfterCall()
       ],
     ),
     [
-      "file /srv/a -> file /etc/z: after",
-      "file /srv/b -> file /etc/z: after",
+      "file /srv/a -> file /etc/z: `after` says so",
+      "file /srv/b -> file /etc/z: `after` says so",
     ],
   )
 
@@ -114,7 +114,7 @@ loopNested()
         "role r()",
         "  val all = for a in [\"x\", \"y\"]",
         "    val inner = for b in [1, 2]",
-        "      if a == \"x\" or b == 2",
+        "      if a == \"x\" || b == 2",
         "        file \"/srv/$a$b\"",
         "    service \"$a\"",
         "      on inner -> restart",
@@ -239,19 +239,25 @@ groupOnItself()
     "main.fettle:4:7 E0405 `service a` triggers its own `restart`",
   )
 
-@test("a group's name: hides one before it, and is not the loop variable of the same name")
+@test(
+  "a group's name: refused where it is bound already (E0246), and free to be the loop variable's too"
+)
 groupShadows()
+  for s in [
+    ["  val n = for m in [1, 2]", "    file \"/$m\""],
+    ["  if true", "    val n = for m in [1, 2]", "      file \"/$m\""],
+  ]
+    val found = said(["role r()", "  val n = file \"/first\""] ++ s)
+    assertEq(found.length, 1)
+    assert(found.head.contains("E0246 `n` is already bound here (line 2)"))
   assertEq(
     links(
       [
-        "role r()", "  val n = file \"/first\"", "  service \"y\"", "    on n -> restart",
-        "  val n = for n in [1, 2]", "    file \"/$n\"", "  service \"z\"", "    on n -> restart",
+        "role r()", "  val n = for n in [1, 2]", "    file \"/$n\"", "  service \"z\"",
+        "    on n -> restart",
       ],
     ),
-    [
-      "file /first -> service y restart",
-      "file /1, file /2 -> service z restart",
-    ],
+    ["file /1, file /2 -> service z restart"],
   )
 
 @test("an `if`'s group: the branch taken, `else if` and `else` too, or nothing")
@@ -448,10 +454,10 @@ groupInResource()
       said(
         [
           "kind own(title: string)", "  probe = cmd\"true\"", "  ok = true",
-          "  apply = cmd\"true\"", "role r()", "  own \"/z\"",
+          "  apply = cmd\"true\"", "  show = \"x\"", "role r()", "  own \"/z\"",
         ] ++ s
       ),
-      [s"main.fettle:7:5 $refused"],
+      [s"main.fettle:8:5 $refused"],
     )
 
 @test("a `for` that yields is a value, and a `for` with neither `yield` nor a block says so")
@@ -469,8 +475,9 @@ forValue()
     ),
     [],
   )
-  assert(
-    said(["role r()", "  val x = for n in [1, 2]", "  file \"/z\""]).head.contains("`yield`")
+  assertEq(
+    said(["role r()", "  val x = for n in [1, 2]", "  file \"/z\""]),
+    ["main.fettle:3:3 E0150 expected an indented block, found `file`"],
   )
 
 @test("fmt prints a named block as written")

@@ -5962,9 +5962,10 @@ stays out too, its `rescue` having run.
     is of that section, and naming one from outside is `E0493`. (c) **It may be empty**: a loop over
     nothing, a branch not taken. Then the action never runs, `after` waits for nothing, and neither is
     an error, as the program is right for the hosts that have members. `fettle graph` shows `nothing
-    -> service nginx reload`. (d) **The name** is a `val`'s: it hides one before it, is seen from its
-    own line on, and by an `on` before it too (233 (d)); an `on` in the block that names the block's
-    own group is `E0405`. The loop's variables are the block's, so `val n = for n in …` is two names.
+    -> service nginx reload`. (d) **The name** is a `val`'s: one already bound there is `E0246`, and it
+    is seen from its own line on, and by an `on` before it too (233 (d)); an `after` before it is
+    `E0201`, and an `on` in the block that names the block's own group is `E0405`. The loop's
+    variables are the block's, so `val n = for n in …` is two names.
     (e) **A value is still a value.** `for … yield` has no block. An `if` or a `match` that reads as a
     value is one, so a branch that is only a role call makes a group by either reading; any other is a
     block when its first line begins a statement, which also decides how a mistake in it is reported.
