@@ -5787,6 +5787,7 @@ stays out too, its `rescue` having run.
     what failed in them count in the ending. `--only` and `--skip` choose among the resources of
     `try`; a section follows its block, so where none of a block's resources is selected its owed
     `always` stays owed, as a `?` line says. `plan` and `apply` have no `--json` yet, so nothing is added.
+    The line a block is named by is that of its `try`, not of a `before` above it.
 364. **`mayFail = true` on any resource** (Ansible's `ignore_errors`). Review with the user. A
     failure of its change, or of an action on it, is reported in full, `failed, as `mayFail`
     allows`, and counted apart; it does not fail the host or the exit status, skips nothing that depends on
