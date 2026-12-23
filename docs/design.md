@@ -5704,18 +5704,21 @@ stays out too, its `rescue` having run.
     text. Where several stand inside, the one marked is the first written against the text before it,
     as in a path or a glob, else the first. Review with the user.
 
-350. **A failure that passes is tried again without being asked** (2026-12-22; the user: "i should be
-    able to just try again with no harm done", "fettle should at least try to deal with failures").
-    Review with the user. (a) **Which**: a failed step of a built-in kind that fetches or takes a
-    system lock (`download`, `archive`, `package`, `upgrade`, the repositories, `gitCheckout`, `venv`,
-    `nodeModules`, `npmPackage`, the accounts) whose output says so in the words of curl, wget, apt,
-    dnf, apk, git, pip or npm: the network, or a status 408, 429, 500, 502, 503 or 504, tried again
-    after 2, 8 and 30 seconds; a lock another program holds, every 5 to 15 seconds until half the
-    resource's `timeout` (the managers' own wait, 235); an interrupted dpkg, once, after `dpkg
-    --configure -a`. Everything else fails at once, a 404 and an unknown package among them. A name
-    that does not resolve is tried again, as the tools do not tell a resolver that is down from a
-    name that does not exist. GNU wget reports every error status alike, so a 5xx is told only by curl
-    and busybox's wget. (b) **Never a `command`, nor a declared kind's scripts.** (c) **`retries`
+350. **A failure that passes is tried again without being asked** (2026-12-22; the user: "i should
+    be able to just try again with no harm done", "fettle should at least try to deal with
+    failures"). Review with the user. (a) **Which**: a failed step of a built-in kind that fetches
+    or takes a system lock (`download`, `archive`, `package`, `upgrade`, the repositories,
+    `gitCheckout`, `venv`, `nodeModules`, `npmPackage`, the accounts) whose output says so in the
+    words of curl, wget, apt, dnf, apk, git, pip or npm: the network, or a status 408, 429, 500,
+    502, 503 or 504, tried again after 2, 8 and 30 seconds; a lock another program holds, every 5 to
+    15 seconds until half the resource's `timeout` (the managers' own wait, 235); an interrupted
+    dpkg, once, after `dpkg --configure -a`. A pacman that was killed leaves its `db.lck`, which
+    stops every later one: the step that ran it removes the lock, or the next to take the apply lock
+    does (352), only where the step found no lock before it and no process has the file open.
+    Everything else fails at once, a 404 and an unknown package among them. A name that does not
+    resolve is tried again, as the tools do not tell a resolver that is down from a name that does
+    not exist. GNU wget reports every error status alike, so a 5xx is told only by curl and
+    busybox's wget. (b) **Never a `command`, nor a declared kind's scripts.** (c) **`retries`
     decides alone where it is given**, 0 included, so tries never multiply. (d) curl gives up on
     connecting after 30 seconds and curl and wget on a server that stops sending after 60, so a hung
     download is tried again and does not use up the resource's timeout, which stops the host. (e)
@@ -5731,16 +5734,27 @@ stays out too, its `rescue` having run.
     declared kind fails with "how it ended is not known" unless its `retries` allow another run. A
     built-in kind's action (a restart) is run again. (c) The lock (294) is taken again with the
     connection; its file's second line is the holder's process, so a run ends its own old holder,
-    which sshd may keep for hours after a network that went away. (d) `reconnected 1` in the ending.
+    which sshd may keep for hours after a network that went away. A lock that another run took meanwhile
+    is waited for once, as at the start, and then the host is given up. (d) `reconnected 1` in the
+    ending. (e) **With recovery blocks and `once`**: a section of a `try` is retried and reconnected
+    as the rest of the host is, and the ending counts both together. A `rescue` starts only for a
+    failure that remains after its tries. A connection made again within a `try` or a section goes on
+    from the step it was lost in, so nothing is rescued for it and no finished step runs twice; one
+    that is given up is given up for the whole host: no section runs, `always` stays owed, `mayFail`
+    does not allow it, and the hosts waiting for a `once` of this one are told it was not done.
 
 352. **A step left at work is waited for, and its scratch files removed** (2026-12-22). Review with
     the user. sshd does not end a script when its connection goes, so a step could run beside the
     probe or the apply that follows it. Every step writes its process and start time (from `/proc`,
-    or `ps` where there is none, so a process number used again is not taken for it) in `step` beside
-    the pending record, and each `.fettle.XXXXXX` a built-in kind's step makes is added to it; taking
-    the apply lock waits for that process, within the lock's own wait, then removes what is listed.
-    Nothing not listed is touched. Input is checked against its length before a staged file is moved
-    into place, as a lost connection ends the input the way its end does.
+    or `ps` where there is none, so a process number used again is not taken for it) in `step`
+    beside the pending record, and each `.fettle.XXXXXX` a built-in kind's step makes is added to
+    it; taking the apply lock waits for that process, within the lock's own wait, then removes what
+    is listed. Nothing not listed is touched. `step` also says when the resource's `timeout` runs
+    out. A step past that is hung, or fettle has reported it as failed: it is ended, with every
+    process it started, at once where this very run left it, as a `rescue` waits to run, and
+    otherwise when the wait for the lock is over, where the apply would have failed at every later
+    run too. Input is checked against its length before a staged file is moved into place, as a lost
+    connection ends the input the way its end does.
 
 353. **A `gitCheckout` records that it is at work** (2026-12-22): `.git/fettle-checkout` holds the
     commit from before the origin is set until the checkout is done. It is written only over a clean
@@ -5819,12 +5833,13 @@ stays out too, its `rescue` having run.
     engine writes `{"always":"command maintenance off"}`, the resources of the section, to the
     pending record (4.6), and clears it once `always` has run without a failure. Ctrl-C, a lost
     machine or `--host-timeout` therefore leaves it on the host: the next plan shows the steps as
-    `pending from an earlier run`, exits 2, and the next apply runs them at the block's end, whether or
-    not `try` has anything left to do. After a timeout or a dropped connection the engine connects
-    again, once, before a section; where that fails the section does not run, the ending says so, and
-    `always` stays owed. `rescue` is never owed: the next apply works on `try` itself and rescues
-    again if that fails again. A record line no block of the program matches is kept, as another
-    program's (247); a fettle that does not know the line passes over it.
+    `pending from an earlier run`, exits 2, and the next apply runs them at the block's end, whether
+    or not `try` has anything left to do. After a timeout the engine connects again before a
+    section, at once and then as after a lost connection (351); where that fails the section does
+    not run, the ending says so, and `always` stays owed. `rescue` is never owed: the next apply
+    works on `try` itself and rescues again if that fails again. A record line no block of the
+    program matches is kept, as another program's (247); a fettle that does not know the line passes
+    over it.
 363. **The plan shows sections at their place and counts them apart.** Review with the user.
     `before`'s steps stand ahead of the first line of `try`, `rescue`'s and `always`'s after its
     last: `>` for one that will run, `*` (260) for one that may, which a rescue's always is, `only if

@@ -11,7 +11,7 @@ import dev.avinlang.fettle.graph.{BoolV, Graph, IntV, Node, PathV, StrV}
 import dev.avinlang.fettle.report.{reconnectedLine, retryLine, showApplied}
 
 import dev.avinlang.fettle.transport.{
-  Broken, HostKeyRefused, Ran, Transport, TransportError, TransportFailure, Unreachable
+  Broken, HostKeyRefused, LockRefused, Ran, Transport, TransportError, TransportFailure, Unreachable
 }
 
 // Failures that pass (decisions 350 to 353): the connection lost and made again, tries fettle makes by
@@ -19,7 +19,7 @@ import dev.avinlang.fettle.transport.{
 
 // A stub host whose connection is lost at the first script holding `at`: the script has run in full
 // where `ran`, else not at all. Each `renew` fails with the next of `refusals`, then succeeds.
-private class Lossy(
+class Lossy(
     dir: string,
     val at: string,
     val ran: bool,
@@ -235,7 +235,7 @@ pausesGiven()
 
 // A stub `curl` that answers its `$STUB/fails` first tries with the status 503 (404 where
 // `$STUB/gone` exists) and then writes `hi`.
-private val passingCurl: string = "#!/bin/sh\n"
+val passingCurl: string = "#!/bin/sh\n"
   + "out=; while [ $# -gt 1 ]; do case \"$1\" in -o) out=$2; shift 2 ;; *) shift ;; esac; done\n"
   + "echo try >>\"$STUB/tries\"\n"
   + "if [ -e \"$STUB/gone\" ]; then echo 'curl: (22) The requested URL returned error: 404' >&2; exit 22; fi\n"
@@ -319,6 +319,58 @@ leftovers()
     shOut("n=9\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
     "busy\non\n",
   )
+  _ = fs.removeDirAll(dir)
+
+// The processes running `sleep <seconds>` that `dir` started, `seconds` being the test's own.
+private asleep(seconds: string) -> int =
+  shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt()
+
+@test(
+  "a step past its time is ended with all it started: at once by its own run, else after the wait"
+)
+leftoverPastItsTime()
+  val dir = pollHost("leftover-late")
+  val f = sq(s"$dir/step")
+  val begin = (left: long, seconds: string) -> _ = shOut(
+    s"( exec sh -c ${sq(stepPrologue(f, true, 0, Some(left)) + s"sleep $seconds & sh -c 'sleep $seconds; :'; wait")} ) >/dev/null 2>&1 &\nsleep 1"
+  )
+  // This run's own, given up: nobody waits.
+  begin(1, "4301")
+  assertEq(asleep("4301"), 2)
+  assertEq(
+    shOut(
+      "sleep 1; n=60\nmine=1\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"
+    ),
+    "on\n",
+  )
+  assertEq(asleep("4301"), 0)
+  // Another run's is waited for first.
+  begin(1, "4302")
+  assertEq(
+    shOut(
+      "sleep 1; n=1\nmine=\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"
+    ),
+    "busy\non\n",
+  )
+  assertEq(asleep("4302"), 0)
+  // One within its time is never ended, whoever left it.
+  begin(60, "4303")
+  assertEq(
+    shOut("n=0\nmine=1\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
+    "busy\nheld\n",
+  )
+  assertEq(asleep("4303"), 2)
+  _ = shOut("pkill -f '^sleep 4303$'")
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a connection made again without the lock is given up at once: the lock was waited for already"
+)
+lockNotHadAgain()
+  val dir = pollHost("lock-refused")
+  val t = Lossy(dir, "mv -f \"$t\"", false, [LockRefused])
+  val a = lossyApply(dir, graphOf([confAt(dir)]), t, FakeClock(), Buffer[string]())
+  assertEq((outcomesOf(a), t.renewed, a.severed), ("failed", 1, true))
   _ = fs.removeDirAll(dir)
 
 @test("input cut short is refused before the staged file is moved into place")

@@ -541,6 +541,9 @@ class Engine(
   private var severed = false
   private var severedBy = ""
 
+  // How long the resource or action at work may take, in milliseconds, and when it began, if one is.
+  private var allowance: Option[(long, time.Duration)] = None
+
   // How many tries were made again, and how often the connection was, in the apply.
   private var retries = 0
   private var reconnects = 0
@@ -1214,7 +1217,7 @@ class Engine(
     forget()
     running = step.shown
     val prologue = hostPath(stepFileBeside(pendingFile)).map(
-      f -> stepPrologue(f, of.exists(n -> repeatable(n)), step.input.length)
+      f -> stepPrologue(f, of.exists(n -> repeatable(n)), step.input.length, secondsLeft)
     ).getOrElse("")
     transport.run(prologue + step.script, step.input) match
       Err(e) -> Some(lostStep(e, step.shown))
@@ -1251,6 +1254,10 @@ class Engine(
             )
           )
         else None
+
+  // How many seconds the resource or action at work has left of its time, rounded up, if one is.
+  private secondsLeft -> Option[long] =
+    allowance.map((ms, began) -> (ms - (time.monotonic() - began).toMillis + 999).max(0) / 1000)
 
   // Writes the pending record as `record` holds it, removing it when it is empty.
   private writeRecord(record: Buffer[Pending]) -> Option[Failure]
@@ -1290,6 +1297,7 @@ class Engine(
     touched = false
     severed = false
     severedBy = ""
+    allowance = None
     retries = 0
     reconnects = 0
     forget()
@@ -1940,7 +1948,9 @@ class Engine(
   private timed(ms: long, body: () -> Outcome) -> Outcome
     running = ""
     val began = time.monotonic()
+    allowance = Some((ms, began))
     val ended = withTimeout(ms.millis, _ -> body())
+    allowance = None
     val late = (time.monotonic() - began).toMillis >= ms
     ended match
       Some(Failed(f)) if late -> Failed(timedOutFailure(ms, f.command))
@@ -2260,7 +2270,9 @@ class Engine(
     val all = (o: Outcome) -> group.map(_ -> o)
     running = ""
     val began = time.monotonic()
+    allowance = Some((limit, began))
     val ended = withTimeout(limit.millis, _ -> change(g, provider, group, triggers, fired))
+    allowance = None
     val late = (time.monotonic() - began).toMillis >= limit
     ended match
       Some(out) if not late or not out.exists(o -> o.blocks) -> out
