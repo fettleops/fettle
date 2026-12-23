@@ -1,0 +1,805 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{Applied, Clock, Engine, Plan, builtinProvider}
+import dev.avinlang.fettle.eval.{evaluate}
+import dev.avinlang.fettle.graph.{Graph}
+import dev.avinlang.fettle.project.{checkProject}
+
+import dev.avinlang.fettle.report.{
+  applyStatus, planStatus, progressLine, sectionLine, showApplied, showPlan
+}
+
+import dev.avinlang.fettle.select.{Selection, termsOf}
+import dev.avinlang.fettle.transport.{LocalTransport, Ran, Transport, TransportError}
+
+// Recovery (decisions 360 to 364): `before`, `try`, `rescue` and `always`, and `mayFail`. The programs
+// are written as text and applied to this machine, their files in a scratch directory, `D` in the
+// text; each command adds a word to the file `log` there.
+
+// The graph of the role `r` holding `body`, `D` in it standing for `dir`.
+private programGraph(dir: string, body: string) -> Graph
+  val text = s"role r()\n$body\ngroup web\n  host web1 at \"10.0.0.1\"\n\napply web -> r()\n"
+  val p = projectOf([("main.fettle", text.replace("D/", s"$dir/"))])
+  val errors = checkProject(p).filter(d -> not d.warning).map(d -> shown(d))
+  if not errors.isEmpty then fail(errors.mkString("\n"))
+  val e = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates)
+  if not e.diagnostics.isEmpty then fail(e.diagnostics.map(d -> shown(d)).mkString("\n"))
+  e.graph
+
+// A clock whose pauses take no time.
+private class QuickClock(): Clock
+  private var at: long = 0
+
+  override now() -> long = at
+
+  override pause(ms: long)
+    at += ms
+
+// One apply of a program: its plan, what it did, and the progress lines it printed.
+private data TryRun(plan: Plan, applied: Applied, lines: string)
+
+private tryRun(
+    dir: string,
+    body: string,
+    t: Transport = LocalTransport(),
+    stopOnFailure: bool = false,
+) -> TryRun
+  val out = StringWriter()
+  val e = Engine(
+    t,
+    testContext(),
+    pendingIn(dir),
+    k -> builtinProvider(k),
+    (n, a, o) -> out.write(progressLine("web1", n, a, o)),
+    stopOnFailure,
+    clock = QuickClock(),
+    onSection = (b, w, why) -> out.write(sectionLine("web1", b, w, why)),
+  )
+  val p = planWith(e, programGraph(dir, body))
+  TryRun(p, e.apply(p), out.text.replace(dir, "D"))
+
+// The plan of the program `body` alone.
+private tryPlan(dir: string, body: string) -> Plan = planWith(
+  engineIn(dir),
+  programGraph(dir, body),
+)
+
+// What the commands run so far logged, as one line.
+private logged(dir: string) -> string =
+  fs.readText(s"$dir/log").getOrElse("").lines.mkString(" ")
+
+private record(dir: string) -> string = fs.readText(pendingIn(dir)).getOrElse("").trim
+
+// A command `name` that logs its name and then runs `then`.
+private step(name: string, then_: string = "true") -> string =
+  s"    command \"$name\"\n      run = sh\"echo $name >>D/log; $then_\"\n"
+
+// The maintenance block: `migrate` runs until `D/migrated` exists.
+private maintenance(migrate: string) -> string = "  before\n" + step("on") + "  try\n" + step(
+  "migrate",
+  migrate,
+) + "      creates = \"D/migrated\"\n" + "  always\n" + step("off")
+
+// --- The language ------------------------------------------------------------------------------
+
+@test("the four words are keywords only alone on their line, and `fmt` keeps the block as written")
+wordsAndFormat()
+  val block = "role r()\n  // Around the migration.\n  before\n    command \"on\"\n      run = sh\"true\"\n\n  try\n    package \"a\"\n  // It failed.\n  rescue\n    package \"b\"\n  always\n    command \"off\"\n      run = sh\"true\"\n"
+  assertEq(syntaxOf(block), "")
+  assertEq(reformat(block), block)
+  // As names, a kind, a field and a title, they are what they were.
+  assertEq(
+    syntaxOf(
+      "kind try(before: string)\n  probe = cmd(\"true\")\n  ok = true\n  apply = cmd(\"true\")\n  show = before\n\nrole r()\n  val rescue = \"x\"\n  val always = rescue\n  try always\n  command \"c\"\n    run = sh\"true\"\n    always = true\n"
+    ),
+    "",
+  )
+
+@test("a `try` alone, a section alone and sections out of order do not parse")
+wrongShapes()
+  for body in [
+    "  try\n    package \"a\"\n",
+    "  rescue\n    package \"a\"\n",
+    "  before\n    package \"a\"\n",
+    "  try\n    package \"a\"\n  always\n    package \"b\"\n  rescue\n    package \"c\"\n",
+    "  try\n    package \"a\"\n  rescue\n    package \"b\"\n  rescue\n    package \"c\"\n",
+  ]
+    assert(syntaxOf(s"role r()\n$body").contains("E0150"))
+
+private codes(body: string) -> string = checkProject(
+  projectOf([("main.fettle", s"role r()\n$body")])
+).filter(d -> not d.warning).map(d -> d.code).mkString(",")
+
+@test("a section's command needs no guard, and one in `try` does")
+sectionCommands()
+  val c = "    command \"c\"\n      run = sh\"true\"\n"
+  assertEq(codes(s"  before\n$c  try\n    package \"a\"\n  rescue\n$c  always\n$c"), "")
+  assertEq(codes(s"  try\n$c  always\n$c"), "E0222")
+
+@test("a section sees values bound before the block, not those bound in `try`")
+sectionScope()
+  val head = "  val v = \"/b\"\n  try\n    val f = file \"/a\"\n      content = \"x\"\n    package \"p\"\n      after f\n  rescue\n"
+  assertEq(codes(head + "    file v\n      content = \"y\"\n"), "")
+  assertEq(codes(head + "    file \"/c\"\n      content = \"y\"\n      after f\n"), "E0201")
+
+@test("`on` and `after` in a section name only what it declares (E0493)")
+sectionReferences()
+  val head = "  val f = file \"/a\"\n    content = \"x\"\n  try\n    package \"p\"\n  rescue\n"
+  val service = "    service \"s\"\n      running = true\n"
+  assertEq(codes(s"$head$service      on f -> restart\n"), "E0493")
+  assertEq(codes(s"$head$service      after f\n"), "E0493")
+  assertEq(codes(s"$head    file \"/b\"\n      content = f.content\n"), "")
+  assertEq(
+    codes(s"$head    val g = file \"/a\"\n      content = \"y\"\n$service      on g -> restart\n"),
+    "",
+  )
+  // A name bound after the block is no more the section's own.
+  assertEq(
+    codes(
+      s"  try\n    package \"p\"\n  rescue\n$service      on late -> restart\n  val late = file \"/a\"\n    content = \"x\"\n"
+    ),
+    "E0201",
+  )
+
+@test("a section holds no `reboot` and no `try`, itself or through a role (E0494)")
+sectionLimits()
+  val head = "  try\n    package \"p\"\n  always\n"
+  assertEq(codes(s"$head    reboot \"if needed\"\n"), "E0494")
+  assertEq(
+    codes(s"$head    try\n      package \"q\"\n    rescue\n      package \"s\"\n"),
+    "E0494",
+  )
+  val called = (body: string) -> graphText(
+    [
+      "role r()", "  try", "    package \"p\"", "  rescue", "    inner()", "", "role inner()"
+    ] ++ body.lines
+  )
+  assert(called("  reboot \"if needed\"").contains("E0494"))
+  assert(called("  try\n    package \"q\"\n  always\n    package \"s\"").contains("E0494"))
+  // In `try` itself both may stand.
+  assertEq(
+    codes(
+      "  try\n    reboot \"if needed\"\n    try\n      package \"q\"\n    always\n      package \"s\"\n  always\n    package \"t\"\n"
+    ),
+    "",
+  )
+
+@test("a section may declare again, with other fields, what `try` declares; within one it may not")
+sectionIdentity()
+  val again = (a: string, b: string) -> graphText(
+    [
+      "role r()",
+      "  try",
+      "    file \"/a\"",
+      "      content = \"new\"",
+      "  rescue",
+      "    file \"/a\"",
+      s"      content = \"$a\"",
+      "    file \"/a\"",
+      s"      content = \"$b\"",
+    ]
+  )
+  val g = again("old", "old")
+  assert(g.contains("`try` at main.fettle:2: file /a"))
+  assert(g.contains("  rescue:\n    1. file \"/a\""))
+  assert(again("old", "older").contains("E0401"))
+
+@test(
+  "a declared kind's resource keeps `retries`, `delay` and `mayFail`; no parameter takes the name"
+)
+ownKindPolicy()
+  val kind = (
+      ps: string
+  ) -> s"kind mark($ps)\n  probe = cmd(\"true\")\n  ok = true\n  apply = cmd(\"true\")\n  show = name\n"
+  val g = graphText(
+    (kind("name: string")
+      + "\nrole r()\n  mark \"m\"\n    retries = 2\n    delay = 1s\n    mayFail = true").lines
+  )
+  assert(g.contains("retries = 2"))
+  assert(g.contains("delay = 1s"))
+  assert(g.contains("mayFail = true"))
+  assert(
+    checkProject(
+      projectOf([("main.fettle", kind("name: string, mayFail: bool"))])
+    ).exists(d -> d.code == "E0280")
+  )
+
+// --- Applying ----------------------------------------------------------------------------------
+
+@test("maintenance: on, migrate, off; then a clean plan, and nothing in the record")
+maintenanceWorks()
+  val dir = scratchDir("maintenance")
+  val body = maintenance("touch D/migrated")
+  val r = tryRun(dir, body)
+  assertEq(logged(dir), "on migrate off")
+  assertEq(applyStatus([r.applied]), 0)
+  assertEq(
+    r.lines,
+    "web1  before  the `try` at main.fettle:5\nweb1  changed command on\nweb1  changed command migrate\nweb1  always  the `try` at main.fettle:5\nweb1  changed command off\n",
+  )
+  assertEq(r.applied.changed, 3)
+  assertEq(record(dir), "")
+  val again = tryRun(dir, body)
+  assertEq(planStatus([again.plan]), 0)
+  assert(showPlan([again.plan]).contains("no changes"))
+  assertEq(logged(dir), "on migrate off")
+  _ = fs.removeDirAll(dir)
+
+@test("maintenance is ended when the migration fails, and the host is failed")
+maintenanceFails()
+  val dir = scratchDir("maintenance-fails")
+  val body = maintenance("exit 3")
+  val r = tryRun(dir, body)
+  assertEq(logged(dir), "on migrate off")
+  assertEq(applyStatus([r.applied]), 1)
+  assertEq(record(dir), "")
+  // The migration is still to do; `off` is owed no more.
+  val next = tryPlan(dir, body)
+  assertEq(planStatus([next]), 2)
+  assert(not showPlan([next]).contains("pending"))
+  _ = fs.removeDirAll(dir)
+
+// A deploy: the release named in `D/current`, a restart, a health check that fails, and the rescue.
+private deploy(check: string, rescueContent: string = "v1") -> string =
+  s"  try\n    val release = file \"D/current\"\n      content = \"v2\"\n    command \"restart\"\n      run = sh\"echo restart-$$$$(cat D/current) >>D/log\"\n      on release -> run\n    command \"health\"\n      run = sh\"echo health >>D/log; $check\"\n      always = true\n  rescue\n    val back = file \"D/current\"\n      content = \"$rescueContent\"\n    command \"restart\"\n      run = sh\"echo restart-$$$$(cat D/current) >>D/log\"\n      on back -> run\n"
+
+@test("a failed health check puts the previous release back, and the deploy is reported as failed")
+deployRescued()
+  val dir = scratchDir("deploy")
+  _ = fs.writeText(s"$dir/current", "v1")
+  val r = tryRun(dir, deploy("exit 1"))
+  assertEq(logged(dir), "restart-v2 health restart-v1")
+  assertEq(textAt(s"$dir/current"), "v1")
+  assertEq(applyStatus([r.applied]), 1)
+  assertEq((r.applied.failed, r.applied.allowed), (1, 0))
+  assert(r.lines.contains("web1  rescue  the `try` at main.fettle:2: `command health` failed\n"))
+  val ending = showApplied([r.applied], 0)
+  assert(ending.contains("\nfailed: web1 command health (main.fettle:"))
+  assert(ending.contains("\nrescued: web1 the `try` at main.fettle:2: 2 changed\n"))
+  // The release is still to be deployed, and nothing is pending.
+  assertEq(record(dir), "")
+  assertEq(planStatus([tryPlan(dir, deploy("exit 1"))]), 2)
+  _ = fs.removeDirAll(dir)
+
+@test("a rescue does not run when the deploy works")
+deployWorks()
+  val dir = scratchDir("deploy-ok")
+  _ = fs.writeText(s"$dir/current", "v1")
+  val r = tryRun(dir, deploy("true"))
+  assertEq(logged(dir), "restart-v2 health")
+  assertEq(textAt(s"$dir/current"), "v2")
+  assertEq(applyStatus([r.applied]), 0)
+  _ = fs.removeDirAll(dir)
+
+@test("a failing `before` skips `try`, and `rescue` and `always` run; what follows goes on")
+beforeFails()
+  val dir = scratchDir("before-fails")
+  val body = "  before\n"
+    + step("on", "exit 1")
+    + "  try\n"
+    + step("work")
+    + "      always = true\n"
+    + "  rescue\n"
+    + step(
+      "undo"
+    )
+    + "  always\n"
+    + step("off")
+    + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n"
+  val r = tryRun(dir, body)
+  assertEq(logged(dir), "on undo off next")
+  assertEq((r.applied.failed, r.applied.skipped), (1, 1))
+  assert(
+    showApplied([r.applied], 0).contains(
+      "\nskipped: web1 command work: the `before` of the `try` at main.fettle:5 failed\n"
+    )
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a failing `rescue` is reported too and `always` still runs, `--stop-on-failure` or not")
+rescueFails()
+  for stop in [false, true]
+    val dir = scratchDir("rescue-fails")
+    val body = "  try\n"
+      + step("work", "exit 1")
+      + "      always = true\n"
+      + "  rescue\n"
+      + step(
+        "undo",
+        "exit 2",
+      )
+      + "  always\n"
+      + step("off")
+      + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n"
+    val r = tryRun(dir, body, stopOnFailure = stop)
+    assertEq(logged(dir), if stop then "work undo off" else "work undo off next")
+    assertEq(r.applied.failed, 2)
+    assertEq(showApplied([r.applied], 0).contains("rescued:"), false)
+    assertEq(record(dir), "")
+    _ = fs.removeDirAll(dir)
+
+@test("a failing `always` fails the host and stays pending; the next apply runs it alone")
+alwaysFails()
+  val dir = scratchDir("always-fails")
+  val body = (off: string) -> "  try\n"
+    + step("work", "touch D/done")
+    + "      creates = \"D/done\"\n"
+    + "  always\n"
+    + step(
+      "off",
+      off,
+    )
+  val r = tryRun(dir, body("exit 1"))
+  assertEq(applyStatus([r.applied]), 1)
+  assertEq(record(dir), "{\"always\":\"command off\"}")
+  assert(
+    showApplied([r.applied], 0).contains(
+      "note: web1 the `always` of the `try` at main.fettle:2 stays pending"
+    )
+  )
+  val next = tryRun(dir, body("true"))
+  assertEq(planStatus([next.plan]), 2)
+  assert(
+    planText(next.plan, dir).contains(
+      "> command off always after the `try` at main.fettle:2 (pending from an earlier run)"
+    )
+  )
+  assertEq(logged(dir), "work off off")
+  assertEq(record(dir), "")
+  assertEq(planStatus([tryPlan(dir, body("true"))]), 0)
+  _ = fs.removeDirAll(dir)
+
+@test("an owed `always` runs though its block holds nothing now; another program's is kept")
+owedElsewhere()
+  val dir = scratchDir("owed")
+  _ = fs.createDirAll(s"$dir/state")
+  _ = fs.writeText(pendingIn(dir), "{\"always\":\"command off\"}\n{\"always\":\"command other\"}\n")
+  val r = tryRun(dir, "  try\n    if 1 > 2\n      package \"a\"\n  always\n" + step("off"))
+  assertEq(planStatus([r.plan]), 2)
+  assertEq(logged(dir), "off")
+  assertEq(record(dir), "{\"always\":\"command other\"}")
+  _ = fs.removeDirAll(dir)
+
+@test("blocks nest: the inner one ends first, and its failure is the outer one's too")
+nestedTries()
+  val dir = scratchDir("nested")
+  val inner = "    try\n      command \"work\"\n        run = sh\"echo work >>D/log; exit 1\"\n        always = true\n    rescue\n      command \"undo\"\n        run = sh\"echo undo >>D/log\"\n    always\n      command \"close\"\n        run = sh\"echo close >>D/log\"\n"
+  val r = tryRun(
+    dir,
+    "  before\n" + step("open")
+      + "  try\n"
+      + inner
+      + "  rescue\n"
+      + step("undo-all")
+      + "  always\n"
+      + step(
+        "close-all"
+      ),
+  )
+  assertEq(logged(dir), "open work undo close undo-all close-all")
+  assertEq(r.applied.failed, 1)
+  _ = fs.removeDirAll(dir)
+
+@test("`before` may leave a resource of `try` as declared, which is then not changed")
+beforeDoesTheWork()
+  val dir = scratchDir("before-does")
+  val r = tryRun(
+    dir,
+    "  before\n" + step("make", "printf x >D/f")
+      + "  try\n    file \"D/f\"\n      content = \"x\"\n  always\n"
+      + step(
+        "off"
+      ),
+  )
+  assertEq(logged(dir), "make off")
+  assertEq(r.lines.contains("file D/f"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("retries are spent before the rescue runs")
+retriesFirst()
+  val dir = scratchDir("retries-first")
+  _ = tryRun(
+    dir,
+    "  try\n" + step("work", "exit 1")
+      + "      always = true\n      retries = 2\n"
+      + "  rescue\n"
+      + step(
+        "undo"
+      ),
+  )
+  assertEq(logged(dir), "work work work undo")
+  _ = fs.removeDirAll(dir)
+
+@test("the plan shows the sections at their place, counted apart, and says what may run")
+planShows()
+  val dir = scratchDir("plan-shows")
+  val body = "  before\n"
+    + step("on")
+    + "  try\n    file \"D/f\"\n      content = \"x\"\n  rescue\n"
+    + step(
+      "undo"
+    )
+    + "  always\n"
+    + step("off")
+  assertEq(
+    planText(tryPlan(dir, body), dir).lines.drop(1).filter(
+      l -> l.contains("command")
+    ).map(l -> l.trim),
+    [
+      "> command on before the `try` at main.fettle:5",
+      "* command undo only if the `try` at main.fettle:5 fails",
+      "> command off always after the `try` at main.fettle:5",
+    ],
+  )
+  val text = showPlan([tryPlan(dir, body)])
+  assert(text.contains("1 to create, 0 to change, 0 to remove, 0 actions."))
+  assert(text.contains(" 3 steps around a `try`, 1 only if it fails."))
+  _ = fs.removeDirAll(dir)
+
+@test("a removal in `try` belongs to its block: `always` runs after it, once the rest is applied")
+removalInTry()
+  val dir = scratchDir("removal-in-try")
+  _ = fs.writeText(s"$dir/old", "x")
+  val r = tryRun(
+    dir,
+    "  before\n" + step("on")
+      + "  try\n    file \"D/old\"\n      present = false\n  always\n"
+      + step("off")
+      + "  command \"next\"\n    run = sh\"echo next-$$(ls D/old) >>D/log\"\n    always = true\n",
+  )
+  // The removal waits for everything else, and its block begins only then.
+  assertEq(logged(dir), s"next-$dir/old on off")
+  assertEq(fs.exists(s"$dir/old"), false)
+  assertEq(applyStatus([r.applied]), 0)
+  _ = fs.removeDirAll(dir)
+
+@test("a rescue does the action the failed run left pending on a resource it declares too, once")
+pendingInRescue()
+  val dir = scratchDir("pending-in-rescue")
+  // `release` changes, `broken` fails before `restart` runs, which the failure then leaves pending.
+  val restart = (on: string) ->
+    s"    command \"restart\"\n      run = sh\"echo restart >>D/log\"\n      on $on -> run\n"
+  val body = "  try\n    val release = file \"D/current\"\n      content = \"v2\"\n    val broken = command \"broken\"\n      run = sh\"exit 1\"\n      always = true\n"
+    + restart("release, broken")
+    + "  rescue\n    val back = file \"D/current\"\n      content = \"v1\"\n"
+    + restart("back")
+  _ = fs.writeText(s"$dir/current", "v1")
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "restart")
+  assertEq(textAt(s"$dir/current"), "v1")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+@test("`--skip` of every resource of a block leaves its owed `always` owed, and the plan says so")
+skippedBlock()
+  val dir = scratchDir("skipped-block")
+  _ = fs.createDirAll(s"$dir/state")
+  _ = fs.writeText(pendingIn(dir), "{\"always\":\"command off\"}\n")
+  val g = programGraph(dir, maintenance("touch D/migrated"))
+  val part = Selection([], termsOf("command migrate").getOrElse([]))
+  val e = engineIn(dir)
+  val p = e.plan("web1", facts("debian12"), g, part) match
+    Ok(p) -> p
+    Err(m) -> fail(m)
+  assert(
+    planText(p, dir).contains(
+      "? command off always after the `try` at main.fettle:5 (pending from an earlier run): not selected, so it stays pending"
+    )
+  )
+  assertEq(planStatus([p]), 0)
+  _ = e.apply(p)
+  assertEq(logged(dir), "")
+  assertEq(record(dir), "{\"always\":\"command off\"}")
+  // Selected again, it runs.
+  _ = tryRun(dir, maintenance("touch D/migrated"))
+  assertEq(logged(dir), "on migrate off")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+// --- A lost connection-------------------------------------------------------------------------
+
+// This machine, over a connection that drops at the first script holding `at`; `back` says whether
+// it can be made again.
+private class Dropping(at: string, back: bool): Transport
+  private val inner = LocalTransport()
+  private var down = false
+  private var dropped = false
+  var renewed = 0
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if not dropped and script.contains(at) and script.contains("log")
+      dropped = true
+      down = true
+    if down then Err(TransportError("the connection was reset")) else inner.run(script, input)
+
+  override close() -> Result[unit, TransportError] = inner.close()
+
+  override renewable -> bool = true
+
+  override renew() -> Result[unit, TransportError]
+    renewed += 1
+    if back
+      down = false
+      Ok(())
+    else Err(TransportError("no route to host"))
+
+@test("after a dropped connection the sections run over a new one")
+reconnects()
+  val dir = scratchDir("reconnects")
+  val t = Dropping("echo migrate", true)
+  val r = tryRun(dir, maintenance("true"), t)
+  assertEq(logged(dir), "on off")
+  assertEq(t.renewed, 1)
+  assertEq(applyStatus([r.applied]), 1)
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+@test("when no new connection can be made `always` stays owed, and the next apply runs it")
+staysOwed()
+  val dir = scratchDir("stays-owed")
+  val body = maintenance("touch D/migrated")
+  val r = tryRun(dir, body, Dropping("echo migrate", false))
+  assertEq(logged(dir), "on")
+  assertEq(record(dir), "{\"always\":\"command off\"}")
+  assert(
+    showApplied([r.applied], 0).contains(
+      "failed: web1 the `always` of the `try` at main.fettle:5: the connection was lost and could not be made again: no route to host"
+    )
+  )
+  // Whoever ran the migration meanwhile, maintenance mode is ended.
+  _ = fs.writeText(s"$dir/migrated", "")
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "on off")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+@test("a block whose `always` cannot be recorded as owed does not begin, and the host fails")
+cannotBegin()
+  val dir = scratchDir("cannot-begin")
+  // A directory stands where the new record is written.
+  _ = fs.createDirAll(s"${pendingIn(dir)}.new")
+  val body = maintenance("touch D/migrated")
+  val r = tryRun(dir, body)
+  assertEq(logged(dir), "off")
+  assertEq(fs.exists(s"$dir/migrated"), false)
+  assertEq(applyStatus([r.applied]), 1)
+  val text = showApplied([r.applied], 0)
+  assert(
+    text.contains(
+      "failed: web1 the `before` of the `try` at main.fettle:5: the pending record cannot be written"
+    )
+  )
+  assert(
+    text.contains(
+      "skipped: web1 command migrate: the `try` at main.fettle:5 could not begin: the pending record cannot be written"
+    )
+  )
+  // With the record writable again, nothing is owed and the block runs whole.
+  _ = fs.removeDirAll(s"${pendingIn(dir)}.new")
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "off on migrate off")
+  assertEq(record(dir), "")
+  _ = fs.removeDirAll(dir)
+
+@test("a change cut off at its timeout is rescued over a new connection")
+timeoutRescued()
+  val dir = scratchDir("timeout-rescued")
+  val t = Dropping("never", true)
+  val r = tryRun(
+    dir,
+    "  try\n" + step("work", "sleep 5")
+      + "      always = true\n      timeout = 1s\n  rescue\n"
+      + step("undo")
+      + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n",
+    t,
+  )
+  assertEq(logged(dir), "work undo")
+  assertEq(t.renewed, 1)
+  // The timeout stops the host as ever.
+  assertEq(r.applied.skipped, 1)
+  _ = fs.removeDirAll(dir)
+
+// --- mayFail -----------------------------------------------------------------------------------
+
+@test("a `mayFail` failure is reported, skips nothing, stops nothing and rescues nothing")
+mayFailGoesOn()
+  val dir = scratchDir("may-fail")
+  val body = "  try\n    val w = command \"warm\"\n      run = sh\"echo warm >>D/log; exit 1\"\n      always = true\n      mayFail = true\n    command \"next\"\n      run = sh\"echo next >>D/log\"\n      always = true\n      after w\n  rescue\n"
+    + step(
+      "undo"
+    )
+  val r = tryRun(dir, body, stopOnFailure = true)
+  assertEq(logged(dir), "warm next")
+  assertEq(applyStatus([r.applied]), 0)
+  assertEq((r.applied.failed, r.applied.allowed), (0, 1))
+  assert(r.lines.contains("web1  failed  command warm (`mayFail`)\n"))
+  val ending = showApplied([r.applied], 0)
+  assert(ending.contains("\nfailed, as `mayFail` allows: web1 command warm (main.fettle:"))
+  assert(ending.contains(" 1 failure allowed by `mayFail`."))
+  _ = fs.removeDirAll(dir)
+
+@test("a `mayFail` source runs no action, which stays pending; a failed `mayFail` action stays too")
+mayFailTriggers()
+  val dir = scratchDir("may-fail-on")
+  val body = (
+      first: string,
+      second: string,
+  ) -> s"  val a = command \"a\"\n    run = sh\"$first\"\n    creates = \"D/a\"\n    mayFail = true\n  command \"b\"\n    run = sh\"echo b >>D/log; $second\"\n    on a -> run\n    mayFail = true\n"
+  _ = tryRun(dir, body("exit 1", "true"))
+  assertEq(logged(dir), "")
+  assertEq(record(dir), "[\"command\",\"b\",\"run\"]")
+  val r = tryRun(dir, body("touch D/a", "exit 1"))
+  assertEq(logged(dir), "b")
+  assertEq(record(dir), "[\"command\",\"b\",\"run\"]")
+  assertEq(applyStatus([r.applied]), 0)
+  assert(showApplied([r.applied], 0).contains("failed, as `mayFail` allows: web1 command b"))
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a `mayFail` change cut off at its timeout goes on over a new connection, or fails without one"
+)
+mayFailTimeout()
+  for back in [true, false]
+    val dir = scratchDir("may-fail-timeout")
+    val t = Dropping("never", back)
+    val r = tryRun(
+      dir,
+      "  command \"slow\"\n    run = sh\"sleep 5\"\n    always = true\n    timeout = 1s\n    mayFail = true\n  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n",
+      t,
+    )
+    assertEq(t.renewed, 1)
+    assertEq(logged(dir), if back then "next" else "")
+    assertEq(applyStatus([r.applied]), if back then 0 else 1)
+    _ = fs.removeDirAll(dir)
+
+@test("a directory hands `mayFail` to what its `recurse` and its `purge` manage")
+mayFailHandedDown()
+  val g = graphText(
+    [
+      "role r()", "  directory \"/srv/a\"", "    mode = 0o755", "    recurse = true",
+      "    fileMode = 0o644", "    mayFail = true"
+    ]
+  )
+  assertEq(g.split("mayFail = true").length - 1, 2)
+
+// --- Purges (decisions 390 and 365) ------------------------------------------------------------
+
+// A directory `D/conf` that purges what it holds undeclared, declared at `indent`.
+private purged(indent: string) -> string =
+  s"${indent}val conf = directory \"D/conf\"\n$indent  purge = true\n"
+
+// A scratch directory `name` whose `conf` holds an undeclared file `old`.
+private withOld(name: string) -> string
+  val dir = scratchDir(name)
+  _ = fs.createDirAll(s"$dir/conf")
+  _ = fs.writeText(s"$dir/conf/old", "x")
+  dir
+
+@test("a failure holds the purge back, rescued or not, in a section or allowed by `mayFail`")
+purgeHeldInBlocks()
+  val off = "  always\n" + step("off")
+  for (body, why, code) in [
+    (
+      "  try\n" + step("bad", "exit 1") + "      always = true\n  rescue\n" + step("undo"),
+      "`command bad` did not apply", 1,
+    ),
+    (
+      "  command \"bad\"\n    run = sh\"exit 1\"\n    always = true\n    mayFail = true\n",
+      "`command bad` did not apply", 0,
+    ),
+    // An action `mayFail` allows, whose resource stays as it was.
+    (
+      "  val a = command \"a\"\n    run = sh\"true\"\n    always = true\n  command \"bad\"\n    run = sh\"exit 1\"\n    on a -> run\n    mayFail = true\n",
+      "`command bad` did not apply", 0,
+    ),
+    // Nothing of the `try` was tried.
+    (
+      "  before\n" + step("on", "exit 1") + "  try\n" + step("work") + "      always = true\n" + off,
+      "something in the `before` of the `try` at main.fettle:7 failed", 1,
+    ),
+    (
+      "  try\n" + step("work") + "      always = true\n  always\n" + step("off", "exit 1"),
+      "something in the `always` of the `try` at main.fettle:4 failed", 1,
+    ),
+    // A failure in a section that `mayFail` allows.
+    (
+      "  try\n" + step("work") + "      always = true\n  always\n" + step("off", "exit 1")
+      + "      mayFail = true\n",
+      "something in the `always` of the `try` at main.fettle:4 failed", 0,
+    ),
+  ]
+    val dir = withOld("purge-held")
+    val r = tryRun(dir, purged("  ") + body)
+    assertEq(fs.exists(s"$dir/conf/old"), true)
+    assertEq(applyStatus([r.applied]), code)
+    assertEq(
+      showApplied([r.applied], 0).replace(dir, "D").lines.filter(l -> l.contains("purge")).toVector,
+      [s"skipped: web1 purge D/conf: $why, and may still need what the purge removes"],
+    )
+    _ = fs.removeDirAll(dir)
+
+@test(
+  "a purge of a directory in a `try` runs after `always`, begins no block and is not its failure"
+)
+purgeAfterAlways()
+  val dir = withOld("purge-after")
+  val body = "  before\n" + step("on") + "  try\n" + purged("    ") + step("work")
+    + "      creates = \"D/worked\"\n  rescue\n"
+    + step("undo")
+    + "  always\n"
+    + step("off", "ls D/conf >>D/log")
+  // Only the purge has anything to do, so no section runs and the plan names none.
+  _ = fs.writeText(s"$dir/worked", "")
+  val p = tryPlan(dir, body)
+  assertEq(planText(p, dir).contains("`try`"), false)
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "")
+  assertEq(fs.exists(s"$dir/conf/old"), false)
+  // With work in the block, `always` still sees what the purge then removes.
+  _ = fs.writeText(s"$dir/conf/old", "x")
+  _ = fs.remove(s"$dir/worked")
+  _ = tryRun(dir, body)
+  assertEq(logged(dir), "on work off old")
+  assertEq(fs.exists(s"$dir/conf/old"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("an action in a `try` runs there for what was written, and again after a purge that removed")
+purgeActsAgain()
+  val dir = withOld("purge-again")
+  val body = "  before\n" + step("on") + "  try\n" + purged("    ")
+    + "    val f = file \"D/conf/new\"\n      content = \"new\"\n"
+    + "    command \"reload\"\n      run = sh\"echo reload >>D/log; ls D/conf >>D/log\"\n      on conf, f -> run\n"
+    + "  always\n"
+    + step("off")
+  val r = tryRun(dir, body)
+  assertEq(logged(dir), "on reload new old off reload new")
+  assertEq(record(dir), "")
+  assertEq(applyStatus([r.applied]), 0)
+  // The file, the purge, the action, which counts once though it ran twice, and the two sections' steps.
+  assertEq(showApplied([r.applied], 0).lines(0), "web1  [5/5]  changed 6")
+  // Where only the purge has something to remove, the action runs after it, and no block begins.
+  _ = fs.remove(s"$dir/log")
+  _ = fs.writeText(s"$dir/conf/old", "x")
+  val again = tryRun(dir, body)
+  assertEq(logged(dir), "reload new")
+  assertEq(planText(again.plan, dir).contains("`try`"), false)
+  // Nothing left, nothing runs.
+  _ = fs.remove(s"$dir/log")
+  assertEq(planStatus([tryRun(dir, body).plan]), 0)
+  assertEq(logged(dir), "")
+  _ = fs.removeDirAll(dir)
+
+@test("a purge in a section ends it, and one held back in `always` leaves it owed")
+purgeInSection()
+  val body = (
+      work: string
+  ) -> "  try\n" + step("work", work) + "      creates = \"D/worked\"\n  always\n"
+    + step("off")
+    + purged("    ")
+  val dir = withOld("purge-section")
+  val r = tryRun(dir, body("exit 1"))
+  assertEq(fs.exists(s"$dir/conf/old"), true)
+  assert(
+    showApplied([r.applied], 0).replace(dir, "D").contains(
+      "skipped: web1 purge D/conf: `command work` did not apply, and may still need what the purge removes"
+    )
+  )
+  assert(record(dir).contains("\"always\""))
+  _ = tryRun(dir, body("touch D/worked"))
+  assertEq(fs.exists(s"$dir/conf/old"), false)
+  assertEq(record(dir), "")
+  assertEq(logged(dir), "work off work off")
+  _ = fs.removeDirAll(dir)
+
+@test("a `mayFail` `waitFor` that does not hold does not stop the host")
+mayFailWait()
+  val dir = scratchDir("may-fail-wait")
+  val r = tryRun(
+    dir,
+    "  waitFor \"D/never\"\n    timeout = 2s\n    mayFail = true\n  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n",
+  )
+  assertEq(logged(dir), "next")
+  assertEq(applyStatus([r.applied]), 0)
+  _ = fs.removeDirAll(dir)

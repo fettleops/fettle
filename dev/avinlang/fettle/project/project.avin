@@ -3,9 +3,9 @@ module dev.avinlang.fettle.project
 import avin.fs
 
 import dev.avinlang.fettle.syntax.{
-  ApplyD, AsS, AtS, BindP, CallE, CallS, ConnectD, Decl, Diagnostic, ForS, GroupD, IfS, Import,
-  MatchS, NameE, OnceS, Parsed, Pos, ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, SourceFile,
-  Span, Stmt, StmtArm, Template, ValS, parseSource, parseTemplate, qualified
+  ApplyD, AsS, BindP, CallE, CallS, ConnectD, Decl, Diagnostic, ForS, GroupD, IfS, Import, MatchS,
+  NameE, OnceS, Parsed, Pos, ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, SourceFile, Span,
+  Stmt, StmtArm, Template, TryS, ValS, parseSource, parseTemplate, qualified, AtS
 }
 
 import dev.avinlang.fettle.check.{Unopened, VaultNames, check, leavesPackage}
@@ -46,6 +46,13 @@ impl Project
   // Reads the file at `path`, relative to the root.
   read(path: string) -> Option[string] = located(path).ok.flatMap(at -> readLocal(at).ok)
 
+  // The link that a `source` naming `path`, a path in a package, would follow out of the package, as
+  // the package names it.
+  linkOutOf(path: string) -> Option[string] =
+    packages.find(p -> path.startsWith(s"${p.prefix}/")).flatMap(
+      p -> linkOut(p.dir, path.slice(p.prefix.byteLength + 1, path.byteLength))
+    )
+
   // The prefixes of the packages' files, `ufw@v1.2.0`.
   packageRoots -> List[string] = packages.map(p -> p.prefix)
 
@@ -70,6 +77,22 @@ inside(dir: string, rel: string) -> Result[string, string]
   if resolved == base or resolved.startsWith(s"$base/") then Ok(at) else Err(
     "leads out of the package through a link"
   )
+
+// The link that a `source` naming `rel` in the package directory `dir` would follow out of the package:
+// `rel` itself where it is one or leads through one, else the first link out in the directory `rel`,
+// at any depth, in name order. A link to a directory is not gone into, as no copied tree follows one.
+linkOut(dir: string, rel: string) -> Option[string]
+  if inside(dir, rel).isErr then return Some(rel)
+  val at = fs.join(dir, rel)
+  if not fs.isDir(at) then return None
+  for n in fs.listDir(at).getOrElse([]).sorted
+    val child = if rel.isEmpty then n else s"$rel/$n"
+    val out =
+      if not fs.isLink(fs.join(dir, child)) then linkOut(dir, child)
+      else if inside(dir, child).isErr then Some(child)
+      else None
+    if out.isDefined then return out
+  None
 
 // `rel` under `root`, a path the file system reads: the root itself for an empty `rel` (`.` where the
 // root is empty too, never the empty path), `rel` alone under the current directory, and otherwise
@@ -307,7 +330,7 @@ private hostsInPackage(d: Decl, url: string) -> Option[Diagnostic]
 checkProject(p: Project, vaults: (string) -> VaultNames = _ -> Unopened) -> Vector[Diagnostic]
   val out = Buffer[Diagnostic]()
   out ++= p.diagnostics
-  out ++= check(p.files, f -> p.lacks(f), p.templates, vaults, p.packageRoots)
+  out ++= check(p.files, f -> p.lacks(f), p.templates, vaults, p.packageRoots, f -> p.linkOutOf(f))
   out.toVector
 
 // `val x = r(…)` in a block, where `r` is a role of the project, binds the group of resources the call
@@ -350,4 +373,5 @@ private resolved(s: Stmt, isRole: (string) -> bool) -> Stmt = s match
   AsS(u, body, sp) -> AsS(u, stmts(body, isRole), sp)
   OnceS(body, n, sp) -> OnceS(stmts(body, isRole), n, sp)
   AtS(t, a, body, n, sp) -> AtS(t, a, stmts(body, isRole), n, sp)
+  TryS(ss, sp) -> TryS(ss.map(s -> s with {body = stmts(s.body, isRole)}), sp)
   other -> other

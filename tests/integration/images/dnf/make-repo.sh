@@ -5,6 +5,7 @@
 #                            python3-dnf-plugin-versionlock among them), and
 #     fettle-demo            1.0, 1.1 and 2.0, each providing `fettle-virtual`
 #     fettle-upkeep          1.0 and 1.1
+#     fettle-locked          1.0 and 1.1, for the test of a held package alone
 #     fettle-before          1.0
 #     fettle-after           1.0, which obsoletes fettle-before
 #     fettle-slow            1.0, whose install makes /run/fettle-slow and then takes five seconds
@@ -56,6 +57,7 @@ EOF
 
 for v in 1.0 1.1 2.0; do package base fettle-demo $v 'Provides: fettle-virtual'; done
 for v in 1.0 1.1; do package base fettle-upkeep $v; done
+for v in 1.0 1.1; do package base fettle-locked $v; done
 package base fettle-before 1.0
 package base fettle-after 1.0 'Obsoletes: fettle-before'
 package base fettle-slow 1.0 '' 'touch /run/fettle-slow; sleep 5'

@@ -19,6 +19,7 @@ import dev.avinlang.fettle.report.{
 }
 
 import dev.avinlang.fettle.runner.{HostWork, Rollout, fanOut}
+import dev.avinlang.fettle.select.{Selection, termsOf}
 import dev.avinlang.fettle.transport.{LocalTransport, Ran, Transport, TransportError}
 
 // The `once` block (decision 343): its checks, its place in the graph, and runs of several hosts, each
@@ -39,13 +40,15 @@ private class Breaking(word: string): Transport
   override close() -> Result[unit, TransportError] = inner.close()
 
 // How a run of several hosts goes: how many are at work at once, the rollout, the time each may take,
-// the hosts that have no plan and why, and the word in a script that breaks a host's connection.
+// the hosts that have no plan and why, the word in a script that breaks a host's connection, and the
+// part of the program it is of.
 private data Setting(
     parallel: int = 8,
     rollout: Rollout = Rollout(),
     limit: Option[Duration] = None,
     down: Map[string, Unplanned] = {},
     breaks: Map[string, string] = {},
+    part: Selection = Selection(),
 )
 
 // The program `lines`, `/T` in them written for `dir`, with an inventory applying its role `r` to
@@ -106,7 +109,7 @@ private hostOf(
         board = board,
         place = place,
       )
-      engine.draft(name, facts("debian12"), e.graph).map(d -> (engine, d)).mapErr(
+      engine.draft(name, facts("debian12"), e.graph, setting.part).map(d -> (engine, d)).mapErr(
         why -> Unplanned(name, NotPlanned, why)
       )
   hostStages(name, setting.limit, board, place, draft, () -> _ = t.close())
@@ -484,6 +487,40 @@ onceOrder()
   assertEq(order.take(2).sorted, ["old", "p1"])
   assertEq(order.drop(2), ["q1", "q2", "p2"])
 
+@test("once: a purge declared before the block still runs last on the host")
+oncePurgeLast()
+  val text = graphText(
+    [
+      "role r()", "  directory \"/srv/conf\"", "    purge = true", "  once", "    package \"q1\"",
+      "  package \"p2\"",
+    ]
+  )
+  val order = text.lines.takeWhile(l -> l != "edges:").filter(
+    l -> l.contains(". package") or l.contains(". purge")
+  ).map(l -> l.split("\"")(1))
+  assertEq(order, ["q1", "p2", "/srv/conf"])
+
+@test("once: where the host that was to do it failed, no host purges what it may still need")
+oncePurgeHeld()
+  val dir = scratchDir("once-purge")
+  for h in ["a", "b"]
+    _ = fs.createDirAll(s"$dir/conf-$h")
+    _ = fs.writeText(s"$dir/conf-$h/old", "old\n")
+  _ = fs.writeText(s"$dir/broken", "")
+  val lines = [
+    "role r()",
+    "  directory \"/T/conf-${host.name}\"",
+    "    purge = true",
+  ] ++ fragile.drop(1)
+  _ = fleet(dir, ["a", "b"], lines)
+  assertEq(fs.exists(s"$dir/conf-a/old"), true)
+  assertEq(fs.exists(s"$dir/conf-b/old"), true)
+  _ = fs.remove(s"$dir/broken")
+  _ = fleet(dir, ["a", "b"], lines)
+  assertEq(fs.exists(s"$dir/conf-a/old"), false)
+  assertEq(fs.exists(s"$dir/conf-b/old"), false)
+  _ = fs.removeDirAll(dir)
+
 @test("once: the word is a keyword only alone on its line")
 onceContextual()
   assertEq(
@@ -493,6 +530,272 @@ onceContextual()
     "",
   )
   assertEq(diagsOf(["role r()", "  val once = \"curl\"", "  package once"]), "")
+
+// --- In a `try` (decision 365) ------------------------------------------------------------------
+
+// A command `word`, at `indent`, whose run logs the host's name and the word and then runs `then_`.
+private says(indent: string, word: string, then_: string = "true") -> Vector[string] = [
+  s"${indent}command \"$word\"",
+  indent + "  run = sh\"echo ${host.name}:" + word + " >> /T/log; " + then_ + "\"",
+]
+
+// What `host` logged, in order.
+private heard(dir: string, host: string) -> string = textAt(s"$dir/log").lines.filter(
+  l -> l.startsWith(host + ":")
+).map(l -> l.split(":")(1)).mkString(" ")
+
+// An upgrade around a migration done once, which fails while `/T/broken` exists.
+private val rolling: Vector[string] = ["role r()", "  before"] ++ says("    ", "out") ++ ["  try"]
+  ++ says("    ", "upgrade", "touch /T/new-${host.name}")
+  ++ ["      creates = \"/T/new-${host.name}\"", "    once"]
+  ++ says("      ", "migrate", "test ! -e /T/broken && touch /T/migrated")
+  ++ ["        creates = \"/T/migrated\""]
+  ++ says("    ", "health", "touch /T/well-${host.name}")
+  ++ ["      creates = \"/T/well-${host.name}\"", "  rescue"]
+  ++ says("    ", "undo")
+  ++ ["  always"]
+  ++ says("    ", "back")
+
+private val orders: Vector[Setting] = [
+  Setting(),
+  Setting(parallel = 1),
+  Setting(rollout = Rollout(1, Some(3))),
+  Setting(rollout = Rollout(2, Some(3))),
+]
+
+@test(
+  "once in a try: one host does it at its place, the others at theirs, at any --parallel or batch"
+)
+onceInTry()
+  for hosts in [["a", "b"], ["a", "b", "c"]]
+    for s in orders
+      val dir = scratchDir("once-try")
+      val f = fleet(dir, hosts, rolling, s)
+      assertEq(heard(dir, "a"), "out upgrade migrate health back")
+      for h in hosts.drop(1)
+        assertEq(heard(dir, h), "out upgrade health back")
+      assertEq(f.applied.forall(h -> h.exists(x -> x.exists(a -> a.failed + a.skipped == 0))), true)
+      // Nothing is left to do, and nothing is owed.
+      val again = fleet(dir, hosts, rolling, s)
+      for k in 0..<hosts.length
+        assertEq(planOfHost(again, k, dir), [" no changes"])
+      _ = fs.removeDirAll(dir)
+
+@test("once in a try: where it fails, every host's own rescue and always run, and no host hangs")
+onceInTryFails()
+  for hosts in [["a", "b"], ["a", "b", "c"]]
+    for s in orders
+      val dir = scratchDir("once-try-fails")
+      _ = fs.writeText(s"$dir/broken", "")
+      val f = fleet(dir, hosts, rolling, s)
+      assertEq(heard(dir, "a"), "out upgrade migrate undo back")
+      for h in hosts.drop(1)
+        assertEq(heard(dir, h), "out upgrade undo back")
+      f.applied(1) match
+        Some(Ok(a)) ->
+          assertEq(a.outcomes(1), NotDone("a"))
+          assertEq(a.sections.map(x -> x.word), ["before", "rescue", "always"])
+        _ -> fail("the host was not applied")
+      _ = fs.removeDirAll(dir)
+
+@test("once in a try: a host with nothing of its own to do still answers, and rescues if told to")
+onceInTryIdle()
+  for s in orders
+    // Every host is upgraded and well: only the migration is left, for the first host alone.
+    val dir = scratchDir("once-try-idle")
+    for h in ["a", "b", "c"]
+      _ = fs.writeText(s"$dir/new-$h", "")
+      _ = fs.writeText(s"$dir/well-$h", "")
+    _ = fs.writeText(s"$dir/broken", "")
+    val f = fleet(dir, ["a", "b", "c"], rolling, s)
+    assertEq(heard(dir, "a"), "out migrate undo back")
+    assertEq(heard(dir, "b"), "undo back")
+    assertEq(heard(dir, "c"), "undo back")
+    // The plan of a host that only waits says what its sections would run for.
+    assertEq(
+      planOfHost(f, 1, dir),
+      [
+        " command migrate once, on a",
+        " * command undo only if the `try` at main.fettle:5 fails",
+        " * command back only if the `try` at main.fettle:5 fails",
+      ],
+    )
+    // The migration done, the first host has nothing to do either, and says so to the others.
+    _ = fs.remove(s"$dir/broken")
+    _ = fs.writeText(s"$dir/migrated", "")
+    _ = fs.remove(s"$dir/log")
+    _ = fs.remove(s"$dir/well-b")
+    _ = fleet(dir, ["a", "b", "c"], rolling, s)
+    assertEq(textAt(s"$dir/log"), "b:out\nb:health\nb:back\n")
+    _ = fs.removeDirAll(dir)
+
+@test("once in a try: a host whose before failed answers for the block it never reached")
+onceInTryBeforeFails()
+  for s in orders
+    val dir = scratchDir("once-try-before")
+    val lines = rolling.map(
+      l -> l.replace(":out >> /T/log; true", ":out >> /T/log; test ${host.name} != a")
+    )
+    _ = fleet(dir, ["a", "b", "c"], lines, s)
+    assertEq(heard(dir, "a"), "out undo back")
+    assertEq(heard(dir, "b"), "out upgrade undo back")
+    assertEq(heard(dir, "c"), "out upgrade undo back")
+    _ = fs.removeDirAll(dir)
+
+@test("once in a try: the others are told before the rescue of the host that failed is done")
+onceInTryToldFirst()
+  val dir = scratchDir("once-try-told")
+  _ = fs.writeText(s"$dir/broken", "")
+  // The first host's rescue waits until the second's has run.
+  val lines = rolling.map(
+    l -> l.replace(
+      ":undo >> /T/log; true",
+      ":undo >> /T/log; test ${host.name} = b || for i in 1 2 3 4 5 6 7 8 9 10; do grep -q b:undo /T/log && exit 0; sleep 1; done",
+    )
+  )
+  val f = fleet(dir, ["a", "b"], lines)
+  f.applied(0) match
+    Some(Ok(a)) -> assertEq(a.failed, 1)
+    _ -> fail("the host was not applied")
+  assertEq(heard(dir, "b"), "out upgrade undo back")
+  _ = fs.removeDirAll(dir)
+
+@test("once in a try: a host cut off after it, before its always, still owes the always")
+onceInTryCutOff()
+  val dir = scratchDir("once-try-cut")
+  val lines = rolling.map(
+    l -> l.replace(
+      "touch /T/well-",
+      "sleep ${if host.name == \"b\" then 30 else 0}; touch /T/well-",
+    )
+  )
+  val f = fleet(dir, ["a", "b"], lines, Setting(limit = Some(5.seconds)))
+  assertEq(ends(f)(1), "TimedOut")
+  assertEq(heard(dir, "b"), "out upgrade health")
+  assertEq(textAt(s"$dir/state-b/pending"), "{\"always\":\"command back\"}\n")
+  _ = fs.remove(s"$dir/log")
+  val again = fleet(dir, ["a", "b"], rolling)
+  assertEq(planOfHost(again, 0, dir), [" no changes"])
+  assert(
+    planOfHost(again, 1, dir).mkString("\n").contains(
+      "> command back always after the `try` at main.fettle:5 (pending from an earlier run)"
+    )
+  )
+  assertEq(textAt(s"$dir/log"), "b:out\nb:health\nb:back\n")
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "once in a try: --skip of it leaves nobody waiting, and --only it runs the sections around it"
+)
+onceInTryPart()
+  val terms = termsOf("command migrate").getOrElse([])
+  for s in orders
+    val dir = scratchDir("once-try-part")
+    _ = fleet(dir, ["a", "b"], rolling, s with {part = Selection([], terms)})
+    assertEq(heard(dir, "a"), "out upgrade health back")
+    assertEq(heard(dir, "b"), "out upgrade health back")
+    assertEq(fs.exists(s"$dir/migrated"), false)
+    _ = fs.remove(s"$dir/log")
+    _ = fs.writeText(s"$dir/broken", "")
+    _ = fleet(dir, ["a", "b"], rolling, s with {part = Selection(terms, [])})
+    assertEq(heard(dir, "a"), "out migrate undo back")
+    assertEq(heard(dir, "b"), "undo back")
+    _ = fs.removeDirAll(dir)
+
+@test("once: mayFail on its resource lets it fail on the others too, each by its own mayFail")
+onceMayFail()
+  val lines = [
+    "role r()",
+    "  val done = once",
+    "    command \"warm\"",
+    "      run = sh\"echo ${host.name}:warm >> /T/log; exit 1\"",
+    "      always = true",
+    "      mayFail = host.name != \"c\"",
+  ] ++ says("  ", "next") ++ ["    always = true", "    after done"]
+  for s in orders
+    val dir = scratchDir("once-may-fail")
+    val f = fleet(dir, ["a", "b", "c"], lines, s)
+    assertEq(heard(dir, "a"), "warm next")
+    assertEq(heard(dir, "b"), "next")
+    assertEq(heard(dir, "c"), "")
+    f.applied(1) match
+      Some(Ok(a)) -> assertEq((a.failed, a.allowed, a.skipped), (0, 1, 0))
+      _ -> fail("the host was not applied")
+    _ = fs.removeDirAll(dir)
+
+@test(
+  "a try in a once: its sections run on the host that does it, which answers when they are done"
+)
+tryInOnce()
+  val lines = ["role r()", "  once", "    before"] ++ says("      ", "lock") ++ ["    try"]
+    ++ says("      ", "migrate", "test ! -e /T/broken && touch /T/migrated")
+    ++ ["        creates = \"/T/migrated\"", "    always"]
+    ++ says("      ", "unlock", "sleep 1; touch /T/unlocked")
+    ++ says("  ", "next", "test -e /T/unlocked")
+    ++ ["    always = true"]
+  for s in orders
+    val dir = scratchDir("try-in-once")
+    val f = fleet(dir, ["a", "b", "c"], lines, s)
+    assertEq(heard(dir, "a"), "lock migrate unlock next")
+    assertEq(heard(dir, "b"), "next")
+    assertEq(heard(dir, "c"), "next")
+    assertEq(f.applied.forall(h -> h.exists(x -> x.exists(a -> a.failed == 0))), true)
+    assertEq(
+      planOfHost(f, 1, dir).filter(l -> l.contains("lock")),
+      [],
+    )
+    _ = fs.removeDirAll(dir)
+  val dir = scratchDir("try-in-once-fails")
+  _ = fs.writeText(s"$dir/broken", "")
+  _ = fleet(dir, ["a", "b", "c"], lines)
+  assertEq(heard(dir, "a"), "lock migrate unlock")
+  assertEq(heard(dir, "b") + heard(dir, "c"), "")
+  _ = fs.removeDirAll(dir)
+
+@test("once: in a before, rescue or always, itself or through a role, it is E0495")
+onceInSection()
+  for word in ["before", "rescue", "always"]
+    val block = (body: Vector[string]) ->
+      if word == "before" then ["  before"] ++ body ++ ["  try", "    package \"p\""]
+      else ["  try", "    package \"p\"", s"  $word"] ++ body
+    assert(
+      diagsOf(["role r()"] ++ block(["    once", "      package \"q\""])).contains(
+        "E0495 a `before`, `rescue` or `always` runs on each host for itself"
+      )
+    )
+    assert(
+      graphText(
+        ["role r()"] ++ block(["    inner()"]) ++ [
+          "",
+          "role inner()",
+          "  once",
+          "    package \"q\"",
+        ]
+      ).contains("E0495")
+    )
+  assertEq(
+    diagsOf(
+      ["role r()", "  try", "    once", "      package \"p\"", "  always", "    package \"q\""]
+    ),
+    "",
+  )
+  // A section names no block outside it as a trigger's source.
+  assert(
+    diagsOf(
+      [
+        "role r()", "  val done = once", "    package \"p\"", "  try", "    package \"q\"",
+        "  always", "    service \"s\"", "      running = true", "      on done -> restart",
+      ]
+    ).contains("E0493")
+  )
+
+@test("once in a try: fmt prints the blocks as written")
+onceInTryFormatted()
+  val text = "role r()\n  try\n    val done = once\n      package \"curl\"\n\n    // On every host.\n    package \"jq\"\n      after done\n  always\n    package \"git\"\n"
+  assertEq(reformat(text), text)
+  assertEq(reformat(text.replace("= once", "=   once")), text)
+  val inside = "role r()\n  once\n    try\n      package \"curl\"\n    always\n      package \"git\"\n"
+  assertEq(reformat(inside), inside)
 
 @test("once: fmt prints the block and its binding as written")
 onceFormatted()

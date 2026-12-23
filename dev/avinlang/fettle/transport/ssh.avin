@@ -9,6 +9,7 @@ import avin.threads.{Mutex}
 import avin.time.{Duration, seconds}
 import dev.avinlang.fettle.localfile
 import dev.avinlang.fettle.shell.{quote}
+import dev.avinlang.fettle.terminal.{visible}
 import dev.avinlang.ssh
 
 // Where an SSH transport goes and how it logs in. What it leaves out, the SSH configuration
@@ -70,7 +71,7 @@ impl SshPlan
 // share the terminal.
 askPassphrase(key: string) -> Option[string] = process.env("FETTLE_SSH_PASSPHRASE") match
   Some(p) -> Some(p)
-  None -> asking.with(_ -> io.readSecret(s"Passphrase for $key: ").ok)
+  None -> asking.with(_ -> io.readSecret(visible(s"Passphrase for $key: ")).ok)
 
 // The passphrases `ask` gave for a host's first connection, for the connections made again after the
 // host restarts: a key is asked about once, and no key is once the first connection is made (`done`),
@@ -398,6 +399,12 @@ class SshTransport(private val session: ssh.Session, val where: string): Transpo
     closed = true
     session.close().mapErr(e -> TransportError(s"ssh $where: ${e.message}"))
 
+// `line` without the carriage returns at its end. A terminal puts one before a line end, and where
+// sudo runs its command on a terminal of its own (`use_pty`) while its input is a pipe, each of the two
+// terminals puts one.
+withoutReturns(line: string) -> string =
+  if line.endsWith("\r") then withoutReturns(line.stripSuffix("\r")) else line
+
 // A script an `SshTransport` keeps running on a channel of its own.
 private class SshHolding(private val running: ssh.Exec, private val where: string): Holding
   private val pending = Buffer[byte]()
@@ -411,7 +418,7 @@ private class SshHolding(private val running: ssh.Exec, private val where: strin
       if end >= 0
         val text = string.fromUtf8Lossy(pending.slice(0, end).toArray())
         pending.trimStart(end + 1)
-        return Ok(Some(text.stripSuffix("\r")))
+        return Ok(Some(withoutReturns(text)))
       if ended or closed
         if pending.isEmpty then return Ok(None)
         val text = string.fromUtf8Lossy(pending.toArray())

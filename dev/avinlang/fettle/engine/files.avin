@@ -354,12 +354,20 @@ class FileProvider(): Provider
     _ = validateLine(node)?
     val content = contentOf(node, ctx)?
     f.kind match
-      "absent" -> Ok(Delta(Create, content.map(c -> c.shown).getOrElse("empty"), [], None, probed))
+      "absent" -> Ok(
+        Delta(
+          Create,
+          content.map(c -> c.shown).getOrElse("empty") + secretMode(node),
+          [],
+          None,
+          probed,
+        )
+      )
       "link" ->
         Ok(
           Delta(
             Modify,
-            "replace the symlink with a file",
+            "replace the symlink with a file" + secretMode(node),
             [FieldChange("type", "symlink", "file")],
             None,
             probed,
@@ -376,7 +384,9 @@ class FileProvider(): Provider
               (
                 Some(after),
                 Some(before),
-              ) if not c.secret and textOf(before.utf8).isDefined and not before.contains("\u{FFFD}") ->
+              ) if not c.secret and textOf(
+                before.utf8
+              ).isDefined and not before.contains("\u{FFFD}") ->
                 Some((before, after))
               _ -> None
             diff = shownDiff
@@ -409,7 +419,7 @@ class FileProvider(): Provider
     body.write("trap 'rm -f \"$t\"' EXIT\n")
     body.write("cat >\"$t\"\n")
     val existing = if f.kind == "file" then Some(f) else None
-    body.write(attributeLines(node, "\"$t\"", existing, 420, ctx.root)?)
+    body.write(attributeLines(node, "\"$t\"", existing, newFileMode(node), ctx.root)?)
     validateLine(node)? match
       Some(v) -> body.write(v + "\n")
       None -> ()

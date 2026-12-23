@@ -23,7 +23,8 @@ private class PkgHost(val ssh: SshTransport, val alias: string, val dir: string,
   sh(script: string) -> string = outOf(root, script)
 
   // The role's body, for the runs that follow.
-  body(lines: Vector[string]) = writeProject(dir, direct(alias, kh).get, "Sudo", lines)
+  body(lines: Vector[string], become: string = "Sudo") =
+    writeProject(dir, direct(alias, kh).get, become, lines)
 
   // The exit status of `fettle plan` and of `fettle apply --yes`.
   plan() -> int = planCommand(boxArgs(dir, kh))
@@ -126,44 +127,58 @@ holdDebian()
   _ = h.sh(s"rm -f $mark; apt-get purge -y hello >/dev/null 2>&1")
   h.close()
 
-// `fettle-upkeep` 1.0 on the dnf target `alias` held with versionlock, left alone by an `upgrade`
+// `fettle-locked` 1.0 on the dnf target `alias` held with versionlock, left alone by an `upgrade`
 // though 1.1 is in the repository, and released. `plugin` is what dnf needs for `versionlock`: on
 // dnf4 the package that gives it, which a hold cannot be planned without.
 private holdDnfOn(alias: string, plugin: Option[string])
   val h = pkgHost(alias) match
     Some(x) -> x
     None -> return
+  val lock = dnfLock(h.root)
   _ = h.sh(
-    "dnf versionlock delete fettle-upkeep >/dev/null 2>&1; rpm -e fettle-upkeep >/dev/null 2>&1\n" + "cd /srv/fettle/base && rpm -i fettle-upkeep-1.0-1.noarch.rpm"
+    "dnf versionlock delete fettle-locked >/dev/null 2>&1; rpm -e fettle-locked >/dev/null 2>&1\n" + "cd /srv/fettle/base && rpm -i fettle-locked-1.0-1.noarch.rpm"
   )
   val first = plugin match
     Some(p) ->
       _ = h.sh(s"rpm -e $p >/dev/null 2>&1")
-      h.body(["package \"fettle-upkeep\"", "  hold = true"])
+      h.body(["package \"fettle-locked\"", "  hold = true"])
       assertEq(h.plan(), 1)
       [s"package \"$p\""]
     None -> []
-  h.body(first ++ ["package \"fettle-upkeep\"", "  hold = true"])
-  assert(h.planned().contains("~ package fettle-upkeep hold"))
+  h.body(first ++ ["package \"fettle-locked\"", "  hold = true"])
+  assert(h.planned().contains("~ package fettle-locked hold"))
   h.converges()
-  assert(h.sh("dnf -q versionlock list").contains("fettle-upkeep"))
+  assert(h.sh("dnf -q versionlock list").contains("fettle-locked"))
+  // The login user reads the lock too, and with no metadata in dnf's cache.
+  _ = h.sh("dnf clean all")
+  h.body(["package \"fettle-locked\"", "  hold = true"], "NoBecome")
+  assertEq(h.plan(), 0)
+  h.body(["package \"fettle-locked\"", "  hold = false"], "NoBecome")
+  assert(h.planned().contains("~ package fettle-locked unhold"))
   // An upgrade leaves the held package at 1.0.
-  h.body(first ++ ["package \"fettle-upkeep\"", "  hold = true", "upgrade \"safe\""])
-  assertEq(h.planned().contains("fettle-upkeep 1.0-1 -> 1.1-1"), false)
-  h.body(first ++ ["package \"fettle-upkeep\"", "  hold = false"])
-  assert(h.planned().contains("~ package fettle-upkeep unhold"))
+  h.body(first ++ ["package \"fettle-locked\"", "  hold = true", "upgrade \"safe\""])
+  assertEq(h.planned().contains("fettle-locked 1.0-1 -> 1.1-1"), false)
+  h.body(first ++ ["package \"fettle-locked\"", "  hold = false"])
+  assert(h.planned().contains("~ package fettle-locked unhold"))
   h.converges()
-  assertEq(h.sh("dnf -q versionlock list").contains("fettle-upkeep"), false)
+  assertEq(h.sh("dnf -q versionlock list").contains("fettle-locked"), false)
   // Released, the upgrade takes it to 1.1.
   h.body(["upgrade \"safe\""])
-  assert(h.planned().contains("~ fettle-upkeep 1.0-1 -> 1.1-1"))
-  _ = h.sh("rpm -e fettle-upkeep >/dev/null 2>&1")
+  assert(h.planned().contains("~ fettle-locked 1.0-1 -> 1.1-1"))
+  _ = h.sh("rpm -e fettle-locked >/dev/null 2>&1")
+  lock.release()
   h.close()
 
-@test("ssh target: package extras: held with versionlock, kept from upgrade, released on fedora44")
+@test(
+    "ssh target: package extras: held with versionlock, kept from upgrade, released on fedora44",
+    timeout: 300,
+)
 holdFedora() = holdDnfOn("fettle-fedora44", None)
 
-@test("ssh target: package extras: held with versionlock, kept from upgrade, released on rocky9")
+@test(
+    "ssh target: package extras: held with versionlock, kept from upgrade, released on rocky9",
+    timeout: 300,
+)
 holdRocky() = holdDnfOn("fettle-rocky9", Some("python3-dnf-plugin-versionlock"))
 
 // `figlet` on alpine3 installed pinned in apk's world, released, and removed.

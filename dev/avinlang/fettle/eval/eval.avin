@@ -9,8 +9,8 @@ import dev.avinlang.fettle.check.{
   Names, Unopened, Unreadable, VaultNames, base64Of, base64Text, baseName, builtinData,
   connectionFields, dirName, boolOf, digestHex, formEncoded, inNetworkOf, isIpAddress, jsonValueOf,
   networkOf, saltProblem, sha512Crypt, shellQuoted, textLines, urlEncoded, indentedLine, indentText,
-  intOf, negativeIndent, joinPaths, leavesPackage, packageOf, quotedPattern, regexOf, sha256Hex,
-  splitText, templatePath, vaultPath, commentText, managedText
+  intOf, negativeIndent, joinPaths, leavesPackage, linkOutText, packageOf, quotedPattern, regexOf,
+  sha256Hex, splitText, templatePath, vaultPath, commentText, managedText
 }
 
 import avin.regex.{Match, MatchError, Regex}
@@ -18,7 +18,7 @@ import dev.avinlang.json.{Json}
 
 import dev.avinlang.fettle.kinds.{
   ContentT, FieldType, KindSpec, ListT, MapT, OneOrListT, PathT, ReplacementT, StringT, kindNamed,
-  noRemove, normalAbsolute
+  noRemove, normalAbsolute, commandGuards, nestedTry, outsideSection, sectionOnce, sectionReboot
 }
 
 import dev.avinlang.fettle.localfile.{TreeEntry, walkTree}
@@ -30,16 +30,18 @@ import dev.avinlang.fettle.graph.{
   SecretV, SetV, SizeV, StrV, Value, VariantV, Version, VersionV, compareVersions, versionError
 }
 
+import dev.avinlang.fettle.project.{linkOut}
+
 import dev.avinlang.fettle.syntax.{
   ActionS, AfterS, AltP, ApplyD, Arg, Arm, AscribeE, AsS, AssertS, BinaryE, BindP, BoolE, CallE,
-  AtS, CallS, CmdE, ConnectD, commandWords, DataD, DataDecl, Decl, Diagnostic, DurationE, Expr,
-  ExprP, FailE, FieldE, FieldInit, FieldS, FnD, FnDecl, ForE, ForS, GroupD, GroupDecl, HostDecl,
-  IfE, IfS, IntE, IsE, KindDecl, LambdaE, LineP, ListE, LitP, MapE, MatchE, MatchS, ModeE, NameE,
-  NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, Pos, ReE, RefT,
-  ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, ShE, SizeE, SourceFile, Span, Stmt, StrE,
-  StrPart, Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValDecl, ValS,
-  Variant, VariantP, WildP, WithE, lambdaNames, mentions, patternNames, qualified, ProgramKinds,
-  ProgramTypes, shellHoles
+  CallS, CmdE, ConnectD, commandWords, DataD, DataDecl, Decl, Diagnostic, DurationE, Expr, ExprP,
+  FailE, FieldE, FieldInit, FieldS, FnD, FnDecl, ForE, ForS, GroupD, GroupDecl, HostDecl, IfE, IfS,
+  IntE, IsE, KindDecl, LambdaE, LineP, ListE, LitP, MapE, MatchE, MatchS, ModeE, NameE, NamedT,
+  ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, Pos, ReE, RefT,
+  ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, Section, ShE, SizeE, SourceFile, Span, Stmt,
+  StrE, StrPart, Template, TextP, TryS, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValDecl,
+  ValS, Variant, VariantP, WildP, WithE, ValE, lambdaNames, mentions, patternNames, qualified,
+  ProgramKinds, ProgramTypes, shellHoles, AtS
 }
 
 // The evaluator: a checked program, the inventory in it and one host's facts, into that host's
@@ -64,7 +66,7 @@ data Evaluated(
 
 // A trigger, of `action` on the resource at `target` and written at `span`, that names a value bound
 // after it: the resources its sources name so far, and the names not yet bound.
-// `at` is the graph `target` is in: the host's own, 0, or an `at` block's, by its number.
+// `at` is the place in `Evaluator.graphs` of the graph `target` is in, 0 for the host's own.
 data LaterOn(
     found: List[Ref],
     names: List[string],
@@ -77,9 +79,9 @@ data LaterOn(
 // A resource as a value names it: its identity, and the graph it is in, as `LaterOn.at`.
 data Ref(id: ResourceId, at: int)
 
-// A graph being built for an `at` block: its builder, the host it is for, and the index of its node in
-// the host's own graph.
-private data Block(builder: GraphBuilder, target: string, node: int)
+// An `at` block: the place of its graph, the host it is for, the place of the graph it stands in, the
+// host's own or a section's, and the index of its node there.
+private data Block(at: int, target: string, home: int, node: int)
 
 // The kinds a program declares, as the resources of an `at` block at `target` ask them: `host` in
 // their bodies is that target.
@@ -146,11 +148,17 @@ class Evaluator(
     val packages: List[(string, string)] = [],
 ): OwnKinds
   private val diagnostics = Buffer[Diagnostic]()
-  // The graph being built: the host's own, or in an `at` block that of the block, by its number in
-  // `blocks`, from 1; 0 is the host's.
-  private var builder = GraphBuilder()
-  private val own = builder
+  // The graphs being built: the host's own, first, then those of the `at` blocks and of the sections of
+  // a `try`, each known by its place here.
+  private val graphs = Buffer(GraphBuilder())
+  // The graph resources are being declared in, and the place of it.
+  private var builder = graphs(0)
   private var at = 0
+  // The graph of the host itself they belong to: the same one, or in an `at` block that around it.
+  private var home = 0
+  // The graphs around the section of a `try` being evaluated, innermost first, whose resources its
+  // values may still read.
+  private var around: List[int] = []
   private val blocks = Buffer[Block]()
   // Whether an `at` block is being run, one at the host itself too.
   private var inAt = false
@@ -195,7 +203,7 @@ class Evaluator(
   private var once = ""
   // For each block being run, innermost last, the triggers written in it or in a block inside it
   // that name a value the block binds after them (decision 233), made once the block has bound it.
-  private val laterOns = Buffer[Buffer[LaterOn]]()
+  private var laterOns = Buffer[Buffer[LaterOn]]()
 
   run(
       hostName: string,
@@ -240,13 +248,7 @@ class Evaluator(
               for c in a.calls
                 callStatement(c, env, "")
           _ -> ()
-    for b in blocks
-      if not stopped then b.builder.expandTrees(listTree)
-      own.fill(b.node, b.builder.finish())
-      diagnostics ++= b.builder.diagnostics
-    if not stopped then own.expandTrees(listTree)
-    val g = own.finish()
-    diagnostics ++= own.diagnostics
+    val g = finished(0)
     Evaluated(
       g,
       diagnostics.toVector,
@@ -832,6 +834,7 @@ class Evaluator(
       x match
         NameE(n, ns) if not laterOns.isEmpty and not visible(n, ns, env) -> later += n
         _ -> now ++= refsOf(expr(x, env))
+    inSection(now.toList, "on", span)
     if later.isEmpty then wire(now.toList, at, target, action, span)
     else laterOns.last += LaterOn(now.toList, later.toList, target, action, span, at)
 
@@ -839,14 +842,17 @@ class Evaluator(
   // `sources`. In an `at` block a source of the declaring host's is a trigger of the block there, whose
   // action names the resource's (`actionLine`), and comes before the block (decision 342).
   private wire(sources: List[Ref], at: int, target: int, action: string, span: Span)
-    val b = if at == 0 then own else blocks(at - 1).builder
-    val near = sources.filter(r -> r.at == at).flatMap(r -> b.find(r.id).toList)
-    val far = if at == 0 then [] else sources.filter(r -> r.at == 0).flatMap(
-      r -> own.find(r.id).toList
+    val b = graphs(at)
+    val inside = blocks.find(k -> k.at == at)
+    val near = sources.filter(
+      r -> inside.forall(k -> r.at != k.home)
+    ).flatMap(r -> found(r, at).toList)
+    val far = inside.toList.flatMap(
+      k -> sources.filter(r -> r.at == k.home).flatMap(r -> graphs(k.home).find(r.id).toList)
     )
     if far.isEmpty or not near.isEmpty then b.trigger(near, target, action, span)
     if far.isEmpty then return
-    val node = blocks(at - 1).node
+    val (own, node) = (graphs(inside.get.home), inside.get.node)
     if far.contains(node)
       error(
         "E0405",
@@ -860,9 +866,12 @@ class Evaluator(
       own.order(f, node, Calls, span)
 
   // The resources of `refs` that are in the graph being built: one of another host orders nothing.
-  private placed(refs: List[Ref]) -> List[int] = refs.filter(r -> r.at == at).flatMap(
-    r -> builder.find(r.id).toList
-  )
+  private placed(refs: List[Ref]) -> List[int] = refs.flatMap(r -> found(r, at).toList)
+
+  // The index in the graph `at` of the resource `r` names. A section of a `try` may declare again what
+  // is declared around it, and then a name of that one stands for the section's own.
+  private found(r: Ref, at: int) -> Option[int] =
+    if r.at == at or around.contains(r.at) then graphs(at).find(r.id) else None
 
   // Whether the name `n`, written at `at`, has a value in `env`, as `name` finds it.
   private visible(n: string, at: Span, env: List[(string, Value)]) -> bool =
@@ -886,6 +895,7 @@ class Evaluator(
     CallS(call, after, name, sp) ->
       val ids = callStatement(call, env, user)
       for a in after
+        inSection(refsOf(expr(a, env)), "after", sp)
         for from in placed(refsOf(expr(a, env)))
           for id in ids
             builder.find(id).foreach(to -> builder.order(from, to, After, sp))
@@ -917,6 +927,7 @@ class Evaluator(
       block(body, env, who)
       env
     OnceS(body, name, sp) ->
+      if not around.isEmpty then error("E0495", sectionOnce, sp, "a `once` block in a section")
       val ids = onceBlock(body, env, user, sp)
       if name.isEmpty then env else (name, GroupV(ids, at)) :: env
     AtS(target, alias, body, name, sp) ->
@@ -927,6 +938,20 @@ class Evaluator(
       for t in targetsOf(target, env)
         if not stopped then ids ++= atBlock(t, alias, body, env, user, sp)
       if name.isEmpty then env else (name, GroupV(ids.toList, at)) :: env
+    TryS(sections, sp) ->
+      if not around.isEmpty then error("E0494", nestedTry, sp, "a `try` in a section")
+      // Plans and reports name the block by the line of its `try`, whatever stands before it.
+      builder.openTry(sections.find(s -> s.word == "try").map(s -> s.span).getOrElse(sp), once)
+      // The sections stand in the order they run, but `try` declares what the others go around.
+      for s in sections
+        if s.word == "try" then block(s.body, env, user)
+      val sides = ["before", "rescue", "always"].map(
+        w -> sections.find(s -> s.word == w).map(
+          s -> section(s, env, user)
+        ).getOrElse(Graph([], [], []))
+      )
+      builder.closeTry(sides(0), sides(1), sides(2))
+      env
     AssertS(c, message, sp) ->
       // A condition or a message that stops on its own (`fail`, an overflow) has reported already.
       if not truth(expr(c, env)) and not stopped
@@ -1006,10 +1031,12 @@ class Evaluator(
       return mine
     // Blocks at one target are told apart by their order, those of a `once` block within it.
     val before = blocks.count(
-      b -> b.target == target and own.nodeAt(b.node).once == once
+      b -> b.home == home and b.target == target and builder.nodeAt(b.node).once == once
     )
     val key = Buffer[string]()
     if not once.isEmpty then key += once
+    // One in a section is told apart from those around the section, which are other steps.
+    if home > 0 then key += s"in $home"
     if before > 0 then key += s"#${before + 1}"
     val id = ResourceId(
       atKind,
@@ -1017,22 +1044,38 @@ class Evaluator(
       if key.isEmpty then None else Some(key.mkString(" ")),
       if before > 0 then Some(s"#${before + 1}") else Some(""),
     )
+    val own = builder
     val node = own.add(Node(id, [], span, user, calls = [calling], once = once))
-    val (outer, around) = (made, once)
+    val (outer, outerOnce) = (made, once)
     made = Buffer[ResourceId]()
     once = ""
-    builder = GraphBuilder()
-    blocks += Block(builder, target, node)
-    at = blocks.length
+    enter()
+    blocks += Block(at, target, home, node)
     block(body, named, user)
-    at = 0
     builder = own
-    once = around
+    at = home
+    once = outerOnce
     made = outer
     made += id
     inAt = false
     own.barrier(node, [node], span)
     [id]
+
+  // Starts a graph, in which what is evaluated next is declared.
+  private enter()
+    builder = GraphBuilder()
+    at = graphs.length
+    graphs += builder
+
+  // The graph at the place `at`, with those of the `at` blocks that stand in it.
+  private finished(at: int) -> Graph
+    val b = graphs(at)
+    for k in blocks
+      if k.home == at then b.fill(k.node, finished(k.at))
+    if not stopped then b.expandTrees(listTree)
+    val g = b.finish()
+    diagnostics ++= b.diagnostics
+    g
 
   // The `host` of the target `name` of an `at` block, with no vars, as `apply all` sees one. Where its
   // facts are not given it is noted as wanted and evaluation stops, to be done again with them;
@@ -1093,6 +1136,40 @@ class Evaluator(
     builder.barrier(start, mine.flatMap(id -> builder.find(id).toList).toVector.distinct, span)
     mine
 
+  // The graph of the section `s` of a `try`: its resources are its own, apart from the program's, and
+  // of no `once` block: the host that runs the section applies them.
+  private section(s: Section, env: List[(string, Value)], user: string) -> Graph
+    val (outer, outerAround, outerOns, outerMade) = (builder, around, laterOns, made)
+    val (outerOnce, outerAt, outerHome) = (once, at, home)
+    once = ""
+    around = at :: around
+    enter()
+    home = at
+    laterOns = Buffer[Buffer[LaterOn]]()
+    made = Buffer[ResourceId]()
+    block(s.body, env, user)
+    val g = finished(at)
+    builder = outer
+    at = outerAt
+    home = outerHome
+    around = outerAround
+    laterOns = outerOns
+    made = outerMade
+    once = outerOnce
+    g.nodes.flatMap(n -> n :: n.block.map(b -> b.nodes.toList).getOrElse([])).find(
+      n -> n.id.kind == "reboot"
+    ).foreach(
+      n -> error("E0494", sectionReboot(s.word), n.span, "a `reboot` in a section")
+    )
+    g
+
+  // Reports a resource among `refs`, which `what` of a section names, that is declared outside it.
+  private inSection(refs: List[Ref], what: string, span: Span)
+    if not around.isEmpty
+      refs.find(r -> r.at != home and found(r, at).isEmpty).foreach(
+        r -> error("E0493", outsideSection(what, r.id.shown), span, "declared outside the section")
+      )
+
   // Declares a resource: its title and fields evaluated, its references, triggers and `after`s made
   // edges. Answers its identity.
   private resource(r: ResourceDecl, env: List[(string, Value)], user: string) -> ResourceId
@@ -1128,7 +1205,15 @@ class Evaluator(
         OnS(sources, action, sp) -> ons += (sources, action, sp)
         AfterS(refs, sp) -> afters += (refs.flatMap(x -> refsOf(expr(x, env))), sp)
         _ -> ()
-    val fields = spec.allFields.flatMap(f -> given.get(f.name).map((v, _) -> (f.name, v)).toList)
+    val written = spec.allFields.flatMap(f -> given.get(f.name).map((v, _) -> (f.name, v)).toList)
+    // A section's command runs because its block does, so it needs no guard to say when.
+    val free = not around.isEmpty
+      and r.kind == "command"
+      and ons.isEmpty
+      and not commandGuards.exists(
+        f -> given.contains(f)
+      )
+    val fields = if free then written ++ [("always", BoolV(true))] else written
     val id = identityOf(r.kind, title, fields)
     val index = builder.add(Node(id, fields, r.span, user, calls = [calling], once = once))
     made += id
@@ -1140,6 +1225,7 @@ class Evaluator(
     for (sources, action, sp) in ons
       trigger(sources, env, index, action, sp)
     for (refs, sp) in afters
+      inSection(refs, "after", sp)
       for from in placed(refs)
         builder.order(from, index, After, sp)
     id
@@ -1180,6 +1266,9 @@ class Evaluator(
       BinaryE(_, l, r, _) ->
         replacementParts(l, ps, env, out)
         replacementParts(r, ps, env, out)
+      ValE(p, t, value, body, _) -> boundBy(p, t, value, env) match
+        Some(bound) -> replacementParts(body, ps, bound ++ env, out)
+        None -> ()
       _ -> out += StrV(text(expr(e, env)))
 
   // Declares a resource of the kind the program knows as `kind`: its title is its first parameter's value
@@ -1229,8 +1318,14 @@ class Evaluator(
     // Every kind's resource has `present`, `true` unless it is set (decision 277), held where it is
     // set as a built-in's is.
     val fields = bound ++ given.get("present").map(v -> ("present", v)).toList
-      ++ given.get("timeout").map(v -> ("timeout", v)).toList
-      ++ ["unless", "onlyIf"].flatMap(g -> given.get(g).map(v -> (g, v)).toList)
+      ++ [
+        "timeout",
+        "retries",
+        "delay",
+        "unless",
+        "onlyIf",
+        "mayFail",
+      ].flatMap(g -> given.get(g).map(v -> (g, v)).toList)
     // The kind's `key` parameters identify it beside its title (decision 268).
     val keys = k.keyParams.map(
       p -> (p.name, bound.find((n, _) -> n == p.name).map((_, v) -> text(v)).getOrElse(""))
@@ -1258,6 +1353,7 @@ class Evaluator(
     for (sources, action, sp) in ons
       trigger(sources, env, index, action, sp)
     for (list, sp) in afters
+      inSection(list, "after", sp)
       for from in placed(list)
         builder.order(from, index, After, sp)
     // The services the kind's probe needs running order it after them, once every resource is known
@@ -1309,6 +1405,11 @@ class Evaluator(
         "leaves the package",
       )
       return NoneV
+    linkOut(dir, rel) match
+      Some(link) ->
+        error("E0324", linkOutText(rel, link), at, "leads out of the package")
+        return NoneV
+      None -> ()
     PathV(normalAbsolute(s"$dir/$rel"))
 
   private normalPath(p: string, at: Span) -> string
@@ -1387,6 +1488,22 @@ class Evaluator(
         error("E0315", text(expr(m, env)), s, "`fail`")
         NoneV
       IsE(x, p, _) -> BoolV(matchPattern(p, expr(x, env)).isDefined)
+      ValE(p, t, value, body, _) -> boundBy(p, t, value, env) match
+        Some(bound) -> expr(body, bound ++ env)
+        None -> NoneV
+
+  // What `val p[: t] = value` binds, or none, with an error, where the value does not match.
+  private boundBy(
+      p: Pattern,
+      t: Option[TypeExpr],
+      value: Expr,
+      env: List[(string, Value)],
+  ) -> Option[List[(string, Value)]]
+    val v = declaredAs(expr(value, env), t)
+    val bound = matchPattern(p, v)
+    if bound.isEmpty and not stopped
+      error("E0312", s"this value does not match the pattern: ${v.shown}", p.extent)
+    bound
 
   // A record field's value after `with`: the new one where `fields` sets it.
   private updated(
@@ -1457,7 +1574,7 @@ class Evaluator(
     VariantV(_, _, fs) -> fs.find((k, _) -> k == f).map((_, v) -> v).getOrElse(NoneV)
     RefV(id, b) ->
       touched += Ref(id, b)
-      val holder = if b == 0 then own else blocks(b - 1).builder
+      val holder = graphs(b)
       // A declared kind's resource holds every parameter, its title's too, as a field, and
       // `present` where it is set, `true` where it is not (decision 277).
       val spec = kindNamed(id.kind) match
@@ -1676,7 +1793,12 @@ class Evaluator(
       _ -> NoneV
     FieldE(NameE("secret", _), fn, _) ->
       val given = args.map(a -> expr(a.value, env))
-      if fn == "literal" or fn == "concat" then SecretV(fn, given)
+      if fn == "literal" then SecretV(fn, given)
+      else if fn == "concat"
+        // A list's elements are joined where the list stands.
+        SecretV(fn, given.flatMap(v -> v match
+          ListV(xs) -> xs
+          other -> [other]))
       else SecretV(s"$fn ${given.map(v -> text(v)).mkString(" ")}", [])
     FieldE(target, method, ms) -> methodCall(expr(target, env), method, args, ms, env)
     NameE(n, ns) ->

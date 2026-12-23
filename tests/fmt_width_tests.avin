@@ -1,0 +1,164 @@
+module tests
+
+import dev.avinlang.fettle.fmt.{sameProgram}
+import dev.avinlang.fettle.syntax.{parseSource}
+
+// Lines `fettle fmt` once left over 80 columns (decision 382): an `if`, a `match`, a `fail` or a
+// `for` inside brackets, a `match` that its header pushes past the edge, an operand in parentheses,
+// and the lines that open a block.
+
+private val wideA: string = "a".repeat(30)
+private val wideB: string = "b".repeat(30)
+
+// `text` formatted: stable, and every line of it at most 80 columns.
+private narrow(text: string) -> string
+  val out = stable(text)
+  for l in out.split("\n")
+    if l.charCount > 80 then fail(s"${l.charCount} columns: $l")
+  out
+
+@test("an `if` in a list that does not fit goes over lines, its `else` under it")
+ifInList()
+  assertEq(
+    narrow(s"val x = [if enabled && allowed then \"$wideA\" else \"$wideB\", \"c\"]\n"),
+    s"val x = [\n  if enabled && allowed then \"$wideA\"\n  else \"$wideB\",\n  \"c\",\n]\n",
+  )
+  assertEq(
+    narrow(s"val x = [if p then \"$wideA\" else if q then \"$wideB\" else \"c\", \"d\"]\n"),
+    s"val x = [\n  if p then \"$wideA\"\n  else if q then \"$wideB\"\n  else \"c\",\n  \"d\",\n]\n",
+  )
+
+@test("an `if` in brackets with a branch too long for its line has each branch under it")
+ifBranchesInList()
+  assertEq(
+    narrow(s"val x = [if enabled then [\"$wideA\", \"$wideB\", \"c\"] else [\"$wideB\"], []]\n"),
+    s"val x = [\n  if enabled then\n    [\"$wideA\", \"$wideB\", \"c\"]\n  else\n    [\"$wideB\"],\n  [],\n]\n",
+  )
+
+@test(
+  "an `if` for a map's value, a named argument, a `with`'s field or a lambda goes under its head"
+)
+ifUnderHead()
+  val lines = s"if p then \"$wideA$wideA\"\n    else \"$wideB\""
+  val one = s"if p then \"$wideA$wideA\" else \"$wideB\""
+  assertEq(narrow(s"val x = { \"k\": $one }\n"), s"val x = {\n  \"k\":\n    $lines,\n}\n")
+  assertEq(narrow(s"val x = f(n = $one)\n"), s"val x = f(\n  n =\n    $lines,\n)\n")
+  assertEq(narrow(s"val x = s with { n = $one }\n"), s"val x = s with {\n  n =\n    $lines,\n}\n")
+  assertEq(narrow(s"val x = xs.map(p -> $one)\n"), s"val x = xs.map(\n  p ->\n    $lines,\n)\n")
+
+@test("an `if` of exactly 80 columns in a list stays whole, and one of 81 goes over lines")
+ifEdge()
+  val item = (n: int) -> s"if p then \"${"a".repeat(n)}\" else \"$wideB\","
+  val fits = 78 - item(0).charCount
+  assertEq(
+    narrow(s"val x = [${item(fits)} \"$wideB\"]\n"),
+    s"val x = [\n  ${item(fits)}\n  \"$wideB\",\n]\n",
+  )
+  assertEq(narrow(s"val x = [${item(fits + 1)} \"$wideB\"]\n").contains("\n  else \"b"), true)
+
+@test("a comment inside an `if` in a list keeps its place")
+ifComment()
+  val text = "val x = [\n  if p then 1\n  // Otherwise.\n  else 2,\n  3,\n]\n"
+  assertEq(narrow(text), text)
+
+@test("a `match` that does not fit after its function's header goes under it")
+matchUnderHeader()
+  val head = "private linesOf(site: Site, name: string) -> [(string, string)] ="
+  assertEq(
+    narrow(s"$head match site.maintenance\n  none -> []\n  m -> [(name, m)]\n"),
+    s"$head\n  match site.maintenance\n    none -> []\n    m -> [(name, m)]\n",
+  )
+  assertEq(
+    narrow("f(x: int) -> int =\n  match x\n    1 -> 2\n    _ -> 3\n"),
+    "f(x: int) -> int = match x\n  1 -> 2\n  _ -> 3\n",
+  )
+
+@test("a `match` that does not fit after a `val`'s `=`, a field's or an arm's `->` goes under it")
+matchUnder()
+  val s = s"f(\"$wideA\", \"${"b".repeat(28)}\")"
+  assertEq(
+    narrow(s"val abcdefg = match $s\n  _ -> 1\n"),
+    s"val abcdefg =\n  match $s\n    _ -> 1\n",
+  )
+  assertEq(
+    narrow(s"role r()\n  file \"/a\"\n    content = match $s\n      _ -> \"x\"\n"),
+    s"role r()\n  file \"/a\"\n    content =\n      match $s\n        _ -> \"x\"\n",
+  )
+  assertEq(
+    narrow(s"val x = match 1\n  1 -> match $s\n    _ -> 2\n  _ -> 3\n"),
+    s"val x = match 1\n  1 -> match $s\n    _ -> 2\n  _ -> 3\n",
+  )
+  assertEq(
+    narrow(s"val x = match 1\n  1000 -> match $s\n    _ -> 2\n  _ -> 3\n"),
+    s"val x = match 1\n  1000 ->\n    match $s\n      _ -> 2\n  _ -> 3\n",
+  )
+
+@test("a `match` in brackets that does not fit has an arm a line between its braces")
+matchInList()
+  assertEq(
+    narrow(s"val x = [match y { 1 -> \"$wideA\"; _ -> \"$wideB\" }, \"c\"]\n"),
+    s"val x = [\n  match y {\n    1 -> \"$wideA\";\n    _ -> \"$wideB\"\n  },\n  \"c\",\n]\n",
+  )
+
+@test("a `fail` and a `for` break in what follows them")
+failAndFor()
+  assertEq(
+    narrow(s"val x = [fail \"$wideA\" + \"$wideB\" + \"$wideA\"]\n"),
+    s"val x = [\n  fail \"$wideA\"\n    + \"$wideB\"\n    + \"$wideA\",\n]\n",
+  )
+  assertEq(
+    narrow(s"val x = for y in ys if y > 1 yield [y, \"$wideA\", \"$wideB\"]\n"),
+    s"val x = for y in ys if y > 1 yield [\n  y,\n  \"$wideA\",\n  \"$wideB\",\n]\n",
+  )
+
+@test("an operand in parentheses that does not fit stands alone between them")
+parenthesisedOperand()
+  assertEq(
+    narrow(s"val x = \"c\" + (if p then \"$wideA\" else \"$wideB$wideB\")\n"),
+    s"val x = \"c\"\n  + (\n    if p then \"$wideA\"\n    else \"$wideB$wideB\"\n  )\n",
+  )
+
+@test("the condition of an `if`, what a `for` goes over and what a `match` takes apart break")
+blockHeads()
+  val x = "x".repeat(34)
+  val y = "y".repeat(34)
+  assertEq(
+    narrow(
+      s"role r()\n  if $x && $y && z\n    package \"a\"\n  else if $x || $y || z\n    package \"b\"\n"
+    ),
+    s"role r()\n  if $x\n    && $y\n    && z\n    package \"a\"\n  else if $x\n    || $y\n    || z\n    package \"b\"\n",
+  )
+  assertEq(
+    narrow(s"role r()\n  for p in [\"$wideA\", \"$wideB\", \"c\"]\n    package p\n"),
+    s"role r()\n  for p in [\n    \"$wideA\",\n    \"$wideB\",\n    \"c\",\n  ]\n    package p\n",
+  )
+  assertEq(
+    narrow(s"role r()\n  match f(\"$wideA\", \"$wideB\", \"c\")\n    _ ->\n      package \"p\"\n"),
+    s"role r()\n  match f(\n    \"$wideA\",\n    \"$wideB\",\n    \"c\",\n  )\n    _ ->\n      package \"p\"\n",
+  )
+
+@test("an `if` or a `match` in parentheses keeps them where the grammar needs them")
+keptParentheses()
+  for text in [
+    "role r()\n  assert (if p then q else true) else \"no\"\n",
+    "val x = match (if p then 1 else 2)\n  _ -> 3\n",
+    "val x = for y in (if p then [1] else []) yield y\n",
+    "val x = [match (if p then 1 else 2) { _ -> 3 }]\n",
+  ]
+    assertEq(narrow(text), text)
+
+@test("a `replacement` function's `if` too long for its line goes under its `->`")
+replacementIf()
+  val r = "role r()\n  replaceInFile \"/f\"\n    pattern = \"x\"\n    replacement = m ->"
+  assertEq(
+    narrow(s"$r if p then \"$wideA\" else \"$wideB\"\n"),
+    s"$r\n      if p then \"$wideA\"\n      else \"$wideB\"\n",
+  )
+
+@test("`sameProgram` tells programs apart by what they say, not where")
+programsCompared()
+  val p = (text: string) -> parseSource("t.fettle", text).file
+  assertEq(sameProgram(p("val a = [1,2]\n"), p("\n// c\nval a = [\n  1,\n  2,\n]\n")), true)
+  assertEq(sameProgram(p("val a = (1 + 2) * 3\n"), p("val a = 1 + 2 * 3\n")), false)
+  assertEq(sameProgram(p("module a\nval a = 1\n"), p("val a = 1\n")), false)
+  assertEq(sameProgram(p("import a.{b}\n"), p("import a.{c}\n")), false)

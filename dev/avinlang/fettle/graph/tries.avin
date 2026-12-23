@@ -1,0 +1,49 @@
+module dev.avinlang.fettle.graph
+
+import dev.avinlang.fettle.syntax.{Span}
+
+// A `try` and the sections around it (decision 360): the resources it holds, as indices into its
+// graph's `nodes` in run order, and what `before`, `rescue` and `always` do, each a graph of its own,
+// empty for a section not written. A purge is no block's: it runs last on the host, after every block
+// has ended (decision 365). `once` is the place of the `once` block that holds it, empty for none.
+data TryBlock(
+    members: Vector[int],
+    before: Graph,
+    rescue: Graph,
+    always: Graph,
+    span: Span,
+    once: string = "",
+)
+
+impl TryBlock
+  // How plans and reports name it: ``try` at deploy.fettle:12`.
+  shown -> string = s"`try` at ${span.file}:${span.start.line}"
+
+  // The resource of `g`, its graph, after whose turn and actions the block ends: the last of its
+  // own, and of what the actions on them run after; -1 when it holds none.
+  endsAfter(g: Graph) -> int
+    var last = members.lastOption.getOrElse(-1)
+    for t in g.triggers
+      if members.contains(t.target) then last = last.max(g.runsAfter(t))
+    last
+
+  // What the pending record calls its `always` while it is owed: the resources in it.
+  debt -> string = always.nodes.map(n -> n.id.shown).mkString(", ")
+
+  // Its sections that hold something, by their words, in the order they run.
+  sections -> Vector[(string, Graph)] = [
+    ("before", before),
+    ("rescue", rescue),
+    ("always", always),
+  ].filter((_, g) -> not g.nodes.isEmpty).toVector
+
+// The blocks of `g` as `showGraph` lists them, each with its resources and its sections' graphs.
+showTries(g: Graph) -> string
+  val out = StringWriter()
+  for t in g.tries
+    out.write(s"${t.shown}: ${t.members.map(m -> g.nodes(m).id.shown).mkString(", ")}\n")
+    for (word, s) in t.sections
+      out.write(s"  $word:\n")
+      for l in showGraph(s).lines
+        out.write(s"    $l\n")
+  out.text

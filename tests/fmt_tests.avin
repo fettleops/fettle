@@ -2,10 +2,10 @@ module tests
 
 import dev.avinlang.fettle.syntax.{
   BinaryE, BindP, Decl, ExprP, FieldE, ForS, IfE, Import, ListE, ModeE, OnS, SourceFile, StrE,
-  TextP, UnaryE
+  TextP, UnaryE, parseSource
 }
 
-import dev.avinlang.fettle.fmt.{format, showExpr}
+import dev.avinlang.fettle.fmt.{format, sameProgram, showExpr}
 
 @test("example 2.2's role prints as the design writes it")
 people()
@@ -603,11 +603,16 @@ formattedModuleLineComment()
   val block = src(["/* head */ module roles /* a", "  b */", "", "val x = 1"])
   assertEq(reformat(block), block)
 
-// `text` formatted, after checking that what is written parses and formats to itself.
+// `text` formatted, after checking that what is written parses, formats to itself and is the program
+// it was.
 stable(text: string) -> string
   val once = reformat(text)
   assertEq(syntaxOf(once), "")
   assertEq(reformat(once), once)
+  assertEq(
+    sameProgram(parseSource("t.fettle", text).file, parseSource("t.fettle", once).file),
+    true,
+  )
   once
 
 @test("a bracketed list written with a comma after its last item stays broken, though it would fit")
@@ -1213,7 +1218,7 @@ formattedComparisonOfComparison()
   val y = "y".repeat(40)
   assertEq(
     stable(s"val ok = (\"$x\" == \"$y\") == allowed\n"),
-    src(["val ok =", s"  (\"$x\" == \"$y\")", "    == allowed"]),
+    src(["val ok = (", s"  \"$x\"", s"    == \"$y\"", ")", "  == allowed"]),
   )
   // Where the parenthesised operand fits after the `=`, the chain breaks only at its operator.
   val x20 = "x".repeat(20)

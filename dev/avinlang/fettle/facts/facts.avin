@@ -2,6 +2,7 @@ module dev.avinlang.fettle.facts
 
 import avin.collections.mutable.{Map as Table}
 import dev.avinlang.json.{Json, parse as parseJson, quote as jsonQuote}
+import dev.avinlang.fettle.terminal.{visibleJson}
 import dev.avinlang.fettle.transport.{Transport}
 
 // A host's facts: what one read-only script finds out about it in one round trip, typed. The same
@@ -15,7 +16,7 @@ import dev.avinlang.fettle.transport.{Transport}
 // release, `swap` in bytes; `vm` and `container` name the hypervisor and the container the host runs in, if
 // any. `ipv4` and `ipv6` are the main addresses of the interface the default route of each leaves
 // by, `defaultInterface` that interface, IPv4's before IPv6's. `packages` names every package the
-// system's package manager has installed (dpkg's, rpm's, apk's or pacman's), as the host was before
+// system's package manager has installed (dpkg's, rpm's, apk's, pacman's or pkg's), as the host was before
 // the run changed it (decision 299). `missing` names the facts a fixture does not hold, which the
 // program may not read. `files` are the reads of the paths `host.file(…)` asked for (decision 302).
 data Facts(
@@ -53,7 +54,7 @@ val omissible: List[string] = [
 private val oses: Vector[string] = ["Linux", "Darwin", "FreeBsd"]
 
 private val distros: Vector[string] = [
-  "Debian", "Ubuntu", "Fedora", "Rhel", "Alpine", "Arch", "Macos", "Other"
+  "Debian", "Ubuntu", "Fedora", "Rhel", "Alpine", "Suse", "Arch", "Macos", "Other"
 ]
 
 private val cpuNames: Vector[string] = ["Amd64", "Arm64"]
@@ -221,7 +222,7 @@ factsJson(f: Facts) -> string
   val read = if f.files.isEmpty then [] else [
     s"\"files\": ${jsonList(f.files.map(r -> fileJson(r)))}",
   ]
-  s"{${(strings ++ rest ++ later ++ read).mkString(", ")}}"
+  visibleJson(s"{${(strings ++ rest ++ later ++ read).mkString(", ")}}")
 
 private jsonText(t: Option[string]) -> string = t.map(x -> jsonQuote(x)).getOrElse("null")
 
@@ -283,7 +284,7 @@ showFacts(f: Facts) -> string
 // `rows` under the heading `title`, their columns lined up; nothing where there are none.
 private table(title: string, rows: List[Vector[string]]) -> string
   if rows.isEmpty then return ""
-  val widths = (0 ..< rows.head.length).map(n -> rows.map(r -> r(n).charCount).max).toVector
+  val widths = (0..<rows.head.length).map(n -> rows.map(r -> r(n).charCount).max).toVector
   val lines = rows.map(
     r -> r.zipWithIndex.map((cell, n) -> cell.padEnd(widths(n) + 2)).mkString("").stripTrailing
   )
@@ -312,7 +313,7 @@ private roundSize(bytes: long) -> string
 // server that does not answer would hold the script for ever. Those that container managers make
 // for themselves are passed over, and so are single files mounted over others. macOS and FreeBSD
 // have `ifconfig`, `route` and `mount` instead. `packages=` lists the names of the installed
-// packages on one line, from the first of dpkg, rpm, apk and pacman the host has.
+// packages on one line, from the first of dpkg, rpm, apk, pacman and FreeBSD's pkg the host has.
 val factsScript: string = raw"""
   LC_ALL=C
   PATH=$$PATH:/usr/sbin:/sbin:/usr/bin:/bin
@@ -333,7 +334,7 @@ val factsScript: string = raw"""
       if [ "$$fettle_k" = SwapTotal: ]; then printf 'swap=%s\n' "$((fettle_v * 1024))"; fi
     done </proc/meminfo
   else
-    printf 'memory=%s\n' "$(sysctl -n hw.memsize 2>/dev/null)"
+    printf 'memory=%s\n' "$(sysctl -n hw.memsize 2>/dev/null || sysctl -n hw.physmem 2>/dev/null)"
   fi
   if [ -d /run/systemd/system ]; then fettle_i=systemd
   elif [ -d /run/openrc ]; then fettle_i=openrc
@@ -441,6 +442,8 @@ val factsScript: string = raw"""
     printf 'packages=%s\n' "$(awk '/^P:/ { printf "%s ", substr($$0, 3) }' /lib/apk/db/installed)"
   elif command -v pacman >/dev/null 2>&1; then
     printf 'packages=%s\n' "$(pacman -Qq 2>/dev/null | tr '\n' ' ')"
+  elif [ "$$fettle_s" = FreeBSD ] && pkg -N >/dev/null 2>&1; then
+    printf 'packages=%s\n' "$(pkg query -a '%n' 2>/dev/null | tr '\n' ' ')"
   else
     printf 'packages=\n'
   fi
@@ -577,7 +580,8 @@ private distroOf(os: string, kv: Table[string, string]) -> Result[(string, strin
     "fedora" -> needing("Fedora", major)
     "rhel" | "rocky" | "almalinux" | "centos" -> needing("Rhel", major)
     "alpine" -> needing("Alpine", version.split('.').take(2).mkString("."))
-    "arch" -> Ok(("Arch", ""))
+    "opensuse-leap" | "opensuse-tumbleweed" | "sles" | "sles_sap" -> needing("Suse", version)
+    "arch" | "archarm" -> Ok(("Arch", ""))
     other -> Ok(("Other", other))
 
 // The facts of the host `t` reaches: the facts script run there, its output parsed.

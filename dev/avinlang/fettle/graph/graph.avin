@@ -121,19 +121,34 @@ data Edge(from: int, to: int, why: Why, span: Span)
 // where the order puts it (decision 233).
 data TriggerEdge(sources: List[int], target: int, action: string, span: Span)
 
-impl TriggerEdge
-  // The resource after which the action runs, in a graph whose resources are in run order: the
-  // last of its sources and its target.
-  runsAfter -> int = (target :: sources).max
-
 // A host's desired state: its resources in the order they are to be applied, the ordering edges
 // between them (indices into `nodes`), and its triggers.
-data Graph(nodes: Vector[Node], edges: Vector[Edge], triggers: Vector[TriggerEdge])
+data Graph(
+    nodes: Vector[Node],
+    edges: Vector[Edge],
+    triggers: Vector[TriggerEdge],
+    tries: Vector[TryBlock] = [],
+)
 
 impl Graph
   // Whether `e` runs the other way round: `e.from` is removed, so it goes after `e.to` (section
   // 4.4, decision 135). A block's barrier never does.
   reversed(e: Edge) -> bool = e.why != Barrier and removal(nodes(e.from))
+
+  // Whether the source `s` of a trigger on the resource at `target` applies after the `try` that holds
+  // the target has ended, as a purge does (decision 365).
+  late(target: int, s: int) -> bool = nodes(s).id.kind == "purge"
+    and tries.exists(t -> t.members.contains(target))
+
+  // The resource after which the action of `t` runs, in a graph whose resources are in run order: the
+  // last of its target and its sources, but for those that are `late`.
+  runsAfter(t: TriggerEdge) -> int = (t.target :: t.sources.filter(s -> not late(t.target, s))).max
+
+  // The last of the `late` sources of the triggers on the resource at `target`, after which their
+  // actions run again; -1 when it has none.
+  lateAfter(target: int) -> int = triggers.filter(t -> t.target == target).flatMap(
+    t -> t.sources.filter(s -> late(target, s)).toVector
+  ).maxOption.getOrElse(-1)
 
   // The resource `e` makes run first.
   earlier(e: Edge) -> int = if reversed(e) then e.to else e.from
@@ -221,8 +236,10 @@ showGraph(g: Graph) -> string
     out.write("triggers:\n")
     for t in g.triggers
       val sources = t.sources.map(s -> g.nodes(s).id.shown).mkString(", ")
-      val after = if t.runsAfter == t.target then "" else s"; runs after `${g.nodes(t.runsAfter).id.shown}`"
+      val last = g.runsAfter(t)
+      val after = if last == t.target then "" else s"; runs after `${g.nodes(last).id.shown}`"
       out.write(s"  $sources -> ${g.nodes(t.target).id.shown} ${actionShown(t.action)}$after\n")
+  out.write(showTries(g))
   out.text
 
 // A block whose resources, `members`, come after every resource declared before it, which are those
@@ -242,7 +259,29 @@ class GraphBuilder
   private val named = Buffer[(int, string, string, string, Span)]()
   // The services a resource's kind's `needs` names, recorded by `needs`, not yet made edges.
   private val needed = Buffer[(int, string, Span)]()
+  // The `try` blocks declared, an outer one before those in it, and those being evaluated.
+  private val tries = Buffer[TryBlock]()
+  private val openTries = Buffer[int]()
   val diagnostics = Buffer[Diagnostic]()
+
+  // Begins the `try` at `span`, in the `once` block at `once` (empty for none): every resource added
+  // until `closeTry` is one of its own.
+  openTry(span: Span, once: string = "")
+    openTries += tries.length
+    tries += TryBlock([], Graph([], [], []), Graph([], [], []), Graph([], [], []), span, once)
+
+  // Ends the innermost `try` begun, with the graphs of its sections.
+  closeTry(before: Graph, rescue: Graph, always: Graph)
+    val k = openTries.remove(openTries.length - 1)
+    tries(k) = tries(k) with {before = before, rescue = rescue, always = always}
+
+  // Makes the resource at `i` one of every open `try`.
+  private inTries(i: int) -> int
+    for k in openTries
+      if not tries(k).members.contains(i) then tries(k) = tries(k) with {
+        members = tries(k).members ++ [i],
+      }
+    i
 
   // Adds a resource, merging it with an identical earlier declaration of the same identity; one
   // that differs is an error showing both positions and the fields that differ. Answers its index.
@@ -279,12 +318,12 @@ class GraphBuilder
         nodes(i) = earlier with {
           calls = earlier.calls ++ node.calls.filter(c -> not earlier.calls.contains(c)),
         }
-        i
+        inTries(i)
       None ->
         val i = nodes.length
         nodes += node
         index(node.id) = i
-        i
+        inTries(i)
 
   // The index of the resource `id`, if it was declared.
   find(id: ResourceId) -> Option[int] = index.get(id)
@@ -400,7 +439,7 @@ class GraphBuilder
           Err(_) -> ()
         _ -> ()
       if root.field("recurse") == Some(BoolV(true))
-        val given = ["owner", "group", "mode", "fileMode", "timeout"].flatMap(
+        val given = ["owner", "group", "mode", "fileMode", "timeout", "mayFail"].flatMap(
           f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
         )
         val handed = add(
@@ -417,11 +456,13 @@ class GraphBuilder
         order(k, handed, Recurses, root.span)
         fresh += handed
       if root.field("purge") == Some(BoolV(true))
-        val timeout = root.field("timeout").map(v -> [("timeout", v)]).getOrElse([])
+        val policy = ["timeout", "mayFail"].flatMap(
+          f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
+        )
         val purge = add(
           Node(
             ResourceId("purge", root.id.title),
-            timeout.toList,
+            policy.toList,
             root.span,
             root.user,
             root.id.title,
@@ -433,6 +474,13 @@ class GraphBuilder
         fresh += purge
       if fresh.isEmpty then continue
       made(k) = fresh.toVector
+      for b in 0..<tries.length
+        if tries(b).members.contains(k)
+          // A purge runs last on the host, after every block (decision 365).
+          val more = fresh.filter(
+            m -> nodes(m).id.kind != "purge" and not tries(b).members.contains(m)
+          ).toVector
+          tries(b) = tries(b) with {members = tries(b).members ++ more}
       for e in edges.toVector
         if e.from == k and followsTree(e.why) and not fresh.contains(e.to)
           for m in fresh
@@ -452,11 +500,13 @@ class GraphBuilder
   private copied(root: Node, source: string, path: string, entry: TreeEntry) -> Node
     val mode = root.field(if entry.dir then "mode" else "fileMode").getOrElse(ModeV(entry.mode))
     val shared = ["owner", "group"].flatMap(f -> root.field(f).map(v -> [(f, v)]).getOrElse([]))
-    val timeout = root.field("timeout").map(v -> [("timeout", v)]).getOrElse([])
+    val policy = ["timeout", "mayFail"].flatMap(
+      f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
+    )
     val fields = (
-      if entry.dir then shared ++ [("mode", mode)] ++ timeout else [
+      if entry.dir then shared ++ [("mode", mode)] ++ policy else [
         ("source", PathV(source)),
-      ] ++ shared ++ [("mode", mode)] ++ timeout
+      ] ++ shared ++ [("mode", mode)] ++ policy
     ).toList
     val kind = if entry.dir then "directory" else "file"
     Node(
@@ -514,6 +564,7 @@ class GraphBuilder
       triggers.map(
         t -> TriggerEdge(t.sources.map(s -> position(s)), position(t.target), t.action, t.span)
       ).toVector,
+      tries.map(b -> b with {members = b.members.map(m -> position(m)).sorted}).toVector,
     )
 
   // Orders each git checkout after the files of its account's SSH and git configuration that the
@@ -586,10 +637,11 @@ class GraphBuilder
   // The order that applies everything (decision 135): what is created or changed first, each after
   // what it needs, else in the order `forward` creates it; then what is removed, in the reverse of
   // `forward`, as every edge out of a resource being removed is reversed: what had to exist before
-  // it is removed after it. Nothing that is not removed then waits for a removal, and the removals
-  // wait for each other in the reverse of an order that has no cycle, so this order has none. A block's
-  // barrier is then laid over it (`raise`), which holds a removal in its place too: one declared
-  // before the block is done before it.
+  // it is removed after it. The directories' purges come last of all, so each knows whether every
+  // other resource applied (decision 390); no edge runs out of one. Nothing that is not removed then
+  // waits for a removal, and the removals wait for each other in the reverse of an order that has no
+  // cycle, so this order has none. A block's barrier is then laid over it (`raise`), which holds a
+  // removal declared before the block before it, but no purge.
   private removalsReversed(forward: Vector[int]) -> Vector[int]
     val n = nodes.length
     val at = Buffer[int]()
@@ -602,7 +654,10 @@ class GraphBuilder
     val runs = edges.map(
       e -> if removal(nodes(e.from)) then Edge(e.to, e.from, e.why, e.span) else e
     ).toVector
-    val rank = (k: int) -> if removal(nodes(k)) then 2 * n - 1 - at(k) else at(k)
+    val rank = (k: int) ->
+      if nodes(k).id.kind == "purge" then 3 * n - 1 - at(k)
+      elif removal(nodes(k)) then 2 * n - 1 - at(k)
+      else at(k)
     val order = arrange(runs, rank)
     val held = raise(runs, order)
     if held.isEmpty then order else arrange(runs ++ held, rank)
@@ -631,7 +686,9 @@ class GraphBuilder
       next(from) += to
       prior(to) += from
     for f in fences
-      val (inside, outside) = order.partition(k -> f.members.contains(origin(k)))
+      // A purge waits for the whole host (decision 390), so no barrier holds one in its place.
+      val held = order.filter(k -> nodes(k).id.kind != "purge")
+      val (inside, outside) = held.partition(k -> f.members.contains(origin(k)))
       val (before, after) = outside.partition(k -> origin(k) < f.start)
       // From the first of the block's own on, so that what comes before one is known to come before
       // those after it; and from the last back, for what comes after.
@@ -864,6 +921,20 @@ class GraphBuilder
         node.field("user") match
           Some(StrV(name)) -> find(ResourceId("user", name)) match
             Some(i) -> order(i, k, Owner("user"), node.span)
+            None -> ()
+          _ -> ()
+      // A command after the user it runs as and the directory it runs in (decision 311).
+      if kind == "command"
+        val name = node.field("user") match
+          Some(StrV(u)) -> u
+          _ -> node.user
+        if name.nonEmpty
+          find(ResourceId("user", name)) match
+            Some(i) -> order(i, k, Owner("user"), node.span)
+            None -> ()
+        node.field("dir") match
+          Some(PathV(d)) -> find(ResourceId("directory", d)) match
+            Some(i) -> order(i, k, NamedBy("dir"), node.span)
             None -> ()
           _ -> ()
       if kind == "symlink"

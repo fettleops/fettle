@@ -3,13 +3,14 @@ module dev.avinlang.fettle.report
 import avin.diff.{diffLines, renderUnified}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Held, Kept, Modify, Needed, NotDone,
-  Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Retry, Run, Skipped, Unchanged, Wait,
-  Waited, Working
+  Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Failure, Held, Kept, Modify, Needed,
+  NotDone, NotTried, Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Retry, Run, Skipped,
+  Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, tryPlans
 }
 
 import dev.avinlang.fettle.facts.{Facts}
 import dev.avinlang.fettle.graph.{Node, ResourceId, durationText, quote}
+import dev.avinlang.fettle.terminal.{visible}
 
 // The plan and apply output, as section 2.7 of the design prints it:
 //
@@ -32,15 +33,15 @@ hostHeading(host: string, f: Facts) -> string =
 
 // A resource as a plan names it: its kind and title, the title quoted when it is empty or holds a
 // control character, which would otherwise break the line, and a `lineInFile`'s line after it,
-// quoted and cut short.
-resourceLabel(id: ResourceId) -> string =
+// quoted and cut short. It is as it will be printed (`visible`), so a column padded after it is straight.
+resourceLabel(id: ResourceId) -> string = visible(
   if id.title.isEmpty or id.title.exists(
     c -> int(c) < 32 or int(c) == 127
-  ) then ResourceId(id.kind, quote(id.title), id.key, id.label).shown
-  else id.shown
+  ) then ResourceId(id.kind, quote(id.title), id.key, id.label).shown else id.shown
+)
 
 // One line of a plan: the mark, the resource, and its description from column `labelWidth`.
-private planLine(mark: string, id: ResourceId, description: string) -> string
+planLine(mark: string, id: ResourceId, description: string) -> string
   val label = resourceLabel(id)
   if description.isEmpty then return s"  $mark $label\n"
   val padded = if label.charCount < labelWidth then label.padEnd(labelWidth) else label + "  "
@@ -118,13 +119,17 @@ private withHost(e: Entry, text: string) -> string = e.claim match
   None -> text
 
 // One host's part of the plan text. A resource of a `once` block that another host does is shown, with
-// no mark, where that host has something to do for it.
+// no mark, where that host has something to do for it. Last, a warning of each file that holds a secret
+// and that everyone on the host can read, in sync or not (decision 394).
 showHostPlan(p: Plan) -> string
   val out = StringWriter()
   out.write(hostHeading(p.host, p.facts) + "\n")
   var lines = 0
   var i = 0
+  if tryPlans(p).exists(t -> t.shows) then lines += 1
+  out.write(afterLines(p, -1))
   for e in p.entries
+    out.write(beforeLines(p, i))
     e.delta match
       _ if not e.selected -> ()
       _ if e.elsewhere ->
@@ -181,6 +186,7 @@ showHostPlan(p: Plan) -> string
           )
         )
         lines += 1
+    out.write(afterLines(p, i))
     i += 1
   for d in p.dropped
     out.write(planLine(">", d.id, s"${d.action} (pending, but no longer declared: dropped)"))
@@ -188,10 +194,16 @@ showHostPlan(p: Plan) -> string
   if lines == 0 then out.write("  no changes\n")
   for a in p.asides
     out.write(asideLine(p, a))
+  for e in p.entries
+    if e.selected and not e.elsewhere
+      e.delta.toOption.flatMap(d -> exposedSecret(e.node, d.current)).foreach(
+        why -> out.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n")
+      )
+  out.write(leftLines(p))
   out.text
 
 // `n` and a noun, plural unless `n` is 1.
-private counted(n: int, noun: string) -> string = if n == 1 then s"1 $noun" else s"$n ${noun}s"
+counted(n: int, noun: string) -> string = if n == 1 then s"1 $noun" else s"$n ${noun}s"
 
 // Why a host of a run has no plan, or was not applied.
 data Trouble
@@ -247,6 +259,7 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   if mayChange > 0 then maybe += s"${counted(mayChange, "resource")} may change"
   if mayRun > 0 then maybe += s"${counted(mayRun, "action")} may run"
   if not maybe.isEmpty then out.write(s" ${maybe.mkString(", ")}.")
+  out.write(trySummary(plans))
   val will = plans.count(p -> p.willReboot)
   if will > 0 then out.write(s" ${counted(will, "host")} will reboot.")
   val may = plans.count(p -> p.mayReboot)
@@ -286,6 +299,7 @@ planStatus(plans: Vector[Plan]) -> int = runPlanStatus(allPlanned(plans))
 // `ok`.
 outcomeWord(o: Outcome) -> string = o match
   Failed(f) -> if f.timedOut then "timed out" else "failed"
+  Tolerated(f) -> outcomeWord(Failed(f))
   _ if o.skipped -> "skipped"
   Unchanged | Elsewhere(_) -> "ok"
   Waited -> "waited"
@@ -314,8 +328,10 @@ private outcomeColumn(o: Outcome) -> string
 // did, whose own line says so.
 progressLine(host: string, node: Node, action: string, o: Outcome) -> string = o match
   Unchanged | Elsewhere(_) -> ""
-  _ if action.nonEmpty -> s"$host  ${outcomeColumn(o)}${resourceLabel(node.id)}: $action\n"
-  _ -> s"$host  ${outcomeColumn(o)}${resourceLabel(node.id)}\n"
+  _ ->
+    val what = if action.nonEmpty then s": $action" else ""
+    val allowed = if o.tolerated then " (`mayFail`)" else ""
+    s"$host  ${outcomeColumn(o)}${resourceLabel(node.id)}$what$allowed\n"
 
 // What the apply's ending says of a host that was not applied, by its trouble.
 private troubleWord(t: Trouble) -> string = t match
@@ -345,7 +361,8 @@ progress(a: Applied) -> (int, int)
       total += 1
       done += 1
     i += 1
-  val planned = (a.plan.actions ++ a.plan.mayActions).map(x -> (x.target, x.action))
+  // An action a purge calls for again after its `try` has ended is the same item.
+  val planned = (a.plan.actions ++ a.plan.mayActions).map(x -> (x.target, x.action)).distinct
   total += planned.length
   val met = Buffer[(int, string)]()
   val seen = Buffer[(int, string)]()
@@ -376,7 +393,24 @@ progress(a: Applied) -> (int, int)
     if not met.contains((x.target, x.action)) and x.sources.forall(
       s -> a.outcomes(s) == Unchanged or a.outcomes(s) == Elsewhere(false)
     ) then done += 1
+  // The steps of the sections that ran, each counted as it is in an apply of its own.
+  for s in a.sections
+    s.result.toOption.foreach(x ->
+      val (d, t) = progress(x)
+      done += d
+      total += t
+    )
   (done, total)
+
+// The lines of a failure `f`, headed by `head`: the reason, the command, how it ended, its errors.
+private failureText(head: string, f: Failure) -> string
+  val out = StringWriter()
+  out.write(s"\n$head: ${f.reason}\n")
+  if f.command.nonEmpty then out.write(s"  command: ${f.command}\n")
+  if f.ending.nonEmpty then out.write(s"  ${f.ending}\n")
+  for l in f.stderr
+    out.write(s"  | $l\n")
+  out.text
 
 // What of a host's apply did not come about: each failure, and each resource and action skipped
 // because of one.
@@ -388,15 +422,26 @@ private unapplied(a: Applied) -> string
     o match
       Failed(f) ->
         out.write(
-          s"\n${outcomeWord(o)}: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)}): ${f.reason}\n"
+          failureText(
+            s"${outcomeWord(o)}: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
+            f,
+          )
         )
-        if f.command.nonEmpty then out.write(s"  command: ${f.command}\n")
-        if f.ending.nonEmpty then out.write(s"  ${f.ending}\n")
-        for l in f.stderr
-          out.write(s"  | $l\n")
-      Skipped(k) ->
+      Tolerated(f) ->
         out.write(
-          s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: `${resourceLabel(a.plan.graph.nodes(k).id)}` did not apply\n"
+          failureText(
+            s"${outcomeWord(o)}, as `mayFail` allows: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
+            f,
+          )
+        )
+      NotTried(why) ->
+        val more = if node.id.kind == "purge" then ", and may still need what the purge removes" else ""
+        out.write(s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: $why$more\n")
+      Skipped(k) ->
+        // A purge waits for every other resource, so its line says why this one matters to it.
+        val why = if node.id.kind == "purge" then ", and may still need what the purge removes" else ""
+        out.write(
+          s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: `${resourceLabel(a.plan.graph.nodes(k).id)}` did not apply$why\n"
         )
       NotDone(host) ->
         out.write(
@@ -412,7 +457,25 @@ private unapplied(a: Applied) -> string
         out.write(
           s"\nskipped: ${a.plan.host} $on: ${r.action}: `$source` did not apply; it stays pending\n"
         )
+      Tolerated(f) ->
+        val node = a.plan.graph.nodes(r.target)
+        out.write(
+          failureText(
+            s"${outcomeWord(r.outcome)}, as `mayFail` allows: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
+            f,
+          )
+        )
+      NotTried(why) ->
+        val on = resourceLabel(a.plan.graph.nodes(r.target).id)
+        out.write(s"\nskipped: ${a.plan.host} $on: ${r.action}: $why; it stays pending\n")
       _ -> ()
+  out.write(
+    sectionsEnding(
+      a.plan.host,
+      a.sections,
+      s -> s.result.toOption.map(x -> unapplied(x)).getOrElse(""),
+    )
+  )
   out.text
 
 // Where a resource is declared: `site.fettle:12:3`.
@@ -451,6 +514,7 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
         val counts = Buffer[string]()
         counts += s"changed ${a.changed}"
         if a.failed > 0 then counts += s"failed ${a.failed}"
+        if a.allowed > 0 then counts += s"allowed to fail ${a.allowed}"
         if a.skipped > 0 then counts += s"skipped ${a.skipped}"
         out.write(s"${a.plan.host.padEnd(width)}  [$done/$total]  ${counts.mkString(", ")}\n")
       Err(u) -> out.write(s"${u.host.padEnd(width)}  ${troubleWord(u.trouble)}\n")
@@ -464,6 +528,8 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
   out.write(
     s"${hosts.map(h -> nameOf(h)).mkString(", ")}: done in $seconds s. $changed changed, $failed failed, $unreachable unreachable."
   )
+  val allowed = results.map(a -> a.allowed).sum
+  if allowed > 0 then out.write(s" ${counted(allowed, "failure")} allowed by `mayFail`.")
   if refused > 0 then out.write(s" ${counted(refused, "host")} not applied.")
   if late > 0 then out.write(s" ${counted(late, "host")} timed out.")
   if notRun > 0 then out.write(s" ${counted(notRun, "host")} not run.")

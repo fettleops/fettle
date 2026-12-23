@@ -180,7 +180,7 @@ role timeSync(servers: [string])
 
 `host.distro` is a typed fact (section 5.1), an enum, so the `match` must be exhaustive: leaving out
 the last arm is a checker error naming the variants not covered (`Arch`, `Macos`, `Other(_)`, …). The
-package manager (apt, dnf, apk) and the service manager (systemd, openrc) are picked from facts; the
+package manager (apt, dnf, apk, pacman, zypper, pkg) and the service manager (systemd, openrc) are picked from facts; the
 program says `package "chrony"` once. `fail` stops evaluation for that host only, with this
 position, and that host is reported as failed before anything is applied to it. A role written for
 one distribution says so in one line, `assert host.distro is Ubuntu(_) else "…"`, which stops the
@@ -429,7 +429,8 @@ file      = [module] {import} {decl}
 decl      = data | val | role | fn | kind | apply | group | connect | test
 data      = "data" Name ["(" params ")"] [NEWLINE INDENT {variant} DEDENT]
 val       = ["private"] "val" pattern "=" expr
-fn        = ["private"] Name "(" params ")" "->" type "=" expr
+fn        = ["private"] Name "(" params ")" "->" type "=" (expr | value)
+value     = NEWLINE INDENT {"val" pattern [":" type] "=" expr} expr DEDENT  // decision 383
 role      = ["private"] "role" name "(" params ")" block
 kind      = ["private"] "kind" name "(" kparam {"," kparam} ")" NEWLINE INDENT {part} DEDENT
 kparam    = ["key"] param                                // decision 268
@@ -476,7 +477,7 @@ call in statement position adds its resources; in `val` position it binds the gr
   resources as a built-in reference does (decision 276).
 - **`secret`**: opaque. It cannot be compared, interpolated into a `string`, or converted; it can be
   a resource field whose kind declares it secret-capable (`file.content`, `user.password`), or joined
-  with text by `secret.concat`, which is again a `secret`.
+  with text, or a list of them, by `secret.concat`, which is again a `secret` (decision 380).
 - **`Command`**: built by `cmd(program, args…)`; by the `cmd"…"` form, the same command written as
   one string, its literal text split into words at white space and each interpolation one word, no
   shell run (decision 213); or by the `sh"…"` form, whose literal text is shell (pipes,
@@ -658,7 +659,7 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `venv` | path | `packages` (names for pip), `requirements` (a file on the host), `python`, `owner`, `group`, `present` (256) |
 | `nodeModules` | a Node.js project's directory | `dev`, `owner`, `present`; `npm ci` from the lock file (256) |
 | `npmPackage` | name | `version` (exact or `latest`), `present`; installed for the whole host (256) |
-| `command` | name | `run`, and one of `creates`, `removes`, `unless`, `onlyIf`, or `on … -> run`; `always = true` says so; `okStatus` (`[0]`), `failIfOutputHas` |
+| `command` | name | `run`, and one of `creates`, `removes`, `unless`, `onlyIf`, or `on … -> run`; `always = true` says so; `okStatus` (`[0]`), `failIfOutputHas`; `dir`, `environment` (string or secret values), `user` (311) |
 | `waitFor` | `port <n>`, an `http(s)://` URL, or a path | `address` (a port's host, `127.0.0.1`), `status` (a URL's, one or a list; any 2xx), `contains`, `insecure` (an `https` URL's certificate unverified, 286); `timeout` (`5m`) and `delay` (`1s`) bound and pace the wait (235) |
 | `sysctl` | key | `value`, `present`; the running value and a drop-in in `/etc/sysctl.d` (236) |
 | `hostname` | the name | the running name and `/etc/hostname` (236) |
@@ -671,7 +672,8 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `sefcontext` | path expression | `type`, `restore`, `present`; `semanage fcontext`, then `restorecon -R` (301) |
 
 Every kind also has `timeout`, `retries` (`0`) and `delay` (`5s`): a change or an action that fails
-is tried again `retries` more times, `delay` apart (decision 235).
+is tried again `retries` more times, `delay` apart (decision 235). `unless` and `onlyIf` guard any
+resource (303), and `mayFail = true` reports its failure without failing the host (364).
 
 `render(template, args…)` makes a `file`'s `content`. Templates are text files whose first line
 declares typed parameters (`@params(site: Site)`); the body uses `${expr}` and `@for`/`@if` lines.
@@ -701,7 +703,8 @@ beginning with `@` is text. `@/* … */` is a template comment (decision 209): i
 and writes nothing, and a line holding only comments writes no line.
 
 A `command` with no guard and no trigger is a checker error; `always = true` makes it legal and the
-plan shows it as `! runs every time`. A command succeeds when it exits with a status `okStatus`
+plan shows it as `! runs every time`. In a `before`, `rescue` or `always` it needs neither, as its
+block says when it runs (decision 360). A command succeeds when it exits with a status `okStatus`
 lists (`[0]` when not given) and, with `failIfOutputHas`, neither its standard output nor its
 standard error holds that text (decision 226).
 
@@ -729,10 +732,15 @@ text files under 256 KiB whose content is not a secret; otherwise sizes and `cha
 5. **Removals run in reverse.** A resource declared `present = false` is removed after everything that
    is created or changed, and the removals run in the reverse of the order above: whatever must exist
    before X to create it is removed after X (a user before its groups, a file before its directory, a
-   cron job before its user, a service stopped before its package goes) (decision 135).
+   cron job before its user, a service stopped before its package goes) (decision 135). A
+   directory's `purge` comes after every one of them (decision 390).
 
 A trigger is no ordering: it orders only its action, never the resource the action runs on (4.6,
 decision 233).
+
+The resources of a `try` are ordered with all the others. Its `before`, `rescue` and `always` are
+not: each is a small program with an ordering of its own, run just before the first resource of
+`try` that has something to do, or after its last (decision 360).
 
 A cycle is a checker error (or an evaluation error when it depends on host values) printing each edge
 with its source span and why it exists.
@@ -782,6 +790,7 @@ handler leaves the service on the old config, and the next run sees no change. F
 before applying a change that triggers an action, the engine records the pending action on the host
 (`/var/lib/fettle/pending`, or `~/.local/state/fettle/pending` for a non-root login), and clears it when
 the action has run. The next run starts by running anything still pending, which the plan shows.
+The record also holds the `always` of each `try` that has begun, until it has run (decision 362).
 One apply at a time works on a host: an apply holds a lock beside the record for its whole run,
 and a second one waits for it (decision 294).
 
@@ -794,8 +803,8 @@ Chosen from facts per host; a program can force one (`package "x"` with `provide
 
 | Kind | v1 providers | later |
 |---|---|---|
-| `package` | apt, dnf, apk | pacman, zypper, brew |
-| `upgrade` | apt, dnf, apk | pacman, zypper |
+| `package` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | brew |
+| `upgrade` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | |
 | `debconf` | debconf (Debian, Ubuntu) | |
 | `service` | systemd, openrc | launchd |
 | `user`/`group` | shadow utils (`useradd`…), busybox (`adduser`) | macOS `dscl` |
@@ -834,6 +843,7 @@ data Distro
   Fedora(version: int)
   Rhel(version: int)
   Alpine(version: string)
+  Suse(version: string)
   Arch
   Macos(version: string)
   Other(id: string)
@@ -854,7 +864,7 @@ and the language server use. Custom facts (a typed probe) come later.
 
 Text as in section 2.7: per host, one line per resource that is not `ok` (`+` create, `~` change,
 `-` remove, `>` action, `!` command that always runs, `*` a resource or action that may change or run
-by what is applied before it, decision 260), unified diffs under changed text, secrets as
+by what is applied before it, decision 260, or a step of a `rescue`, 363), unified diffs under changed text, secrets as
 `(secret)`, then a summary line. `--json` writes the same plan for machines. `fettle plan -o plan.fettle-plan`
 saves it; `fettle apply plan.fettle-plan` applies exactly that, refusing any host whose probes no longer
 match what the plan saw (Terraform's saved plan). Exit status: 0 no changes, 2 changes, 1 error.
@@ -883,7 +893,12 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 
 - **Within a host:** a failed resource skips everything that depends on it (by any edge in 4.4,
   including triggers), and independent resources continue (Puppet's behaviour).
-  `--stop-on-failure` stops the host at its first failure.
+  `--stop-on-failure` stops the host at its first failure. Two things wait for the whole host: once
+  anything on it failed, it is not restarted (decision 255) and no directory is purged (decision
+  390).
+- **Recovery:** a failure in a `try` runs its `rescue`, then its `always`, and the host has still
+  failed (decisions 360, 361). A failure of a resource with `mayFail = true` is reported, holds the
+  host's purges back, and does nothing else (364, 365).
 - **Across hosts:** other hosts continue; `--max-failures N` stops starting new hosts.
 - **Unreachable** (connection, handshake, host key, authentication) is its own outcome, so a summary
   separates "the network is wrong" from "the program is wrong".
@@ -893,8 +908,9 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 The login user is `connect.user`. `become = Sudo | SudoPassword(secret) | Doas | NoBecome` sets how a
 resource runs as another user, `root` by default; `as "postgres"` changes the user for a lexical block.
 `Sudo` runs `sudo -n` (no password, failing at once rather than hanging on a prompt);
-`SudoPassword` passes the secret on standard input with `sudo -S -p ''`. A file's content reaches a
-root-owned path through the same channel (4.3), so no SFTP permission question arises.
+`SudoPassword` passes the secret on standard input with `sudo -S -p ''`, once `sudo -n` has been
+refused, and keeps it from the script whether sudo reads it or not (decision 392). A file's content
+reaches a root-owned path through the same channel (4.3), so no SFTP permission question arises.
 
 ### 5.7 Connection and authentication
 
@@ -942,7 +958,8 @@ it as a quick fix). Evaluation errors name the host and the span. Each code has 
 One style, no options: two spaces, one blank line between top-level declarations, aligned nothing,
 comments kept (a block comment as written, decision 199), lines over 80 characters broken at list
 items or before the operators of a chain, and a list written with a comma after its last item kept
-broken (decision 215). It parses its own output and compares syntax trees before writing, as
+broken (decision 215); an `if` or a `match` that does not fit goes over lines, in brackets too
+(decision 382). It parses its own output and compares syntax trees before writing, as
 `avin fmt` does.
 
 ### 6.4 Language server (scope)
@@ -1357,7 +1374,8 @@ user.
     `stat -f`, and the hash with whichever of `sha256sum`, `shasum -a 256` and `openssl dgst` the
     host has, chosen by the probe itself rather than from facts; a symlink's target travels in
     hexadecimal. A write is `mktemp` beside the target, content on standard input, `chown`, `chmod`,
-    `validate`, `mv -f`. A mode not declared keeps the replaced file's, else 0644 (directories 0755);
+    `validate`, `mv -f`. A mode not declared keeps the replaced file's, else 0644 (directories 0755,
+    a secret's file 0600, decision 394);
     an owner not declared keeps the replaced file's when the login is root. A change of only mode or
     owner is made in place. A file with neither `content` nor `source` manages its attributes only
     and is created empty. A file replaces a symlink at its path; a directory or special file there
@@ -1386,8 +1404,8 @@ user.
     (`env NAME`, `file PATH`, `command TEXT`, `vault FILE NAME`), or for `literal` and `concat` the
     values it is made of. `secret.command` drops one final line end; `secret.file` expands `~/`
     and reads a relative path relative to the project, as `local(…)` does, wherever fettle is run
-    from; `secret.command` runs with the project's directory as its working directory (a package's
-    too, the project's being the one that reads it); an inventory's `key` that is a relative path
+    from; `secret.command` runs with the project's directory as its working directory (a
+    package has none of these three, decision 393); an inventory's `key` that is a relative path
     is the project's file likewise, an absolute path and `~/` standing as written.
     A vault is opened, and its passphrase asked for, only when a secret from it is actually read,
     so a run that reads none of its secrets never opens it. A step that carries a secret never shows its error output, and no secret's hash is put in a
@@ -1539,8 +1557,8 @@ user.
     an inner script that prints a random marker line on standard error and then `exec`s the script,
     passed as `$1`. No marker means the script never ran: that is a `BecomeRefused` error naming why
     (password wanted, password refused, terminal wanted, not permitted, not installed), never a
-    `Ran`. `-k` makes sudo read the password every time, so the password line can never reach the
-    script. `SudoPassword` checks the password once, alone, before the first script, so a wrong one
+    `Ran`. `-k` makes sudo ignore an authentication it remembers; that does not make it ask, so 392
+    keeps the password line from the script. `SudoPassword` checks the password once, alone, before the first script, so a wrong one
     never has the script's input read as further attempts. Review with the user.
 62. **`requiretty`**: once sudo says it wants a terminal, every later run of that `BecomeTransport`
     goes through a pseudo-terminal for sudo alone, the script's input, output and error output through
@@ -2371,8 +2389,8 @@ user.
     directory declared absent takes neither `source` nor `purge``) where it is computed. Review
     with the user.
 168. **A purge is a resource of its own, `purge <path>`, which runs with the removals** (135): it is
-    made with the directory, ordered after it, and stands among what is removed, after everything
-    created or changed and in the reverse order, so a tree's new files are in place before its old
+    made with the directory, ordered after it, and stands last among what is removed (390), after
+    everything created or changed, so a tree's new files are in place before its old
     ones go. It counts as one resource to remove in the plan's summary however many entries
     it removes, applies as one `rm -rf -- <entries>` step, and probes again after it to verify that
     nothing undeclared is left. It is a source of every trigger on its directory, so a purge that
@@ -2880,8 +2898,8 @@ user.
     (g) A package's templates, `local(…)` files and `source` paths (relative to the package there,
     not absolute) are read inside it: a literal path that is absolute or holds `..` is `E0282`, a
     computed one `E0324` at evaluation, and a link that leads out of the package is no file; a
-    `.fettle` or `.tmpl` link in a package is refused at load. A package reads no vault (`E0283`):
-    secrets are the project's, passed to its roles. A package declares no `group`, `apply` or
+    `.fettle` or `.tmpl` link in a package is refused at load. A package reads no vault, and no other
+    secret of the operator's (`E0283`, decision 393): secrets are the project's, passed to its roles. A package declares no `group`, `apply` or
     `connect` (`E0158`): hosts are the project's. (h) Trust: a package is fettle source checked by
     the same checker as the project's; nothing of it runs on the operator's machine at load time. The
     manifest is read by fettle's own reader, as avin has no HOCON library. Review with the user.
@@ -5178,8 +5196,10 @@ user.
     selection (`want:nginx=hold`) in the command it already runs; apk's probe reads each name's
     entry in `/etc/apk/world`, held where it pins one version (`nginx=1.26.2-r0`, a repository tag
     allowed); dnf's runs `dnf versionlock list` only when a package of the host sets `hold`, as it
-    costs a dnf start. (c) **Plan**: a hold to make or release is a change of its own, `~ package
-    nginx hold` (or `unhold`), or joins the install, `+ package nginx install 1.22.1-9, hold`. (d)
+    costs a dnf start, and with every repository disabled, as dnf4 otherwise loads their metadata
+    first, which fails where root's cache is empty or, for a login user, cannot be read; locks that
+    still cannot be read are an error with dnf's own words. (c) **Plan**: a hold to make or release
+    is a change of its own, `~ package nginx hold` (or `unhold`), or joins the install, `+ package nginx install 1.22.1-9, hold`. (d)
     **Apply**: releases come before the transaction and holds after it, so a package installed in
     the run is held once installed: `apt-mark hold`/`unhold`; `dnf versionlock add`/`delete`;
     on apk, the package added again pinned to its installed version, and released by adding it
@@ -5274,6 +5294,49 @@ user.
     every download naming it checks against the same text even if the file is republished during
     the run; a failed fetch stays failed for the run. It is fetched at every plan, the file in
     sync included, since a new release changes the line.
+311. **A `command` runs in `dir`, given `environment`, as `user`; so do its guards** (user,
+    2026-12-17; Ansible's `chdir`, `environment` and `become_user` on `command`/`shell`). (a)
+    **The fields**: `dir` is a path; `environment` is `{string: string or secret}`, `cron`'s field
+    name with values that may be secrets; `user` is an account name, cron's and service's word for
+    the same thing. `user` wins over an enclosing `as "…"`, the narrower scope, as a task's
+    `become_user` wins over its block's; without it the `as` user is the command's. (b) **Guards
+    see what the command sees**: `unless` and `onlyIf` run in the same directory, with the same
+    variables, as the same user, at plan and in the step, so a guard answers for the command it
+    guards. `creates` and `removes` stay absolute paths (E0220), checked as the login: every path
+    in a program begins with `/`, the plan names the exact path, and `"$appDir/done"` is as short
+    to write as Ansible's relative form. (c) **How each is done**: a bare command (no `dir`, no
+    variable) runs as before, `su -s /bin/sh <user> -c <line>` for a user. Otherwise the line is
+    `/bin/sh -c 'cd <dir> || exit 1; export N=<value> …; exec <command>'`, through the same `su`
+    for a user. `su` without `-l` loads no login files and sets `HOME`, `SHELL`, `USER` and
+    `LOGNAME` to the user's, on util-linux and BusyBox alike, so `HOME` is the user's home; a
+    variable the program names is exported after that, so it wins. As for `as`, a `user` needs
+    a root login. (d) **Secrets**: a secret value is never in a script's text, the plan, the
+    recorded command, or any process's arguments (`ps`). The step reads each one from its
+    standard input, one line each in the form a probe's fed input takes (269: printable ASCII as
+    it is, every other byte `\0` and three octal digits), decodes it with `printf '%b'` into a
+    carrier variable `fettle_v<k>`, and exports it; the command's shell exports the variable from
+    its carrier and unsets the carriers before `exec`. The command's own standard input follows
+    the secrets on the same stream. A guard's probe is a fed command (269) whose input is those
+    lines. A step or guard with a secret variable withholds its error output, as a command
+    reading a secret does; a value holding a NUL cannot be carried and fails the command. (e)
+    **Names**: a variable's name is a letter or `_`, then letters, digits and `_` (E0450), given
+    once (E0451), at `fettle check` where written out and in the same words at plan. A map
+    literal whose values may be strings or secrets mixes them. (f) **Missing user or
+    directory**: the probe asks whether the user and the directory exist, and whether the user can
+    enter the directory, before the guards run. A missing one where a resource before it is still to apply and may supply it (a `user` of
+    that name; a `directory` of that path or a resource that makes it, 220) defers the command
+    to the apply, as 229 defers a guard's program: `> command migrate (no user `app` yet)`,
+    `(no directory `/srv/app` yet)`. With none, the command cannot be planned: ``there is no
+    user `app` on the host``, ``there is no directory `/srv/app` on the host``; a deferred
+    command found still lacking at apply fails in those words, and its step checks again before
+    anything runs. A directory the command's user (the login, with no `user`) cannot enter is
+    refused the same way, `` `nobody` cannot enter `/srv/app` ``, as a guard run there would answer
+    with the failed `cd`; it defers, ``(`app` cannot enter `/srv/app` yet)``, where a resource
+    before it still to apply may open it: one that makes the directory, a `directory` or `recurse`
+    of it or of one above it (owner and mode), or a `user` or `groupMember` of that user (its
+    groups). A command is ordered after the `user` it runs as and the `directory` it runs
+    in. (g) **Plan**: the setting follows the reason, `> command migrate /srv/app/.done does not
+    exist (as app in /srv/app with RAILS_ENV=production, SECRET_KEY_BASE=(secret))`.
 
 320. **The managed-file header: `${managed.comment()}`, and a string's `comment(open, close)`**
     (user, 2026-12-17; Ansible's `{{ ansible_managed | comment }}`). (a) **`managed`** is a built-in
@@ -5301,7 +5364,96 @@ user.
     literals, in a template too, and at evaluation for computed ones. More than two arguments, a
     non-string or a named argument is E0267, as any built-in function's.
 
-### Work on other hosts (decided 2026-12-22; `once` is built, `at` up to its graph)
+330. **`package` and `upgrade` run pacman (Arch Linux), zypper (openSUSE, SLES) and FreeBSD's `pkg`**
+    (2026-12-22; Ansible's `community.general.pacman`, `zypper` and `pkgng`). (a) **Which host.**
+    `Distro` gains `Suse(version)`: `opensuse-leap`, `opensuse-tumbleweed`, `sles` and `sles_sap`,
+    one variant as `Rhel` is one for its rebuilds, the version `VERSION_ID` as it stands (`16.0`,
+    `15.7`, a Tumbleweed snapshot). MicroOS and SLE Micro stay `Other`: their root is read-only and
+    `zypper install` cannot change it. A `match` on `host.distro` with no `_` arm must now cover
+    `Suse(_)` (E0204). Arch Linux ARM (`archarm`) is `Arch`. FreeBSD stays `Other("freebsd")`, as
+    `FreeBsd` is already a variant of `Os`, by which a program tells it; `managerFor` reads the id.
+    The facts script asks FreeBSD's `hw.physmem` where macOS has `hw.memsize`, without which its
+    facts could not be read, and lists pkg's packages for `host.hasPackage`. Services need nothing
+    new on Arch and SUSE, which run systemd; FreeBSD's rc has no provider. (b) **Probes** are one
+    command a host, take no lock and need no root (one exception, 333), and ask the repositories only
+    what can change the plan, as dnf's do (251): `pacman -Q`, then `pacman -Si` for the names that
+    need it and `pacman -Sddp` for one it does not know, which finds a provider; `rpm -q
+    --whatprovides`, then `zypper info` (the version an install would choose, whatever the
+    repositories' priorities) or `zypper search -s` (every version held); `pkg query` and `pkg
+    rquery -U`. (c) **Provided names** are the package that provides them on pacman and zypper, as on
+    dnf; pkg has none. A pacman group (`xfce4`) is refused with the command that lists it, since it
+    is no package and `pacman -S` would install all of it. (d) **Versions.** zypper and pacman take a
+    version without its release, as dnf does; pkg's is whole, its port revision and epoch included
+    (`1.26.2_1,3`). A pacman or pkg repository holds one version of a package, so another one is an
+    error that names the one held. zypper goes back to an older one with `--oldpackage`. (e)
+    **Commands**: `pacman -S --needed`, `-R` (which refuses to remove what another package needs);
+    `zypper install --no-recommends --auto-agree-with-licenses`, `remove`; `pkg install -y`, `delete
+    -y`. Recommended packages are left out as they are on apt, and a licence is accepted since the
+    program declares the package and nobody is there to answer, both as Ansible's `zypper` does.
+    (f) **The lock** (231): zypper waits by `ZYPP_LOCK_TIMEOUT`, pkg by `LOCK_RETRIES` one a second;
+    pacman cannot wait, so its step waits while `db.lck` is there, and a lock left by a killed pacman
+    then fails with pacman's own words. zypper run by root takes its lock even to search, so the
+    probes set `ZYPP_READONLY_HACK`, libzypp's own switch, which was tried against a held lock. (g)
+    **FreeBSD has not been run**: it cannot be a container on Linux. Its output is read as its manual
+    pages and source give it, under stubs. An apply there also needs `flock` (294), which FreeBSD's
+    base system lacks. (h) **Tests** run on two new targets, `leap16` and `arch`. Arch Linux's image is
+    for amd64 only and the targets' machine is arm64, so `arch` is Arch Linux ARM, its root made by
+    Alpine's pacman from the project's signed packages rather than run under emulation. Review with the
+    user.
+
+331. **On pacman only `upgrade "full"` refreshes the index, in the command that upgrades** (2026-12-22).
+    Arch Linux supports a host upgraded as a whole and nothing between: `pacman -Sy`, then `-S` of one
+    package, installs it built against libraries newer than the host's. (a) A `package` therefore
+    installs from the index as it stands, however old, and never refreshes it; an `upgrade "full"`
+    runs `pacman -Syu` (`-Su` on an index still fresh), so that no command of fettle's leaves an index
+    newer than the host. `pacman -Syu nginx` for each install was rejected: a plan of one package
+    would upgrade the host. (b) A package the index lacks is an error that says only an `upgrade
+    "full"` refreshes it; with one declared before it and still to apply, the package waits for it as
+    for a new repository (232). A host with no index, as a new image is, says so. (c) A `package`'s
+    `refresh` is refused, as it could only be kept by a partial upgrade. (d) `version = "latest"` is the
+    newest version in the index, which nothing but an `upgrade "full"` moves, so it is refused in a
+    program that declares none rather than be in sync for ever. (e) The index's age is that of the
+    directory `/var/lib/pacman/sync`, which every refresh writes to; the databases keep their servers'
+    times. A repository with no database yet makes the age unknown, so the next upgrade fetches it.
+    Review with the user.
+
+332. **zypper's informational exit statuses: 102, 103 and 106 are success, 104, 105 and 107 failure**
+    (2026-12-22). 102 (a reboot is suggested) and 103 (zypper itself was updated) follow work that is
+    done, and the reboot is the `reboot` resource's to see. 106 says a repository could not be
+    refreshed and was left out: what was asked for was installed from the others, so it is a success
+    that says so, as `apt-get update` warns of one. 104 (a name nothing has) and 105 (interrupted) are
+    failures. 107 says a package was installed and its own script failed: rpm holds it installed, so
+    the next plan would be in sync, and only failing now shows it, as apt fails for the same. 100 and
+    101 come from `patch-check` alone, which fettle does not run. Review with the user.
+
+333. **`upgrade "safe"` is `zypper update --no-allow-name-change`, and pacman and pkg have only
+    `full`** (2026-12-22). (a) A plain `zypper update` replaces a package another one obsoletes, which
+    `safe` does not; without a change of name it leaves it, seen on Leap 16. `full` is `zypper
+    dist-upgrade`, the way Tumbleweed is upgraded. It may remove an installed package that no
+    repository holds; the plan lists it. (b) pacman and pkg remove what an upgrade replaces or
+    conflicts with and have no option not to, so `safe` cannot be planned there and the message says
+    to write `full`; a `safe` that sometimes removed packages would be a promise broken quietly. For
+    the same reason a `safe` upgrade whose simulation removes a package, on any manager, is refused.
+    (c) The probes are `pacman -Sup` with what each package replaces, `zypper --xmlout … --dry-run`,
+    which only root may run (another user's `safe` is planned from `list-updates`, and `full` says to
+    set `become`), and `pkg upgrade -n`. (d) A reboot is needed on Arch as on Alpine, when the running
+    kernel's modules are gone; on SUSE when `zypper needs-rebooting` exits 102; on FreeBSD when
+    `freebsd-version -k` is not `uname -r`. Review with the user.
+
+334. **A hold is pacman's `IgnorePkg`, zypper's lock and pkg's lock** (2026-12-22; extends 298). (a) On
+    pacman a hold adds an `IgnorePkg` line of its own to `[options]` in `/etc/pacman.conf`, and a
+    release takes the name out of every such line; pacman has no command for it. The probe reads
+    `pacman-conf IgnorePkg`, included files with it. A program that manages the whole of
+    `/etc/pacman.conf` as a `file` writes its holds there instead. (b) `zypper addlock` and
+    `removelock`, read from `/etc/zypp/locks`; a lock on some versions only is no hold. (c) `pkg lock`
+    and `unlock`, read by `pkg query`. (d) pacman asked for a held package by name installs it;
+    zypper and pkg refuse, so the lock is lifted for the change and laid again, as dnf's is, and
+    lifted for good before a removal. pacman removes a held package and keeps its `IgnorePkg`, as
+    dnf keeps its lock, unless the program says `hold = false`, which releases it first (298 (a)).
+    (e) A package held by a pattern (`linux*`) counts as held, but `hold = false` on it is refused,
+    naming the pattern, which may hold other packages. Review with the user.
+
+### Work on other hosts (decided 2026-12-22)
 
 Ansible's `delegate_to`, `run_once` and `local_action`. The use it must serve is a rolling upgrade
 behind a load balancer, with a database migration run once before the servers restart:
@@ -5324,17 +5476,24 @@ role release(version: string, balancer: string)
       running = true
       on app -> restart
     waitFor "http://localhost:8000/health"
-  always
     at balancer
       command "put $server back"
         run = cmd"lb enable $server"
+        unless = cmd"lb enabled $server"
+  rescue
+    command "say the server is out"
+      run = cmd"logger -p user.err 'the upgrade failed: out of rotation'"
 ```
 
-`before`, `try` and `always` are the recovery blocks of decisions 360 to 362. `before` runs only when
+`before`, `try` and `rescue` are the recovery blocks of decisions 360 to 362. `before` runs only when
 `try` has something to do, so where `app` changes the order is: out, upgrade, migrate (one host),
 restart, health check, back. Where nothing in `try` has anything to do, nothing runs and the plan is
-clean. `always` puts the server back after a failure too, and is owed until it has: the balancer's own
-health check then keeps a broken server from its users.
+clean. The server goes back into rotation in `try`, after the health check, and not in `always`,
+which runs after a failure too and would return a broken server to its users. After a failure the
+server stays out until somebody has looked at it, or the next apply succeeds: the `unless` finds it
+still out, so that apply has something to do in `try` and puts it back at its end. A migration that
+fails on the host that does it fails the `try` of every host that waits for it (365), so each of them
+stays out too, its `rescue` having run.
 
 340. **`at <host>` holds resources that belong to another host, in this host's order.** Review with
     the user. (a) **The target** is an expression giving the name of an inventory host or group: a
@@ -5422,7 +5581,7 @@ health check then keeps a broken server from its users.
     probes read. An action it has pending itself on the resource, from a run in which it was the one
     to do it, stays pending, the plan saying so, unless the host that does it runs that action. (e)
     The resources are the host's own, with references and known relationships as anywhere, and the
-    block is a barrier (340d), in which a removal keeps its place too: one declared before the block
+    block is a barrier (340d), in which a removal, though no purge (390), keeps its place too: one declared before the block
     is done before it, not with the host's other removals (135). A resource declared both inside a
     `once` and outside it on one host, or in two of them, is E0474. A `once` written inside another
     is E0473; a role called in a `once` may hold one, which is then part of the outer block. (f)
@@ -5443,3 +5602,351 @@ health check then keeps a broken server from its users.
     resource and its action, and orders the block after the source. (e) **Facts of a target** are
     asked for only where the program reads them, by `as` or by a role called in the block; where
     they are not given, `fettle graph` answers E0506.
+
+390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
+    Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
+    it was refused by its `validate`, so the old one stayed, and the purge then deleted the old
+    certificate that Caddyfile still names. Caddy ran on from memory and would not have started
+    again). Review with the user. (a) **The rule is the whole host's.** What a purge removes is what
+    the program no longer declares, and it is safe to remove only once whatever used it has moved
+    on. Which resource that is cannot be known: a configuration names a file by its path, by a path
+    relative to a setting, through a link, by a pattern or by its directory, and a service that did
+    not reload still uses what it read earlier. A search of the program for the directory's path
+    would find some of these and miss the rest, and an `after` would leave every program to
+    discover the hole by an outage. So a purge with something to remove is skipped when any other
+    resource or action of the host failed, or a `once` block's was not done by the host that was to
+    do it (343), as a restart of the host is (255). What it holds back is only late: the next apply
+    in which nothing fails removes it. (b) **It runs after every other
+    resource**, the other removals included, which 168 left on either side of it, so a link that
+    could not be removed holds back the purge of what it points at. Purges run among themselves in
+    the reverse of the declared order, and one that fails holds the next. (c) **It says why**:
+    ``skipped: web1 purge /etc/caddy/sites: `file /etc/caddy/Caddyfile` did not apply, and may still
+    need what the purge removes``. The host has failed already, so the exit status is no different. A
+    purge with nothing to remove is `ok` whatever failed. (d) **A skipped purge holds back no
+    action.** It is a source of the triggers on its directory (168), and a skipped source leaves its
+    action pending; but it changed nothing the action is to follow, so `on site -> reload` runs for
+    the files that were written, unless the directory or one of its entries failed. (e) A run of
+    part of the program (`--only`, `--skip`) purges a directory it selects as the plan shows: what
+    it leaves out has not failed. No diagnostic code: these are outcomes of an apply.
+391. **A unit its package's removal masked waits for the package planned before it** (found
+    2026-12-22: `apt-get remove caddy`, then a plan whose `package "caddy"` was to install and whose
+    `service "caddy"` could not be planned, being masked). Review with the user. Some packages mask
+    their unit as they are removed and not purged, so that nothing starts what is no longer there
+    (Caddy's own package, and those built with older versions of debhelper; Debian 12's nginx and
+    cron do not). They do it with `deb-systemd-helper`, which records the unit under
+    `/var/lib/systemd/deb-systemd-helper-masked` (`deb-systemd-user-helper-masked` for users' units)
+    and, when the package is installed, unmasks what it recorded and nothing else. (a) **The
+    probe reads that record** (`masker=package`), so the plan knows whose mask it is. A recorded one is
+    left to a `package`, `command` or `archive` before the service that is still to apply, as 229
+    leaves a missing program: `~ service caddy start, enable (masked until its package is
+    installed)`. At its turn the service is probed again and judged as any other. (b) **An
+    administrator's mask is refused by the plan, as before**, even with a package to install before
+    it: that install would not unmask it. Deferring every mask to the apply, with no record read,
+    would have found that only after the packages and files before the service had changed. (c) With
+    no install before it, or a mask still there at the service's turn, the error says what
+    happened: ``the removal of its package left `caddy` masked, so it cannot be started or enabled;
+    install the package before it, or declare `masked = false` to unmask it``, or, where that
+    package failed, ``the removal of its package left `caddy` masked, and `package caddy` failed``.
+    (d) The install may start the unit before its configuration is written, so, as for a unit not
+    installed yet, its planned start is not taken to do the work of a reload or a restart. (e)
+    **Elsewhere there is nothing to wait for**: neither rpm's systemd scriptlets (Rocky 9, Fedora
+    44, openSUSE Leap 16) nor Arch's packages mask a unit when they are removed, and OpenRC has no
+    masking, so on those hosts a mask is an administrator's.
+
+380. **`secret.concat` takes lists** (2026-12-22; a gap met writing the Caddy package). An argument
+    may be a list of strings or of secrets, whose elements are joined where the list stands, as
+    `cmd(…)` splices one (208): `secret.concat(env.entries().map((k, v) -> secret.concat(k, "=", v,
+    "\n")))` turns a `{string: secret}` into an environment file. (a) The result is a `secret`
+    whatever the list holds, a list of plain strings and an empty list included, so nothing about a
+    list decides whether a value is shown. (b) A nested list, or a list of another type, is E0203,
+    which now names the lists it takes. (c) `mkString` on a `[secret]` is not taken: `secret.concat`
+    stays the one function that joins text to a secret, so a reader finds every such join by its
+    name, and a separator goes into the function that makes each part. Review with the user.
+
+381. **A `match` arm with nothing under its `->` declares nothing** (2026-12-22; a gap met writing
+    the Caddy package). Among a role's lines `none ->` alone on its line is an arm that adds no
+    resource. (a) **Why the arm and nothing else**: a `match` covers every value, so an arm may have
+    to be written where there is nothing to do; an `if` needs no `else`, a `for` over nothing and a
+    role that does nothing need not be written at all, so a block missing under an `if`, an `else`, a
+    `for`, an `as` or a role's header stays E0150, where it is most likely a line lost or left
+    unindented. An unindented line under an arm is still an error, as it is no arm. (b) No word for
+    "nothing" (`pass`, `skip`) is reserved for the one place it could stand. (c) An arm of a `match`
+    that gives a value still needs the value (262 (b)). (d) `fettle fmt` keeps the arm on one line
+    and a comment alone under it, indented past it, where it is. Review with the user.
+
+382. **`fettle fmt` keeps an `if`, a `match` and what is in parentheses within 80 columns, and writes
+    only a file that reads back as the same program** (2026-12-22; completes 215, 237 (g), 262 (b)
+    and 265). (a) **Inside brackets** a line end is white space, so an `if` that does not fit there
+    stands over lines: `if c then a` with `else b` under it where each fits, else each branch on the
+    lines under `if c then` and `else`; after a map's key, an argument's name, a `with`'s field or a
+    function value's `->` it goes under that head. A `match` in brackets writes its arms one a line
+    between its braces. (b) **A `match` whose line does not fit** after a function's header, an `=` or
+    an arm's `->` goes under it, its arms a level further in, and goes back where it fits. (c) A
+    `fail`'s message, a `for`'s value, the operand in parentheses of an operator chain, and the
+    condition or the list on the line that opens a block (`if`, `else if`, `for`, `match`) break as
+    any value does. (d) `if`, `match`, `for` and `fail` keep their parentheses where the grammar takes
+    an operator chain: after `assert`, and as what a `match` takes apart or a `for` goes over. (e)
+    **The check of 6.3 is made**: `fmt` parses what it would write and compares the two programs, all
+    places left out; one that differs or does not parse leaves the file as it is, with an error that
+    calls it a bug in fettle. Only a long string, name or type still makes a line too long. Review
+    with the user.
+
+383. **`val`s before a value in its block** (2026-12-22; a gap met writing the Caddy package, where a
+    function used a helper function for each name it needed). Wherever a value stands in the indented
+    block under its line (237 (e), 262 (b)), `val pattern[: T] = value` lines may come before it:
+
+    ```
+    private slug(site: Site) -> string =
+      val first = site.domains.get(0).orElse("")
+      first.replaceAll(re"[^A-Za-z0-9.-]+", "_")
+    ```
+
+    (a) **Where**: a function's body, an `if`'s branch and a `match` arm on lines of their own, a
+    field, a `val`, a kind's part or action. One rule for every such block, rather than one for
+    functions; inside brackets there are no lines, so no `val`. (b) **Nothing else** goes in: the
+    block is `val`s and one value, last, so a function is still an expression with names in it, total
+    (3.4) and without effects. A resource or a role call in it is a syntax error or E0201 as before.
+    (c) Each `val` sees those before it, shadows nothing (76, E0246), may take its value apart or have
+    its type written (291), ends with its block, and is W0216 where nothing reads it. (d) A value of
+    the wrong type is reported at the value, not at the block; a block ending in `fail` gives no
+    value, as a `fail` alone does. (e) A function after a field's `=` (`replacement`) may have its
+    body in the block under its `->`, with `val`s too; `fettle fmt` puts an `if` there that does not
+    fit, which it wrote after the `->` in a form that did not parse (270 (d)). Review with the user.
+
+384. **An unclosed comment points at the `/*` inside it** (2026-12-22; met writing the Caddy package).
+    Comments nest by design (199 (b)), so the path `/api/*` in a comment opens one inside it, which
+    takes the comment's `*/`. E0115 and E0117 stay at the comment's own opening and now also mark the
+    `/*` inside it, with a help that says comments nest and that a `//` comment holds such a path as
+    text. Where several stand inside, the one marked is the first written against the text before it,
+    as in a path or a glob, else the first. Review with the user.
+
+360. **Recovery: `before`, `try`, `rescue` and `always`, blocks around resources** (2026-12-22;
+    Ansible's `block`/`rescue`/`always`). Review with the user. (a) A role's body may hold
+
+    ```
+    before
+      command "maintenance on"
+        run = cmd"/srv/app/bin/app down"
+    try
+      command "migrate"
+        run = cmd"/srv/app/bin/app migrate"
+        onlyIf = cmd"/srv/app/bin/app migrate --pending"
+    rescue
+      command "restore the database"
+        run = cmd"/srv/app/bin/restore"
+    always
+      command "maintenance off"
+        run = cmd"/srv/app/bin/app up"
+    ```
+
+    in that order, each block written once, `try` with at least one of the others. What `try` holds
+    is declared as anywhere else: planned, compared, counted and applied in the order of 4.4. The
+    other three are **sections**: steps the run takes around those resources, not part of the
+    host's desired state. (b) **The block begins** at the first resource of `try` that has something
+    to do at its turn: a change, a command that runs, a `waitFor` that does not hold yet, or an action.
+    `before` runs then, just ahead of it; a resource it leaves as declared (it is probed again) is
+    not changed. Where nothing in `try` has anything to do, no section runs, so a second apply of a
+    maintenance block changes nothing and `before` needs no guard repeating the migration's. (c)
+    `rescue` runs when a resource of `try`, or an action on one, has failed, after the last of them;
+    `always` runs after that whenever the block began or something in it failed. The block ends after
+    its last resource, a removal included, which runs with the host's other removals (135). (d) **A
+    section holds resources, not only actions**: restoring the previous file or link is a
+    resource. It is a small program of its own, probed when it runs, with its own ordering and
+    triggers, so it may declare again, with other fields, what `try` declares (`E0401` compares only
+    within one section), as putting the previous release back has to. A `command` in a section
+    needs neither a guard nor `always = true` (`E0222`): the block says when it runs. Values bound
+    before the block are visible in it, computed before anything is applied as all of fettle's are
+    (`host.file(…)` reads what was there before the deploy); those bound in `try` are not, as in any
+    block. (e) A section's `on` or `after` naming a resource declared outside it is `E0493`: that
+    resource is not applied with it, so the trigger could never fire. A `reboot`, or a `try`, in a
+    section, directly or through a role it calls, is `E0494`: a host is never restarted after a
+    failure (255), and recovery is straight steps. A `try` may stand inside a `try`; the inner one
+    ends first, and a failure in it is a failure of the outer one too. (f) The four words are
+    keywords only alone on their line, so a name, a field (`always = true`) or a kind's parameter
+    keeps them. (g) Not chosen: `on failed x -> action`, which can only run an action a kind
+    offers, so it cannot put a file back; and undoing by itself what `try` changed, which is
+    right for a file and wrong for a package, a database or a command.
+361. **A rescued failure is still a failure.** Review with the user. (a) The host is failed and the
+    exit status 1, where Ansible's `rescue` clears the failure: status 0 means the host is as the
+    program declares, and after a rescue it is not. The ending lists the failure with its command
+    and output as always, then `rescued: web1 the `try` at deploy.fettle:12: 2 changed`. The
+    resources that depend on the failed one are skipped as 5.5 says, and independent ones after the
+    block go on; a failure that stops the host (a `waitFor`, a timeout, `--stop-on-failure`) still
+    stops it, but the sections of a block that began run first, `--stop-on-failure` not cutting
+    them short. (b) The next plan shows what `try` still has to do, as the host is not as
+    declared, and nothing of the sections beyond their place around it. After a run in which
+    nothing failed the plan is clean. (c) An action the failed run left pending on a resource a
+    section declares too runs with the section, once (39): a service restarted by the rescue is
+    not restarted again for the release that was taken back. (d) **`before` failing** skips every
+    resource of `try` (`the `before` of its `try` … failed`), counts as the block failing, and
+    `rescue` and `always` run. **`rescue` failing** is reported beside the first failure, and
+    `always` still runs. **`always` failing** fails the host. (e) `retries` (235) are all spent
+    before a resource has failed, so before a rescue; a section's resources have their own.
+362. **`always` is owed until it has run.** Review with the user. Before the block's first step the
+    engine writes `{"always":"command maintenance off"}`, the resources of the section, to the
+    pending record (4.6), and clears it once `always` has run without a failure. Ctrl-C, a lost
+    machine or `--host-timeout` therefore leaves it on the host: the next plan shows the steps as
+    `pending from an earlier run`, exits 2, and the next apply runs them at the block's end, whether or
+    not `try` has anything left to do. After a timeout or a dropped connection the engine connects
+    again, once, before a section; where that fails the section does not run, the ending says so, and
+    `always` stays owed. `rescue` is never owed: the next apply works on `try` itself and rescues
+    again if that fails again. A record line no block of the program matches is kept, as another
+    program's (247); a fettle that does not know the line passes over it.
+363. **The plan shows sections at their place and counts them apart.** Review with the user.
+    `before`'s steps stand ahead of the first line of `try`, `rescue`'s and `always`'s after its
+    last: `>` for one that will run, `*` (260) for one that may, which a rescue's always is, `only if
+    the `try` at deploy.fettle:12 fails`. They are named, not probed: what they find depends on what
+    the block did. They are in no count of changes or actions; the summary adds `2 steps around a
+    `try`, 1 only if it fails.` `fettle graph` lists each block with the resources it holds and its
+    sections. The apply prints a line as each section starts (`web1  rescue  the `try` at
+    deploy.fettle:12: `waitFor …` failed`) and its steps as any resource's; what they changed and
+    what failed in them count in the ending. `--only` and `--skip` choose among the resources of
+    `try`; a section follows its block, so where none of a block's resources is selected its owed
+    `always` stays owed, as a `?` line says. `plan` and `apply` have no `--json` yet, so nothing is added.
+    The line a block is named by is that of its `try`, not of a `before` above it.
+364. **`mayFail = true` on any resource** (Ansible's `ignore_errors`). Review with the user. A
+    failure of its change, or of an action on it, is reported in full, `failed, as `mayFail`
+    allows`, and counted apart; it does not fail the host or the exit status, skips nothing that depends on
+    it, starts no `rescue` and stops nothing, `--stop-on-failure` and a failed `waitFor` included; only
+    the host's purges are held back (365).
+    Its change did not happen, so the actions it triggers do not run and stay pending; an action
+    that failed stays pending too. After a timeout the connection is made again first; where that
+    fails the host fails as ever. A resource that cannot be planned is an error with it or without.
+    The entries a `directory`'s `source` makes, its `recurse` and its `purge` take it from the
+    directory. Named for what it permits, on the resource it concerns: there is no `ignoreErrors`
+    for a whole block, which hides failures nobody expected. No parameter of a declared kind may take
+    the name (`E0280`).
+365. **Recovery blocks together with `once` and with purges** (2026-12-22). Review with the user. (a)
+    **`once` in a `try`** works as in the example under "Work on other hosts": the host that does the
+    block runs it at its place in its own `try`. If it does not do it, for whatever reason, that is a
+    failure in the `try` of every host that waits for it, so each runs its own `rescue` and `always`,
+    whether or not anything of its own had begun. Waiting begins no block by itself, so `before`
+    runs only for what the host itself does. The answer is given before the `rescue` or
+    `always` of the host that does the block, so nobody waits for another host's recovery, and a host
+    whose `before` failed, or which was stopped, answers too, that it did not do it (343c). (b)
+    **`once` in a `before`, `rescue` or `always`** is `E0495`, in a role called there too: those run
+    on each host for itself and only sometimes, so the others would wait for a block that may
+    never run. (c) **A `try` in a `once`** belongs to the block whole: its sections run on
+    the host that does it, which answers for the block when they have ended, and the others run none
+    of them, but for an `always` they owe from an earlier run. (d) **`mayFail` on a resource of a
+    `once`** is each host's own: one that waits for a resource tried and failed elsewhere takes it as
+    a failure its own `mayFail` allows, or as not done. (e) **Any failure holds purges back**: one
+    rescued, one `mayFail` allows, of a resource or an action, and one in a section. A purge deletes
+    what a later run could still need, and the failed resource is still to come. A restart of the
+    host is held back by a failed section as by a failed resource (255), and not by what `mayFail`
+    allows. (f) **A purge belongs to no `try`**: it stays last on the host, after every `always`,
+    even where its directory is declared in a `try`. It begins no block, and its failure is rescued by
+    none. An action on a resource of the `try` that has the directory as a source runs in the
+    `try`, for what was written there, so a health check after it sees the reload; if the purge then
+    removes something, the action runs once more after it. A purge in a section is the
+    last step of that section, held back by a failure anywhere on the host so far, and so always
+    in a `rescue`; an `always` whose purge was held back stays owed. (g) The plan of a host whose
+    `try` only waits for another shows its `rescue` and `always` as steps that run `only if the `try` at
+    deploy.fettle:12 fails`.
+
+392. **The password of `SudoPassword` reaches sudo or nothing** (found 2026-12-22: the password line
+    went ahead of every script's input, and sudo reads it only where it asks, so on a host whose sudo
+    did not ask, a managed file began with the password). Review with the user. Whether sudo asks is
+    decided at each call: not for an account with `NOPASSWD`, for root, for the login user itself, or
+    where its PAM stack is satisfied otherwise, and that can change during a run. So each call is
+    guarded by itself, and nothing is concluded from an earlier one. (a) **A marker line follows the
+    password line**, a new random one for each call, and the script's input follows that. The shell
+    sudo starts reads lines up to the marker and only then becomes the script: a password line sudo
+    did not read is dropped there. POSIX `read` takes a pipe one byte at a time, so the input after
+    the marker is the script's, byte for byte (tried on dash, bash and busybox ash). The line is held
+    in a variable that is not exported and compared with `case`, so it is in no process's arguments
+    or environment. Where the marker never comes, the script does not run. (b) **The password is not
+    sent until `sudo -k -n` has been refused.** A refusal says the script never ran, so the call is
+    made again with the password, as are the later ones. This is not what keeps the password from the
+    script, (a) is; it is for sudo's own log of its commands' input (`log_input`), which would keep a
+    password line that sudo passes on before any shell could drop it. It costs a host whose sudo asks
+    one refused `sudo -n` for each connection, which sudo logs as `a password is required`. What is
+    left: with `log_input` on, a call for which `sudo -n` is refused, or was earlier on the
+    connection, and whose sudo then does not ask, leaves the password in that log, which is root's
+    alone. (c) **The password is first checked alone**, as before (61), and again after a call that
+    was refused and before a script that is held, so a wrong password is one failed attempt and neither a marker nor input is tried as
+    a password. Only the call during which the password stops being right can have sudo read on; it
+    is refused, and its script does not run. (d) **On a terminal** (62) the same lines are piped to
+    sudo, for `hold` too, which typed them at sudo before: a sudo that reads a password from a
+    terminal drops what was typed after it. A held script's input goes through the scratch directory
+    of 62, removed once read. The refusals' texts are unchanged. `Sudo` and `Doas` send nothing ahead
+    of the input and are as they were.
+
+393. **A package reads its own files and nothing else of the operator's machine** (found 2026-12-22 by
+    a run: a role in a package wrote `content = secret.command("…")`, and `fettle plan` ran it on the
+    operator's machine, as the operator, before anything was approved, with
+    `FETTLE_VAULT_PASSWORD` in its environment). Review with the user. (a) **`secret.command`,
+    `secret.file` and `secret.env` in a package are refused by the check**, as `secret.vault` is
+    (212g) and with its code, `E0283`, whose meaning is theirs: a package's secrets are the
+    project's. The help says what to write instead: a parameter of type `secret`, which the program
+    that uses the package fills. `secret.literal` and `secret.concat` read nothing and stay. (b)
+    **Where the expression is written decides**, not where it is evaluated: every expression of a
+    package's files is refused, a role's, a function's or a kind's body, a default value, a lambda
+    or a template, and a program's own expression handed to a package's role is not. A package
+    reached through another, by `path` or by `git`, is a package too. Its `examples/` are projects
+    of their own (258) and may use all of them, and so may the package's files while it is checked
+    as the project itself, as with `secret.vault`: nobody's machine but its author's is read then.
+    (c) **A `source` follows no link out of the package.** `local(…)` never did, but a `source` was
+    held only to its spelling, so a link committed in a package, `files/x` to `~/.ssh/id_ed25519` by
+    its whole path or by `..`, was read by the plan and written to the host; so was one anywhere in
+    the tree a `directory`'s `source` names. The link is now `E0282` in the check where the path is
+    written out, and `E0324` at evaluation where it is computed, naming the link. A link to another
+    file of the package is followed as before, and a project's own `source` may be any link. A
+    fetched package's `fettle.hocon` that is a link is refused unread, as its `.fettle` files are.
+    (d) A path the package only *names* is not held back: a program that writes `local(f())` or
+    `secret.file(f())` with a package's function `f` reads what `f` answers, as the reading is the
+    program's own.
+
+394. **A new file that holds a secret is made 0600** (found 2026-12-22 writing the Security page: it
+    was made 0644, like any other, so every account of the host could read it until the program said
+    a `mode`). Review with the user. (a) **It is the content that decides**: a `file` whose `content`
+    is a secret, however it is made (`secret.concat` with plain text around it, a `passwordHash`),
+    and which says no `mode` is made 0600, also where it replaces a symlink. Whoever else has to read
+    it, the program says so with `owner`, `group` and `mode`. (b) **A mode the program says is used as
+    written**, 0644 too, and nothing is said of it. (c) **An existing file keeps its mode**, as every
+    attribute the program does not say is left alone (35); closing it unasked could take a running
+    service's key away from it. But the plan warns, whether or not the file changes: ``warning: file
+    /etc/app/key: its content is a secret, and everyone on the host can read it (mode 0644): write
+    `mode = 0o600` ``. What counts is the read bit of everyone; a group's is a choice someone made.
+    The warning changes neither the counts nor the exit status. The directories above the file are
+    not looked at. (d) **The plan shows the mode**: `+ file /etc/app/key (secret), mode 0600`, for a
+    secret only, since elsewhere the line is about the content. (e) **`file` is the only kind this
+    concerns.** A template, `lineInFile`, `blockInFile`, `replaceInFile`, `iniSetting` and every other
+    kind that writes text refuse a secret (`E0210`), and `copy`ing is a `file`'s `source`, which is
+    no secret. A `password` and a debconf answer go to the system's own databases, and a command's
+    standard input to a command.
+395. **What a terminal would act on is shown, never sent** (found 2026-12-22 writing the Security
+    page: a line of a host's file, a command's output or a git server's error reached the terminal
+    as it was, so an escape sequence in it could hide a change from a plan about to be approved, or
+    set the clipboard). Review with the user. (a) **What is shown**: C0 controls and DEL as `\x1b`,
+    C1 controls as `\x9b`, and the bidirectional embeddings, overrides and isolates (U+202A to
+    U+202E, U+2066 to U+2069) as `\u{202e}`. A newline, a tab and the return of a `\r\n` stay, and
+    a lone return is `\x0d`. All other text prints unchanged, the marks and joiners that
+    right-to-left text, Indic scripts and emoji are written with included. A backslash is not
+    doubled, so a file that holds the four characters `\x1b` looks the same as one that holds the
+    escape. (b) **It is done where text leaves fettle.** `terminal` has the prelude's `print`,
+    `println`, `eprint` and `eprintln`, made visible, and every file that prints imports them; a
+    test holds the source to it. Where the text is read is too early, as fettle compares, hashes and
+    writes back the exact text, and where each message is made is too many places, of which one
+    forgotten is enough. It covers a project's own text and the operator's arguments too, which need
+    it no less. fettle writes no colour or other escape of its own; if it comes to, `terminal` is
+    where they are added.
+    (c) **Columns are measured as shown**: a resource's name is made visible before its column is
+    padded, and a diagnostic's marker stands under what the source line shows. (d) **`facts --json`
+    writes the same characters as JSON's own escapes** (`\u009b`), so it is the same value to what
+    reads it. (e) **`vault view` is a document asked for by name**: to a file or a pipe it writes the
+    exact bytes, as `fettle vault view x.vault > plain` needs, and to a terminal it is made visible.
+396. **`vault decrypt` writes the plaintext 0600** (found 2026-12-22 writing the Security page: it
+    was written at the umask's mode, 0644 as a rule). Review with the user. (a) The new file beside
+    the vault is made 0600, given that mode again before anything is in it, written, synced to the
+    device and only then renamed over the vault (19), so no one else can read the plaintext at any
+    moment, and the vault is there until the plaintext is whole. The vault's own mode is not taken
+    over: a vault may be anyone's to read, its plaintext not. (b) **What an interrupted write left**
+    at `<file>.fettle-new` is removed first, by every command that writes: writing into it would
+    keep its mode, or go through a link. A directory there is an error. A write that fails removes what
+    it made. A decrypt that is killed can leave a partial plaintext there, readable by its owner only.
+    (c) **A link is written through**: `decrypt`, `encrypt`, `edit` and `rekey` replace the file the
+    link leads to and leave the link. They replaced the link, so `encrypt` through one left the
+    plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
+    keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
+    `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.

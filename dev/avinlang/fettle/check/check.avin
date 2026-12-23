@@ -17,7 +17,8 @@ import dev.avinlang.fettle.kinds.{
   upgradeModeError, waitAddressError, waitContainsError, waitFieldError, waitStatusEmpty,
   waitStatusError, waitTargetOf, declaredHostKeys, knownHostError, knownHostName,
   knownHostPortError, kernelModuleError, moduleParamError, sebooleanError, sefcontextNoRoot,
-  sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError, setypeError
+  sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError, setypeError,
+  variableNameError, commandGuards, nestedTry, outsideSection, sectionOnce, sectionReboot
 }
 
 import dev.avinlang.fettle.fmt.{showExpr}
@@ -37,8 +38,8 @@ import dev.avinlang.fettle.syntax.{
   ModeE, NameE, NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param, Pattern, ReE,
   RefT, ResourceDecl, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE, StrPart, subExprs,
   Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValS, Variant, VariantP, WildP,
-  WithE, lambdaNames, mentions, patternNames, ProgramKinds, ProgramTypes, Scopes, qualified,
-  shellHoles, shownType
+  WithE, ValE, resultOf, lambdaNames, mentions, patternNames, ProgramKinds, ProgramTypes, Scopes,
+  qualified, shellHoles, shownType, Section, TryS
 }
 
 // The checker: every file of a project checked together, every mistake reported with its span, and
@@ -68,15 +69,18 @@ vaultPath(from: string, file: string) -> string = templatePath(from, file)
 // follow "which" (`does not exist`, `is a directory`), and `None` for a file that can; `vaults` what
 // a vault holds, by its path relative to the project. `packages` are the prefixes of the packages'
 // files (`ufw@v1.2.0`): a file in a package reads `local(…)` and `source` inside the package, may not
-// name a path that leaves it, and reads no vault.
+// name a path that leaves it, and reads no secret of the operator's: `secret.vault`, `secret.command`,
+// `secret.file` and `secret.env` are the project's. `linkOut` answers, for a path in a package, the
+// link there that a `source` naming it would follow out of the package.
 check(
     files: List[SourceFile],
     missing: (string) -> Option[string] = _ -> None,
     templates: List[Template] = [],
     vaults: (string) -> VaultNames = _ -> Unopened,
     packages: List[string] = [],
+    linkOut: (string) -> Option[string] = _ -> None,
 ) -> Vector[Diagnostic]
-  val c = Checker(files, missing, templates, vaults, packages)
+  val c = Checker(files, missing, templates, vaults, packages, linkOut)
   c.run()
   c.diagnostics.toVector
 
@@ -134,6 +138,12 @@ templatePath(from: string, name: string) -> string
 // Whether the path `rel`, read in a package, would leave it: an absolute path, or one with a `..`.
 leavesPackage(rel: string) -> bool = rel.startsWith("/") or rel.split("/").contains("..")
 
+// What is wrong with a `source` in a package that names `rel`, where `link`, a path in the package too,
+// is a link out of it: `rel` itself, or a file of the tree it names.
+linkOutText(rel: string, link: string) -> string =
+  if link == rel then s"`source` in a package names `$rel`, a link that leads out of the package"
+  else s"`source` in a package names `$rel`, which holds `$link`, a link that leads out of the package"
+
 // The package whose files hold `path`, of the packages' prefixes `roots` (`ufw@v1.2.0`).
 packageOf(
     path: string,
@@ -174,6 +184,7 @@ class Checker(
     val templates: List[Template],
     val vaults: (string) -> VaultNames,
     val packages: List[string] = [],
+    val linkOut: (string) -> Option[string] = _ -> None,
 )
   val diagnostics = Buffer[Diagnostic]()
   // The path of the file being checked, for `render`.
@@ -201,7 +212,9 @@ class Checker(
   // For each block being checked, innermost last, the sources of `on` written in it or in a block
   // inside it that name nothing visible where they stand: each name, its expression and the scope
   // there. A value the block binds later is what such a name means (decision 233).
-  private val laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
+  private var laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
+  // What was in scope where the section of a `try` being checked begins; `None` outside one.
+  private var around: Option[List[Local]] = None
   // The calls each fn and role makes, for the cycle check, by their qualified names.
   private val calls = Table[string, Buffer[(string, Span)]]()
   // The names the `val`s of the kind being checked bind after the line being checked.
@@ -231,8 +244,6 @@ class Checker(
     Some(n) -> s"did you mean `$n`?"
     None -> ""
 
-  // `secret.vault(file, name)`: two strings. Written as literals, the file must exist beside the
-  // declaring file, and where the vault can be opened it must hold `name`.
   // `what` (`local`, `render`, `source`) in a package names `file`, which would leave the package.
   private outside(what: string, file: string, s: Span)
     error(
@@ -254,9 +265,39 @@ class Checker(
     value match
       StrE(parts, _, s) -> literalText(parts) match
         Some(t) if leavesPackage(t) -> outside("source", t, s)
-        _ -> ()
+        Some(t) ->
+          val root = packageOf(currentFile, packages).getOrElse("")
+          linkOut(s"$root/$t") match
+            Some(link) -> error(
+              "E0282",
+              linkOutText(t, link),
+              s,
+              "leads out of the package",
+              "a package's files are its own: put the file in the package, not a link to it",
+            )
+            None -> ()
+        None -> ()
       _ -> ()
 
+  // Refuses `secret.command`, `secret.file` or `secret.env`, `fn`, in a package: each would run a
+  // command or read a file or a variable on the operator's machine. Where it is written decides, so
+  // the project's own, handed to a package's role, is no error.
+  private secretInPackage(fn: string, s: Span)
+    if packageOf(currentFile, packages).isEmpty then return
+    val does = fn match
+      "command" -> "runs no command on your machine"
+      "file" -> "reads no file of yours"
+      _ -> "reads no environment variable of yours"
+    error(
+      "E0283",
+      s"a package $does: its secrets are the project's",
+      s,
+      s"secret.$fn in a package",
+      "take a parameter of type `secret`, and let the program that uses the package say where it comes from",
+    )
+
+  // `secret.vault(file, name)`: two strings. Written as literals, the file must exist beside the
+  // declaring file, and where the vault can be opened it must hold `name`.
   private checkVault(args: List[Arg], env: List[Local], s: Span)
     if packageOf(currentFile, packages).isDefined
       error(
@@ -1069,15 +1110,7 @@ class Checker(
           "not a part",
         )
     laterVals = []
-    for l in vals
-      if not l.used and l.warnUnused
-        warn(
-          "W0216",
-          s"`${l.name}` is never used",
-          l.span,
-          "unused value",
-          "remove it, or name it `_`",
-        )
+    unusedVals(vals.toList)
     for part in kindParts
       if not seen.contains(part)
         error(
@@ -1278,6 +1311,7 @@ class Checker(
     ActionS(_, _, x) -> x
     NeedsS(_, x) -> x
     AssertS(_, _, x) -> x
+    TryS(_, x) -> x
 
   // Checks a block of statements; the bindings it makes end with it. A source of `on` that names a
   // value this block binds after it means that value; one it does not bind is left to the block
@@ -1295,7 +1329,11 @@ class Checker(
       if lookupLocal(n, env).isDefined then refExpr(src, env, "on")
       else if laterOns.isEmpty then refExpr(src, at, "on")
       else laterOns.last += (n, src, at)
-    for l in mine
+    unusedVals(mine.toList)
+
+  // Warns of each of `bound`, what a block's `val`s bind, that nothing read.
+  private unusedVals(bound: List[Local])
+    for l in bound
       if not l.used and l.warnUnused
         warn(
           "W0216",
@@ -1347,7 +1385,8 @@ class Checker(
     OnceS(body, name, sp) ->
       if not where.inKind.isEmpty
         error("E0234", "a `once` block cannot stand in a resource's block", sp, "inside a resource")
-      if where.inOnce
+      if around.isDefined then error("E0495", sectionOnce, sp, "a `once` block in a section")
+      elif where.inOnce
         error(
           "E0473",
           "a `once` block cannot stand inside another",
@@ -1389,6 +1428,18 @@ class Checker(
     NeedsS(_, sp) ->
       error("E0234", "`needs` belongs in a kind's block", sp, "no kind here")
       []
+    TryS(sections, sp) ->
+      if not where.inKind.isEmpty
+        error(
+          "E0234",
+          "`try` belongs in a role's body, not in a resource's block",
+          sp,
+          "inside a resource",
+        )
+      if around.isDefined then error("E0494", nestedTry, sp, "a `try` in a section")
+      for s in sections
+        if s.word == "try" then block(s.body, env, where) else section(s, env, where)
+      []
     AssertS(c, message, sp) ->
       if not where.inKind.isEmpty
         error(
@@ -1403,6 +1454,25 @@ class Checker(
         Some(m) -> mismatch(expr(m, env, Some(StrTy)), StrTy, m, "`assert`'s message")
         None -> ()
       []
+
+  // Checks the section `s` of a `try`, whose `on` and `after` name only what it declares itself.
+  private section(s: Section, env: List[Local], where: Where)
+    val (before, ons) = (around, laterOns)
+    around = Some(env)
+    laterOns = Buffer[Buffer[(string, Expr, List[Local])]]()
+    block(s.body, env, where)
+    around = before
+    laterOns = ons
+
+  // Reports `e`, which `what` of a section names, when it is a value bound outside the section.
+  private inSection(e: Expr, env: List[Local], what: string) -> unit = (e, around) match
+    (NameE(n, s), Some(outer)) -> lookupLocal(n, env) match
+      Some(l) if (
+        (l.ty is RefTy(_)) or l.ty == GroupTy
+      ) and outer.exists(o -> o.name == n and o.span == l.span) ->
+        error("E0493", outsideSection(what, n), s, "declared outside the section")
+      _ -> ()
+    _ -> ()
 
   // The type of what `for` ranges over, which must be a finite collection; answers the element.
   private forElement(over: Expr, env: List[Local]) -> Ty = expr(over, env, None) match
@@ -1421,6 +1491,12 @@ class Checker(
 
   // Checks a resource declaration, answering its reference type.
   private resource(r: ResourceDecl, env: List[Local], where: Where) -> Ty
+    if r.kind == "reboot" and around.isDefined then error(
+      "E0494",
+      sectionReboot(""),
+      r.span,
+      "a `reboot` in a section",
+    )
     val spec = kindNamed(r.kind) match
       Some(k) -> k
       None ->
@@ -1504,7 +1580,8 @@ class Checker(
         other -> stmt(other, env, Where(where.role, r.kind))
     if (r.kind == "command"
         and not triggered
-        and not ["creates", "removes", "unless", "onlyIf", "always"].exists(
+        and around.isEmpty
+        and not commandGuards.exists(
           f -> set.contains(f)
         ))
       error(
@@ -2550,6 +2627,9 @@ class Checker(
       BinaryE("+", l, r, _) ->
         splicedOnly(l, ps, spliced)
         splicedOnly(r, ps, spliced)
+      ValE(_, _, value, body, _) ->
+        splicedOnly(value, ps, false)
+        splicedOnly(body, ps, spliced)
       other -> for c in subExprs(other)
         splicedOnly(c, ps, false)
 
@@ -2593,6 +2673,28 @@ class Checker(
           StrE([TextP("")], _, sp),
           _,
         ) -> error("E0294", failTextEmpty, sp, "empty")
+        FieldS("environment", MapE(entries, _), _) -> commandEnvironment(entries)
+        _ -> ()
+
+  // A command's `environment` as written out (decision 311): each name a shell variable's name
+  // (`E0450`), given once (`E0451`). Computed names are the provider's to check, in the same words.
+  private commandEnvironment(entries: List[(Expr, Expr)])
+    val seen = Buffer[string]()
+    for (k, _) in entries
+      k match
+        StrE(parts, _, _) -> literalText(parts) match
+          Some(n) ->
+            variableNameError(n) match
+              Some(e) -> error("E0450", e, k.extent, "not a variable")
+              None -> ()
+            if seen.contains(n) then error(
+              "E0451",
+              s"the variable `$n` is given twice",
+              k.extent,
+              "given before",
+            )
+            seen += n
+          None -> ()
         _ -> ()
 
   // What a `cron` owes beyond its fields' types: a name cron reads, a schedule cron reads (both
@@ -2700,6 +2802,7 @@ class Checker(
   // An expression `on` or `after` names: a resource reference, or the group of a role call's, or of a
   // `once` or `at` block's resources.
   private refExpr(e: Expr, env: List[Local], what: string)
+    inSection(e, env, what)
     expr(e, env, None) match
       RefTy(_) | GroupTy | ErrTy -> ()
       t -> error(
@@ -3095,8 +3198,10 @@ class Checker(
   // --- Expressions --------------------------------------------------------------------------
 
   // Reports a type mismatch of `e`, whose type is `actual`, where `expected` is wanted by `what`.
-  private mismatch(actual: Ty, expected: Ty, e: Expr, what: string)
+  private mismatch(actual: Ty, expected: Ty, given: Expr, what: string)
     if fits(actual, expected) then return
+    // The value after a block's `val`s is the one that is wrong.
+    val e = resultOf(given)
     if holdsJson(expected) and holdsSecret(actual)
       error(
         "E0210",
@@ -3148,8 +3253,9 @@ class Checker(
     if actual.shown != expected.shown then ""
     else s"fettle has a `${actual.shown}` of its own, and the program declares another: give the program's another name"
 
-  private fieldMismatch(actual: Ty, expected: Ty, e: Expr, kind: string, field: string)
+  private fieldMismatch(actual: Ty, expected: Ty, given: Expr, kind: string, field: string)
     if fits(actual, expected) then return
+    val e = resultOf(given)
     val help = (expected, e) match
       (ModeTy, StrE(_, _, _)) -> "a mode is written as an octal literal: `mode = 0o600`"
       (ModeTy, IntE(v, _)) -> s"a mode is written in octal: `0o…`"
@@ -3284,6 +3390,11 @@ class Checker(
         if wantsJson(wantedValue)
           vt = wantedValue.getOrElse(JsonTy)
           mismatch(b, vt, v, "a value of this map")
+        // Where a string or a secret is wanted, each value is one or the other, so strings and
+        // secrets mix (a command's `environment`, decision 311).
+        else if wantedValue == Some(ContentTy)
+          vt = ContentTy
+          mismatch(b, vt, v, "a value of this map")
         else if vt == NothingTy then vt = b
         else mismatch(b, vt, v, "a value of this map")
       MapTy(kt, vt)
@@ -3300,10 +3411,10 @@ class Checker(
       mismatch(expr(c, env, Some(BoolTy)), BoolTy, c, "an `if` condition")
       val a = expr(t, env, expected)
       val b = expr(f, env, expected.orElse(Some(asText(a))))
-      val one = if t is FailE(
-        _,
-        _,
-      ) then Some(b) else if f is FailE(_, _) then Some(a) else joinedFor(expected, a, b)
+      val one =
+        if resultOf(t) is FailE(_, _) then Some(b)
+        else if resultOf(f) is FailE(_, _) then Some(a)
+        else joinedFor(expected, a, b)
       one match
         Some(j) -> j
         None ->
@@ -3328,7 +3439,7 @@ class Checker(
           scoped(bound, env),
           expected.orElse(if result == NothingTy then None else Some(asText(result))),
         )
-        if a.body is FailE(_, _) then continue
+        if resultOf(a.body) is FailE(_, _) then continue
         val first = not seen
         seen = true
         if result == ErrTy or first then result = bt
@@ -3401,6 +3512,11 @@ class Checker(
     FailE(m, _) ->
       mismatch(expr(m, env, Some(StrTy)), StrTy, m, "`fail`'s message")
       NothingTy
+    ValE(p, declared, value, body, _) ->
+      val bound = bindPattern(p, valValue(p, declared, value, env), true)
+      val t = expr(body, scoped(bound, env), expected)
+      unusedVals(bound)
+      t
     IsE(x, p, _) ->
       val t = expr(x, env, None)
       for l in bindPattern(p, t, false)
@@ -3900,16 +4016,25 @@ class Checker(
         "env" | "file" | "command" | "literal" ->
           for a in args
             mismatch(expr(a.value, env, Some(StrTy)), StrTy, a.value, s"`secret.$fn`'s argument")
+          if fn != "literal" then secretInPackage(fn, s)
           SecretTy
         "concat" ->
           for a in args
             val t = expr(a.value, env, None)
-            if not (t == StrTy or t == SecretTy or t == ErrTy)
+            val part = t match
+              ListTy(e) -> e
+              _ -> t
+            if not (
+              part == StrTy
+                or part == SecretTy
+                or part == ErrTy
+                or (t != part and part == NothingTy)
+            )
               error(
                 "E0203",
-                s"`secret.concat` joins strings and secrets, not ${quotedWithArticle(t.shown)}",
+                s"`secret.concat` joins strings and secrets, or lists of them, not ${quotedWithArticle(t.shown)}",
                 a.value.extent,
-                s"a ${t.shown}",
+                s"${article(t.shown)} ${t.shown}",
               )
           SecretTy
         "vault" ->

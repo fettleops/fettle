@@ -11,6 +11,7 @@ import dev.avinlang.fettle.graph.{
 import dev.avinlang.fettle.kinds.{normalAbsolute, refusedPurge}
 import dev.avinlang.fettle.localfile.{TreeEntry, walkTree}
 import dev.avinlang.fettle.project.{checkProject}
+import dev.avinlang.fettle.report.{showApplied}
 
 // A directory's `source` tree and its `purge` (decisions 163 to 168): the tree's entries made at
 // evaluation, their attributes and order, what the walk refuses, what a purge removes and keeps, and
@@ -381,7 +382,30 @@ purgeInGraph()
     s"service nginx purge $dir/site".replace(dir, "/T"),
   )
   assertEq(triggered.triggers(0).sources.length, 7)
-  assertEq(triggered.triggers(0).runsAfter, 7)
+  assertEq(triggered.runsAfter(triggered.triggers(0)), 7)
+  _ = fs.removeDirAll(dir)
+
+@test("purges run last of all, after every other removal, the last declared first")
+purgesLast()
+  val dir = scratchDir("purge-last")
+  val g = graphFrom(
+    [
+      "role r()",
+      s"  file \"$dir/first\"",
+      "    present = false",
+      s"  directory \"$dir/available\"",
+      "    purge = true",
+      s"  directory \"$dir/enabled\"",
+      "    purge = true",
+      s"  symlink \"$dir/enabled/x\"",
+      "    present = false",
+      "  package \"git\"",
+    ]
+  )
+  assertEq(
+    orderOf(g, dir),
+    "directory /T/available\ndirectory /T/enabled\npackage git\nsymlink /T/enabled/x\nfile /T/first\npurge /T/enabled\npurge /T/available",
+  )
   _ = fs.removeDirAll(dir)
 
 @test("purge on a plain directory adds the purge and no entries")
@@ -699,6 +723,105 @@ purgeRefusesComputed()
     ),
     true,
   )
+  _ = fs.removeDirAll(dir)
+
+// A directory holding `old`, which nothing declares, and the graph of a role that purges it with the
+// resources of `body` beside it.
+private heldDirectory(name: string, body: (string) -> Vector[string]) -> (string, Graph)
+  val dir = scratchDir(name)
+  _ = fs.createDirAll(s"$dir/certs")
+  _ = fs.writeText(s"$dir/certs/old", "old")
+  val g = graphFrom(
+    ["role r()", s"  val certs = directory \"$dir/certs\"", "    purge = true"] ++ body(dir)
+  )
+  (dir, g)
+
+@test("a purge is skipped when any other resource failed, and runs once every one applies")
+purgeHeld()
+  // The configuration that names the new entry is refused, so the old one still names `old`.
+  val (dir, g) = heldDirectory(
+    "purge-held",
+    dir -> [
+      "    mode = 0o700",
+      s"  file \"$dir/certs/new\"",
+      "    content = \"new\"",
+      s"  file \"$dir/conf\"",
+      "    content = \"new\"",
+      s"    validate = sh\"test -s $$staged && test -e $dir/valid\"",
+      s"  command \"reload\"",
+      s"    run = sh\"echo ran >> $dir/log\"",
+      "    on certs -> run",
+    ],
+  )
+  _ = fs.writeText(s"$dir/conf", "old")
+  val a = applyWith(engineIn(dir), g)
+  // The trigger on the directory still runs, for the mode that was set.
+  assertEq(outcomesOf(a), "changed changed failed ok skipped")
+  assertEq(textAt(s"$dir/log"), "ran\n")
+  assertEq(entriesOf(s"$dir/certs"), "new\nold\n")
+  assertEq(
+    showApplied([a], 0).replace(dir, "/T").contains(
+      "\nskipped: web1 purge /T/certs: `file /T/conf` did not apply, and may still need what the purge removes\n"
+    ),
+    true,
+  )
+  _ = fs.writeText(s"$dir/valid", "")
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "ok ok changed ok changed")
+  assertEq(entriesOf(s"$dir/certs"), "new\n")
+  assertEq(planWith(engineIn(dir), g).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test("a failed action and a failed removal hold a purge too, and one failed purge holds the next")
+purgeHeldByOthers()
+  val (dir, acted) = heldDirectory(
+    "purge-held-action",
+    dir -> [
+      s"  val conf = file \"$dir/conf\"",
+      "    content = \"new\"",
+      "  command \"reload\"",
+      "    run = sh\"exit 3\"",
+      "    on conf -> run",
+    ],
+  )
+  assertEq(outcomesOf(applyWith(engineIn(dir), acted)), "ok changed failed skipped")
+  assertEq(entriesOf(s"$dir/certs"), "old\n")
+  _ = fs.removeDirAll(dir)
+  // Neither the entry nor the file below can be removed from a directory that is not writable.
+  val (at, removed) = heldDirectory(
+    "purge-held-removal",
+    dir -> [s"  file \"$dir/locked/link\"", "    present = false"],
+  )
+  _ = fs.createDirAll(s"$at/locked")
+  _ = fs.writeText(s"$at/locked/link", "x")
+  _ = shOut(s"chmod 555 ${sq(at)}/locked")
+  assertEq(outcomesOf(applyWith(engineIn(at), removed)), "ok failed skipped")
+  assertEq(entriesOf(s"$at/certs"), "old\n")
+  val two = graphFrom(
+    [
+      "role r()",
+      s"  directory \"$at/certs\"",
+      "    purge = true",
+      s"  directory \"$at/locked\"",
+      "    mode = 0o555",
+      "    purge = true",
+    ]
+  )
+  assertEq(outcomesOf(applyWith(engineIn(at), two)), "ok ok failed skipped")
+  _ = shOut(s"chmod 755 ${sq(at)}/locked")
+  _ = fs.removeDirAll(at)
+
+@test("a purge with nothing to remove is as declared whatever failed")
+purgeNothingToHold()
+  val (dir, g) = heldDirectory(
+    "purge-held-empty",
+    dir -> [
+      "  command \"broken\"",
+      "    run = sh\"exit 3\"",
+      s"    creates = \"$dir/never\"",
+    ],
+  )
+  _ = fs.remove(s"$dir/certs/old")
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "ok failed ok")
   _ = fs.removeDirAll(dir)
 
 @test("a purge that removes something runs the trigger on its directory")
