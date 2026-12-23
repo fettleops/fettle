@@ -11,14 +11,15 @@ import dev.avinlang.fettle.kinds.{
   localeDefaultAbsent, localeError, mountNumberError, mountPointError, mountWordError, noRemove,
   mountedAbsent, normalAbsolute, npmNameError, npmVersionError, okStatusError, PathWait,
   pythonError, rebootOnChange, rebootRetriesError, rebootWhenError, recurseFileModeError,
-  recurseModeError, recurseNothing, refusedPurge, refusedRecurse, RegexT, ReplacementT,
-  requirementError, requirementName, requirementTwice, retriesError, serviceMaskedConflict,
-  sha256BothError, sha256Error, sha256FromError, sysctlKeyError, sysctlValueError, timezoneError,
-  upgradeModeError, waitAddressError, waitContainsError, waitFieldError, waitStatusEmpty,
-  waitStatusError, waitTargetOf, declaredHostKeys, knownHostError, knownHostName,
-  knownHostPortError, kernelModuleError, moduleParamError, sebooleanError, sefcontextNoRoot,
-  sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError, setypeError,
-  variableNameError, commandGuards, nestedTry, outsideSection, sectionOnce, sectionReboot
+  recurseModeError, recurseNothing, packageFileFaults, PackageFields, refusedPurge, refusedRecurse,
+  RegexT, ReplacementT, requirementError, requirementName, requirementTwice, retriesError,
+  serviceMaskedConflict, sha256BothError, sha256Error, sha256FromError, sysctlKeyError,
+  sysctlValueError, timezoneError, upgradeModeError, waitAddressError, waitContainsError,
+  waitFieldError, waitStatusEmpty, waitStatusError, waitTargetOf, declaredHostKeys, knownHostError,
+  knownHostName, knownHostPortError, kernelModuleError, moduleParamError, sebooleanError,
+  sefcontextNoRoot, sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError,
+  setypeError, variableNameError, commandGuards, nestedTry, outsideSection, sectionOnce,
+  sectionReboot
 }
 
 import dev.avinlang.fettle.fmt.{showExpr}
@@ -1599,11 +1600,14 @@ class Checker(
     if r.kind == "gitCheckout" then gitCheckout(r, set.toVector)
     if r.kind == "venv" then venvFields(r)
     if r.kind == "npmPackage" then npmPackage(r)
-    if r.kind == "archive" or r.kind == "download" then sha256Field(r)
+    if r.kind == "archive" or r.kind == "download" or r.kind == "package" then sha256Field(r)
     if r.kind == "download" then downloadHash(r, set.toVector)
     if r.kind == "directory" then directoryTree(r, set.toVector)
     if r.kind == "upgrade" then upgradeMode(r)
-    if r.kind == "package" then packageHold(r)
+    if r.kind == "package"
+      packageHold(r)
+      packageFile(r, set.toVector)
+      if set.contains("sha256From") then downloadHash(r, set.toVector)
     if r.kind == "debconf" then debconfFields(r)
     if r.kind == "reboot" then reboot(r, triggered)
     if r.kind == "sysctl" or r.kind == "hostname" or r.kind == "timezone" or r.kind == "mount" then baseSetting(r)
@@ -2116,6 +2120,33 @@ class Checker(
         )
       _ -> ()
 
+  // A `package` installed from a file whose fields do not go together: two files (`E0415`), a format no
+  // file is installed of (`E0416`), a URL with nothing to check it by (`E0417`), a field that does not
+  // fit (`E0418`), or `version = "latest"` (`E0419`), as far as they are written out (decisions 405
+  // to 408). Computed ones are checked when the host is planned, in the same words.
+  private packageFile(r: ResourceDecl, set: Vector[string])
+    val ends = Buffer[(string, string)]()
+    val spans = Buffer[(string, Span)]()
+    var absent = false
+    var unchecked = false
+    for s in r.body
+      s match
+        FieldS("present", BoolE(false, _), _) -> absent = true
+        FieldS("gpgcheck", BoolE(on, _), sp) ->
+          unchecked = not on
+          spans += ("gpgcheck", sp)
+        FieldS(name, StrE(parts, _, _), sp) ->
+          spans += (name, sp)
+          // A text that ends in a computed part has an end nobody knows yet.
+          parts.lastOption match
+            Some(TextP(t)) -> if parts.length == 1 or name != "version" then ends += (name, t)
+            _ -> ()
+        FieldS(name, _, sp) -> spans += (name, sp)
+        _ -> ()
+    for f in packageFileFaults(PackageFields(set, ends.toVector, absent, unchecked))
+      val at = spans.find((n, _) -> n == f.field).map((_, sp) -> sp).getOrElse(r.span)
+      error(f.code, f.message, at, "in a package installed from a file", f.help)
+
   // A `package` written `hold = true` beside `present = false` (`E0400`) or `version = "latest"`
   // (`E0406`). Computed ones are checked when the host is planned, in the same words (decision 298).
   private packageHold(r: ResourceDecl)
@@ -2343,7 +2374,7 @@ class Checker(
         FieldS("sha256From", StrE(parts, _, sp), _) ->
           if pinned then error(
             "E0442",
-            sha256BothError,
+            sha256BothError(r.kind),
             sp,
             "`sha256` is set too",
             "keep `sha256` to pin the file in the program, the stronger form",
@@ -2356,7 +2387,7 @@ class Checker(
             e -> error("E0443", e, sp, "not an https URL")
           )
         FieldS("sha256From", _, sp) if pinned ->
-          error("E0442", sha256BothError, sp, "`sha256` is set too")
+          error("E0442", sha256BothError(r.kind), sp, "`sha256` is set too")
         _ -> ()
 
   // A `lineInFile`'s `replaces` and a `blockInFile`'s `insertAfter` and `insertBefore`, checked where

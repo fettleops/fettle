@@ -1,0 +1,513 @@
+module dev.avinlang.fettle.engine
+
+import avin.crypto
+import avin.encoding
+import dev.avinlang.fettle.graph.{BoolV, Node, PathV, removal}
+
+import dev.avinlang.fettle.kinds.{
+  PackageFields, noPackageFile, packageFileFaults, packageFormat, packageOrigins, sha256BothError,
+  sha256Error, sha256FromError
+}
+
+import dev.avinlang.fettle.shell.{Command, Fed, Output, Shell, quote}
+
+// A `package` installed from a file (decisions 405 to 408): a .deb or .rpm of the project (`source`),
+// on the host (`path`) or at a `url`, which the host fetches.
+//
+// The host's own tools read the package's name, version and architecture from the file, so its probe
+// is a command of its own beside the one all packages share. Of a file of the project the probe is sent
+// only the head, which holds them. A URL is fetched by the probe into a scratch directory, and only
+// when the answer can change the plan: not when the package is not installed (the plan says its version
+// is known once it is fetched), not when `version` says what the file holds, and not when the host's
+// record says it. The record, one line for each package under `/var/lib/fettle/packages`, holds the
+// SHA-256 of the file last installed and what was read from it.
+//
+// The step puts the file in a scratch directory only root can write, checks its SHA-256 where one is
+// declared, what it holds, and an .rpm's signature, and gives that same copy to the manager, which takes
+// the dependencies from its repositories.
+
+private data PackageOrigin
+  ProjectPackage(file: string, bytes: Array[byte])
+  HostPackage(path: string)
+  WebPackage(url: string)
+
+// What a package installed from a file declares: where the file is, its format (`deb` or `rpm`), its
+// SHA-256 where one is declared, whether its signature is checked, and the exact version it is to
+// hold, where `version` says one.
+private data PackageFile(
+    origin: PackageOrigin,
+    format: string,
+    sha256: Option[string],
+    signed: bool,
+    exact: Option[string],
+)
+
+impl PackageFile
+  // The file as the plan names it.
+  shown -> string = origin match
+    ProjectPackage(f, _) -> f
+    HostPackage(p) -> p
+    WebPackage(u) -> u
+
+  // What the host's record calls the file: its SHA-256, or for one of a URL without any, the URL's.
+  key -> string = (sha256, origin) match
+    (Some(h), _) -> h
+    (None, WebPackage(u)) -> s"url:${encoding.toHex(crypto.sha256(u))}"
+    _ -> ""
+
+// Whether the package `node` names a file to install it from.
+namesFile(node: Node) -> bool = packageOrigins.exists(o -> node.field(o).isDefined)
+
+// The file the package `node` is installed from on a host of the manager `m`, if it names one, checked
+// as the checker checks what is written out.
+private packageFileOf(node: Node, m: Manager, ctx: Context) -> Result[Option[PackageFile], string]
+  val named = packageOrigins ++ ["sha256", "sha256From", "gpgcheck", "version"]
+  val unchecked = node.field("gpgcheck") == Some(BoolV(false))
+  packageFileFaults(
+    PackageFields(
+      named.filter(n -> node.field(n).isDefined),
+      named.flatMap(n -> text(node, n).map(t -> (n, t)).toVector),
+      node.field("present") == Some(BoolV(false)),
+      unchecked,
+    )
+  ).headOption match
+    Some(f) -> return Err(f.message)
+    None -> ()
+  if not namesFile(node) then return Ok(None)
+  val format = m match
+    Apt -> "deb"
+    Dnf | Zypper -> "rpm"
+    _ -> return Err(noPackageFile(managerName(m)))
+  val origin = (text(node, "url"), text(node, "path"), node.field("source")) match
+    (Some(_), _, _) -> WebPackage(urlOf(node)?)
+    (_, Some(p), _) -> HostPackage(p)
+    (_, _, Some(PathV(p))) -> ProjectPackage(
+      p,
+      ctx.bytesOf(p).mapErr(e -> s"the source `$p` cannot be read: $e")?,
+    )
+    _ -> return Err("a package's `source` is a file of the project")
+  val shown = origin match
+    ProjectPackage(f, _) -> f
+    HostPackage(p) -> p
+    WebPackage(u) -> u
+  packageFormat(shown) match
+    Some(k) if k != format -> return Err(
+      s"`$shown` is a .$k package, and this host's packages come from ${managerName(m)}, which installs .$format packages"
+    )
+    _ -> ()
+  if format == "deb" and node.field("gpgcheck").isDefined then return Err(
+    "`gpgcheck` is for an .rpm file: a .deb file carries no signature that apt checks"
+  )
+  val sha = (text(node, "sha256"), text(node, "sha256From")) match
+    (Some(_), Some(_)) -> return Err(sha256BothError("package"))
+    (Some(h), _) -> sha256Error(h) match
+      Some(e) -> return Err(e)
+      None -> Some(h.toLower)
+    (_, Some(from)) ->
+      sha256FromError(from) match
+        Some(e) -> return Err(e)
+        None -> ()
+      Some(hashFromSums(ctx.checksumFile(from)?, checksumFileName(shown)?, from)?)
+    _ -> None
+  (origin, sha) match
+    (ProjectPackage(f, bytes), Some(want)) ->
+      val h = encoding.toHex(crypto.sha256(bytes.toVector))
+      if h != want then return Err(s"the source `$f` has the SHA-256 $h, not the declared $want")
+    _ -> ()
+  Ok(Some(PackageFile(origin, format, sha, not unchecked, declaredVersion(node)?)))
+
+// The big-endian number of four bytes of `b` at `at`.
+private be32(b: Vector[byte], at: int) -> long
+  var n: long = 0
+  for i in 0..<4
+    n = n * 256 + long(int(b(at + i)) & 255)
+  n
+
+// The text of the `count` bytes of `b` at `at`, all ASCII in the headers read so.
+private ascii(b: Vector[byte], at: int, count: int) -> string =
+  string.fromUtf8Lossy(b.slice(at, at + count).toArray())
+
+// The start of the package file `bytes` that holds its name, version and architecture, and whether an
+// .rpm is signed: a .deb up to the end of its `control.tar` member, an .rpm up to the end of its
+// header. An error says the file is not a package of `format`.
+packageHead(bytes: Vector[byte], format: string) -> Result[(Vector[byte], bool), string]
+  val other = s"is not a .$format package"
+  if format == "deb"
+    if bytes.length < 8 or ascii(bytes, 0, 8) != "!<arch>\n" then return Err(other)
+    var at = 8
+    while at + 60 <= bytes.length
+      val size = ascii(bytes, at + 48, 10).trim.toLongOption() match
+        Some(n) if 0 <= n <= long(bytes.length) -> int(n)
+        _ -> return Err(other)
+      val end = at + 60 + size
+      if end > bytes.length then return Err(other)
+      if ascii(bytes, at, 16).startsWith("control.tar") then return Ok((bytes.slice(0, end), true))
+      at = end + size rem 2
+    return Err(other)
+  if bytes.length < 112 or be32(bytes, 0) != 3987336155 then return Err(other)
+  // The tags of a signature over the header or the whole package: DSA, RSA, OpenPGP, PGP and GPG.
+  val signatures: Vector[long] = [267, 268, 278, 1002, 1005]
+  var at = 96
+  var signed = false
+  for part in 0..<2
+    if at + 16 > bytes.length or be32(bytes, at) / 256 != 9350632 then return Err(other)
+    val entries = be32(bytes, at + 8)
+    val size = be32(bytes, at + 12)
+    val end = long(at) + 16 + entries * 16 + size
+    if end > long(bytes.length) then return Err(other)
+    if part == 0
+      for i in 0..<int(entries)
+        if signatures.contains(be32(bytes, at + 16 + i * 16)) then signed = true
+    at = int(if part == 0 then (end + 7) / 8 * 8 else end)
+  Ok((bytes.slice(0, at), signed))
+
+// The shell functions that read package files on a host whose packages are of `format`:
+// `meta <file>` prints its name, version and architecture, or nothing for a file that is no such
+// package or names them with other characters than packages do; `runs <arch>` whether the host takes
+// that architecture, and `hostarch` its own; `have <name> <arch> <version>` prints the installed
+// version, that very one where several are installed; `order <installed> <version>` prints `older`,
+// `same` or `newer`, as the installed one is; and `sign <file>` prints `ok`, `unsigned`, `untrusted`
+// (signed with a key the host's rpm does not have) or `bad`.
+private fileTools(format: string) -> string
+  val plain = "plain() { case \"$1\" in *[!A-Za-z0-9._+~^:\\ -]*) ;; *' '*' '*) printf '%s\\n' \"$1\" ;; esac; }\n"
+  if format == "deb" then plain
+    + "meta() {\n"
+    + "  plain \"$(dpkg-deb -f \"$1\" Package Version Architecture 2>/dev/null | awk '$1 == \"Package:\" { n = $2 } $1 == \"Version:\" { v = $2 } $1 == \"Architecture:\" { a = $2 } END { if (n != \"\" && v != \"\" && a != \"\") print n, v, a }')\"\n"
+    + "}\n"
+    + "hostarch() { dpkg --print-architecture; }\n"
+    + "runs() { [ \"$1\" = all ] || [ \"$1\" = \"$(hostarch)\" ] || dpkg --print-foreign-architectures | grep -qxF -e \"$1\"; }\n"
+    + "have() {\n"
+    + "  q=$1; case \"$2\" in ''|all) ;; *) [ \"$2\" = \"$(hostarch)\" ] || q=$1:$2 ;; esac\n"
+    + "  dpkg-query -W -f '${db:Status-Status} ${Version}\\n' \"$q\" 2>/dev/null | awk '$1 == \"installed\" { print $2; exit }'\n"
+    + "}\n"
+    + "order() {\n"
+    + "  if dpkg --compare-versions \"$1\" lt \"$2\"; then echo older\n"
+    + "  elif dpkg --compare-versions \"$1\" gt \"$2\"; then echo newer; else echo same; fi\n"
+    + "}\n"
+    + "sign() { echo ok; }\n"
+  else plain
+    + "evr='%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}'\n"
+    // rpm reads a file that is no package as a list of others, so the first bytes are looked at first.
+    + "meta() {\n"
+    + "  [ \"$(head -c 4 \"$1\" | od -An -tx1 | tr -d ' \\n')\" = edabeedb ] || return 0\n"
+    + "  plain \"$(rpm -qp --qf \"%{NAME} $evr %{ARCH}\\n\" \"$1\" 2>/dev/null | head -n 1)\"\n"
+    + "}\n"
+    + "hostarch() { rpm --eval '%{_arch}'; }\n"
+    + "runs() { [ \"$1\" = noarch ] || rpm --showrc | awk -v a=\"$1\" '/^compatible archs/ { for (i = 4; i <= NF; i++) if ($i == a) f = 1 } END { exit !f }'; }\n"
+    + "have() {\n"
+    + "  rpm -q --qf \"$evr\\n\" \"$1\" 2>/dev/null | awk -v v=\"$3\" '/ / { next } $0 == v { f = 1 } { l = $0 } END { print f ? v : l }'\n"
+    + "}\n"
+    + "part() { rpm --eval \"%{lua:print(rpm.vercmp('$1', '$2'))}\"; }\n"
+    + "order() {\n"
+    + "  x=$1; y=$2; ex=0; ey=0\n"
+    + "  case \"$x\" in *:*) ex=${x%%:*}; x=${x#*:} ;; esac\n"
+    + "  case \"$y\" in *:*) ey=${y%%:*}; y=${y#*:} ;; esac\n"
+    + "  c=$(part \"$ex\" \"$ey\")\n"
+    + "  [ \"$c\" != 0 ] || c=$(part \"${x%-*}\" \"${y%-*}\")\n"
+    + "  [ \"$c\" != 0 ] || c=$(part \"${x##*-}\" \"${y##*-}\")\n"
+    + "  case \"$c\" in -1) echo older ;; 0) echo same ;; *) echo newer ;; esac\n"
+    + "}\n"
+    + "sign() {\n"
+    + "  k=$(LC_ALL=C rpmkeys -K \"$1\" 2>&1)\n"
+    + "  case \"$k\" in\n"
+    + "    *DIGESTS*) echo bad ;;\n"
+    + "    *'signatures OK') if rpmkeys --define '_pkgverify_level signature' -K \"$1\" >/dev/null 2>&1; then echo ok; else echo bad; fi ;;\n"
+    + "    *'digests OK') echo unsigned ;;\n"
+    + "    *) case \"$(LC_ALL=C rpmkeys -Kv \"$1\" 2>&1)\" in *NOKEY*) echo untrusted ;; *) echo bad ;; esac ;;\n"
+    + "  esac\n"
+    + "}\n"
+
+// The lines that fetch the shell word `url` into `"$f"` with what the host has, leaving what the
+// program said in `e` and its status in `rc`.
+private getLines(url: string) -> string =
+  "rc=0\n"
+    + s"if command -v curl >/dev/null 2>&1; then e=$$(curl -fsSL -o \"$$f\" $url 2>&1) || rc=$$?\n"
+    + s"else e=$$(wget -q -O \"$$f\" $url 2>&1) || rc=$$?; fi\n"
+
+// The host's record of the package `name`, on a host whose files are under `root`.
+private recordOf(name: string, root: string) -> string = s"$root/var/lib/fettle/packages/$name"
+
+// The run's key for what is known of the file of the package `name`: what its probe read of it, or
+// `applied` once a step of the run installed it.
+private filePin(name: string) -> string = s"package-file:$name"
+
+// The probe of the file `pf` and of the installed package `name`. It prints `file=` (`read`, `bad` for
+// no package, `missing`, `failed` with `file-error=`, `mismatch` with `file-sha256=`, `later` for one
+// to be fetched when it is installed, `declared` for a URL whose `version` is declared, `nofetcher`),
+// what `meta` read as `file-name=`, `file-version=` and `file-arch=`, whether the host `file-runs=` it,
+// `file-installed=`, `file-order=` and `file-sign=`.
+private packageFileProbe(
+    name: string,
+    pf: PackageFile,
+    root: string,
+    ctx: Context,
+) -> Result[Command, string]
+  val out = StringWriter()
+  out.write("export LC_ALL=C\n")
+  out.write(fileTools(pf.format))
+  out.write(s"n=${quote(name)?}\nd=; f=; m=; s=\n")
+  out.write("trap '[ -z \"$d\" ] || rm -rf \"$d\"' EXIT\n")
+  val scratch = (where: string) ->
+    "d=$(mktemp -d \"${TMPDIR:-" + where + "}/fettle.XXXXXX\") || exit 1\n" + s"f=$$d/file.${pf.format}\n"
+  val hashed = pf.sha256 match
+    Some(h) ->
+      hashLines(
+        "cat \"$f\""
+      ) + s"if [ \"$$h\" != $h ]; then echo file=mismatch; echo \"file-sha256=$$h\"; exit 0; fi\n"
+    None -> ""
+  var input: Option[string] = None
+  pf.origin match
+    ProjectPackage(file, bytes) ->
+      val (head, signed) = packageHead(bytes.toVector, pf.format).mapErr(
+        e -> s"the source `$file` $e"
+      )?
+      input = Some(encoding.toBase64(head))
+      out.write(scratch("/tmp"))
+      out.write("base64 -d >\"$f\" || exit 1\nm=$(meta \"$f\")\n")
+      // The head has no payload to check, but rpm says of its header whether it has the key.
+      if pf.format == "rpm" then out.write(
+        if signed then "case \"$(rpm -qp \"$f\" 2>&1)\" in *NOKEY*) s=untrusted ;; *) s=ok ;; esac\n" else "s=unsigned\n"
+      )
+    HostPackage(p) ->
+      val q = quote(p)?
+      out.write(s"[ -f $q ] || { echo file=missing; exit 0; }\nf=$q\n")
+      out.write(hashed)
+      out.write("m=$(meta \"$f\"); [ -z \"$m\" ] || s=$(sign \"$f\")\n")
+    WebPackage(url) ->
+      val fetcher = "command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || { echo file=nofetcher; exit 0; }\n"
+      val fetch = "i=$(have \"$n\"); echo \"file-installed=$i\"\n"
+      if pf.exact.isDefined then return Ok(
+        Shell(out.text + fetch + "echo file=declared\n" + fetcher + "exit 0")
+      )
+      val pinned = ctx.pinned(filePin(name))
+      pinned match
+        Some(m) if m != "applied" -> out.write(s"m=${quote(m)?}\n")
+        _ ->
+          val r = quote(recordOf(name, root))?
+          // What a URL without a SHA-256 held is known only in the run that fetched it.
+          if pf.sha256.isDefined or pinned.isDefined then out.write(
+            s"m=$$(awk -v k=${pf.key} '$$1 == k { print $$2, $$3, $$4 }' $r 2>/dev/null)\n"
+          )
+          out.write("if [ -z \"$m\" ]; then\n")
+          out.write(fetcher)
+          out.write("[ -n \"$(have \"$n\")\" ] || { echo file=later; exit 0; }\n")
+          out.write(scratch("/var/tmp"))
+          out.write(getLines(quote(url)?))
+          out.write(
+            "[ \"$rc\" = 0 ] || { echo file=failed; echo \"file-error=$(printf '%s\\n' \"$e\" | tail -n 1)\"; exit 0; }\n"
+          )
+          out.write(hashed)
+          out.write("m=$(meta \"$f\"); [ -z \"$m\" ] || s=$(sign \"$f\")\nfi\n")
+  out.write("[ -n \"$m\" ] || { echo file=bad; exit 0; }\n")
+  out.write("set -- $m\n")
+  out.write(
+    "printf 'file=read\\nfile-name=%s\\nfile-version=%s\\nfile-arch=%s\\nfile-sign=%s\\n' \"$1\" \"$2\" \"$3\" \"$s\"\n"
+  )
+  out.write("if runs \"$3\"; then echo file-runs=yes; else echo \"file-runs=$(hostarch)\"; fi\n")
+  out.write("i=$(have \"$n\" \"$3\" \"$2\"); echo \"file-installed=$i\"\n")
+  out.write("[ -z \"$i\" ] || echo \"file-order=$(order \"$i\" \"$2\")\"\nexit 0")
+  Ok(
+    input match
+      Some(i) -> Fed(out.text, i)
+      None -> Shell(out.text)
+  )
+
+// Whether the version `found`, of a file or installed, is the declared `wanted`, whose epoch and, for
+// an .rpm, release may be left out.
+private fileVersionIs(m: Manager, found: string, wanted: string) -> bool
+  val colon = found.indexOf(":")
+  sameVersion(m, found, wanted)
+    or m != Apt and colon >= 0 and sameVersion(m, found.slice(colon + 1, found.byteLength), wanted)
+
+// The lack of a key the host's rpm checks a signature with: an `rpmRepository` imports its key, and a
+// `command` may.
+private keyLack(shown: string) -> Lack = Lack(
+  s"`$shown` is signed with a key the host's rpm does not trust",
+  n -> not removal(n) and (n.id.kind == "rpmRepository" or n.id.kind == "command"),
+  n -> n.id.kind == "rpmRepository",
+)
+
+// Why the file `pf`, whose signature the probe found `sign`, is not installed, if it is not.
+private signFault(pf: PackageFile, sign: string) -> Option[string]
+  if pf.format != "rpm" or not pf.signed then return None
+  sign match
+    "unsigned" -> Some(
+      s"`${pf.shown}` is not signed: sign it, or declare `gpgcheck = false` to install it unchecked"
+    )
+    "untrusted" -> Some(
+      s"`${pf.shown}` is signed with a key the host's rpm does not trust: import the key first (`rpm --import`, or the `rpmRepository` it belongs to), or declare `gpgcheck = false` to install it unchecked"
+    )
+    "bad" -> Some(
+      s"the signature or a digest of `${pf.shown}` is wrong: the file is damaged or was changed"
+    )
+    _ -> None
+
+// What the package `node`, installed from the file `pf`, needs, from what its own probe `o` and the
+// one all packages share (`shared`) printed. The host's version is the file's or, unless `version` is
+// declared, a newer one, which is kept (decision 406).
+private packageFileDelta(
+    node: Node,
+    pf: PackageFile,
+    m: Manager,
+    shared: Probed,
+    o: Output,
+    ctx: Context,
+) -> Result[Delta, string]
+  if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
+  val q = readProbed(o.stdout)
+  val p = Probed(shared.entries ++ q.entries, None)
+  val name = node.id.title
+  val from = s"from ${pf.shown}${if pf.signed then "" else ", signature not checked"}"
+  val installed = q.get("file-installed").orElse(
+    packageState(m, name, shared).installed
+  ).filter(v -> v.nonEmpty)
+  // The change to `to`, with what the plan notes of it, applied apart when it `waits`.
+  val change = (to: string, note: string, waits: bool) -> installed match
+    None -> Delta(
+      Create,
+      s"install${if to.isEmpty then "" else s" $to"} $from$note",
+      [],
+      None,
+      p,
+      [],
+      waits,
+    )
+    Some(v) ->
+      val next = if to.isEmpty then "the file's version" else to
+      Delta(
+        Modify,
+        s"$v -> $next $from$note",
+        [FieldChange("version", v, next)],
+        None,
+        p,
+        [],
+        waits,
+      )
+  q.value("file") match
+    "missing" ->
+      leftToEarlier(node, ctx, fileLack(pf.shown), s"there is no file `${pf.shown}` on the host")?
+      Ok(change("", " (not on the host yet)", true))
+    "nofetcher" if pf.exact.exists(w -> installed.exists(v -> fileVersionIs(m, v, w))) ->
+      Ok(Delta(InSync, "", [], None, p))
+    "nofetcher" ->
+      val lack = Lack(
+        "neither curl nor wget is installed",
+        n -> mayInstall(n) and n.id != node.id,
+        titled(["curl", "wget"]),
+      )
+      leftToEarlier(node, ctx, lack, "the host has neither `curl` nor `wget` to fetch with")?
+      Ok(change(pf.exact.getOrElse(""), " (neither curl nor wget is installed yet)", true))
+    "failed" -> Err(s"`${pf.shown}` cannot be fetched: ${q.value("file-error")}")
+    "mismatch" -> Err(
+      s"`${pf.shown}` has the SHA-256 ${q.value("file-sha256")}, not the declared ${pf.sha256.getOrElse("")}"
+    )
+    "bad" -> Err(s"`${pf.shown}` is not a .${pf.format} package")
+    "later" -> Ok(change("", " (its version is known once it is fetched)", false))
+    "declared" ->
+      val wanted = pf.exact.getOrElse("")
+      if installed.exists(v -> fileVersionIs(m, v, wanted)) then Ok(Delta(InSync, "", [], None, p))
+      else Ok(change(wanted, "", false))
+    "read" ->
+      val (held, version, arch) = (
+        q.value("file-name"),
+        q.value("file-version"),
+        q.value("file-arch"),
+      )
+      if pf.origin is WebPackage(_) then ctx.pin(filePin(name), s"$held $version $arch")
+      if held != name then return Err(
+        s"`${pf.shown}` holds the package `$held`, not `$name`: a package is titled by its name, `package \"$held\"`"
+      )
+      if q.value("file-runs") != "yes" then return Err(
+        s"`${pf.shown}` is for the architecture $arch, and the host is ${q.value("file-runs")}"
+      )
+      pf.exact match
+        Some(w) if not fileVersionIs(m, version, w) -> return Err(
+          s"`${pf.shown}` holds version `$version` of `$name`, not the declared `$w`"
+        )
+        _ -> ()
+      val order = q.value("file-order")
+      if order == "same" or order == "newer" and pf.exact.isEmpty then return Ok(
+        Delta(InSync, "", [], None, p)
+      )
+      signFault(pf, q.value("file-sign")) match
+        Some(why) ->
+          if q.value("file-sign") != "untrusted" then return Err(why)
+          leftToEarlier(node, ctx, keyLack(pf.shown), why)?
+          Ok(change(version, " (its signing key is not trusted yet)", true))
+        None -> Ok(change(version, "", false))
+    other -> Err(s"the probe printed nothing of `${pf.shown}`")
+
+// The step that installs the package `node` from the file `pf` with the manager `m`: `line` answers the
+// manager's command line for a shell word. What the plan could not see, the script checks before the
+// manager is given the file. A host that turns out to have the version is left alone.
+private packageFileStep(
+    node: Node,
+    pf: PackageFile,
+    m: Manager,
+    line: (string) -> string,
+    root: string,
+    ctx: Context,
+) -> Result[Step, string]
+  val name = node.id.title
+  val shown = quote(pf.shown)?
+  val out = StringWriter()
+  out.write("set -e\n")
+  out.write(fileTools(pf.format))
+  out.write("stop() { printf 'fettle: %s\\n' \"$1\" >&2; exit 1; }\n")
+  out.write(s"n=${quote(name)?}\nu=$shown\n")
+  out.write("d=$(mktemp -d \"${TMPDIR:-/var/tmp}/fettle.XXXXXX\")\ntrap 'rm -rf \"$d\"' EXIT\n")
+  out.write(s"f=$$d/$$n.${pf.format}\n")
+  val (input, how) = pf.origin match
+    ProjectPackage(_, bytes) ->
+      out.write("cat >\"$f\"\n")
+      (bytes, "upload")
+    HostPackage(p) ->
+      out.write("cat \"$u\" >\"$f\"\n")
+      (Array.empty[byte](), "check")
+    WebPackage(_) ->
+      out.write(getLines("\"$u\""))
+      out.write("[ \"$rc\" = 0 ] || stop \"$u cannot be fetched: $e\"\n")
+      (Array.empty[byte](), "fetch")
+  pf.sha256 match
+    Some(h) ->
+      out.write(hashLines("cat \"$f\""))
+      out.write(s"[ \"$$h\" = $h ] || stop \"$$u gave a file whose SHA-256 is $$h, not $h\"\n")
+    None -> ()
+  out.write(
+    s"held=$$(meta \"$$f\")\n[ -n \"$$held\" ] || stop \"$$u is not a .${pf.format} package\"\n"
+  )
+  out.write("set -- $held\n")
+  out.write("[ \"$1\" = \"$n\" ] || stop \"$u holds the package $1, not $n\"\n")
+  out.write(
+    "runs \"$3\" || stop \"$u is for the architecture $3, and the host is $(hostarch)\"\n"
+  )
+  pf.exact match
+    Some(w) ->
+      val end = if pf.format == "rpm" then s"|${quote(w)?}-*|*:${quote(w)?}|*:${quote(w)?}-*" else ""
+      out.write(
+        s"case \"$$2\" in ${quote(w)?}$end) ;; *) stop \"$$u holds version $$2, not the declared \"${quote(w)?} ;; esac\n"
+      )
+    None -> ()
+  if pf.format == "rpm" and pf.signed
+    out.write("case \"$(sign \"$f\")\" in\n  ok) ;;\n")
+    out.write("  unsigned) stop \"$u is not signed, and gpgcheck = false is not declared\" ;;\n")
+    out.write("  untrusted) stop \"$u is signed with a key the host's rpm does not trust\" ;;\n")
+    out.write("  *) stop \"the signature or a digest of $u is wrong\" ;;\nesac\n")
+  // The file of a URL is read here for the first time where the plan did not fetch it.
+  val done = if pf.exact.isDefined then "same" else "same|newer"
+  out.write("i=$(have \"$n\" \"$3\" \"$2\"); o=; [ -z \"$i\" ] || o=$(order \"$i\" \"$2\")\n")
+  out.write(s"case \"$$o\" in\n  $done) ;;\n  *)\n")
+  out.write(
+    m match
+      Zypper -> s"${line("\"$f\"")} || {\n$zypperDone}\n"
+      _ -> line("\"$f\"") + "\n"
+  )
+  out.write("  ;;\nesac\n")
+  pf.origin match
+    WebPackage(_) ->
+      val r = quote(recordOf(name, root))?
+      out.write(s"mkdir -p ${quote(parentOf(recordOf(name, root)))?}\n")
+      out.write(s"printf '%s %s %s %s\\n' ${pf.key} \"$$1\" \"$$2\" \"$$3\" >$r\n")
+      ctx.pin(filePin(name), "applied")
+    _ -> ()
+  Ok(Step(out.text, input, s"$how $shown and run ${line(s"$name.${pf.format}")}"))

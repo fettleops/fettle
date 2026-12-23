@@ -75,6 +75,8 @@ data Why
   Needs
   // `from` answers a question the package `to` asks when it is installed (decision 297).
   Answers
+  // `from` puts the file there that the package `to` is installed from, or makes its directory.
+  PackagedIn
   // `from` is a package held from upgrades, which the `upgrade` `to` comes after (decision 298).
   Holds
   // One of them is in a block that what is declared before it comes before, and what is declared after
@@ -170,6 +172,7 @@ impl Why
     NamedBy(f) -> s"its `$f` names it"
     Needs -> "its probe needs that service running"
     Answers -> "it answers a question the package asks"
+    PackagedIn -> "it is installed from the file that one puts there"
     Holds -> "an upgrade comes after the packages held from it"
     Barrier -> "a block comes after what is declared before it, and before what is declared after it"
 
@@ -787,6 +790,17 @@ class GraphBuilder
               and other.field("hold") == Some(BoolV(true)))
             order(r, k, Holds, node.span)
           r += 1
+      if kind == "package"
+        node.field("path") match
+          Some(PathV(file)) ->
+            for maker in ["file", "download", "symlink"]
+              find(ResourceId(maker, file)) match
+                Some(i) -> order(i, k, PackagedIn, node.span)
+                None -> ()
+            parentDirectory(file) match
+              Some(i) -> order(i, k, PackagedIn, node.span)
+              None -> ()
+          _ -> ()
       if kind == "package" and node.field("hold") == Some(BoolV(true))
         find(ResourceId("package", "python3-dnf-plugin-versionlock")) match
           Some(i) -> order(i, k, Tool, node.span)

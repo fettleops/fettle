@@ -228,7 +228,8 @@ private declaredStates(node: Node, ctx: Context) -> Vector[(string, string)]
   packageNames(node, ctx).map(name ->
     val n = nodes.find(x -> x.id.kind == "package" and x.id.title == name).getOrElse(node)
     val state =
-      if not wantsPackage(n) then "absent"
+      // The repositories are asked nothing of a package installed from a file.
+      if not wantsPackage(n) or namesFile(n) then "absent"
       else
         declaredVersion(n) match
           Ok(Some("latest")) -> "latest"
@@ -542,6 +543,20 @@ private installLine(m: Manager, words: string, downgrade: bool, wait: long) -> s
     s"${managerCommand(m, "install", wait)} --no-recommends --auto-agree-with-licenses$old $words"
   Pkg -> s"${managerCommand(m, "install -y", wait)}${if downgrade then " -f" else ""} $words"
 
+// The line that installs the package file `word`; `downgrade` lets it replace a newer version. dnf is told
+// whether to check the signature of the file itself (which it does not unless configured to), and
+// zypper that an unsigned one will do; the repositories' packages are checked as ever.
+private fileInstallLine(
+    m: Manager,
+    word: string,
+    downgrade: bool,
+    signed: bool,
+    wait: long,
+) -> string = m match
+  Dnf -> installLine(m, s"--setopt=localpkg_gpgcheck=${if signed then 1 else 0} $word", false, wait)
+  Zypper if not signed -> installLine(m, s"--allow-unsigned-rpm $word", downgrade, wait)
+  _ -> installLine(m, word, downgrade, wait)
+
 // The line that upgrades the installed `words` to their newest version.
 private upgradeLine(m: Manager, words: string, wait: long) -> string = m match
   Apt | Pacman | Zypper | Pkg -> installLine(m, words, false, wait)
@@ -604,7 +619,9 @@ class PackageProvider(val root: string = ""): Provider
       Pacman -> pacmanProbe(declaredStates(node, ctx), root)
       Zypper -> zypperProbe(declaredStates(node, ctx), root)
       Pkg -> pkgProbe(declaredStates(node, ctx))
-    Ok([Shell(text)])
+    packageFileOf(node, m, ctx)? match
+      Some(pf) -> Ok([Shell(text), packageFileProbe(node.id.title, pf, root, ctx)?])
+      None -> Ok([Shell(text)])
 
   // What the package needs, then whether it is held as declared: a hold to make or release is a
   // change of its own (`~ package nginx hold`), or joins the install or the version change
@@ -651,11 +668,17 @@ class PackageProvider(val root: string = ""): Provider
     )
 
   private versionDelta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
-    if outputs.length != 1 then return Err("the probe gave no output")
+    val m = managerOf(ctx)?
+    val file = packageFileOf(node, m, ctx)?
+    if outputs.length != (if file.isDefined then 2 else 1) then return Err(
+      "the probe gave no output"
+    )
     val o = outputs(0)
     if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(o.stdout)
-    val m = managerOf(ctx)?
+    file match
+      Some(pf) -> return packageFileDelta(node, pf, m, p, outputs(1), ctx)
+      None -> ()
     val name = node.id.title
     val state = packageState(m, name, p)
     if not wantsPackage(node)
@@ -756,7 +779,7 @@ class PackageProvider(val root: string = ""): Provider
       found: Probed,
       ctx: Context,
   ) -> Vector[Lack] = (managerOf(ctx), declaredVersion(node)) match
-    (Ok(m), Ok(wanted)) if wantsPackage(node) ->
+    (Ok(m), Ok(wanted)) if wantsPackage(node) and not namesFile(node) ->
       val name = node.id.title
       unavailable(m, name, wanted, packageState(m, name, found), found) match
         Some(why) -> [repositoryLack(m, why)]
@@ -784,6 +807,7 @@ class PackageProvider(val root: string = ""): Provider
     val holds = Buffer[string]()
     val releases = Buffer[string]()
     val relocks = Buffer[string]()
+    val files = Buffer[Node]()
     var downgrade = false
     var changesHeld = false
     var limit = long.MaxValue
@@ -815,6 +839,9 @@ class PackageProvider(val root: string = ""): Provider
         if d.op == Remove and m != Apk and lifted then releases += name
       if d.op == Remove
         if not removes.contains(own) then removes += own
+      else if versionChange and namesFile(node)
+        files += node
+        if refreshOf(node) < limit then limit = refreshOf(node)
       else if versionChange
         val state = packageState(m, name, d.current)
         val wanted = declaredVersion(node)?
@@ -831,7 +858,7 @@ class PackageProvider(val root: string = ""): Provider
           None -> installs += name
         if refreshOf(node) < limit then limit = refreshOf(node)
     val out = Buffer[Step]()
-    val installing = not installs.isEmpty or not upgrades.isEmpty
+    val installing = not installs.isEmpty or not upgrades.isEmpty or not files.isEmpty
     val stale = probe.map(p -> indexStale(p, limit)).getOrElse(false)
     // The engine gives the group its largest timeout.
     val wait = lockWait(timeout)
@@ -862,6 +889,14 @@ class PackageProvider(val root: string = ""): Provider
       wait,
       root,
     )
+    // Each file in the order declared, in a transaction of its own: the files are uploaded one by one.
+    for node in files
+      packageFileOf(node, m, ctx)? match
+        Some(pf) ->
+          val line = (w: string) -> fileInstallLine(m, w, pf.exact.isDefined, pf.signed, wait)
+            + allowHeld
+          out += packageFileStep(node, pf, m, line, root, ctx)?
+        None -> ()
     if m == Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
     if not relocks.isEmpty then out += holdStep(m, true, relocks.toVector, wait)?
     if not holds.isEmpty then out += holdStep(m, true, holds.toVector, wait)?
