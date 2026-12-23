@@ -74,9 +74,17 @@ private recoversOn(name: string, become: string)
   val mode = () -> outOf(root, s"ls $root_/maintenance 2>/dev/null || echo off").trim
   assertEq(applied(maintenanceBody("exit 1")), 1)
   assertEq(mode(), "off")
-  // Cut off at its timeout, maintenance mode is ended over a new connection.
-  assertEq(applied(maintenanceBody("sleep 20")), 1)
+  // Cut off at its timeout, maintenance mode is ended over a new connection, and what hung is ended
+  // first, with what it started: nobody waits for it.
+  assertEq(applied(maintenanceBody("(sleep 4177; true)")), 1)
   assertEq(mode(), "off")
+  assertEq(
+    outOf(
+      root,
+      "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -c '[s]leep 4177' || :",
+    ).trim,
+    "0",
+  )
   assertEq(applied(maintenanceBody(s"touch $root_/migrated")), 0)
   assertEq(mode(), "off")
   assertEq(planCommand(args), 0)

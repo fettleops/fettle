@@ -71,6 +71,17 @@ pacmanProbe(packages: Vector[(string, string)], root: string) -> string =
 pacmanLockWait(root: string, wait: long) -> string =
   s"i=0; while [ -e $root/var/lib/pacman/db.lck ] && [ \"$$i\" -lt $wait ]; do sleep 1; i=$$((i + 1)); done\n"
 
+// The lines that run `line`, a pacman command, and leave its status. A pacman that is killed leaves its
+// `db.lck`, under `root`, and every later one then fails: where the lock was not there before, it is
+// removed again once no process holds it (`freeLockFunction`). The step's file says that the lock is
+// this step's until then, so that a run after one that was killed too removes it (`leftoverLines`).
+pacmanRun(root: string, line: string) -> string =
+  s"$freeLockFunction\nk=$root/var/lib/pacman/db.lck\n"
+    + "if [ -e \"$k\" ]; then k=; else echo \"lock:$k\" 2>/dev/null >>\"${fettle_step:-/dev/null}\" || :; fi\n"
+    + s"r=0\n$line || r=$$?\n"
+    + "if [ -n \"$k\" ]; then fettle_free \"$k\"; echo unlocked 2>/dev/null >>\"${fettle_step:-/dev/null}\" || :; fi\n"
+    + "if [ \"$r\" -ne 0 ]; then exit \"$r\"; fi\n"
+
 // The awk program that adds the packages `names` to pacman's configuration as an `IgnorePkg` line of
 // their own at the head of `[options]`.
 private val pacmanHoldAwk: string = "{ print } !done && /^[ \\t]*\\[options\\]/ { print \"IgnorePkg = \" names; done = 1 } "

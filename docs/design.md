@@ -438,6 +438,7 @@ part      = ("probe" | "ok" | "apply" | "show") "=" expr   // each once
 block     = INDENT {stmt} DEDENT
 stmt      = resource | "val" pattern "=" expr | if | for | match | call [after]
           | "as" expr block | "on" refs "->" action | "after" refs | field
+          | "val" name "=" (for | if | match | "as" expr block)   // decision 400
 resource  = kindName expr [block]                      // title, then fields
 field     = name "=" expr
 expr      = literal | name | expr "." name | call | "if" … "then" … "else" …
@@ -449,7 +450,9 @@ string    = "…" with $name and ${expr} interpolation, $$ a $; """…""" over l
 ```
 
 `val x = <resource>` binds a reference to the resource (its fields are readable: `tls.path`). A role
-call in statement position adds its resources; in `val` position it binds the group.
+call in statement position adds its resources; in `val` position it binds the group. So does
+`val x =` before a `for`, `if`, `match`, `as` or `once` block: `x` is every resource the block
+declares (decision 400).
 
 ### 3.2 Types
 
@@ -1549,10 +1552,13 @@ user.
 60. **Logging in**: agent, then the inventory's `key` (a relative path is the project's file, as
     for `secret.file`, decision 40), then the configuration's identity files (or
     ssh's defaults), a key under a passphrase retried with `FETTLE_SSH_PASSPHRASE` or one typed at the
-    terminal, then `password`. A named key that is missing is the error reported. Through a
+    terminal, then `password`. The first named key that is missing, cannot be read or is not opened is
+    the error reported, whatever failed after it. A key not opened says whether no passphrase, an
+    empty one or a wrong one was given, never the passphrase itself, and what to do. libssh2 has one
+    error for a key not opened and a file that holds no key, so the message names both. Through a
     `ProxyJump` the session is made by `SshConfig.connect` over a generated configuration (the
     target's block, then the user's configuration for every other host), whose login is the agent and
-    key files without a passphrase. Review with the user.
+    key files without a passphrase, and a key not opened there says so. Review with the user.
 61. **`become` wraps the script**: `sudo -n` / `sudo -k -S -p ''` / `doas -n`, `-u <user> -- /bin/sh -c`
     an inner script that prints a random marker line on standard error and then `exec`s the script,
     passed as `$1`. No marker means the script never ran: that is a `BecomeRefused` error naming why
@@ -3398,8 +3404,8 @@ user.
     out to the role's (or kind's) body; the first block that binds it gives it its meaning, which the
     checker then checks as a source (`E0213` for one that is not a resource). A name bound nowhere
     on that path — in another role, inside a later `if` or `for` block, or nowhere — is `E0201`,
-    its help the names in scope at the `on`. An expression other than a bare name (a field
-    of a record) is evaluated where it stands. A value used only by such a trigger is used, so no
+    its help the names in scope at the `on`, or the block to name (401). An expression other than
+    a bare name (a field of a record) is evaluated where it stands. A value used only by such a trigger is used, so no
     `W0216`. (e) A trigger whose sources hold the resource it runs on, which a later name makes
     writable (`val web = service "nginx"` with `on web -> reload`, or a second declaration of the
     same identity naming the first), is `E0405`, ``service nginx` triggers its own `reload``. (f) No
@@ -5706,6 +5712,69 @@ stays out too, its `rescue` having run.
     text. Where several stand inside, the one marked is the first written against the text before it,
     as in a path or a glob, else the first. Review with the user.
 
+350. **A failure that passes is tried again without being asked** (2026-12-22; the user: "i should
+    be able to just try again with no harm done", "fettle should at least try to deal with
+    failures"). Review with the user. (a) **Which**: a failed step of a built-in kind that fetches
+    or takes a system lock (`download`, `archive`, `package`, `upgrade`, the repositories,
+    `gitCheckout`, `venv`, `nodeModules`, `npmPackage`, the accounts) whose output says so in the
+    words of curl, wget, apt, dnf, apk, git, pip or npm: the network, or a status 408, 429, 500,
+    502, 503 or 504, tried again after 2, 8 and 30 seconds; a lock another program holds, every 5 to
+    15 seconds until half the resource's `timeout` (the managers' own wait, 235); an interrupted
+    dpkg, once, after `dpkg --configure -a`. A pacman that was killed leaves its `db.lck`, which
+    stops every later one: the step that ran it removes the lock, or the next to take the apply lock
+    does (352), only where the step found no lock before it and no process has the file open.
+    Everything else fails at once, a 404 and an unknown package among them. A name that does not
+    resolve is tried again, as the tools do not tell a resolver that is down from a name that does
+    not exist. GNU wget reports every error status alike, so a 5xx is told only by curl and
+    busybox's wget. (b) **Never a `command`, nor a declared kind's scripts.** (c) **`retries`
+    decides alone where it is given**, 0 included, so tries never multiply. (d) curl gives up on
+    connecting after 30 seconds and curl and wget on a server that stops sending after 60, so a hung
+    download is tried again and does not use up the resource's timeout, which stops the host. (e)
+    Each try prints `web1  retry   download /opt/app: the server answered 503; again in 2s`, and the
+    ending counts them (`changed 3, retried 2`).
+
+351. **A lost connection is made again** (2026-12-22). Review with the user. (a) After 1, 2, 4, 8, 15
+    and 30 seconds; a refused host key or login ends it at once. One that cannot be made again fails
+    the resource and skips the rest of the host. The first connection of a run is not tried again:
+    a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
+    again. A step may have finished, so its resource is probed: as declared, it has changed and fires
+    its triggers; else a built-in kind's is run again, three times at most, and a `command` or
+    declared kind fails with "how it ended is not known" unless its `retries` allow another run. A
+    built-in kind's action (a restart) is run again. (c) The lock (294) is taken again with the
+    connection; its file's second line is the holder's process, so a run ends its own old holder,
+    which sshd may keep for hours after a network that went away. A lock that another run took meanwhile
+    is waited for once, as at the start, and then the host is given up. (d) `reconnected 1` in the
+    ending. (e) **With recovery blocks and `once`**: a section of a `try` is retried and reconnected
+    as the rest of the host is, and the ending counts both together. A `rescue` starts only for a
+    failure that remains after its tries. A connection made again within a `try` or a section goes on
+    from the step it was lost in, so nothing is rescued for it and no finished step runs twice; one
+    that is given up is given up for the whole host: no section runs, `always` stays owed, `mayFail`
+    does not allow it, and the hosts waiting for a `once` of this one are told it was not done.
+
+352. **A step left at work is waited for, and its scratch files removed** (2026-12-22). Review with
+    the user. sshd does not end a script when its connection goes, so a step could run beside the
+    probe or the apply that follows it. Every step writes its process and start time (from `/proc`,
+    or `ps` where there is none, so a process number used again is not taken for it) in `step`
+    beside the pending record, and each `.fettle.XXXXXX` a built-in kind's step makes is added to
+    it; taking the apply lock waits for that process, within the lock's own wait, then removes what
+    is listed. Nothing not listed is touched. `step` also says when the resource's `timeout` runs
+    out. A step past that is hung, or fettle has reported it as failed: it is ended, with every
+    process it started, at once where this very run left it, as a `rescue` waits to run, and
+    otherwise when the wait for the lock is over, where the apply would have failed at every later
+    run too. Input is checked against its length before a staged file is moved into place, as a lost
+    connection ends the input the way its end does.
+
+353. **A `gitCheckout` records that it is at work** (2026-12-22): `.git/fettle-checkout` holds the
+    commit from before the origin is set until the checkout is done. It is written only over a clean
+    work tree, so one found later means the changed files are a cut-off checkout's: the plan says
+    `finish an interrupted checkout`, and the apply removes git's stale locks and resets to that
+    commit. Without it, the half-moved files read as local changes, which fettle refuses to touch, and
+    no rerun could go on. Edits made to a checkout between its interruption and the next run are lost.
+    Review with the user.
+
+354. **A `command` without a guard needs no new warning** (2026-12-22): the plan marks it `!`, "a
+    command that runs every time", and its legend says so.
+
 360. **Recovery: `before`, `try`, `rescue` and `always`, blocks around resources** (2026-12-22;
     Ansible's `block`/`rescue`/`always`). Review with the user. (a) A role's body may hold
 
@@ -5772,12 +5841,13 @@ stays out too, its `rescue` having run.
     engine writes `{"always":"command maintenance off"}`, the resources of the section, to the
     pending record (4.6), and clears it once `always` has run without a failure. Ctrl-C, a lost
     machine or `--host-timeout` therefore leaves it on the host: the next plan shows the steps as
-    `pending from an earlier run`, exits 2, and the next apply runs them at the block's end, whether or
-    not `try` has anything left to do. After a timeout or a dropped connection the engine connects
-    again, once, before a section; where that fails the section does not run, the ending says so, and
-    `always` stays owed. `rescue` is never owed: the next apply works on `try` itself and rescues
-    again if that fails again. A record line no block of the program matches is kept, as another
-    program's (247); a fettle that does not know the line passes over it.
+    `pending from an earlier run`, exits 2, and the next apply runs them at the block's end, whether
+    or not `try` has anything left to do. After a timeout the engine connects again before a
+    section, at once and then as after a lost connection (351); where that fails the section does
+    not run, the ending says so, and `always` stays owed. `rescue` is never owed: the next apply
+    works on `try` itself and rescues again if that fails again. A record line no block of the
+    program matches is kept, as another program's (247); a fettle that does not know the line passes
+    over it.
 363. **The plan shows sections at their place and counts them apart.** Review with the user.
     `before`'s steps stand ahead of the first line of `try`, `rescue`'s and `always`'s after its
     last: `>` for one that will run, `*` (260) for one that may, which a rescue's always is, `only if
@@ -5869,9 +5939,8 @@ stays out too, its `rescue` having run.
     **Where the expression is written decides**, not where it is evaluated: every expression of a
     package's files is refused, a role's, a function's or a kind's body, a default value, a lambda
     or a template, and a program's own expression handed to a package's role is not. A package
-    reached through another, by `path` or by `git`, is a package too. Its `examples/` are projects
-    of their own (258) and may use all of them, and so may the package's files while it is checked
-    as the project itself, as with `secret.vault`: nobody's machine but its author's is read then.
+    reached through another, by `path` or by `git`, is a package too, and so is one checked where
+    it stands (410). Its `examples/` are projects of their own (258) and may use all of them.
     (c) **A `source` follows no link out of the package.** `local(…)` never did, but a `source` was
     held only to its spelling, so a link committed in a package, `files/x` to `~/.ssh/id_ed25519` by
     its whole path or by `..`, was read by the plan and written to the host; so was one anywhere in
@@ -5936,6 +6005,88 @@ stays out too, its `rescue` having run.
     plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
     keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
     `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.
+397. **A guard whose program a checkout, a directory or a file brings waits for it** (found 2026-12-22
+    documenting `once`: with `unless = cmd"/srv/app/bin/migrate --check"` after the `gitCheckout` of
+    `/srv/app`, a new host could not be planned). Review with the user. Extends 229 and 303, for
+    `unless`, `onlyIf` and a declared kind's `probe` that exit 126 or 127. (a) **What brings it**,
+    beside 229's package, command and archive: a resource still to apply before it that writes the
+    program's own path. A `gitCheckout`, a `venv`, a `nodeModules`, a `symlink` or a `directory` with
+    a `source` brings what is at or under its path; a `file` or a `download` its path. A program
+    looked up by its bare name is brought by a `file`, `symlink` or `download` whose path ends in that
+    name. One declared absent brings nothing. (b) **Only by the path**, so a mistyped program is still
+    refused by `plan`: `cmd"pythn3 /srv/app/check.py"` does not wait for the checkout. (c) **The
+    program** is the one 229 names, and the program of the guard's own `cmd(…)`; a relative one is
+    under the command's `dir`. For shell text the path a shell reports as missing or not executable is
+    read too, as bash says `No such file or directory` of a path. (d) The plan's words and the apply
+    are 229's: `> command migrate  (/srv/app/bin/migrate is not installed yet)`.
+398. **A command whose guard may answer otherwise by an earlier change is shown `*` may run** (found
+    2026-12-22 with 397: the old release answered that no migration was due, the plan showed none, and
+    the apply, which asks again at the command's turn, ran it). Review with the user. Extends 260 to
+    `unless` and `onlyIf`. (a) **What may change the answer**: a resource before the command that the
+    plan changes, that may change, or that waits to be judged, and that writes a path the guard looks
+    at. These are the absolute paths in the guard's text, with what is under them; the command's
+    `dir`, with what is under it; and the paths in its `environment`, without what is under them, as
+    `PATH` names directories that hold much else. `/` and a URL are none. (b) **An owner or a mode**
+    alone counts only on the very path a guard names. (c) **All that keeps it from running must be in
+    doubt**: a command whose `creates` is there, and is not touched, is not shown because its `unless`
+    is. (d) **A command or a package is not counted**, as in 260: what it writes is not known, and
+    counting it would put every guard after one in doubt. What a guard reads and does not name, such
+    as a database, is not known either. There the apply may still run what the plan did not show. (e)
+    **Never "certain"**: fettle cannot foresee an answer. A command its guard lets run on the host as
+    it is stays `>`, though the apply may find at its turn that it need not. (f) The actions the
+    command starts are `*` too, a `try` it is in may begin, and a `once` block's is told to every
+    host, all as 260 has it. A host with nothing to change has no `*` line. (g) **A resource of
+    another kind** keeps 303: guards that leave it alone when planned leave it alone in the apply, so
+    its plan already says what the apply does.
+
+400. **`val name =` before a block names every resource the block declares** (found 2026-12-22: a
+    resource declared in a `for` could not be named by a later `on` or `after`; only a role made to
+    hold the loop could be). Review with the user.
+
+    ```
+    val confs = for site in sites
+      file "/etc/nginx/conf.d/$site.conf"
+        content = config(site)
+    service "nginx"
+      on confs -> reload
+    ```
+
+    (a) **One form for every block**: `for`, `if` (with its `else if` and `else`), `match` and `as`,
+    as `once` had it (343) and a role call has (16). The value is the same group: `on` fires once when
+    any member changed, `after` waits for all, and a member that failed or was skipped leaves the
+    action pending and skips what comes after. An `if` has the loop's gap, since a name bound in a
+    branch ends with it. (b) **What it holds**: every resource declared while the block runs, each
+    once: an inner block's, a role's it calls, a `once` block's, and a `try`'s own (not those of its
+    `before`, `rescue` and `always`, which only their section may name, 360). In a section the group
+    is of that section, and naming one from outside is `E0493`. (c) **It may be empty**: a loop over
+    nothing, a branch not taken. Then the action never runs, `after` waits for nothing, and neither is
+    an error, as the program is right for the hosts that have members. `fettle graph` shows `nothing
+    -> service nginx reload`. (d) **The name** is a `val`'s: one already bound there is `E0246`, and it
+    is seen from its own line on, and by an `on` before it too (233 (d)); an `after` before it is
+    `E0201`, and an `on` in the block that names the block's own group is `E0405`. The loop's
+    variables are the block's, so `val n = for n in …` is two names.
+    (e) **A value is still a value.** `for … yield` has no block. An `if` or a `match` that reads as a
+    value is one, so a branch that is only a role call makes a group by either reading; any other is a
+    block when its first line begins a statement, which also decides how a mistake in it is reported.
+    (f) **Rejected**: a word before the block (`group confs`), a second way to bind a name, and
+    letting an inner name be seen outside the loop as all its values, since the same name would be one
+    resource inside and many outside. A `try` takes no name: what its group would be after a rescue is
+    a question of its own, and a block inside it can be named there.
+
+401. **An inner name used after its block is answered with the block to name** (2026-12-22). Review
+    with the user. `on conf` where `conf` is bound in a `for` above stays `E0201`, and its help says
+    ``conf` is bound in the `for` on line 2 and ends with it: name the whole block, `val all = for …`,
+    and write `on all``, or the name the block already has. Of nested blocks it is the outermost that
+    does not hold the use, since only its name is in scope there. A group cannot be taken apart: a
+    pattern that is not one name, before a block or a resource, is `E0555`; it was accepted, the names
+    dropped, and by `fmt` the pattern too.
+
+402. **A resource's block holds fields, `on` and `after`, and anything else in it is `E0234`** (found
+    2026-12-22). A resource, a `for`, an `if`, a `match`, an `as` or a `val` there passed the check
+    and was dropped without a word, so a program could declare a file no host ever got. The help says
+    to move it out. And a role called inside a `val`'s expression (`val g = if c then a() else b()`)
+    in an `as` block now declares its resources as that user; it declared them as none, so they were
+    applied as the login user. Review with the user.
 
 405. **A `package` may be installed from a file: `source`, `path` or `url`** (Review with the user).
     `source` is a file on the operator's machine, `path` one on the host, `url` one the host fetches;
@@ -5968,3 +6119,42 @@ stays out too, its `rescue` having run.
     what the file holds or the host's record does: `/var/lib/fettle/packages/<name>` keeps the SHA-256
     of the file last installed from a URL with the name, version and architecture read from it. A URL
     without a SHA-256 may change what it holds, so it is read on every plan.
+
+410. **A package checked where it stands is held to a package's rules** (2026-12-22; changes 393b).
+    Review with the user. `fettle check` in a package's own directory took it for a project, so what
+    a package may not do was seen only through a program that uses it. (a) **What makes the tree at
+    the root a package**: its `fettle.hocon` has a `package` block that gives something, and none of
+    its files declares a `group`. The block alone does not decide, as a project may have one (258);
+    without a `group` no host of it can be planned, so nothing that ran is refused. (b) **The rules**:
+    the operator's secrets (`E0283`), a `local(…)`, `render(…)` or `source` that leaves the package
+    by its path (`E0282`) or through a link (`E0282`, `E0211`), `apply` and `connect` (`E0158`), and a
+    `.fettle`, `.tmpl` or `fettle.hocon` that is a link, refused at load. Each diagnostic has a note
+    saying why the files are taken for a package's, since a project whose hosts are not written yet
+    looks the same. (c) **A `name` in the block and a `group`** may be either, so the first `group`
+    is `E0158` as a warning and nothing else changes; its help gives both ways out: hosts in a
+    project of their own, or no `name`, which does nothing in a project. (d) **Not reported there**:
+    a dependency by `path`, which only a package fetched by `git` may not have, as a package used by
+    `path` may.
+411. **What a block's sections run ahead of a resource comes before it** (found 2026-12-23: a guard in
+    a `try` whose program the block's own `before` installs could not be planned). Review with the
+    user. Changes 360(b) for a resource that cannot be asked yet, and extends 229, 397 and 398. (a)
+    **A guard whose program is missing, and may be brought by the `before` of its block or of one
+    around it, begins the block**: it plans as 229's `> command migrate  (/srv/app/bin/migrate is not
+    installed yet)`; at its turn `before` runs, the guard is asked again, and it decides. So the
+    sections run though the guard may then find nothing to do. On the next plan the program is there
+    and the guard answers without them; where `always` takes the program away again, the block begins
+    on every apply, and its plan says so. (b) The same holds for whatever else a resource lacks that
+    229's rule covers (a `probe`'s program, a user, a command's `dir`), and for the directory a path
+    is to be made in, which a `directory` in the `before` makes. (c) **What may bring it** is what may
+    anywhere: a package, a command, an archive, or what writes the program's path (397), so a mistyped
+    path is still refused. A section is not probed for the plan, so a package in it that is installed
+    already counts too; the apply then fails the resource, naming the program. (d)
+    **After a block that has something to do**, its `before` and its `always` have run, and count for
+    what follows; so does an `always` still owed. (e) **What never counts**: a block's
+    own `rescue` and `always` for its `try`, which run after it, and a `rescue` for what follows, as a
+    plan foresees no failure. In a section, everything the `try` did has been done, as it is planned
+    when it runs. (f) **`*` may run** (260, 398): a step of a `before` that writes what a later
+    resource reads puts it in doubt only where something ahead of that resource begins the block, a
+    change or an action. Where nothing does, `before` does not run and the answer stands. A step's
+    change is always `may change first`. An action left pending by an earlier run is not foreseen here,
+    though it begins a block too.

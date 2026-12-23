@@ -7,7 +7,7 @@ import avin.time.{Duration, seconds}
 import dev.avinlang.fettle.cli.{HostApplied, HostPlan, hostStages}
 
 import dev.avinlang.fettle.engine.{
-  Claim, Did, DidNot, Draft, Engine, NotDone, OnceBoard, OnceKey, builtinProvider
+  Claim, Did, DidNot, Draft, Engine, NotDone, OnceBoard, OnceKey, SystemClock, builtinProvider
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -43,12 +43,15 @@ private class Breaking(word: string): Transport
 // the hosts that have no plan and why, the word in a script that breaks a host's connection, and the
 // part of the program it is of.
 private data Setting(
-    parallel: int = 8,
-    rollout: Rollout = Rollout(),
-    limit: Option[Duration] = None,
-    down: Map[string, Unplanned] = {},
-    breaks: Map[string, string] = {},
-    part: Selection = Selection(),
+  parallel: int = 8,
+  rollout: Rollout = Rollout(),
+  limit: Option[Duration] = None,
+  down: Map[string, Unplanned] = {},
+  breaks: Map[string, string] = {},
+  // A host whose connection is lost at the step holding a word, that step having run, and whether
+  // it can be made again; its pauses then take no time.
+  cuts: Map[string, (string, bool)] = {},
+  part: Selection = Selection(),
 )
 
 // The program `lines`, `/T` in them written for `dir`, with an inventory applying its role `r` to
@@ -96,7 +99,9 @@ private hostOf(
 ) -> HostWork[HostPlan, HostApplied] = _ ->
   val t: Transport = setting.breaks.get(name) match
     Some(word) -> Breaking(word)
-    None -> LocalTransport()
+    None -> setting.cuts.get(name) match
+      Some((word, back)) -> Cuts([word], true, back)
+      None -> LocalTransport()
   val draft: () -> Result[(Engine, Draft), Unplanned] = () -> setting.down.get(name) match
     Some(u) -> Err(u)
     None ->
@@ -106,6 +111,7 @@ private hostOf(
         testContext(),
         s"$dir/state-$name/pending",
         k -> builtinProvider(k),
+        clock = if setting.cuts.contains(name) then QuickClock() else SystemClock(),
         board = board,
         place = place,
       )
@@ -164,6 +170,55 @@ onceFirstHost()
     assertEq(planOfHost(again, k, dir), [" no changes"])
   assertEq(textAt(s"$dir/migrated"), "a\n")
   assertEq(sortedAt(s"$dir/restarted"), ["a", "b", "c"])
+  _ = fs.removeDirAll(dir)
+
+// A migration done once by the program /T/check-<host> that a file of each host brings, which answers
+// whether /T/migrated holds the line `version`; and a restart on every host when it ran.
+private checkedMigration(version: string) -> Vector[string] = [
+  "role r()",
+  "  file \"/T/check-${host.name}\"",
+  s"    content = \"#!/bin/sh\\ngrep -qx $version /T/migrated\\n\"",
+  "    mode = 0o755",
+  "  val done = once",
+  "    command \"migrate\"",
+  s"      run = sh\"echo $version >> /T/migrated\"",
+  "      unless = cmd\"/T/check-${host.name}\"",
+  "  command \"restart\"",
+  "    run = sh\"echo ${host.name} >> /T/restarted\"",
+  "    on done -> run",
+]
+
+@test(
+  "once: a guard waits for the file that brings its program, and may answer otherwise by its change"
+)
+onceGuardAsksAgain()
+  val dir = scratchDir("once-asks")
+  val first = fleet(dir, ["a", "b"], checkedMigration("v1"))
+  assertEq(
+    planOfHost(first, 0, dir).filter(l -> l.contains("migrate")).toVector,
+    [
+      " > command migrate (/T/check-a is not installed yet); once, on a",
+      " > command restart run (command migrate)",
+    ],
+  )
+  assertEq(textAt(s"$dir/migrated"), "v1\n")
+  val again = fleet(dir, ["a", "b"], checkedMigration("v1"))
+  for k in 0..<2
+    assertEq(planOfHost(again, k, dir), [" no changes"])
+  val next = fleet(dir, ["a", "b"], checkedMigration("v2"))
+  assertEq(
+    planOfHost(next, 0, dir).filter(l -> l.startsWith(" *")).toVector,
+    [
+      " * command migrate may run: its `unless` reads /T/check-a, which `file /T/check-a` changes first; once, on a",
+      " * command restart run if command migrate changes",
+    ],
+  )
+  assertEq(
+    planOfHost(next, 1, dir).filter(l -> l.contains("command migrate")).toVector,
+    [" command migrate once, on a", " * command restart run if command migrate changes"],
+  )
+  assertEq(textAt(s"$dir/migrated"), "v1\nv2\n")
+  assertEq(sortedAt(s"$dir/restarted"), ["a", "a", "b", "b"])
   _ = fs.removeDirAll(dir)
 
 @test("once: under --parallel 1 the hosts do not wait for each other for ever")
@@ -304,6 +359,44 @@ onceDoerCutOff()
     _ -> fail("the host was not applied")
   assertEq(fs.exists(s"$lost/restarted"), false)
   _ = fs.removeDirAll(lost)
+
+@test(
+  "once: the connection of the host that does it lost and made again: the others get what it did"
+)
+onceDoerReconnected()
+  for s in orders
+    val dir = scratchDir("once-again")
+    val f = fleet(dir, ["a", "b"], migration, s with {cuts = {"a": ("/migrated", true)}})
+    assertEq(textAt(s"$dir/migrated"), "a\n")
+    assertEq(sortedAt(s"$dir/restarted"), ["a", "b"])
+    f.applied(0) match
+      Some(Ok(a)) -> assertEq((a.failed, a.reconnected), (0, 1))
+      _ -> fail("the host was not applied")
+    _ = fs.removeDirAll(dir)
+    // Not made again: the others are told that it was not done, though its command had run.
+    val lost = scratchDir("once-gone")
+    val g = fleet(lost, ["a", "b"], migration, s with {cuts = {"a": ("/migrated", false)}})
+    g.applied(1) match
+      Some(Ok(a)) -> assertEq(a.outcomes(0), NotDone("a"))
+      _ -> fail("the host was not applied")
+    assertEq(fs.exists(s"$lost/restarted"), false)
+    _ = fs.removeDirAll(lost)
+
+@test("once in a try: the host that does it lost for good owes its always, and the others rescue")
+onceInTryLost()
+  for s in orders
+    val dir = scratchDir("once-try-lost")
+    _ = fleet(dir, ["a", "b"], rolling, s with {cuts = {"a": (":migrate", false)}})
+    assertEq(heard(dir, "a"), "out upgrade migrate")
+    assertEq(heard(dir, "b"), "out upgrade undo back")
+    assertEq(textAt(s"$dir/state-a/pending"), "{\"always\":\"command back\"}\n")
+    _ = fs.removeDirAll(dir)
+    // Made again, its guard shows that it ran, and nobody rescues.
+    val back = scratchDir("once-try-again")
+    _ = fleet(back, ["a", "b"], rolling, s with {cuts = {"a": (":migrate", true)}})
+    assertEq(heard(back, "a"), "out upgrade migrate health back")
+    assertEq(heard(back, "b"), "out upgrade health back")
+    _ = fs.removeDirAll(back)
 
 @test("once: the time a host waits for another does not count in its own limit")
 onceWaitUncounted()

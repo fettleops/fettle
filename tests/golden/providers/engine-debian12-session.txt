@@ -54,6 +54,21 @@ printf '%s end\n' MARKER
 ## input
 ## end
 ## script 1
+fettle_input=0
+fettle_step=/var/lib/fettle/step
+fettle_since() (
+  set -f
+  if [ -r "/proc/$1/stat" ]; then
+    IFS= read -r l <"/proc/$1/stat" || exit 0
+    set -- $l
+    [ "$3" = Z ] || { shift 21; printf %s "$1"; }
+  else
+    case $(ps -o stat= -p "$1") in ''|Z*) exit 0 ;; esac
+    printf %s "$(ps -o lstart= -p "$1" | tr -s ' ' _)"
+  fi
+) 2>/dev/null
+( umask 077; echo $$ "$(fettle_since $$)" $(($(date +%s) + LEFT)) >"$fettle_step" ) 2>/dev/null || :
+mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
 groupadd -g 1050 admins
 
@@ -121,12 +136,42 @@ printf '%s end\n' MARKER
 ## input
 ## end
 ## script 4
+fettle_input=0
+fettle_step=/var/lib/fettle/step
+fettle_since() (
+  set -f
+  if [ -r "/proc/$1/stat" ]; then
+    IFS= read -r l <"/proc/$1/stat" || exit 0
+    set -- $l
+    [ "$3" = Z ] || { shift 21; printf %s "$1"; }
+  else
+    case $(ps -o stat= -p "$1") in ''|Z*) exit 0 ;; esac
+    printf %s "$(ps -o lstart= -p "$1" | tr -s ' ' _)"
+  fi
+) 2>/dev/null
+( umask 077; echo $$ "$(fettle_since $$)" $(($(date +%s) + LEFT)) >"$fettle_step" ) 2>/dev/null || :
+mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
 useradd -G admins -s /bin/bash -m ana
 
 ## input
 ## end
 ## script 5
+fettle_input=64
+fettle_step=/var/lib/fettle/step
+fettle_since() (
+  set -f
+  if [ -r "/proc/$1/stat" ]; then
+    IFS= read -r l <"/proc/$1/stat" || exit 0
+    set -- $l
+    [ "$3" = Z ] || { shift 21; printf %s "$1"; }
+  else
+    case $(ps -o stat= -p "$1") in ''|Z*) exit 0 ;; esac
+    printf %s "$(ps -o lstart= -p "$1" | tr -s ' ' _)"
+  fi
+) 2>/dev/null
+( umask 077; echo $$ "$(fettle_since $$)" $(($(date +%s) + LEFT)) >"$fettle_step" ) 2>/dev/null || :
+mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
 n=ana
 if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
@@ -141,6 +186,7 @@ chmod 0700 "$h/.ssh"
 t=$(mktemp "$h/.ssh/.fettle.XXXXXX")
 trap 'rm -f "$t"' EXIT
 cat >"$t"
+if [ $(wc -c <"$t") -ne "${fettle_input:-$(wc -c <"$t")}" ]; then echo 'fettle: the input was cut short' >&2; exit 1; fi
 chown "$n:$g" "$t"
 chmod 0600 "$t"
 mv -f "$t" "$h/.ssh/authorized_keys"

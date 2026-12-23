@@ -3,14 +3,17 @@ module dev.avinlang.fettle.project
 import avin.fs
 
 import dev.avinlang.fettle.syntax.{
-  ApplyD, AsS, BindP, CallE, CallS, ConnectD, Decl, Diagnostic, ForS, GroupD, IfS, Import, MatchS,
-  NameE, OnceS, Parsed, Pos, ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, SourceFile, Span,
-  Stmt, StmtArm, Template, TryS, ValS, parseSource, parseTemplate, qualified
+  ApplyD, AsS, BindP, CallE, CallS, ConnectD, Decl, Diagnostic, ForS, GroupD, GroupS, IfS, Import,
+  MatchS, NameE, OnceS, Parsed, Pos, ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, SourceFile,
+  Span, Stmt, StmtArm, Template, TryS, ValS, parseSource, parseTemplate, qualified
 }
 
-import dev.avinlang.fettle.check.{Unopened, VaultNames, check, leavesPackage}
+import dev.avinlang.fettle.check.{Unopened, VaultNames, check, leavesPackage, packageNote}
 import dev.avinlang.fettle.localfile.{notRegular, readText as readLocal, whyNotFile}
-import dev.avinlang.fettle.pkg.{Package, defaultCache, manifestFile, projectPackages, vendorDir}
+
+import dev.avinlang.fettle.pkg.{
+  About, Package, defaultCache, manifestFile, projectPackages, readManifest, vendorDir
+}
 
 // A project: a directory of `.fettle` files and `.tmpl` templates, its subdirectories its modules,
 // and the packages its `fettle.hocon` depends on.
@@ -22,7 +25,8 @@ import dev.avinlang.fettle.pkg.{Package, defaultCache, manifestFile, projectPack
 // on names that package.
 
 // A project as read: every file parsed, every template, the text of each by its path relative to the
-// root (to render diagnostics), the lexical and syntax errors found, and its packages.
+// root (to render diagnostics), the lexical and syntax errors found, and its packages. `isPackage`
+// says it is itself a package, loaded where it stands: its own files are held to a package's rules.
 data Project(
     root: string,
     files: List[SourceFile],
@@ -30,6 +34,7 @@ data Project(
     texts: List[(string, string)],
     diagnostics: Vector[Diagnostic],
     packages: List[Package] = [],
+    isPackage: bool = false,
 )
 
 impl Project
@@ -49,9 +54,9 @@ impl Project
   // The link that a `source` naming `path`, a path in a package, would follow out of the package, as
   // the package names it.
   linkOutOf(path: string) -> Option[string] =
-    packages.find(p -> path.startsWith(s"${p.prefix}/")).flatMap(
-      p -> linkOut(p.dir, path.slice(p.prefix.byteLength + 1, path.byteLength))
-    )
+    packages.find(p -> path.startsWith(s"${p.prefix}/")) match
+      Some(p) -> linkOut(p.dir, path.slice(p.prefix.byteLength + 1, path.byteLength))
+      None -> if isPackage then linkOut(under(root, ""), path) else None
 
   // The prefixes of the packages' files, `ufw@v1.2.0`.
   packageRoots -> List[string] = packages.map(p -> p.prefix)
@@ -60,10 +65,11 @@ impl Project
   mounts -> List[(string, string)] = packages.map(p -> (p.prefix, p.dir))
 
   // Where the file system has the file at `path`: under the root, or for a path in a package, in the
-  // package's directory, where a link that leads out of it is refused.
+  // package's directory, where a link that leads out of it is refused, as it is under the root of a
+  // project that is itself a package.
   private located(path: string) -> Result[string, string] =
     packages.find(p -> path.startsWith(s"${p.prefix}/")) match
-      None -> Ok(under(root, path))
+      None -> if isPackage then inside(under(root, ""), path) else Ok(under(root, path))
       Some(p) -> inside(p.dir, path.slice(p.prefix.byteLength + 1, path.byteLength))
 
 // `rel` in the package directory `dir`, or why it is not in it: a path that is absolute, holds `..`
@@ -186,14 +192,16 @@ private dirOf(rel: string) -> string
 // With a `fettle.hocon`, the packages `fettle.sum` records are read too, from `vendor/` where the
 // project has one and else from `cache`, each checked against its recorded hash (`pkg.recorded`).
 // The manifests are read before any `.fettle` file, so a project or a package that needs a later
-// fettle is refused for that, and not for what this one does not know in it.
+// fettle is refused for that, and not for what this one does not know in it. A package loaded where it
+// stands may hold no `fettle.hocon`, `.fettle` or `.tmpl` that is a link, as one a project fetches.
 load(root: string, cache: string = defaultCache()) -> Result[Project, string]
   if not fs.isDir(under(root, "")) then return Err(s"`${named(root)}` is not a directory")
   val sources = findFiles(root, ".fettle")?
   if sources.isEmpty then return Err(s"`${named(root)}` holds no `.fettle` files")
   val packages = projectPackages(root, cache)?
   val texts = Buffer[(string, string)]()
-  for rel in sources ++ findFiles(root, ".tmpl")?
+  val own = sources ++ findFiles(root, ".tmpl")?
+  for rel in own
     readLocal(under(root, rel)) match
       Ok(t) -> texts += (rel, t)
       Err(e) -> return Err(s"$e")
@@ -207,11 +215,27 @@ load(root: string, cache: string = defaultCache()) -> Result[Project, string]
       readLocal(at) match
         Ok(t) -> texts += (s"${p.prefix}/$rel", t)
         Err(e) -> return Err(s"$e")
-  Ok(fromTexts(root, texts.toList, packages))
+  val about = readManifest(root)?.map(m -> m.about).getOrElse(About())
+  val p = fromTexts(root, texts.toList, packages, about)
+  if p.isPackage
+    for rel in manifestFile :: own
+      if fs.isLink(under(root, rel))
+        return Err(
+          s"this package holds `$rel`, a symbolic link; a package's files are its own, not links"
+        )
+  Ok(p)
 
 // The project at `root` whose files, by their paths relative to it, hold `texts`: `.fettle` files
-// and `.tmpl` templates, those of `packages` under each one's prefix.
-fromTexts(root: string, texts: List[(string, string)], packages: List[Package] = []) -> Project
+// and `.tmpl` templates, those of `packages` under each one's prefix. `about` is what the `package` of
+// its manifest says. One that says something there and declares no `group` is a package: with no host
+// nothing of it can be planned, only what another project makes of it. One with a `name` and a `group`
+// may be either, so its first `group` is a warning.
+fromTexts(
+    root: string,
+    texts: List[(string, string)],
+    packages: List[Package] = [],
+    about: About = About(),
+) -> Project
   val diagnostics = Buffer[Diagnostic]()
   val files = Buffer[SourceFile]()
   val names = packages.map(p -> p.name)
@@ -281,6 +305,26 @@ fromTexts(root: string, texts: List[(string, string)], packages: List[Package] =
           f.blankLines,
           f.trailingCommas,
         )
+  val ownDecls = files.toList.filter(
+    f -> not packages.exists(p -> f.path.startsWith(s"${p.prefix}/"))
+  ).flatMap(f -> f.decls)
+  val firstGroup = ownDecls.find(d -> d match
+    GroupD(_) -> true
+    _ -> false)
+  val isPackage = about != About() and firstGroup.isEmpty
+  if isPackage
+    val name = about.name.getOrElse(named(root))
+    diagnostics ++= ownDecls.flatMap(d -> hostsInPackage(d, name).toList).map(
+      d -> d with {notes = [packageNote]}
+    )
+  else (firstGroup, about.name) match
+    (Some(g), Some(n)) -> diagnostics ++= hostsInPackage(g, n).map(
+      d -> d with {
+        help = "if this is a package, move the hosts to a project of its own, such as `examples/web/`; if it is a project, remove `name` from the `package` block of fettle.hocon",
+        warning = true,
+      }
+    ).toList
+    _ -> ()
   val templates = Buffer[Template]()
   for (rel, text) in texts
     if not rel.endsWith(".tmpl") then continue
@@ -300,6 +344,7 @@ fromTexts(root: string, texts: List[(string, string)], packages: List[Package] =
     texts,
     diagnostics.toVector,
     packages,
+    isPackage,
   )
 
 // The module `m` of the package `name` as the project names it: `name` for the package's root
@@ -330,7 +375,15 @@ private hostsInPackage(d: Decl, url: string) -> Option[Diagnostic]
 checkProject(p: Project, vaults: (string) -> VaultNames = _ -> Unopened) -> Vector[Diagnostic]
   val out = Buffer[Diagnostic]()
   out ++= p.diagnostics
-  out ++= check(p.files, f -> p.lacks(f), p.templates, vaults, p.packageRoots, f -> p.linkOutOf(f))
+  out ++= check(
+    p.files,
+    f -> p.lacks(f),
+    p.templates,
+    vaults,
+    p.packageRoots,
+    f -> p.linkOutOf(f),
+    p.isPackage,
+  )
   out.toVector
 
 // `val x = r(…)` in a block, where `r` is a role of the project, binds the group of resources the call
@@ -372,5 +425,6 @@ private resolved(s: Stmt, isRole: (string) -> bool) -> Stmt = s match
   )
   AsS(u, body, sp) -> AsS(u, stmts(body, isRole), sp)
   OnceS(body, n, sp) -> OnceS(stmts(body, isRole), n, sp)
+  GroupS(p, of, sp) -> GroupS(p, resolved(of, isRole), sp)
   TryS(ss, sp) -> TryS(ss.map(s -> s with {body = stmts(s.body, isRole)}), sp)
   other -> other

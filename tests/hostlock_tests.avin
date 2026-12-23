@@ -9,7 +9,9 @@ import dev.avinlang.fettle.engine.{
   locked, pendingRecord, pendingRecordAt, stateDir, stateDirAt, takeLock, waitingLine
 }
 
-import dev.avinlang.fettle.transport.{Holding, LocalTransport, Ran, Transport, TransportError}
+import dev.avinlang.fettle.transport.{
+  ExitCode, Holding, LocalTransport, LockRefused, Ran, Transport, TransportError
+}
 
 // The apply lock on a host (decision 294) and the state directory a test run keeps apart.
 
@@ -73,7 +75,7 @@ lockScriptText()
   assertEq(s.contains("flock -w"), false)
   assertEq(s.contains("n=30"), true)
   assertEq(s.contains("'ctl1, pid 7, since now'\\''s'"), true)
-  assertEq(s.endsWith("echo 'fettle-lock: taken'\ncat >/dev/null"), true)
+  assertEq(s.endsWith("echo 'fettle-lock: taken'\ncat >/dev/null 9>&-\n:"), true)
 
 // A transport whose `hold` answers a script that prints `lines` on standard output and `errs` on
 // standard error, then ends; it counts the holds started and closed.
@@ -173,6 +175,46 @@ heldRenewed()
   assertEq(l.renew().isErr, true)
   assertEq(t.closed, 1)
   assertEq(t.held, 1)
+
+// A connection that can always be made again, its lock script answering the next of `answers` each time.
+private class Relocking(val answers: Vector[Vector[string]]): Transport
+  var at = 0
+  var closed = 0
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
+    if closed > 0 then Err(TransportError("closed"))
+    else Ok(Ran(ExitCode(0), Array.empty[byte](), Array.empty[byte]()))
+
+  override hold(script: string, input: Array[byte]) -> Result[Holding, TransportError]
+    at += 1
+    Ok(Printing(Holds([]), answers(at - 1)))
+
+  override renewable -> bool = true
+
+  override renew() -> Result[unit, TransportError] = Ok(())
+
+  override close() -> Result[unit, TransportError]
+    closed += 1
+    Ok(())
+
+@test(
+  "a lock that cannot be had again after a reconnection is no lost connection, and nothing runs"
+)
+heldNotHadAgain()
+  val t = Relocking(
+    [["fettle-lock: taken"], ["fettle-lock: busy other", "fettle-lock: held other"]]
+  )
+  val l = locked(t, "/l", "me", 1.seconds, _ -> ()).ok.get
+  assertEq(
+    l.renew(),
+    Err(
+      TransportError(
+        "another fettle apply holds its lock (other), and did not let it go in 1s",
+        LockRefused,
+      )
+    ),
+  )
+  assertEq(l.run("true", Array.empty[byte]()).isErr, true)
 
 // A lock file of this test's own on this machine.
 private hostLockIn(dir: string) -> string = s"$dir/state/lock"

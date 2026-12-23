@@ -79,6 +79,19 @@ tryPlans(p: Plan) -> Vector[TryPlan]
     )
   ).toVector
 
+// The steps of sections of `g`'s blocks that run before the resource at `i` is asked for good what it
+// needs, where `works` tells the resources the run has something to do on and `owed` the `always`
+// sections the host owes (decision 411). A block begins at the first of its resources that has
+// something to do, so its `before` runs ahead of any resource in it that has, and of what follows
+// one; its `always` runs ahead of what follows the block. A `rescue` runs only where something fails.
+stepsAhead(g: Graph, i: int, works: (int) -> bool, owed: Vector[string]) -> Vector[Node]
+  val out = Buffer[Node]()
+  for t in g.tries
+    val began = t.members.exists(m -> m < i and works(m))
+    if began or t.members.contains(i) then out ++= t.before.nodes
+    if t.endsAfter(g) < i and (began or owed.contains(t.debt)) then out ++= t.always.nodes
+  out.toVector
+
 // The blocks of `p` whose owed `always` it leaves owed, as none of their resources is selected; one of
 // those that have one `always` between them.
 leftOwed(p: Plan) -> Vector[TryBlock]
@@ -107,7 +120,7 @@ impl SectionRun
   // Whether nothing more can be applied to the host after it: it could not be reached, or something in
   // the section failed in a way that stops the host.
   stops -> bool = result match
-    Ok(a) -> a.outcomes.exists(o -> o match
+    Ok(a) -> a.severed or a.outcomes.exists(o -> o match
       Failed(f) -> f.timedOut or f.stops
       _ -> false
     )
@@ -159,6 +172,12 @@ class TryRuns(
     graph.tries.zipWithIndex.filter((t, _) -> t.members.contains(i)).flatMap(
       (_, k) -> barred.get(k).toVector
     ).headOption
+
+  // The steps `begin(i)` would run: the `before` of every block around the resource at `i` that has
+  // not begun.
+  yetToRun(i: int) -> Vector[Node] = graph.tries.zipWithIndex.filter(
+    (t, k) -> t.members.contains(i) and not begun.contains(k) and not over.contains(k)
+  ).flatMap((t, _) -> t.before.nodes).toVector
 
   // Begins every block around the resource at `i`, which is about to have something done to it, the
   // outermost first: `always` is recorded as owed, then `before` runs. Answers whether a `before` ran,

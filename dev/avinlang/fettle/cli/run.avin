@@ -19,7 +19,8 @@ import dev.avinlang.fettle.graph.{durationText}
 
 import dev.avinlang.fettle.report.{
   NotPlanned, NotRun, TimedOut, Unplanned, Unreached, applyTimedOut, progressLine, rebootLine,
-  retryLine, runApplyStatus, runPlanStatus, sectionLine, showRunApplied, showRunPlan
+  reconnectedLine, retryLine, runApplyStatus, runPlanStatus, sectionLine, showRunApplied,
+  showRunPlan
 }
 
 import dev.avinlang.fettle.syntax.{GroupD}
@@ -27,8 +28,8 @@ import dev.avinlang.fettle.hosts.{Reach, reachOf as inventoryReach, selectedHost
 import dev.avinlang.fettle.runner.{Go, Held, HostWork, Out, Rollout, Stop, Turn, fanOut, printed}
 
 import dev.avinlang.fettle.transport.{
-  BecomeRefused, BecomeTransport, Broken, HostKeyRefused, LocalTransport, LoginRefused, Passphrases,
-  RenewableTransport, Transport, TransportError, Unreachable, connectSsh, loginUser
+  BecomeRefused, BecomeTransport, Broken, HostKeyRefused, LocalTransport, LockRefused, LoginRefused,
+  Passphrases, RenewableTransport, Transport, TransportError, Unreachable, connectSsh, loginUser
 }
 
 import dev.avinlang.ssh
@@ -326,6 +327,7 @@ reachWhy(e: TransportError) -> string
     HostKeyRefused -> "its host key is not trusted"
     LoginRefused -> "the login was refused"
     BecomeRefused -> "its scripts cannot run as root"
+    LockRefused -> "its apply lock could not be taken again"
     Broken -> "the connection failed"
   s"$what: ${e.reason}"
 
@@ -465,6 +467,7 @@ private drafted(
     onRetry = r -> out.out(retryLine(name, r)),
     onReboot = (node, limit) -> out.out(rebootLine(name, node, limit)),
     ownBoot = () -> thisBoot(),
+    onReconnect = () -> out.out(reconnectedLine(name)),
     board = board,
     place = place,
     onSection = (t, word, why) -> out.out(sectionLine(name, t, word, why)),
