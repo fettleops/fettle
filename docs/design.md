@@ -1549,10 +1549,13 @@ user.
 60. **Logging in**: agent, then the inventory's `key` (a relative path is the project's file, as
     for `secret.file`, decision 40), then the configuration's identity files (or
     ssh's defaults), a key under a passphrase retried with `FETTLE_SSH_PASSPHRASE` or one typed at the
-    terminal, then `password`. A named key that is missing is the error reported. Through a
+    terminal, then `password`. The first named key that is missing, cannot be read or is not opened is
+    the error reported, whatever failed after it. A key not opened says whether no passphrase, an
+    empty one or a wrong one was given, never the passphrase itself, and what to do. libssh2 has one
+    error for a key not opened and a file that holds no key, so the message names both. Through a
     `ProxyJump` the session is made by `SshConfig.connect` over a generated configuration (the
     target's block, then the user's configuration for every other host), whose login is the agent and
-    key files without a passphrase. Review with the user.
+    key files without a passphrase, and a key not opened there says so. Review with the user.
 61. **`become` wraps the script**: `sudo -n` / `sudo -k -S -p ''` / `doas -n`, `-u <user> -- /bin/sh -c`
     an inner script that prints a random marker line on standard error and then `exec`s the script,
     passed as `$1`. No marker means the script never ran: that is a `BecomeRefused` error naming why
