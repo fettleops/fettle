@@ -908,8 +908,9 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 The login user is `connect.user`. `become = Sudo | SudoPassword(secret) | Doas | NoBecome` sets how a
 resource runs as another user, `root` by default; `as "postgres"` changes the user for a lexical block.
 `Sudo` runs `sudo -n` (no password, failing at once rather than hanging on a prompt);
-`SudoPassword` passes the secret on standard input with `sudo -S -p ''`. A file's content reaches a
-root-owned path through the same channel (4.3), so no SFTP permission question arises.
+`SudoPassword` passes the secret on standard input with `sudo -S -p ''`, once `sudo -n` has been
+refused, and keeps it from the script whether sudo reads it or not (decision 392). A file's content
+reaches a root-owned path through the same channel (4.3), so no SFTP permission question arises.
 
 ### 5.7 Connection and authentication
 
@@ -1373,7 +1374,8 @@ user.
     `stat -f`, and the hash with whichever of `sha256sum`, `shasum -a 256` and `openssl dgst` the
     host has, chosen by the probe itself rather than from facts; a symlink's target travels in
     hexadecimal. A write is `mktemp` beside the target, content on standard input, `chown`, `chmod`,
-    `validate`, `mv -f`. A mode not declared keeps the replaced file's, else 0644 (directories 0755);
+    `validate`, `mv -f`. A mode not declared keeps the replaced file's, else 0644 (directories 0755,
+    a secret's file 0600, decision 394);
     an owner not declared keeps the replaced file's when the login is root. A change of only mode or
     owner is made in place. A file with neither `content` nor `source` manages its attributes only
     and is created empty. A file replaces a symlink at its path; a directory or special file there
@@ -1402,8 +1404,8 @@ user.
     (`env NAME`, `file PATH`, `command TEXT`, `vault FILE NAME`), or for `literal` and `concat` the
     values it is made of. `secret.command` drops one final line end; `secret.file` expands `~/`
     and reads a relative path relative to the project, as `local(…)` does, wherever fettle is run
-    from; `secret.command` runs with the project's directory as its working directory (a package's
-    too, the project's being the one that reads it); an inventory's `key` that is a relative path
+    from; `secret.command` runs with the project's directory as its working directory (a
+    package has none of these three, decision 393); an inventory's `key` that is a relative path
     is the project's file likewise, an absolute path and `~/` standing as written.
     A vault is opened, and its passphrase asked for, only when a secret from it is actually read,
     so a run that reads none of its secrets never opens it. A step that carries a secret never shows its error output, and no secret's hash is put in a
@@ -1555,8 +1557,8 @@ user.
     an inner script that prints a random marker line on standard error and then `exec`s the script,
     passed as `$1`. No marker means the script never ran: that is a `BecomeRefused` error naming why
     (password wanted, password refused, terminal wanted, not permitted, not installed), never a
-    `Ran`. `-k` makes sudo read the password every time, so the password line can never reach the
-    script. `SudoPassword` checks the password once, alone, before the first script, so a wrong one
+    `Ran`. `-k` makes sudo ignore an authentication it remembers; that does not make it ask, so 392
+    keeps the password line from the script. `SudoPassword` checks the password once, alone, before the first script, so a wrong one
     never has the script's input read as further attempts. Review with the user.
 62. **`requiretty`**: once sudo says it wants a terminal, every later run of that `BecomeTransport`
     goes through a pseudo-terminal for sudo alone, the script's input, output and error output through
@@ -2896,8 +2898,8 @@ user.
     (g) A package's templates, `local(…)` files and `source` paths (relative to the package there,
     not absolute) are read inside it: a literal path that is absolute or holds `..` is `E0282`, a
     computed one `E0324` at evaluation, and a link that leads out of the package is no file; a
-    `.fettle` or `.tmpl` link in a package is refused at load. A package reads no vault (`E0283`):
-    secrets are the project's, passed to its roles. A package declares no `group`, `apply` or
+    `.fettle` or `.tmpl` link in a package is refused at load. A package reads no vault, and no other
+    secret of the operator's (`E0283`, decision 393): secrets are the project's, passed to its roles. A package declares no `group`, `apply` or
     `connect` (`E0158`): hosts are the project's. (h) Trust: a package is fettle source checked by
     the same checker as the project's; nothing of it runs on the operator's machine at load time. The
     manifest is read by fettle's own reader, as avin has no HOCON library. Review with the user.
@@ -5891,3 +5893,110 @@ stays out too, its `rescue` having run.
     in a `rescue`; an `always` whose purge was held back stays owed. (g) The plan of a host whose
     `try` only waits for another shows its `rescue` and `always` as steps that run `only if the `try` at
     deploy.fettle:12 fails`.
+
+392. **The password of `SudoPassword` reaches sudo or nothing** (found 2026-12-22: the password line
+    went ahead of every script's input, and sudo reads it only where it asks, so on a host whose sudo
+    did not ask, a managed file began with the password). Review with the user. Whether sudo asks is
+    decided at each call: not for an account with `NOPASSWD`, for root, for the login user itself, or
+    where its PAM stack is satisfied otherwise, and that can change during a run. So each call is
+    guarded by itself, and nothing is concluded from an earlier one. (a) **A marker line follows the
+    password line**, a new random one for each call, and the script's input follows that. The shell
+    sudo starts reads lines up to the marker and only then becomes the script: a password line sudo
+    did not read is dropped there. POSIX `read` takes a pipe one byte at a time, so the input after
+    the marker is the script's, byte for byte (tried on dash, bash and busybox ash). The line is held
+    in a variable that is not exported and compared with `case`, so it is in no process's arguments
+    or environment. Where the marker never comes, the script does not run. (b) **The password is not
+    sent until `sudo -k -n` has been refused.** A refusal says the script never ran, so the call is
+    made again with the password, as are the later ones. This is not what keeps the password from the
+    script, (a) is; it is for sudo's own log of its commands' input (`log_input`), which would keep a
+    password line that sudo passes on before any shell could drop it. It costs a host whose sudo asks
+    one refused `sudo -n` for each connection, which sudo logs as `a password is required`. What is
+    left: with `log_input` on, a call for which `sudo -n` is refused, or was earlier on the
+    connection, and whose sudo then does not ask, leaves the password in that log, which is root's
+    alone. (c) **The password is first checked alone**, as before (61), and again after a call that
+    was refused and before a script that is held, so a wrong password is one failed attempt and neither a marker nor input is tried as
+    a password. Only the call during which the password stops being right can have sudo read on; it
+    is refused, and its script does not run. (d) **On a terminal** (62) the same lines are piped to
+    sudo, for `hold` too, which typed them at sudo before: a sudo that reads a password from a
+    terminal drops what was typed after it. A held script's input goes through the scratch directory
+    of 62, removed once read. The refusals' texts are unchanged. `Sudo` and `Doas` send nothing ahead
+    of the input and are as they were.
+
+393. **A package reads its own files and nothing else of the operator's machine** (found 2026-12-22 by
+    a run: a role in a package wrote `content = secret.command("…")`, and `fettle plan` ran it on the
+    operator's machine, as the operator, before anything was approved, with
+    `FETTLE_VAULT_PASSWORD` in its environment). Review with the user. (a) **`secret.command`,
+    `secret.file` and `secret.env` in a package are refused by the check**, as `secret.vault` is
+    (212g) and with its code, `E0283`, whose meaning is theirs: a package's secrets are the
+    project's. The help says what to write instead: a parameter of type `secret`, which the program
+    that uses the package fills. `secret.literal` and `secret.concat` read nothing and stay. (b)
+    **Where the expression is written decides**, not where it is evaluated: every expression of a
+    package's files is refused, a role's, a function's or a kind's body, a default value, a lambda
+    or a template, and a program's own expression handed to a package's role is not. A package
+    reached through another, by `path` or by `git`, is a package too. Its `examples/` are projects
+    of their own (258) and may use all of them, and so may the package's files while it is checked
+    as the project itself, as with `secret.vault`: nobody's machine but its author's is read then.
+    (c) **A `source` follows no link out of the package.** `local(…)` never did, but a `source` was
+    held only to its spelling, so a link committed in a package, `files/x` to `~/.ssh/id_ed25519` by
+    its whole path or by `..`, was read by the plan and written to the host; so was one anywhere in
+    the tree a `directory`'s `source` names. The link is now `E0282` in the check where the path is
+    written out, and `E0324` at evaluation where it is computed, naming the link. A link to another
+    file of the package is followed as before, and a project's own `source` may be any link. A
+    fetched package's `fettle.hocon` that is a link is refused unread, as its `.fettle` files are.
+    (d) A path the package only *names* is not held back: a program that writes `local(f())` or
+    `secret.file(f())` with a package's function `f` reads what `f` answers, as the reading is the
+    program's own.
+
+394. **A new file that holds a secret is made 0600** (found 2026-12-22 writing the Security page: it
+    was made 0644, like any other, so every account of the host could read it until the program said
+    a `mode`). Review with the user. (a) **It is the content that decides**: a `file` whose `content`
+    is a secret, however it is made (`secret.concat` with plain text around it, a `passwordHash`),
+    and which says no `mode` is made 0600, also where it replaces a symlink. Whoever else has to read
+    it, the program says so with `owner`, `group` and `mode`. (b) **A mode the program says is used as
+    written**, 0644 too, and nothing is said of it. (c) **An existing file keeps its mode**, as every
+    attribute the program does not say is left alone (35); closing it unasked could take a running
+    service's key away from it. But the plan warns, whether or not the file changes: ``warning: file
+    /etc/app/key: its content is a secret, and everyone on the host can read it (mode 0644): write
+    `mode = 0o600` ``. What counts is the read bit of everyone; a group's is a choice someone made.
+    The warning changes neither the counts nor the exit status. The directories above the file are
+    not looked at. (d) **The plan shows the mode**: `+ file /etc/app/key (secret), mode 0600`, for a
+    secret only, since elsewhere the line is about the content. (e) **`file` is the only kind this
+    concerns.** A template, `lineInFile`, `blockInFile`, `replaceInFile`, `iniSetting` and every other
+    kind that writes text refuse a secret (`E0210`), and `copy`ing is a `file`'s `source`, which is
+    no secret. A `password` and a debconf answer go to the system's own databases, and a command's
+    standard input to a command.
+395. **What a terminal would act on is shown, never sent** (found 2026-12-22 writing the Security
+    page: a line of a host's file, a command's output or a git server's error reached the terminal
+    as it was, so an escape sequence in it could hide a change from a plan about to be approved, or
+    set the clipboard). Review with the user. (a) **What is shown**: C0 controls and DEL as `\x1b`,
+    C1 controls as `\x9b`, and the bidirectional embeddings, overrides and isolates (U+202A to
+    U+202E, U+2066 to U+2069) as `\u{202e}`. A newline, a tab and the return of a `\r\n` stay, and
+    a lone return is `\x0d`. All other text prints unchanged, the marks and joiners that
+    right-to-left text, Indic scripts and emoji are written with included. A backslash is not
+    doubled, so a file that holds the four characters `\x1b` looks the same as one that holds the
+    escape. (b) **It is done where text leaves fettle.** `terminal` has the prelude's `print`,
+    `println`, `eprint` and `eprintln`, made visible, and every file that prints imports them; a
+    test holds the source to it. Where the text is read is too early, as fettle compares, hashes and
+    writes back the exact text, and where each message is made is too many places, of which one
+    forgotten is enough. It covers a project's own text and the operator's arguments too, which need
+    it no less. fettle writes no colour or other escape of its own; if it comes to, `terminal` is
+    where they are added.
+    (c) **Columns are measured as shown**: a resource's name is made visible before its column is
+    padded, and a diagnostic's marker stands under what the source line shows. (d) **`facts --json`
+    writes the same characters as JSON's own escapes** (`\u009b`), so it is the same value to what
+    reads it. (e) **`vault view` is a document asked for by name**: to a file or a pipe it writes the
+    exact bytes, as `fettle vault view x.vault > plain` needs, and to a terminal it is made visible.
+396. **`vault decrypt` writes the plaintext 0600** (found 2026-12-22 writing the Security page: it
+    was written at the umask's mode, 0644 as a rule). Review with the user. (a) The new file beside
+    the vault is made 0600, given that mode again before anything is in it, written, synced to the
+    device and only then renamed over the vault (19), so no one else can read the plaintext at any
+    moment, and the vault is there until the plaintext is whole. The vault's own mode is not taken
+    over: a vault may be anyone's to read, its plaintext not. (b) **What an interrupted write left**
+    at `<file>.fettle-new` is removed first, by every command that writes: writing into it would
+    keep its mode, or go through a link. A directory there is an error. A write that fails removes what
+    it made. A decrypt that is killed can leave a partial plaintext there, readable by its owner only.
+    (c) **A link is written through**: `decrypt`, `encrypt`, `edit` and `rekey` replace the file the
+    link leads to and leave the link. They replaced the link, so `encrypt` through one left the
+    plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
+    keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
+    `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.

@@ -1,0 +1,148 @@
+module tests
+
+import avin.fs
+import avin.regex.{Regex}
+
+import dev.avinlang.fettle.facts.{Facts, factsJson, readFacts, showFacts}
+import dev.avinlang.fettle.graph.{CommandV, Graph, StrV}
+import dev.avinlang.fettle.report.{render, showApplied, showPlan}
+import dev.avinlang.fettle.syntax.{Diagnostic, Pos, Span}
+import dev.avinlang.fettle.terminal.{visible, visibleJson}
+
+// What fettle prints of text it did not write (decision 395). `visible` is what stands between that
+// text and the terminal: every print goes through it, which the first test holds the source to and
+// `output_tests` a built program, so the others look at a report's text through it.
+
+// The text a terminal would act on that a hostile host might send: it clears the screen, sets the
+// clipboard, rings, goes back over the line, moves by a C1 control and turns the line around.
+private val hostile: string = "\u{1b}[2J\u{1b}]52;c;cm0gLXJm\u{7}\rok\u{9b}1A\u{202e}"
+
+private val hostileShown: string = "\\x1b[2J\\x1b]52;c;cm0gLXJm\\x07\\x0dok\\x9b1A\\u{202e}"
+
+// Whether a terminal would act on anything in `text` but its newlines and tabs.
+private acted(text: string) -> bool = text.exists(
+  c -> (int(c) < 32 and c != '\n' and c != '\t')
+    or 127 <= int(c) <= 159
+    or 0x202a <= int(c) <= 0x202e
+    or 0x2066 <= int(c) <= 0x2069
+)
+
+@test("only the terminal module uses the prelude's prints: every file that prints imports its own")
+everyPrintIsVisible()
+  val called = Regex("^\\s*(?:.*(?:->|then|else|=) +)?(e?print(?:ln)?)\\(")
+  var printing = 0
+  for file in fs.find("dev", "**/*.avin").ok.get
+    if file.endsWith("/terminal/terminal.avin") then continue
+    val text = textAt(file)
+    val names = text.split("\n").flatMap(
+      l -> called.findFirstMatchIn(l).flatMap(m -> m.group(1)).toVector
+    ).distinct
+    if names.nonEmpty then printing += 1
+    val at = text.indexOf("import dev.avinlang.fettle.terminal.{")
+    val imported = if at < 0 then "" else text.slice(at, text.indexOf("}", at))
+    for n in names
+      assertEq((file, n, Regex(s"\\b$n\\b").findFirstIn(imported).isDefined), (file, n, true))
+    // The prelude's flush is all that may be used of standard output beside them.
+    assertEq((file, text.contains("io.stdout") or text.contains("io.stderr")), (file, false))
+  assertEq(printing, 5)
+
+@test("a character a terminal acts on is shown as an escape")
+visibleControls()
+  assertEq(visible(hostile), hostileShown)
+  assertEq(visible("\u{0}\u{8}\u{b}\u{c}\u{1f}\u{7f}"), "\\x00\\x08\\x0b\\x0c\\x1f\\x7f")
+  assertEq(visible("\u{80}\u{85}\u{9f}\u{a0}"), "\\x80\\x85\\x9f\u{a0}")
+  for n in (0x202a..0x202e) ++ (0x2066..0x2069)
+    assertEq(visible(s"a${char(n)}b"), f"a\\u{${n}%x}b")
+  assertEq(visible(visible(hostile)), hostileShown)
+
+@test("a newline, a tab and a line ended by \\r\\n print as they are, and a lone \\r is shown")
+visibleReturns()
+  assertEq(visible("a\tb\nc\r\nd"), "a\tb\nc\r\nd")
+  assertEq(visible("a\rb"), "a\\x0db")
+  assertEq(visible("a\r"), "a\\x0d")
+  assertEq(visible("a\r\r\nb"), "a\\x0d\r\nb")
+  assertEq(visible("\r\u{1b}"), "\\x0d\\x1b")
+
+@test("text in any language is unchanged, the marks right-to-left text is written with included")
+visibleLanguages()
+  for t in [
+    "",
+    "plain",
+    "déjà vu",
+    "日本語",
+    "Ελληνικά",
+    "עברית\u{200f}!",
+    "العربية\u{61c}",
+    "हिन्दी",
+    "👩\u{200d}💻",
+    "a\u{200e}b",
+    "e\u{301}",
+    "\u{fffd}",
+  ]
+    assertEq(visible(t), t)
+
+@test("a diff of a file whose old and new text hold escapes shows them on both sides")
+visibleDiff()
+  val dir = scratchDir("terminal-diff")
+  val f = s"$dir/conf"
+  _ = fs.writeText(f, s"same\nold $hostile\n")
+  val g = graphOf([resourceOf("file", f, [("content", StrV(s"same\nnew $hostile\n"))])])
+  val text = visible(showPlan([planWith(engineIn(dir), g)]))
+  assertEq(acted(text), false)
+  assertEq(text.contains(s"      -old $hostileShown\n      +new $hostileShown\n"), true)
+  _ = fs.removeDirAll(dir)
+
+@test("a file's name with escapes is shown in the plan, its column as wide as what is shown")
+visibleName()
+  val dir = scratchDir("terminal-name")
+  for (name, shown) in [
+    ("a\u{1b}[31mb", "a\\x1b[31mb"),
+    ("a\u{9b}b", "a\\x9bb"),
+    ("a\u{202e}b", "a\\u{202e}b"),
+  ]
+    val g = graphOf([resourceOf("file", s"/$name", [("content", StrV("x\n"))])])
+    val line = showPlan([planWith(engineIn(dir), g)]).split("\n")(1)
+    assertEq((shown, acted(line)), (shown, false))
+    assertEq(line.contains(s"/$shown"), true)
+    assertEq((shown, line.indexOf("1 line")), (shown, 4 + 48))
+  _ = fs.removeDirAll(dir)
+
+@test("a failure's error output, and a validate that refuses a file, show their escapes")
+visibleFailure()
+  val dir = scratchDir("terminal-failure")
+  val say = CommandV(
+    "printf '\\033[2Jno\\033]0;t\\007 \\302\\2331A\\rx\\n' >&2; exit 3; %s",
+    [],
+    None,
+    true,
+  )
+  val g: Graph = graphOf(
+    [resourceOf("file", s"$dir/conf", [("content", StrV("x\n")), ("validate", say)])]
+  )
+  val a = applyWith(engineIn(dir), g)
+  assertEq(a.failed, 1)
+  val text = visible(showApplied([a], 0))
+  assertEq(acted(text), false)
+  assertEq(text.contains("  | \\x1b[2Jno\\x1b]0;t\\x07 \\x9b1A\\x0dx\n"), true)
+  _ = fs.removeDirAll(dir)
+
+@test("a host's fact with escapes is shown so, and its JSON reads back as the same fact")
+visibleFact()
+  val name = s"web1$hostile"
+  val f = Facts("Linux", "Debian", "12", "Amd64", "Systemd", 1, 1, name, "u", false)
+  val shown = visible(showFacts(f))
+  assertEq((acted(shown), shown.contains(hostileShown)), (false, true))
+  val json = factsJson(f)
+  assertEq((acted(json), visible(json) == json), (false, true))
+  assertEq(readFacts(json).ok.get.hostname, name)
+  assertEq(visibleJson("{\"a\": \"é\u{9b}\u{2066}\"}\n"), "{\"a\": \"é\\u009b\\u2066\"}\n")
+
+@test("a diagnostic marks the right characters of a source line that holds escapes")
+visibleExcerpt()
+  val line = "x = \"\u{202e}\u{1b}\" + bad"
+  val at = 12
+  val d = Diagnostic("E0200", "no", Span("f", Pos(0, 1, at), Pos(0, 1, at + 3)), "here", [], "")
+  val text = visible(render(d, line + "\n")).split("\n")
+  assertEq(text(3), "1 | x = \"\\u{202e}\\x1b\" + bad")
+  assertEq(text(4).indexOf("^"), text(3).indexOf("bad"))
+  assertEq(text(4).endsWith(" ^^^ here"), true)

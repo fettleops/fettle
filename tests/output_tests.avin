@@ -7,7 +7,8 @@ import avin.time
 
 // What a run prints when its standard output is no terminal (decision 257): each line has left fettle
 // before the run goes on. A test's own standard output keeps nothing back, so a program is built
-// here from the fan-out's source and its output read from a pipe and from a file.
+// here from the fan-out's source and its output read from a pipe and from a file. It also shows what a
+// host's text is printed as: each escape sequence in it made visible, on both streams (decision 395).
 
 // Two hosts through the fan-out, each writing to both streams, the second waiting for the file the
 // program is given before its last line.
@@ -25,13 +26,16 @@ private val twoHostsProgram: Vector[string] = [
   "      out.out(s\"$name 3\\n\")",
   "      while go.exists(f -> not fs.exists(f))",
   "        sleep(10.millis)",
-  "      out.out(s\"$name 4\\n\"))",
+  "      out.out(s\"$name \\u{1b}[2J4\\n\")",
+  "      out.err(s\"$name \\u{9b}5\\n\"))",
   "",
   "main(args: Vector[string])",
   "  _ = fanOut(2, [host(\"one\", None), host(\"two\", Some(args(0)))], _ -> [true, true])",
 ]
 
-private val linesBeforeGo: string = "one 1\none 2\none 3\none 4\ntwo 1\ntwo 2\ntwo 3\n"
+private val linesBeforeGo: string = "one 1\none 2\none 3\none \\x1b[2J4\none \\x9b5\ntwo 1\ntwo 2\ntwo 3\n"
+
+private val linesAfterGo: string = "two \\x1b[2J4\ntwo \\x9b5\n"
 
 // `c` started, or the test failed.
 private startedChild(c: Command) -> Child = c.start() match
@@ -54,7 +58,10 @@ private nextLines(c: Child, n: int) -> string
 linesLeaveAsPrinted()
   val dir = scratchDir("output")
   val runner = "dev/avinlang/fettle/runner"
+  val terminal = "dev/avinlang/fettle/terminal"
   _ = fs.createDirAll(s"$dir/$runner")
+  _ = fs.createDirAll(s"$dir/$terminal")
+  _ = fs.writeText(s"$dir/$terminal/terminal.avin", textAt(s"$terminal/terminal.avin"))
   _ = fs.writeText(s"$dir/$runner/runner.avin", textAt(s"$runner/runner.avin"))
   _ = fs.writeText(s"$dir/main.avin", src(twoHostsProgram))
   val program = s"$dir/two-hosts"
@@ -66,9 +73,9 @@ linesLeaveAsPrinted()
   val run = (go: string) -> Command(program, s"$dir/$go").errorsToOutput().withTimeout(20.seconds)
 
   val piped = startedChild(run("go-pipe").pipeOutput())
-  assertEq(nextLines(piped, 7), linesBeforeGo)
+  assertEq(nextLines(piped, 8), linesBeforeGo)
   _ = fs.writeText(s"$dir/go-pipe", "")
-  assertEq(nextLines(piped, 2), "two 4\n")
+  assertEq(nextLines(piped, 3), linesAfterGo)
   assertEq(piped.waitFor().map(s -> s.isSuccess), Ok(true))
 
   val log = s"$dir/log"
@@ -78,5 +85,5 @@ linesLeaveAsPrinted()
   assertEq((filed.isAlive(), textAt(log)), (true, linesBeforeGo))
   _ = fs.writeText(s"$dir/go-file", "")
   assertEq(filed.waitFor().map(s -> s.isSuccess), Ok(true))
-  assertEq(textAt(log), linesBeforeGo + "two 4\n")
+  assertEq(textAt(log), linesBeforeGo + linesAfterGo)
   _ = fs.removeDirAll(dir)
