@@ -342,7 +342,11 @@ guardVerdict(
       if couldNotRun(o.code)
         val why = s"its `$name` command could not be run (status ${o.code}): ${o.stderr.trim}"
         val program = missingProgram(o.stderr, node.field(name))
-        val lack = programLack(program, o.code)
+        val lack = programLack(
+          program,
+          o.code,
+          guardPrograms(node, node.field(name), program),
+        )
         if applying then return Err(lackCause(node, ctx, lack).getOrElse(why))
         leftToEarlier(node, ctx, lack, why)?
         return Ok(GuardsDeferred(program))
@@ -490,7 +494,8 @@ class CommandProvider(): Provider
     if g.none then return Ok(
       Delta(Run(true), withSetting("runs every time", shown), [], None, none)
     )
-    var runs = true
+    // The guards that keep the command from running, which the plan asks of (`follow`).
+    val held = Buffer[(string, string)]()
     val why = Buffer[string]()
     for (name, path) in [("creates", g.creates), ("removes", g.removes)]
       if path.isDefined
@@ -502,9 +507,9 @@ class CommandProvider(): Provider
         val there = readProbed(o.stdout).value(name) == "yes"
         val shown = text(node, name).getOrElse("")
         if name == "creates"
-          if there then runs = false else why += s"$shown does not exist"
+          if there then held += ("held", name) else why += s"$shown does not exist"
         else if there then why += s"$shown exists"
-        else runs = false
+        else held += ("held", name)
     for (name, line) in [("unless", g.unless), ("onlyIf", g.onlyIf)]
       if line.isDefined
         val o = outputs(at)
@@ -515,7 +520,8 @@ class CommandProvider(): Provider
           val why = s"the `$name` command could not be run (status ${o.code}): $said"
           // A program an earlier resource may still install defers the guard to the apply (decision 229).
           val program = missingProgram(o.stderr, node.field(name))
-          leftToEarlier(node, ctx, programLack(program, o.code), why)?
+          val programs = guardPrograms(node, node.field(name), program)
+          leftToEarlier(node, ctx, programLack(program, o.code, programs), why)?
           return Ok(
             Delta(
               Run(false),
@@ -526,12 +532,15 @@ class CommandProvider(): Provider
             )
           )
         if name == "unless"
-          if o.succeeded then runs = false else why += s"`unless` failed with status ${o.code}"
+          if o.succeeded then held += (
+            "held",
+            name,
+          ) else why += s"`unless` failed with status ${o.code}"
         else if o.succeeded then why += "`onlyIf` succeeded"
-        else runs = false
-    if runs then Ok(
+        else held += ("held", name)
+    if held.isEmpty then Ok(
       Delta(Run(false), withSetting(why.mkString(", "), shown), [], None, none)
-    ) else Ok(Delta(InSync, "", [], None, none))
+    ) else Ok(Delta(InSync, "", [], None, Probed(held.toVector, None)))
 
   override steps(
       node: Node,

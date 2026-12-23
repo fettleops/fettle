@@ -1,0 +1,104 @@
+module dev.avinlang.fettle.engine
+
+import avin.regex.{Regex}
+
+import dev.avinlang.fettle.graph.{
+  CommandV, MapV, Node, PathV, StrV, Value, below, pathField, removal
+}
+
+// What a guard, an `unless` or an `onlyIf`, looks at on the host, as far as its text says (decisions
+// 397 and 398): the paths it names, the directory it runs in and the files its variables name. A
+// resource applied before it that writes one of them may put the guard's program there, or change the
+// guard's answer. What a guard reads and does not name, such as a database, is not known.
+
+// A word of the text of a shell command: what stands between the characters that end a path. The
+// `//host/path` of a URL is one.
+private val shellWord: Regex = Regex("[^ \\t\\n'\"`=,:;()<>|&{}]+")
+
+// The absolute paths written in `text`, each cut at a pattern or an expansion to the directory that
+// holds it. A URL's host and path are none, and neither is `/`, which holds everything.
+pathsIn(text: string) -> Vector[string]
+  val out = Buffer[string]()
+  for w in shellWord.findAllIn(text)
+    if w.startsWith("/") and not w.startsWith("//")
+      val cut = w.indexWhere(c -> c == '*' or c == '?' or c == '[' or c == '$')
+      val whole = if cut < 0 then w else w.slice(0, w.slice(0, cut).lastIndexOf("/"))
+      val p = plainPath(whole)
+      if p != "/" and not out.contains(p) then out += p
+  out.toVector
+
+// The absolute path `p` with no empty part, `.` or `..` in it, and no `/` at its end.
+plainPath(p: string) -> string
+  val parts = Buffer[string]()
+  for part in p.split("/")
+    if part == ".."
+      if parts.nonEmpty then _ = parts.remove(parts.length - 1)
+    else if part.nonEmpty and part != "." then parts += part
+  "/" + parts.mkString("/")
+
+// A path a guard looks at: whether it may look at everything under it, as it does in a directory it
+// names or runs in, and a plan's words for the guard looking at it.
+data Asked(path: string, under: bool, says: string)
+
+// The paths the guard `name` of `node` looks at, as far as they are known.
+askedBy(node: Node, name: string) -> Vector[Asked]
+  val out = Buffer[Asked]()
+  val add = (p: string, under: bool, says: string) ->
+    if not out.exists(a -> a.path == p) then out += Asked(p, under, says)
+  val reads = s"its `$name` reads"
+  node.field(name) match
+    Some(CommandV(text, _, _, true)) -> pathsIn(text).foreach(p -> add(p, true, reads))
+    Some(CommandV(program, args, _, false)) ->
+      for v in StrV(program) :: args
+        textOf(v).foreach(t ->
+          // An argument that is a path may hold what ends one in shell text.
+          if t.startsWith("/") and not t.startsWith("//") and plainPath(t) != "/"
+            add(plainPath(t), true, reads)
+          pathsIn(t).foreach(p -> add(p, true, reads))
+        )
+    _ -> return []
+  if node.id.kind == "command"
+    pathField(node, "dir").map(d -> plainPath(d)).filter(d -> d != "/").foreach(
+      d -> add(d, true, s"its `$name` runs in")
+    )
+    // A variable such as PATH names directories the guard may look in for one file, so what is
+    // written under them says nothing.
+    node.field("environment") match
+      Some(MapV(entries)) ->
+        for (_, v) in entries
+          textOf(v).foreach(t -> pathsIn(t).foreach(p -> add(p, false, reads)))
+      _ -> ()
+  out.toVector
+
+// The text of a string or a path; none of a secret, which no plan reads.
+private textOf(v: Value) -> Option[string] = v match
+  StrV(t) -> Some(t)
+  PathV(p) -> Some(p)
+  _ -> None
+
+// The program a guard `c` of `node` starts and the one it lacked, `missing`, each as a path where it is
+// written as one, a relative one taken from the command's `dir`; the rest as the names they are.
+guardPrograms(node: Node, c: Option[Value], missing: Option[string]) -> Vector[string]
+  val own = c match
+    Some(CommandV(p, _, _, false)) if p.contains("/") -> Some(p)
+    _ -> None
+  (missing.toVector ++ own.toVector).map(p ->
+    if p.startsWith("/") then plainPath(p)
+    else if not p.contains("/") or node.id.kind != "command" then p
+    else pathField(node, "dir").map(d -> plainPath(s"$d/$p")).getOrElse(p)
+  ).distinct
+
+// Whether `n` may put one of `programs` on the host by what it writes (decision 397): a checkout, a
+// directory with a `source`, a virtual environment or `node_modules` the program is in; a file, a
+// link or a download that is the program, or is named as one that is looked up by its name; a link to
+// a directory it is under.
+mayWrite(n: Node, programs: Vector[string]) -> bool
+  if removal(n) then return false
+  val writes = n.id.kind match
+    "file" | "symlink" | "download" | "gitCheckout" | "venv" | "nodeModules" -> writesOf(n)
+    "directory" if n.field("source").isDefined -> writesOf(n)
+    _ -> return false
+  val single = n.id.kind == "file" or n.id.kind == "symlink" or n.id.kind == "download"
+  programs.exists(p -> writes.exists(w ->
+    if p.contains("/") then p == w or below(p, w) else single and w.split("/").last == p
+  ))

@@ -3,7 +3,7 @@ module dev.avinlang.fettle.engine
 import dev.avinlang.fettle.graph.{Node, ResourceId, removal}
 
 // What a resource needs on the host that a resource applied before it may supply in the same run: a
-// program a package installs, a file a command makes, a user, a repository's package (decision 229).
+// program a package installs or a checkout holds, a file a command makes, a user, a repository's package (decision 229).
 // While such a supplier is still to apply, the plan defers the resource to the apply; once the apply
 // reaches the resource and what it needs is still missing, a supplier that failed or was skipped is
 // named as the cause; and so is one that a run of part of the program leaves out (decision 248), by
@@ -22,11 +22,17 @@ mayInstall(n: Node) -> bool =
 titled(names: Vector[string]) -> (Node) -> bool = n -> names.contains(n.id.title)
 
 // The lack of the program `program`, none when it cannot be named, whose probe exited `code`: 127
-// when it was not found, 126 when it could not be executed.
-programLack(program: Option[string], code: int = 127) -> Lack
+// when it was not found, 126 when it could not be executed. `written` are the programs that a resource
+// writing files may bring (`guardPrograms`, decision 397).
+programLack(program: Option[string], code: int = 127, written: Vector[string] = []) -> Lack
   val name = program.getOrElse("its program")
   val what = if code == 126 then s"$name cannot be run" else s"$name is not installed"
-  Lack(what, n -> mayInstall(n), titled([name, name.split("/").last]))
+  val named = titled([name, name.split("/").last])
+  Lack(
+    what,
+    n -> mayInstall(n) or mayWrite(n, written),
+    n -> named(n) or mayWrite(n, written),
+  )
 
 // The lack of the user `name`.
 userLack(name: string) -> Lack =

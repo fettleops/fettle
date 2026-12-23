@@ -6000,3 +6000,36 @@ stays out too, its `rescue` having run.
     plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
     keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
     `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.
+397. **A guard whose program a checkout, a directory or a file brings waits for it** (found 2026-12-22
+    documenting `once`: with `unless = cmd"/srv/app/bin/migrate --check"` after the `gitCheckout` of
+    `/srv/app`, a new host could not be planned). Review with the user. Extends 229 and 303, for
+    `unless`, `onlyIf` and a declared kind's `probe` that exit 126 or 127. (a) **What brings it**,
+    beside 229's package, command and archive: a resource still to apply before it that writes the
+    program's own path. A `gitCheckout`, a `venv`, a `nodeModules`, a `symlink` or a `directory` with
+    a `source` brings what is at or under its path; a `file` or a `download` its path. A program
+    looked up by its bare name is brought by a `file`, `symlink` or `download` whose path ends in that
+    name. One declared absent brings nothing. (b) **Only by the path**, so a mistyped program is still
+    refused by `plan`: `cmd"pythn3 /srv/app/check.py"` does not wait for the checkout. (c) **The
+    program** is the one 229 names, and the program of the guard's own `cmd(…)`; a relative one is
+    under the command's `dir`. For shell text the path a shell reports as missing or not executable is
+    read too, as bash says `No such file or directory` of a path. (d) The plan's words and the apply
+    are 229's: `> command migrate  (/srv/app/bin/migrate is not installed yet)`.
+398. **A command whose guard may answer otherwise by an earlier change is shown `*` may run** (found
+    2026-12-22 with 397: the old release answered that no migration was due, the plan showed none, and
+    the apply, which asks again at the command's turn, ran it). Review with the user. Extends 260 to
+    `unless` and `onlyIf`. (a) **What may change the answer**: a resource before the command that the
+    plan changes, that may change, or that waits to be judged, and that writes a path the guard looks
+    at. These are the absolute paths in the guard's text, with what is under them; the command's
+    `dir`, with what is under it; and the paths in its `environment`, without what is under them, as
+    `PATH` names directories that hold much else. `/` and a URL are none. (b) **An owner or a mode**
+    alone counts only on the very path a guard names. (c) **All that keeps it from running must be in
+    doubt**: a command whose `creates` is there, and is not touched, is not shown because its `unless`
+    is. (d) **A command or a package is not counted**, as in 260: what it writes is not known, and
+    counting it would put every guard after one in doubt. What a guard reads and does not name, such
+    as a database, is not known either. There the apply may still run what the plan did not show. (e)
+    **Never "certain"**: fettle cannot foresee an answer. A command its guard lets run on the host as
+    it is stays `>`, though the apply may find at its turn that it need not. (f) The actions the
+    command starts are `*` too, a `try` it is in may begin, and a `once` block's is told to every
+    host, all as 260 has it. A host with nothing to change has no `*` line. (g) **A resource of
+    another kind** keeps 303: guards that leave it alone when planned leave it alone in the apply, so
+    its plan already says what the apply does.
