@@ -4,9 +4,9 @@ import avin.fs
 
 import dev.avinlang.fettle.transport.{
   BecomeRefused, BecomeTransport, Broken, Doas, ExitCode, KilledBy, LocalTransport, NeedsPassword,
-  NeedsTerminal, NoBecome, NotInstalled, NotPermitted, OtherRefusal, Ran, Sudo, SudoPassword,
-  Transport, TransportError, WrongPassword, afterMarker, becomeScript, indexOfBytes, passwordLine,
-  refusalOf, refusalText
+  NeedsTerminal, NoBecome, NoPassword, NotInstalled, NotPermitted, OtherRefusal, PasswordAhead,
+  PasswordAlone, Ran, Sudo, SudoPassword, Transport, TransportError, WrongPassword, afterMarker,
+  becomeScript, indexOfBytes, passwordLine, refusalOf, refusalText
 }
 
 // A transport that records what it was asked to run and answers `answer` for it.
@@ -23,6 +23,7 @@ class BecomeRecording(val answer: (string, Array[byte]) -> Ran): Transport
 
 // This machine, with a fake `sudo` and `doas` first on the path: each takes the options fettle gives
 // it, reads a password line where `-S` says (byte by byte, as sudo does) and refuses any but `right`,
+// refuses `-k` without `-S`, as `SudoPassword` first tries it,
 // says it wants a tty where `FETTLE_FAKE_REQUIRETTY` is set and `FETTLE_FAKE_TTY` is not, then runs
 // the command.
 fakeSudo(requiretty: bool = false) -> FakeSudo
@@ -30,9 +31,11 @@ fakeSudo(requiretty: bool = false) -> FakeSudo
   val fake = [
     "#!/bin/sh",
     "s=0",
+    "k=0",
     "while [ $# -gt 0 ]; do",
     "  case $1 in",
     "    -S) s=1 ;;",
+    "    -k) k=1 ;;",
     "    -p|-u) shift ;;",
     "    --) shift; break ;;",
     "  esac",
@@ -40,6 +43,10 @@ fakeSudo(requiretty: bool = false) -> FakeSudo
     "done",
     "if [ -n \"${FETTLE_FAKE_REQUIRETTY:-}\" ] && [ -z \"${FETTLE_FAKE_TTY:-}\" ]; then",
     "  echo 'sudo: sorry, you must have a tty to run sudo' >&2",
+    "  exit 1",
+    "fi",
+    "if [ $k = 1 ] && [ $s = 0 ]; then",
+    "  echo 'sudo: a password is required' >&2",
     "  exit 1",
     "fi",
     "if [ $s = 1 ]; then",
@@ -93,8 +100,14 @@ becomeScripts()
     ),
   )
   assertEq(
-    becomeScript(SudoPassword("pw"), "root", "true", "M").map(
+    becomeScript(SudoPassword("pw"), "root", "true", "M", PasswordAlone).map(
       s -> s.startsWith("exec sudo -k -S -p '' -u root -- /bin/sh -c ")
+    ),
+    Ok(true),
+  )
+  assertEq(
+    becomeScript(SudoPassword("pw"), "root", "true", "M", NoPassword).map(
+      s -> s.startsWith("exec sudo -k -n -u root -- /bin/sh -c ")
     ),
     Ok(true),
   )
@@ -272,19 +285,53 @@ refusedSudo()
       assertEq(e.reason.startsWith("become root: sudo needs a password"), true)
     Ok(_) -> assertEq("ran", "refused")
 
-@test("SudoPassword checks the password once, alone, before the first script")
+// The marker in the script `s` a `BecomeTransport` runs; empty where it has none.
+private markerIn(s: string) -> string = s.split(' ').find(
+  w -> w.startsWith("fettle-become-")
+).getOrElse("").stripSuffix(")")
+
+@test("SudoPassword gives the password once sudo wants it: alone first, then ahead of a marker")
 passwordChecked()
   val rec = BecomeRecording((s, _) ->
-    val marker = s.split(' ').find(w -> w.startsWith("fettle-become-")).getOrElse("")
-    Ran(ExitCode(0), Array.empty[byte](), s"$marker\n".utf8))
+    val marker = markerIn(s)
+    if s.contains("sudo -k -n ") then failedWith(1, "sudo: a password is required\n")
+    else Ran(ExitCode(0), Array.empty[byte](), s"$marker\n".utf8))
   val t = BecomeTransport(rec, SudoPassword("right"), "root")
   assertEq(t.run("echo one", "data".utf8).isOk, true)
   assertEq(t.run("echo two", Array.empty[byte]()).isOk, true)
-  assertEq(rec.scripts.length, 3)
-  assertEq(rec.scripts(0).endsWith("fettle :"), true)
-  assertEq(rec.inputs(0).toVector, "right\n".utf8.toVector)
-  assertEq(rec.inputs(1).toVector, "right\ndata".utf8.toVector)
-  assertEq(rec.inputs(2).toVector, "right\n".utf8.toVector)
+  assertEq(rec.scripts.length, 4)
+  assertEq(rec.inputs(0).toVector, "data".utf8.toVector)
+  assertEq(rec.scripts(1).endsWith("fettle :"), true)
+  assertEq(rec.inputs(1).toVector, "right\n".utf8.toVector)
+  val marker = markerIn(rec.scripts(2))
+  assertEq(rec.inputs(2).toVector, s"right\n$marker\ndata".utf8.toVector)
+  assertEq(string.fromUtf8Lossy(rec.inputs(3)).startsWith("right\nfettle-become-"), true)
+  // A marker of its own for each call.
+  assertEq(string.fromUtf8Lossy(rec.inputs(3)).contains(marker), false)
+
+@test("the shell sudo starts reads up to the marker, and runs nothing where it never comes")
+markerAhead()
+  val script = becomeScript(
+    SudoPassword("pw"),
+    "root",
+    "echo ran; cat",
+    "M",
+    PasswordAhead,
+  ).ok.get
+  val at = script.indexOf("/bin/sh -c")
+  val shell = script.slice(at, script.byteLength)
+  val given = (input: string) -> LocalTransport().run(shell, input.utf8).ok.get
+  assertEq(given("M\nin\n").out, "ran\nin\n")
+  assertEq(given("pw\nM\nin\n").out, "ran\nin\n")
+  assertEq(given("pw\nM\nM\n").out, "ran\nM\n")
+  assertEq(given("pw\nM\n").out, "ran\n")
+  for cut in ["", "pw\n", "pw\nM", "pw", " M\nin\n", "MM\nin\n"]
+    val r = given(cut)
+    assertEq(r.out, "")
+    assertEq(r.ending, ExitCode(125))
+    assertEq(afterMarker(r, "M").isEmpty, true)
+    assertEq(r.err.contains("pw"), false)
+    assertEq(refusalOf(r), OtherRefusal)
 
 @test(
   "become through a fake sudo: the script runs, its output and exit code come back, the marker is gone"

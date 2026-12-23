@@ -1,0 +1,32 @@
+module dev.avinlang.fettle.engine
+
+import dev.avinlang.fettle.graph.{Node}
+
+// Who may read a file that holds a secret (decision 394). `file` is the one kind that writes a secret
+// into a file of its own: the checker refuses one in every other kind's text and in a template.
+
+// Whether `node` is a `file` to be present whose content is a secret, however it is made.
+private holdsSecretContent(node: Node) -> bool = node.id.kind == "file"
+  and present(node)
+  and node.field("content").exists(v -> v.holdsSecret)
+
+// The mode a new file is given when `node` says none: 0600 for a secret, which its owner alone may
+// read, and 0644 for anything else.
+private newFileMode(node: Node) -> long = if holdsSecretContent(node) then 0o600 else 0o644
+
+// The mode of a new file as the plan's line says it after what it holds: `, mode 0600`. It is said
+// only of a secret, where it is the program's own or the one above.
+private secretMode(node: Node) -> string =
+  if holdsSecretContent(
+    node
+  ) then s", mode ${modeText(modeOf(node).getOrElse(newFileMode(node)))}" else ""
+
+// What the plan warns of when everyone on the host can read the file at `node`'s path, as its probe
+// `found` it, though `node` makes it hold a secret: a mode the program does not say is left as it is,
+// so the file stays readable until the program says one. `None` where it says a mode, where only the
+// owner and group can read it, and where there is no such file yet.
+exposedSecret(node: Node, found: Probed) -> Option[string]
+  if not holdsSecretContent(node) or modeOf(node).isDefined then return None
+  foundIn(found).toOption.filter(f -> f.kind == "file" and f.mode >= 0 and (f.mode & 0o004) != 0).map(
+    f -> s"its content is a secret, and everyone on the host can read it (mode ${modeText(f.mode)}): write `mode = 0o600`"
+  )
