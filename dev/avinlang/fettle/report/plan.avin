@@ -5,11 +5,12 @@ import avin.diff.{diffLines, renderUnified}
 import dev.avinlang.fettle.engine.{
   Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Failure, Held, Kept, Modify, Needed,
   NotDone, NotTried, Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Retry, Run, Skipped,
-  Tolerated, Unchanged, Wait, Waited, Working, tryPlans
+  Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, tryPlans
 }
 
 import dev.avinlang.fettle.facts.{Facts}
 import dev.avinlang.fettle.graph.{Node, ResourceId, durationText, quote}
+import dev.avinlang.fettle.terminal.{visible}
 
 // The plan and apply output, as section 2.7 of the design prints it:
 //
@@ -32,12 +33,12 @@ hostHeading(host: string, f: Facts) -> string =
 
 // A resource as a plan names it: its kind and title, the title quoted when it is empty or holds a
 // control character, which would otherwise break the line, and a `lineInFile`'s line after it,
-// quoted and cut short.
-resourceLabel(id: ResourceId) -> string =
+// quoted and cut short. It is as it will be printed (`visible`), so a column padded after it is straight.
+resourceLabel(id: ResourceId) -> string = visible(
   if id.title.isEmpty or id.title.exists(
     c -> int(c) < 32 or int(c) == 127
-  ) then ResourceId(id.kind, quote(id.title), id.key, id.label).shown
-  else id.shown
+  ) then ResourceId(id.kind, quote(id.title), id.key, id.label).shown else id.shown
+)
 
 // One line of a plan: the mark, the resource, and its description from column `labelWidth`.
 planLine(mark: string, id: ResourceId, description: string) -> string
@@ -118,7 +119,8 @@ private withHost(e: Entry, text: string) -> string = e.claim match
   None -> text
 
 // One host's part of the plan text. A resource of a `once` block that another host does is shown, with
-// no mark, where that host has something to do for it.
+// no mark, where that host has something to do for it. Last, a warning of each file that holds a secret
+// and that everyone on the host can read, in sync or not (decision 394).
 showHostPlan(p: Plan) -> string
   val out = StringWriter()
   out.write(hostHeading(p.host, p.facts) + "\n")
@@ -192,6 +194,11 @@ showHostPlan(p: Plan) -> string
   if lines == 0 then out.write("  no changes\n")
   for a in p.asides
     out.write(asideLine(p, a))
+  for e in p.entries
+    if e.selected and not e.elsewhere
+      e.delta.toOption.flatMap(d -> exposedSecret(e.node, d.current)).foreach(
+        why -> out.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n")
+      )
   out.write(leftLines(p))
   out.text
 

@@ -8,6 +8,7 @@ import avin.threads.{Mutex}
 import dev.avinlang.fettle.check.{Names, Unopened, Unreadable, VaultNames}
 import dev.avinlang.fettle.localfile
 import dev.avinlang.fettle.report.{render}
+import dev.avinlang.fettle.terminal.{eprint}
 
 // `fettle vault create | edit | view | encrypt | decrypt | rekey <file>`, the passphrase each takes,
 // and the vaults a program reads secrets from.
@@ -73,16 +74,37 @@ plainErrors(
   d -> render(d, text)
 ).mkString("")
 
-// Writes `text` to `file` through a file beside it renamed over it, so `file` is never half written.
-private replace(file: string, text: string) -> Result[unit, string]
-  val tmp = s"$file.fettle-new"
-  fs.writeText(tmp, text).mapErr(e -> s"$e")?
-  fs.rename(tmp, file).mapErr(e -> s"$e")
+// The file `file` names: what it leads to where it is a link, so that a write through it replaces that
+// file and leaves the link. Replacing the link would leave behind what it led to: for `encrypt` the
+// plaintext, unsealed.
+private written(file: string) -> string =
+  if fs.isLink(file) then fs.canonicalize(file).getOrElse(file) else file
+
+// Writes `text` to `file` through a file beside it renamed over it once it is whole and on the device,
+// so `file` is never half written. With `secret` set the new file is 0600 before it holds anything;
+// without it, its mode is the umask's. What an interrupted write left beside `file` is removed first,
+// since writing into it would keep its mode; and a write that fails leaves nothing there.
+private replace(file: string, text: string, secret: bool) -> Result[unit, string]
+  val target = written(file)
+  val tmp = s"$target.fettle-new"
+  if fs.exists(tmp, followLinks = false) then fs.remove(tmp).mapErr(e -> s"$e")?
+  val done = fill(tmp, text, secret).flatMap(_ -> fs.rename(tmp, target).mapErr(e -> s"$e"))
+  if done.isErr then _ = fs.remove(tmp)
+  done
+
+private fill(tmp: string, text: string, secret: bool) -> Result[unit, string]
+  val out = fs.create(tmp, mode = if secret then 0o600 else 0o666).mapErr(e -> s"$e")?
+  // The umask may have narrowed the mode; nothing has been able to widen it.
+  val wrote = (if secret then out.setPermissions(0o600) else Ok(())).flatMap(
+    _ -> out.writeText(text)
+  ).flatMap(_ -> out.sync())
+  val closed = out.close()
+  wrote.flatMap(_ -> closed).mapErr(e -> s"$e")
 
 // The vault `file` sealed afresh with `pass`: a new salt and nonce.
 private store(file: string, plain: string, pass: ByteBlock, limits: Limits) -> Result[unit, string]
   val text = sealVault(plain, pass, limits)?
-  replace(file, text)
+  replace(file, text, secret = false)
 
 // The plaintext of the vault `file`, opened with `pass`.
 private opened(file: string, pass: ByteBlock) -> Result[string, string]
@@ -190,10 +212,10 @@ encrypt(file: string, src: Sources, limits: Limits = moderate()) -> Result[unit,
   wipe(pass)
   result
 
-// `fettle vault decrypt <file>`: the vault replaced by its plaintext.
+// `fettle vault decrypt <file>`: the vault replaced by its plaintext, a file only its owner can read.
 decrypt(file: string, src: Sources) -> Result[unit, string]
   val plain = view(file, src)?
-  replace(file, plain)
+  replace(file, plain, secret = true)
 
 // `fettle vault rekey <file>`: the vault opened with the passphrase `src` gives and sealed again under
 // the one `next` gives, asked twice where it is typed.
