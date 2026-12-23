@@ -5936,3 +5936,35 @@ stays out too, its `rescue` having run.
     plaintext unsealed where it was. (d) **The others**: `view` writes no file; `edit` and `create`
     keep the plaintext in a directory of their own at 0700, removed at the end; and what `encrypt`,
     `edit`, `create` and `rekey` write beside the vault is sealed, so it keeps the umask's mode.
+
+405. **A `package` may be installed from a file: `source`, `path` or `url`** (Review with the user).
+    `source` is a file on the operator's machine, `path` one on the host, `url` one the host fetches;
+    a package names one of them (`E0415`). The title stays the package's name, so holds, `after`,
+    debconf answers and `host.hasPackage` read as ever, and a file holding another package is an
+    error naming it. The dependencies come from the repositories, and the lock wait, the refresh and
+    the holds are those of any package. The files are .deb with apt and .rpm with dnf and zypper; a
+    file of apk's, pacman's or pkg's is refused at check (`E0416`), and any file on such a host at
+    plan. A `package` comes after the `file`, `download` or `symlink` at its `path`, and the plan
+    defers it while something before it may still put the file there. Each file is a transaction of
+    its own, so one that needs another is declared after it.
+
+406. **The file says the version; a newer one on the host is kept** (Review with the user). The host's
+    `dpkg-deb` or `rpm` reads the name, version and architecture. A host with that version, or a newer
+    one, plans nothing: an update of the repositories, which many vendors' packages add, is not undone.
+    `version` beside a file is exact: the file must hold it, and a newer one is replaced by it.
+    `version = "latest"` is refused (`E0419`). Rebuilding a file under the same version plans nothing.
+
+407. **What is fetched is pinned, and an .rpm's signature is checked** (Review with the user). A `url`
+    needs `sha256` or `sha256From` (`E0417`), but for an .rpm, whose signature will do. Every .rpm,
+    wherever it comes from, must be signed with a key the host's rpm trusts, which dnf does not ask of
+    a file by itself; `gpgcheck = false`, the word `rpmRepository` has, installs one unchecked, is
+    shown in the plan, and with a `url` needs the SHA-256. It reaches that file only: the
+    dependencies are checked as the repositories say. A .deb carries no signature apt checks, so
+    `gpgcheck` is refused there (`E0418`). The step checks a private copy and installs that copy.
+
+408. **The plan fetches a URL only when the answer can change it** (Review with the user). A package not
+    installed is planned as installed from the URL, "its version is known once it is fetched". For an
+    installed one the probe fetches the file into a scratch directory it removes, unless `version` says
+    what the file holds or the host's record does: `/var/lib/fettle/packages/<name>` keeps the SHA-256
+    of the file last installed from a URL with the name, version and architecture read from it. A URL
+    without a SHA-256 may change what it holds, so it is read on every plan.

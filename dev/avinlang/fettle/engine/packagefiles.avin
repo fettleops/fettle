@@ -55,6 +55,9 @@ impl PackageFile
     (None, WebPackage(u)) -> s"url:${encoding.toHex(crypto.sha256(u))}"
     _ -> ""
 
+// The format `format` with its article, for a message.
+private formatNamed(format: string) -> string = if format == "rpm" then "an .rpm" else s"a .$format"
+
 // Whether the package `node` names a file to install it from.
 namesFile(node: Node) -> bool = packageOrigins.exists(o -> node.field(o).isDefined)
 
@@ -92,7 +95,7 @@ private packageFileOf(node: Node, m: Manager, ctx: Context) -> Result[Option[Pac
     WebPackage(u) -> u
   packageFormat(shown) match
     Some(k) if k != format -> return Err(
-      s"`$shown` is a .$k package, and this host's packages come from ${managerName(m)}, which installs .$format packages"
+      s"`$shown` is ${formatNamed(k)} package, and this host's packages come from ${managerName(m)}, which installs .$format packages"
     )
     _ -> ()
   if format == "deb" and node.field("gpgcheck").isDefined then return Err(
@@ -131,7 +134,7 @@ private ascii(b: Vector[byte], at: int, count: int) -> string =
 // .rpm is signed: a .deb up to the end of its `control.tar` member, an .rpm up to the end of its
 // header. An error says the file is not a package of `format`.
 packageHead(bytes: Vector[byte], format: string) -> Result[(Vector[byte], bool), string]
-  val other = s"is not a .$format package"
+  val other = s"is not ${formatNamed(format)} package"
   if format == "deb"
     if bytes.length < 8 or ascii(bytes, 0, 8) != "!<arch>\n" then return Err(other)
     var at = 8
@@ -144,7 +147,7 @@ packageHead(bytes: Vector[byte], format: string) -> Result[(Vector[byte], bool),
       if ascii(bytes, at, 16).startsWith("control.tar") then return Ok((bytes.slice(0, end), true))
       at = end + size rem 2
     return Err(other)
-  if bytes.length < 112 or be32(bytes, 0) != 3987336155 then return Err(other)
+  if bytes.length < 112 or be32(bytes, 0) != 3987467995 then return Err(other)
   // The tags of a signature over the header or the whole package: DSA, RSA, OpenPGP, PGP and GPG.
   val signatures: Vector[long] = [267, 268, 278, 1002, 1005]
   var at = 96
@@ -401,7 +404,7 @@ private packageFileDelta(
     "mismatch" -> Err(
       s"`${pf.shown}` has the SHA-256 ${q.value("file-sha256")}, not the declared ${pf.sha256.getOrElse("")}"
     )
-    "bad" -> Err(s"`${pf.shown}` is not a .${pf.format} package")
+    "bad" -> Err(s"`${pf.shown}` is not ${formatNamed(pf.format)} package")
     "later" -> Ok(change("", " (its version is known once it is fetched)", false))
     "declared" ->
       val wanted = pf.exact.getOrElse("")
@@ -474,7 +477,7 @@ private packageFileStep(
       out.write(s"[ \"$$h\" = $h ] || stop \"$$u gave a file whose SHA-256 is $$h, not $h\"\n")
     None -> ()
   out.write(
-    s"held=$$(meta \"$$f\")\n[ -n \"$$held\" ] || stop \"$$u is not a .${pf.format} package\"\n"
+    s"held=$$(meta \"$$f\")\n[ -n \"$$held\" ] || stop \"$$u is not ${formatNamed(pf.format)} package\"\n"
   )
   out.write("set -- $held\n")
   out.write("[ \"$1\" = \"$n\" ] || stop \"$u holds the package $1, not $n\"\n")
