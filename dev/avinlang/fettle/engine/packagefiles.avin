@@ -224,8 +224,8 @@ private fileTools(format: string) -> string
 // program said in `e` and its status in `rc`.
 private getLines(url: string) -> string =
   "rc=0\n"
-    + s"if command -v curl >/dev/null 2>&1; then e=$$(curl -fsSL -o \"$$f\" $url 2>&1) || rc=$$?\n"
-    + s"else e=$$(wget -q -O \"$$f\" $url 2>&1) || rc=$$?; fi\n"
+    + s"if command -v curl >/dev/null 2>&1; then e=$$( { ${fetchLine("curl", url, "f")}; } 2>&1) || rc=$$?\n"
+    + s"else e=$$( { ${fetchLine("wget", url, "f")}; } 2>&1) || rc=$$?; fi\n"
 
 // The host's record of the package `name`, on a host whose files are under `root`.
 private recordOf(name: string, root: string) -> string = s"$root/var/lib/fettle/packages/$name"
@@ -386,6 +386,14 @@ private packageFileDelta(
         [],
         waits,
       )
+  // What is at the path now says nothing where a resource before the package puts another file there.
+  pf.origin match
+    HostPackage(path) ->
+      val replaced = Lack(s"`$path` is still to be replaced", n -> putsFile(n, path))
+      if q.value("file") != "missing" and stillToCome(node, ctx, replaced) then return Ok(
+        change("", " (once the file there is replaced)", true)
+      )
+    _ -> ()
   q.value("file") match
     "missing" ->
       leftToEarlier(node, ctx, fileLack(pf.shown), s"there is no file `${pf.shown}` on the host")?
@@ -462,7 +470,7 @@ private packageFileStep(
   out.write(s"f=$$d/$$n.${pf.format}\n")
   val (input, how) = pf.origin match
     ProjectPackage(_, bytes) ->
-      out.write("cat >\"$f\"\n")
+      out.write(takeInput("f"))
       (bytes, "upload")
     HostPackage(p) ->
       out.write("cat \"$u\" >\"$f\"\n")

@@ -135,9 +135,9 @@ private kindArticle(kind: string) -> string = if kind.headOption.exists(
   c -> "aeiou".exists(v -> v == c)
 ) then "an" else "a"
 
-// The lack of the file `path`, which a resource applied before may make: a `file` of its path, or a
-// `package`, `command`, `archive` or a `gitCheckout` above the path, none of them declared absent
-// (decision 148).
+// The lack of the file `path`, which a resource applied before may make: one that puts a file at the
+// path itself (`putsFile`), or a `package`, `command`, `archive` or a `gitCheckout` above the path,
+// none of them declared absent (decision 148).
 private fileLack(path: string) -> Lack =
   Lack(s"there is no file `$path` on the host", n -> makes(n, path), n -> likelyMaker(n, path))
 
@@ -146,11 +146,20 @@ private makes(n: Node, path: string) -> bool =
   if removal(n) then false
   else
     n.id.kind match
-      "file" -> n.id.title == path
       "package" -> true
       "command" -> true
       "archive" -> true
       "gitCheckout" -> path.startsWith(n.id.title + "/")
+      _ -> putsFile(n, path)
+
+// Whether applying `n` puts a file at `path` itself: a `file`, a `download` or a `symlink` there, or a
+// `directory` above it copied from the project, none of them declared absent.
+putsFile(n: Node, path: string) -> bool =
+  if removal(n) then false
+  else
+    n.id.kind match
+      "file" | "download" | "symlink" -> n.id.title == path
+      "directory" -> n.field("source").isDefined and path.startsWith(n.id.title + "/")
       _ -> false
 
 // The command that reports `node`'s changes to `"$p"`: the file as the `lineInFile`s and

@@ -808,6 +808,8 @@ class PackageProvider(val root: string = ""): Provider
     val releases = Buffer[string]()
     val relocks = Buffer[string]()
     val files = Buffer[Node]()
+    // The packages held before, whose hold a transaction may cost them if it fails.
+    val kept = Buffer[string]()
     var downgrade = false
     var changesHeld = false
     var limit = long.MaxValue
@@ -842,9 +844,9 @@ class PackageProvider(val root: string = ""): Provider
       else if versionChange and namesFile(node)
         files += node
         // apt forgets the hold of a package it installs from a file.
-        if m == Apt and held and not holds.contains(
-          name
-        ) and not releases.contains(name) then holds += name
+        if m == Apt and held and not holds.contains(name) and not releases.contains(name)
+          holds += name
+          kept += name
         if refreshOf(node) < limit then limit = refreshOf(node)
       else if versionChange
         val state = packageState(m, name, d.current)
@@ -874,6 +876,8 @@ class PackageProvider(val root: string = ""): Provider
     // apk's world takes the last word given for a package, so its releases come after an install.
     if m != Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
     if not relocks.isEmpty then out += holdStep(m, false, relocks.toVector, wait)?
+    kept ++= relocks
+    val transactions = out.length
     val allowHeld = if m == Apt and changesHeld then " --allow-change-held-packages" else ""
     if not removes.isEmpty then out += commandStep(
       m,
@@ -901,10 +905,21 @@ class PackageProvider(val root: string = ""): Provider
             + allowHeld
           out += packageFileStep(node, pf, m, line, root, ctx)?
         None -> ()
+    if not kept.isEmpty
+      val again = holdLine(m, true, wordsOf(kept.toVector)?, wait)
+      for i in transactions..<out.length
+        out(i) = holdingAgain(out(i), again)
     if m == Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
     if not relocks.isEmpty then out += holdStep(m, true, relocks.toVector, wait)?
     if not holds.isEmpty then out += holdStep(m, true, holds.toVector, wait)?
     Ok(out.toVector)
+
+  // The step `s` that runs `again`, which holds packages, where it fails: the steps after it, which would
+  // have held them, do not run then. The script stands in a subshell of its own, as it ends by `exit`
+  // and has its own trap.
+  private holdingAgain(s: Step, again: string) -> Step = s with {
+    script = s"set +e\n(\n${s.script}\n)\nr=$$?\n[ $$r = 0 ] || { $again; } >/dev/null 2>&1 </dev/null\nexit $$r\n"
+  }
 
   // The line that holds (`on`) or releases the packages `words`: apt's `apt-mark`, dnf's
   // `versionlock`, zypper's and pkg's locks, and to release on apk, the names added again without a
