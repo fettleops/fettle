@@ -318,20 +318,19 @@ data Guarded
   Unguarded
   // Its `unless` succeeds or its `onlyIf` fails: nothing changes it and no action runs on it.
   GuardedOff
-  // A guard could not be run (status 126 or 127) and a resource still to apply before it may install
-  // the guard's program: the guards run again at its turn (decision 229).
+  // A guard could not be run (status 126 or 127) and something still to run before the resource may
+  // install the guard's program: the guards run again once it has (decisions 229 and 411).
   GuardsDeferred(program: Option[string])
 
 // What a resource's guards decide, from their outputs in `resourceGuards`' order: off where `unless`
-// succeeds or `onlyIf` fails. A guard that could not be run at all (status 126 or 127) defers them to
-// the resource's turn where a resource before it may still install its program (decision 229, as for
-// a `command`'s guards); with none, or at the resource's turn (`applying`), it is an error naming the
-// guard.
+// succeeds or `onlyIf` fails. A guard that could not be run at all (status 126 or 127) defers them
+// where something still to run before the resource may install its program (decision 229, as for a
+// `command`'s guards): to the resource's turn, and at its turn until the `before` of its block has
+// run (decision 411). With nothing to come it is an error naming the guard.
 guardVerdict(
     node: Node,
     outputs: Vector[Output],
     ctx: Context,
-    applying: bool = false,
 ) -> Result[Guarded, string]
   var at = 0
   for name in ["unless", "onlyIf"]
@@ -347,7 +346,6 @@ guardVerdict(
           o.code,
           guardPrograms(node, node.field(name), program),
         )
-        if applying then return Err(lackCause(node, ctx, lack).getOrElse(why))
         leftToEarlier(node, ctx, lack, why)?
         return Ok(GuardsDeferred(program))
       if name == "unless" and o.succeeded then return Ok(GuardedOff)

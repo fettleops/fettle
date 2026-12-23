@@ -1,6 +1,6 @@
 module dev.avinlang.fettle.engine
 
-import dev.avinlang.fettle.graph.{Node, ResourceId, below, pathField}
+import dev.avinlang.fettle.graph.{Graph, Node, ResourceId, TryBlock, below, pathField}
 
 // What a plan says of a resource that is as declared when the host is planned but reads a path that a
 // resource applied before it changes (decision 260): a `venv` whose requirements file is in a
@@ -22,6 +22,9 @@ import dev.avinlang.fettle.graph.{Node, ResourceId, below, pathField}
 // A `command` whose `unless` or `onlyIf` keeps it from running follows what writes a path the guard
 // looks at (`askedBy`, decision 398): the guard, asked again at its turn, may answer otherwise. It
 // follows nothing while another of its guards keeps it from running and looks at nothing that changes.
+//
+// The steps of a `before` or an `always` that the plan runs ahead of a resource count too (decision
+// 411): each may change what it writes, as no section is probed until it runs.
 
 // How a resource reads a path: one whose content it records a hash of (`Hashed`), so a change of it
 // changes the resource; one that must exist for it to be in sync (`Exists`, a `creates`) or must not
@@ -50,9 +53,9 @@ private data Effect
   Regraded
   Unsure
 
-// A resource applied before another that changes what it reads: the earlier one's index, and the
-// plan's words for why the later one changes or may.
-data Follow(source: int, why: string)
+// A resource applied before another that changes what it reads, itself or as a step of a `try` block's
+// section, and the plan's words for why the later one changes or may.
+data Follow(source: ResourceId, why: string)
 
 // The fields whose change alters no content: who owns a path and its mode.
 private val contentless: Vector[string] = ["owner", "group", "mode", "fileMode"]
@@ -164,53 +167,76 @@ private followText(r: Read, w: string, writer: ResourceId, effect: Effect) -> st
   else if r.guard.nonEmpty then s"${r.says} ${r.path}, where $by $verb first"
   else s"$by, in ${r.path}, $verb first"
 
-// The entries of a plan with what each that the probe found in sync reads from a resource changed
-// before it: one that changes for certain gets the operation it needs and the words why; one that
-// may keeps its `InSync` and gets the resources it follows. A resource that follows one that may
-// change may change too. One its own guards leave alone (decision 303) follows none.
-follow(entries: Vector[Entry]) -> Vector[Entry]
+// What the entries `out`, those of a plan up to the one at `i`, set to run there, in the order it runs,
+// each with what it may do to the paths it writes: the `before` of a block of `g` that begins there,
+// the resource itself, the `before` of one that an action run there begins, and the `always` of one
+// that ends there (decision 411). A section's steps are not probed, so they may do anything.
+// `begun` holds the blocks begun so far, by their index.
+private runsAt(g: Graph, out: Buffer[Entry], i: int, begun: Buffer[int]) -> Vector[(Node, Effect)]
+  val run = Buffer[(Node, Effect)]()
+  val begin = (which: (TryBlock) -> bool) ->
+    for (t, k) in g.tries.zipWithIndex
+      if not begun.contains(k) and which(t)
+        begun += k
+        run ++= t.before.nodes.map(n -> (n, Unsure))
+  val works = out(i).changing or out(i).may
+  begin(t -> works and t.members.contains(i))
+  effectOf(out(i)).foreach(x -> run += (out(i).node, x))
+  val acted = g.triggers.filter(
+    t -> g.runsAfter(t) == i
+      and not out(t.target).letBe
+      and t.sources.exists(s -> s <= i and (out(s).fires or out(s).mayFire))
+  ).map(t -> t.target)
+  begin(t -> acted.exists(k -> t.members.contains(k)))
+  for (t, k) in g.tries.zipWithIndex.reverse
+    if begun.contains(k) and t.endsAfter(g) == i then run ++= t.always.nodes.map(n -> (n, Unsure))
+  run.toVector
+
+// The entries of a plan of `g` with what each that the probe found in sync reads from a resource
+// changed before it, or from a step of a `try` block's section that runs before it: one that changes
+// for certain gets the operation it needs and the words why; one that may keeps its `InSync` and gets
+// what it follows. A resource that follows one that may change may change too. One its own guards
+// leave alone (decision 303) follows none.
+follow(entries: Vector[Entry], g: Graph = Graph([], [], [])) -> Vector[Entry]
   val out = Buffer[Entry]()
-  for (e, i) in entries.zipWithIndex
-    val d = e.delta match
-      Ok(x) if e.selected and x.inSync and e.probed and not e.guardedOff -> x
-      _ ->
-        out += e
-        continue
-    val reads = readsOf(e.node, d.current)
-    if reads.isEmpty
-      out += e
-      continue
-    val certain = Buffer[Follow]()
-    val maybe = Buffer[Follow]()
-    val borne = Buffer[string]()
-    for j in 0..<i
-      val effect = effectOf(out(j)) match
-        Some(x) -> x
-        None -> continue
-      val writer = out(j).node
-      for w in writesOf(writer)
-        for r in reads
-          val how = bears(e.node, r, writer, w, effect)
-          if how.isDefined then borne += r.guard
-          how match
-            Some(true) -> if not certain.exists(f -> f.source == j) then certain += Follow(
-              j,
-              followText(r, w, writer.id, effect),
-            )
-            Some(false) -> if not maybe.exists(f -> f.source == j) then maybe += Follow(
-              j,
-              followText(r, w, writer.id, effect),
-            )
-            None -> ()
-    // A command runs only when none of its guards keeps it from running, so one that nothing before it
-    // bears on settles the matter.
-    val settled = e.node.id.kind == "command"
-      and d.current.entries.exists((k, v) -> k == "held" and not borne.contains(v))
-    if settled then out += e
-    else if not certain.isEmpty
-      val op = if e.node.id.kind == "command" then Run(false) else Modify
-      val why = certain.map(f -> f.why).mkString("; ")
-      out += e with {delta = Ok(Delta(op, why, [], None, d.current)), follows = certain.toVector}
-    else if not maybe.isEmpty then out += e with {follows = maybe.toVector}
-    else out += e
+  val run = Buffer[(Node, Effect)]()
+  val begun = Buffer[int]()
+  for e in entries
+    out += followed(e, run)
+    run ++= runsAt(g, out, out.length - 1, begun)
   out.toVector
+
+// The entry `e` with what it follows of `run`, what the plan runs before it.
+private followed(e: Entry, run: Buffer[(Node, Effect)]) -> Entry
+  val d = e.delta match
+    Ok(x) if e.selected and x.inSync and e.probed and not e.guardedOff -> x
+    _ -> return e
+  val reads = readsOf(e.node, d.current)
+  if reads.isEmpty then return e
+  val certain = Buffer[Follow]()
+  val maybe = Buffer[Follow]()
+  val borne = Buffer[string]()
+  for (writer, effect) in run
+    // A writer is named once, by the first path it bears on, though a section may write again what
+    // another resource of that name writes.
+    for w in writesOf(writer)
+      for r in reads
+        val how = bears(e.node, r, writer, w, effect)
+        if how.isDefined then borne += r.guard
+        val into = how match
+          Some(true) -> certain
+          Some(false) -> maybe
+          None -> continue
+        if not into.exists(f -> f.source == writer.id)
+          into += Follow(writer.id, followText(r, w, writer.id, effect))
+  // A command runs only when none of its guards keeps it from running, so one that nothing before it
+  // bears on settles the matter.
+  val settled = e.node.id.kind == "command"
+    and d.current.entries.exists((k, v) -> k == "held" and not borne.contains(v))
+  if settled then e
+  else if not certain.isEmpty
+    val op = if e.node.id.kind == "command" then Run(false) else Modify
+    val why = certain.map(f -> f.why).mkString("; ")
+    e with {delta = Ok(Delta(op, why, [], None, d.current)), follows = certain.toVector}
+  else if not maybe.isEmpty then e with {follows = maybe.toVector}
+  else e

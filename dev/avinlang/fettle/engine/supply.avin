@@ -48,10 +48,16 @@ private before(node: Node, ctx: Context) -> Vector[Node] = ctx.graph match
     if at <= 0 then [] else g.nodes.slice(0, at).toVector
   None -> []
 
-// Whether a resource before `node` that the plan being made found still to apply may supply `lack`.
-// While a plan is applied none is: each resource before the one at hand has had its turn.
-stillToCome(node: Node, ctx: Context, lack: Lack) -> bool =
-  before(node, ctx).exists(n -> lack.by(n) and ctx.toApply.contains(n.id))
+// What may still supply `lack` to `node`: the resources before it that the plan being made found still
+// to apply, and the steps of `try` blocks' sections that run ahead of it (decision 411). While a plan
+// is applied only the `before` of a block about to begin is still to come: each resource before the
+// one at hand has had its turn.
+private suppliers(node: Node, ctx: Context, lack: Lack) -> Vector[Node] = (
+  before(node, ctx).filter(n -> ctx.toApply.contains(n.id)) ++ ctx.ahead
+).filter(n -> lack.by(n))
+
+// Whether something still to run before `node` may supply `lack`.
+stillToCome(node: Node, ctx: Context, lack: Lack) -> bool = suppliers(node, ctx, lack).nonEmpty
 
 // Why `node` cannot go on without what `lack` says: the resource that may have supplied it and
 // failed, was skipped or was left out in this run, as ``ufw is not installed, and `package ufw`
@@ -65,7 +71,7 @@ lackCause(node: Node, ctx: Context, lack: Lack) -> Option[string]
     ctx,
   ).map(b -> s"${lack.what}, and $b")
 
-// Leaves what `node` lacks to a resource still to apply before it. With none, the error says which
+// Leaves what `node` lacks to what is still to run before it. With none, the error says which
 // supplier failed, was skipped or was left out in this run, or `otherwise`.
 leftToEarlier(node: Node, ctx: Context, lack: Lack, otherwise: string) -> Result[unit, string] =
   if stillToCome(node, ctx, lack) then Ok(()) else Err(
@@ -88,10 +94,10 @@ private namedTogether(ids: Vector[ResourceId]) -> string
   else if n <= 3 then s"${quoted.take(n - 1).mkString(", ")} and ${quoted(n - 1)}"
   else s"${quoted(0)} … ${quoted(n - 1)} ($n earlier resources)"
 
-// The resources before `node` that the plan being made found still to apply and that may supply
-// `lack`, as a plan's line names them: `` `file a` is not applied yet``. Empty when there is none.
+// What may still supply `lack` to `node`, as a plan's line names it: `` `file a` is not applied
+// yet``. Empty when there is none.
 notAppliedYet(node: Node, ctx: Context, lack: Lack) -> string
-  val ids = before(node, ctx).filter(n -> lack.by(n) and ctx.toApply.contains(n.id)).map(n -> n.id)
+  val ids = suppliers(node, ctx, lack).map(n -> n.id).distinct
   if ids.isEmpty then ""
   else s"${namedTogether(ids)} ${if ids.length == 1 then "is" else "are"} not applied yet"
 

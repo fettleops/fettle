@@ -6033,3 +6033,26 @@ stays out too, its `rescue` having run.
     host, all as 260 has it. A host with nothing to change has no `*` line. (g) **A resource of
     another kind** keeps 303: guards that leave it alone when planned leave it alone in the apply, so
     its plan already says what the apply does.
+411. **What a block's sections run ahead of a resource comes before it** (found 2026-12-23: a guard in
+    a `try` whose program the block's own `before` installs could not be planned). Review with the
+    user. Changes 360(b) for a resource that cannot be asked yet, and extends 229, 397 and 398. (a)
+    **A guard whose program is missing, and may be brought by the `before` of its block or of one
+    around it, begins the block**: it plans as 229's `> command migrate  (/srv/app/bin/migrate is not
+    installed yet)`; at its turn `before` runs, the guard is asked again, and it decides. So the
+    sections run though the guard may then find nothing to do. On the next plan the program is there
+    and the guard answers without them; where `always` takes the program away again, the block begins
+    on every apply, and its plan says so. (b) The same holds for whatever else a resource lacks that
+    229's rule covers (a `probe`'s program, a user, a command's `dir`), and for the directory a path
+    is to be made in, which a `directory` in the `before` makes. (c) **What may bring it** is what may
+    anywhere: a package, a command, an archive, or what writes the program's path (397), so a mistyped
+    path is still refused. A section is not probed for the plan, so a package in it that is installed
+    already counts too; the apply then fails the resource, naming the program. (d)
+    **After a block that has something to do**, its `before` and its `always` have run, and count for
+    what follows; so does an `always` still owed. (e) **What never counts**: a block's
+    own `rescue` and `always` for its `try`, which run after it, and a `rescue` for what follows, as a
+    plan foresees no failure. In a section, everything the `try` did has been done, as it is planned
+    when it runs. (f) **`*` may run** (260, 398): a step of a `before` that writes what a later
+    resource reads puts it in doubt only where something ahead of that resource begins the block, a
+    change or an action. Where nothing does, `before` does not run and the answer stands. A step's
+    change is always `may change first`. An action left pending by an earlier run is not foreseen here,
+    though it begins a block too.
