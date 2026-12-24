@@ -1,6 +1,8 @@
 module dev.avinlang.fettle.engine
 
-import dev.avinlang.fettle.graph.{Graph, Node, ResourceId, TryBlock, below, pathField}
+import dev.avinlang.fettle.graph.{Graph, Node, ResourceId, TryBlock, below, pathField, removal}
+import dev.avinlang.fettle.kinds.{rebootOnChange}
+import dev.avinlang.fettle.select.{SetAside}
 
 // What a plan says of a resource that is as declared when the host is planned but reads a path that a
 // resource applied before it changes (decision 260): a `venv` whose requirements file is in a
@@ -25,6 +27,12 @@ import dev.avinlang.fettle.graph.{Graph, Node, ResourceId, TryBlock, below, path
 //
 // The steps of a `before` or an `always` that the plan runs ahead of a resource count too (decision
 // 411): each may change what it writes, as no section is probed until it runs.
+//
+// An `at` block is planned afresh at its turn, on a host this plan has seen once and this run may change
+// from two sides (decision 418). So the steps of both hosts are kept in one order, and where the reader
+// or the step stands in a block, a step whose writes are not known counts too: it puts all that follows
+// it at the same host in doubt, and any step does so to a question that may be about either host, as an
+// `unless`, an `onlyIf`, a `waitFor` and the probe of a kind of the program are.
 
 // How a resource reads a path: one whose content it records a hash of (`Hashed`), so a change of it
 // changes the resource; one that must exist for it to be in sync (`Exists`, a `creates`) or must not
@@ -46,7 +54,7 @@ private data Read(path: string, how: ReadHow, says: string = "it reads", guard: 
 // What an earlier resource's change does to the paths it writes: makes them, removes them, rewrites
 // their content, sets only who owns them and their mode (`Regraded`), or may do any of these, as it
 // may change itself or waits for its turn to be judged (`Unsure`).
-private data Effect
+data Effect
   Appears
   Vanishes
   Rewritten
@@ -76,9 +84,10 @@ writesOf(node: Node) -> Vector[string]
     k if edits(k) -> [t]
     _ -> []
 
-// What the change the plan found for `e` does to the paths it writes, if it can matter to what another
-// resource reads.
+// What the change the plan found for `e` does to the paths it writes, if the run takes a step for it that
+// can matter to what another resource reads; a `waitFor` changes nothing.
 private effectOf(e: Entry) -> Option[Effect]
+  if e.node.id.kind == "waitFor" then return None
   if e.may then return Some(Unsure)
   if not e.changing then return None
   if e.guarded is GuardsDeferred(_) then return Some(Unsure)
@@ -94,7 +103,8 @@ private effectOf(e: Entry) -> Option[Effect]
         Some(Regraded)
       else
         Some(Rewritten)
-    _ -> None
+    InSync | Wait -> None
+    _ -> Some(Unsure)
 
 // The paths `node` reads whose change may change it, by what its probe `found` printed.
 private readsOf(node: Node, found: Probed) -> Vector[Read]
@@ -167,75 +177,215 @@ private followText(r: Read, w: string, writer: ResourceId, effect: Effect) -> st
   else if r.guard.nonEmpty then s"${r.says} ${r.path}, where $by $verb first"
   else s"$by, in ${r.path}, $verb first"
 
-// What the entries `out`, those of a plan up to the one at `i`, set to run there, in the order it runs,
-// each with what it may do to the paths it writes: the `before` of a block of `g` that begins there,
-// the resource itself, the `before` of one that an action run there begins, and the `always` of one
-// that ends there (decision 411). A section's steps are not probed, so they may do anything.
-// `begun` holds the blocks begun so far, by their index.
-private runsAt(g: Graph, out: Buffer[Entry], i: int, begun: Buffer[int]) -> Vector[(Node, Effect)]
-  val run = Buffer[(Node, Effect)]()
-  val begin = (which: (TryBlock) -> bool) ->
+// A step the run takes before the resource being planned: the resource it is on, the host it is `at`,
+// what it may do to the paths it writes, whether an `at` `block` holds it, and whether it is an
+// action (`acts`).
+data Earlier(node: Node, at: string, effect: Effect, block: bool = false, acts: bool = false)
+
+impl Earlier
+  // Whether what it writes is not known, as with a command, a package or an action.
+  untold -> bool = acts or writesOf(node).isEmpty
+
+// An action that runs, or may, right after the resource at `after` though no trigger of the graph
+// calls for it: an earlier run left it pending, or the host that declares an `at` block calls for it.
+data Due(target: int, after: int)
+
+// What `follow` needs to know of the run around a host's plan, or the plan of an `at` block: the name of
+// the host it is `at`, whether it is a block's, the steps of the run so far, which `follow` adds its own
+// to, the actions `due` and the `always` sections `owed` there, and how the block at an index is planned
+// after the entries and the steps given, adding its own to those steps.
+class Way(
+    val at: string = "",
+    val inBlock: bool = false,
+    val steps: Buffer[Earlier] = Buffer[Earlier](),
+    val due: Vector[Due] = [],
+    val owed: Vector[string] = [],
+    val block: (int, Vector[Entry], Buffer[Earlier]) -> Option[Entry] = (_, _, _) -> None,
+)
+
+// The steps a section `g`, run at `at`, may take, those of its `at` blocks at their targets. No section
+// is probed until it runs, so each may do anything.
+private sectionSteps(g: Graph, at: string, inBlock: bool) -> Vector[Earlier] =
+  g.nodes.flatMap(n -> mayTake(n, at, inBlock)) ++ g.tries.flatMap(t ->
+    sectionSteps(t.before, at, inBlock) ++ sectionSteps(t.always, at, inBlock))
+
+// The steps the resource or the block `n`, not probed, may take at `at`.
+private mayTake(n: Node, at: string, inBlock: bool) -> Vector[Earlier] =
+  if isBlock(n) then sectionSteps(n.block.getOrElse(Graph([], [], [])), n.id.title, true)
+  else [Earlier(n, at, Unsure, inBlock)]
+
+// One pass over the resources of `g` in the order they apply, which keeps in `way.steps` what runs
+// before each: the `before` of a block that begins there, the resource itself or the steps of the `at`
+// block it is, the actions after it, and the `always` of a block that ends there (decisions 411 and 418).
+private class Walk(g: Graph, way: Way)
+  val out = Buffer[Entry]()
+
+  // How many steps ran before the first resource.
+  private val before = way.steps.length
+
+  // The `try` blocks begun so far, by their index, each with the host its sections run at.
+  private val begun = Buffer[(int, string)]()
+
+  // Begins at `at` each block `which` picks that has not begun; whether that takes a step.
+  private begin(at: string, which: (TryBlock) -> bool) -> bool
+    val had = way.steps.length
     for (t, k) in g.tries.zipWithIndex
-      if not begun.contains(k) and which(t)
-        begun += k
-        run ++= t.before.nodes.map(n -> (n, Unsure))
-  val works = out(i).changing or out(i).may
-  begin(t -> works and t.members.contains(i))
-  effectOf(out(i)).foreach(x -> run += (out(i).node, x))
-  val acted = g.triggers.filter(t ->
-    g.runsAfter(t) == i
-      and not out(t.target).letBe
-      and t.sources.exists(s -> s <= i and (out(s).fires or out(s).mayFire))).map(t -> t.target)
-  begin(t -> acted.exists(k -> t.members.contains(k)))
-  for (t, k) in g.tries.zipWithIndex.reverse
-    if begun.contains(k) and t.endsAfter(g) == i then run ++= t.always.nodes.map(n -> (n, Unsure))
-  run.toVector
+      if not begun.exists((b, _) -> b == k) and which(t)
+        begun += (k, at)
+        way.steps ++= sectionSteps(t.before, at, way.inBlock)
+    way.steps.length > had
+
+  // Ends the blocks that end after the resource at `i`, those the host owes an `always` of too.
+  ended(i: int)
+    for (t, k) in g.tries.zipWithIndex.reverse
+      if t.endsAfter(g) != i then continue
+      val owes = way.owed.contains(t.debt)
+        and (t.members.isEmpty or t.members.exists(m -> out(m).selected))
+      val at =
+        begun.find((b, _) -> b == k).map((_, a) -> a).orElse(if owes then Some(way.at) else None)
+      at.foreach(a -> way.steps ++= sectionSteps(t.always, a, way.inBlock))
+
+  // The block `e`, at `i`, planned after what runs before it. Where it has something to do and begins a
+  // `try`, that has a `before` to run first, and the block is planned again after it, as in the apply.
+  private planned(e: Entry, i: int) -> Entry
+    var steps = way.steps.toVector.toBuffer()
+    var found = way.block(i, out.toVector, steps) match
+      Some(x) -> x
+      None -> return e
+    if (found.changing or found.may) and begin(way.at, t -> t.members.contains(i))
+      steps = way.steps.toVector.toBuffer()
+      found = way.block(i, out.toVector, steps).getOrElse(found)
+    way.steps ++= steps.toVector.drop(way.steps.length)
+    found
+
+  pass(e: Entry, i: int)
+    out += (if isBlock(e.node) and not e.elsewhere then planned(e, i) else followed(e, way, before))
+    val now = out(i)
+    if now.changing or now.may then _ = begin(way.at, t -> t.members.contains(i))
+    if now.elsewhere
+      // Another host does it for the run, with the sections of a `try` in the same `once` block.
+      now.claim.filter(c -> c.works).foreach(c ->
+        _ = begin(c.host, t -> t.once.nonEmpty and t.members.contains(i))
+        way.steps ++= mayTake(now.node, c.host, false))
+    else if not isBlock(now.node)
+      effectOf(now).foreach(x -> way.steps += Earlier(now.node, way.at, x, way.inBlock))
+    val called = g.triggers.filter(t ->
+      g.runsAfter(t) == i
+        and t.sources.exists(s -> s <= i and (out(s).fires or out(s).mayFire))).map(t -> t.target)
+    val acted = (called ++ way.due.filter(d -> d.after == i).map(d -> d.target)).toVector.distinct
+      .filter(k -> not out(k).letBe and out(k).standing != SetAside)
+    _ = begin(way.at, t -> acted.exists(k -> t.members.contains(k)))
+    for k in acted
+      if not isBlock(out(k).node)
+        way.steps += Earlier(out(k).node, way.at, Unsure, way.inBlock, true)
+    ended(i)
 
 // The entries of a plan of `g` with what each that the probe found in sync reads from a resource
 // changed before it, or from a step of a `try` block's section that runs before it: one that changes
 // for certain gets the operation it needs and the words why; one that may keeps its `InSync` and gets
 // what it follows. A resource that follows one that may change may change too. One its own guards
-// leave alone (decision 303) follows none.
-follow(entries: Vector[Entry], g: Graph = Graph([], [], [])) -> Vector[Entry]
-  val out = Buffer[Entry]()
-  val run = Buffer[(Node, Effect)]()
-  val begun = Buffer[int]()
-  for e in entries
-    out += followed(e, run)
-    run ++= runsAt(g, out, out.length - 1, begun)
-  out.toVector
+// leave alone (decision 303) follows none, but in an `at` block, which is planned afresh at its turn.
+// `way` tells of the run around the plan, and each `at` block is planned in its place in it.
+follow(
+    entries: Vector[Entry],
+    g: Graph = Graph([], [], []),
+    way: Way = Way(),
+) -> Vector[Entry]
+  val walk = Walk(g, way)
+  walk.ended(-1)
+  for (e, i) in entries.zipWithIndex
+    walk.pass(e, i)
+  walk.out.toVector
 
-// The entry `e` with what it follows of `run`, what the plan runs before it.
-private followed(e: Entry, run: Buffer[(Node, Effect)]) -> Entry
+// The entry `e` with what it follows of `way.steps`, what the run does before it, of which the first
+// `before` came ahead of the first resource of its graph.
+private followed(e: Entry, way: Way, before: int) -> Entry
   val d = e.delta match
-    Ok(x) if e.selected and x.inSync and e.probed and not e.guardedOff -> x
+    Ok(x) if e.selected and x.inSync and e.probed -> x
     _ -> return e
+  if e.guardedOff
+    if not way.inBlock then return e
+    return nearest(way.steps.toVector.take(before), way).map(s ->
+      e with {follows = [Follow(s.node.id, s"its guards are asked again after ${named(s, way)}")]})
+      .getOrElse(e)
   val reads = readsOf(e.node, d.current)
-  if reads.isEmpty then return e
   val certain = Buffer[Follow]()
   val maybe = Buffer[Follow]()
   val borne = Buffer[string]()
-  for (writer, effect) in run
+  for s in way.steps
+    if s.at != way.at or s.acts then continue
     // A writer is named once, by the first path it bears on, though a section may write again what
     // another resource of that name writes.
-    for w in writesOf(writer)
+    for w in writesOf(s.node)
       for r in reads
-        val how = bears(e.node, r, writer, w, effect)
+        val how = bears(e.node, r, s.node, w, s.effect)
         if how.isDefined then borne += r.guard
         val into = how match
           Some(true) -> certain
           Some(false) -> maybe
           None -> continue
-        if not into.exists(f -> f.source == writer.id)
-          into += Follow(writer.id, followText(r, w, writer.id, effect))
+        if not into.exists(f -> f.source == s.node.id)
+          into += Follow(s.node.id, followText(r, w, s.node.id, s.effect))
+  val held =
+    if e.node.id.kind != "command" then []
+    else d.current.entries.filter((k, _) -> k == "held").map((_, v) -> v).toVector
+  if e.node.id.kind == "command"
+    for guard in held
+      if not borne.contains(guard)
+        val asks = guard == "unless" or guard == "onlyIf"
+        (if asks then nearest(way.steps.toVector, way) else untoldBefore(way)).foreach(s ->
+          borne += guard
+          val again = if asks then "asked again" else "looked for again"
+          maybe += Follow(s.node.id, s"its `$guard` is $again after ${named(s, way)}"))
+  else if certain.isEmpty and maybe.isEmpty
+    inDoubt(e.node, way, before).foreach(s ->
+      maybe += Follow(s.node.id, s"it is looked at again after ${named(s, way)}"))
   // A command runs only when none of its guards keeps it from running, so one that nothing before it
   // bears on settles the matter.
-  val settled = e.node.id.kind == "command"
-    and d.current.entries.exists((k, v) -> k == "held" and not borne.contains(v))
-  if settled then e
+  if held.exists(v -> not borne.contains(v)) then e
   else if not certain.isEmpty
     val op = if e.node.id.kind == "command" then Run(false) else Modify
     val why = certain.map(f -> f.why).mkString("; ")
     e with {delta = Ok(Delta(op, why, [], None, d.current)), follows = certain.toVector}
   else if not maybe.isEmpty then e with {follows = maybe.toVector}
   else e
+
+// The step `s` as a plan of `way` names it: with its host, where that is another.
+private named(s: Earlier, way: Way) -> string =
+  s"`${s.node.id.shown}`" + (if s.at == way.at then "" else s" at ${s.at}")
+
+// The step of `steps` that puts what asks a question of its own in doubt, the first at the same host
+// where one is: in an `at` block any step does, as the question may be about either host, and elsewhere
+// a step of an `at` block, as it may be about the target.
+private nearest(steps: Vector[Earlier], way: Way) -> Option[Earlier]
+  val may = steps.filter(s -> way.inBlock or s.block)
+  may.find(s -> s.at == way.at).orElse(may.headOption)
+
+// In an `at` block, the first step at its target whose writes are not known.
+private untoldBefore(way: Way) -> Option[Earlier] =
+  if way.inBlock then way.steps.find(s -> s.at == way.at and s.untold) else None
+
+// Whether what `node`, no command, needs is a question of its own, which may be about any host: a
+// `waitFor`, and a kind the program declares, whose probe is a command.
+private asksItself(node: Node) -> bool =
+  node.id.kind == "waitFor" or builtinProvider(node.id.kind).isEmpty
+
+// The step that puts `node`, no command, in doubt though it changes nothing `node` is known to read. A
+// `reboot` that only an action asks for needs nothing by itself.
+private inDoubt(node: Node, way: Way, before: int) -> Option[Earlier] =
+  if asksItself(node) then nearest(way.steps.toVector, way)
+  else if node.id.kind == "reboot" and node.id.title == rebootOnChange then None
+  else
+    untoldBefore(way).orElse(if way.inBlock
+        then way.steps.toVector.take(before).find(s -> s.at == way.at and shares(s.node, node))
+      else None)
+
+// Whether the change of `writer`, of another block at the same target, may be to what `node` declares: a
+// path both write, or one in the other's tree. A `directory` made or graded leaves what is in it, and
+// is itself left by what changes in it.
+private shares(writer: Node, node: Node) -> bool
+  val own = if node.id.kind == "recurse" then [node.id.title] else writesOf(node)
+  writesOf(writer).exists(w -> own.exists(p ->
+    p == w
+      or below(p, w) and (writer.id.kind != "directory" or removal(writer))
+      or below(w, p) and node.id.kind != "directory"))

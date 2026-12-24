@@ -5674,6 +5674,44 @@ stays out too, its `rescue` having run.
     `/` before its first `=` is a file, so `./a=b.json` names a file called so. A host the inventory
     lacks is an error. E0506 names the option.
 
+418. **A plan leaves out no step of an `at` block that the apply will run** (found 2026-12-24: the
+    load balancer's `put web1 back` was not in the plan, as its `unless` held while the server was not
+    out yet). Review with the user. Extends 260 and 398 to two hosts, and amends 398(d), 398(g) and
+    411(f) for them. (a) **One order.** A plan goes once through the host's resources in the order they
+    apply, each block in its place, and keeps what runs before each: `before` and `always` sections,
+    actions, those an earlier run left owed among them, and the steps of blocks, each with its host. A
+    block that begins a `try` is planned after that `try`'s `before`, as in the apply. So what the plan
+    foresees at one host counts at the other: a resource that changes, or may, by 260 fires into a
+    later block. (b) **What puts a resource in doubt.** In a block, everything the plan found as declared
+    is `*` after a step at the same target whose writes fettle does not know: a command, a package, a
+    service, any action, in the block itself too. A step whose writes are known does so where 260 says,
+    and where an earlier block or section writes what the resource declares. (c) **A question may be
+    about either host.** An `unless`, an `onlyIf`, a `waitFor` and the probe of a kind of the program are
+    in doubt in a block after any step at either host, and at the declaring host after any step of a
+    block. `creates` and `removes` are paths at their own host, so they follow (b). All that keeps a
+    command from running must still be in doubt (398c). (d) **Guards of other kinds** are asked again
+    when a block's turn comes, so in a block a resource they leave alone is `*` after a step before
+    the block, and so is an action on it. (e) **A block with only `*` lines** may begin its `try` and
+    may fire what follows it. (f) **`*` errs on the side of showing**: such a step may find nothing to
+    do. Nothing is in doubt where nothing runs, so a host with nothing to do still says `no changes`.
+    A command with `always = true` runs each time, so what follows it in a block is `*` each time. (g)
+    **The words**: `` its `unless` is asked again after `command take web1 out` ``, naming one step, the first
+    at the same host if there is one, and its host where that is the other. An action the declaring host
+    calls for says so, `run (file /srv/app at web1)`, where it said `pending from an earlier run`. (h)
+    **What stays unknown**: what other hosts of the run do at the target between this plan and the
+    block's turn, two names of the inventory for one machine, and a file an earlier block writes that a
+    kind with no path of its own, such as a `service`, looks at. There the apply may run what the plan
+    did not show, as in 398(d).
+
+419. **What a block lacks may be brought by an earlier step at its target** (found 2026-12-24: a guard
+    at lb1 whose program an earlier block at lb1 installs could not be planned). Review with the user.
+    Extends 229 and 411 across blocks. (a) While a run is planned, the resources that earlier blocks at
+    the same target have something to do on, or run an action on, and the steps there of the `before`
+    and `always` sections that run ahead, count as resources before those of the block: a program, a
+    user, a directory they may bring is waited for, and the plan says `not installed yet`. (b) Only what is at
+    that target counts, and only what comes before: a package at the declaring host brings nothing to
+    lb1, so a program that nothing there installs is still refused.
+
 390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
     Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
     it was refused by its `validate`, so the old one stayed, and the purge then deleted the old

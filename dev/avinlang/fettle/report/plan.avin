@@ -65,18 +65,24 @@ diffHunks(before: string, after: string) -> Vector[string] =
   renderUnified(diffLines(before, after), "", "", 0).lines.drop(2)
 
 // What an action line says: the action and why it runs; for one that may run (decision 260), the
-// resources that may change that would start it.
+// resources that may change that would start it, or that the guards of its own resource may let it run
+// (decision 418). A resource of the host that declares an `at` block is named with that host.
 private actionText(p: Plan, a: PlannedAction) -> string
-  if a.may
-    return s"${a.action} if ${a.sources.map(s -> resourceLabel(p.graph.nodes(s).id)).mkString(" or ")} changes"
+  val sources = a.callers.map(c -> s"${resourceLabel(c.id)} at ${c.host}")
+    ++ a.sources.map(s -> resourceLabel(p.graph.nodes(s).id))
+  val guarded = p.entries(a.target).guardedOff
+  if a.may and not guarded then return s"${a.action} if ${sources.mkString(" or ")} changes"
   val why = Buffer[string]()
-  if not a.sources.isEmpty
-    why += a.sources.map(s -> resourceLabel(p.graph.nodes(s).id)).mkString(", ")
+  if not sources.isEmpty then why += sources.mkString(", ")
   if a.pending then why += "pending from an earlier run"
-  s"${a.action} (${why.mkString("; ")})"
+  s"${a.action} (${why.mkString("; ")})${if guarded then ", if its guards then let it" else ""}"
 
-// What a resource that may change by what is applied before it may do: run, for a command.
-private mayWord(id: ResourceId) -> string = if id.kind == "command" then "may run" else "may change"
+// What a resource that may change by what is applied before it may do: run, for a command; wait, for a
+// `waitFor`.
+private mayWord(id: ResourceId) -> string = id.kind match
+  "command" -> "may run"
+  "waitFor" -> "may wait"
+  _ -> "may change"
 
 // What applying a resource would do, as the line of one that is not selected says it.
 private wouldDo(op: Op) -> string = op match
