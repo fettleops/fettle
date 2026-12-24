@@ -1,8 +1,8 @@
 module tests
 
 import dev.avinlang.fettle.kinds.{
-  BoolT, ContentT, DurationT, IntT, ModeT, PathT, PathWait, StringT, PortWait, UrlWait,
-  builtinKinds, commonFields, kindNamed, waitTargetOf
+  BoolT, ContentT, DurationT, IntT, LocalFileT, LocalTreeT, ModeT, PathT, PathWait, StringT,
+  PortWait, UrlWait, builtinKinds, commonFields, kindNamed, waitTargetOf
 }
 
 @test("phase 1's kinds are known by name, and nothing else is")
@@ -118,10 +118,23 @@ archiveSchema()
     "url source sha256 into creates owner group stripComponents",
   )
   assertEq(a.field("into").get.kind == PathT, true)
-  assertEq(a.field("source").get.kind == PathT, true)
+  assertEq(a.field("source").get.kind == LocalFileT, true)
   assertEq(a.field("creates").get.kind == PathT, true)
   assertEq(a.fields.exists(f -> f.secret), false)
   assertEq(a.actions.isEmpty, true)
+
+@test("every `source` is typed as a local file or tree, and no field of another name is")
+localFields()
+  assertEq(
+    builtinKinds.flatMap(
+      k -> k.fields.filter(
+        f -> f.name == "source" or f.kind == LocalFileT or f.kind == LocalTreeT
+      ).map(
+        f -> s"${k.name}.${f.name} ${if f.kind == LocalFileT then "file" else if f.kind == LocalTreeT then "tree" else "neither"}"
+      )
+    ).mkString(", "),
+    "file.source file, directory.source tree, archive.source file",
+  )
 
 @test("a file's title is a path, its mode a mode, and its content may hold a secret")
 fileSchema()
