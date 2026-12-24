@@ -583,6 +583,9 @@ class Engine(
   // Whether the connection was made again since the change now failing was cut off in it.
   private var rejoined = false
 
+  // Whether it could not be made again at once then, so that the next try is one after a pause.
+  private var unreached = false
+
   // Whether the connection was lost and could not be made again, and why it could not.
   private var severed = false
   private var severedBy = ""
@@ -1511,7 +1514,9 @@ class Engine(
   private endedThere() -> Option[string]
     if severed then return None
     if transport.renewable
-      if inTurn(() -> transport.renew()).isErr then return None
+      if inTurn(() -> transport.renew()).isErr
+        unreached = true
+        return None
       rejoined = true
     stepWord.toOption.flatMap(f ->
       withTimeout(60000.millis, _ -> transport.run(endStepScript(f), Array.empty[byte]())) match
@@ -1619,6 +1624,7 @@ class Engine(
     underway = None
     stepped = false
     rejoined = false
+    unreached = false
     tries = TryRuns(
       g,
       plan.owed.toBuffer(),
@@ -1983,7 +1989,8 @@ class Engine(
       cutOff = false
       return broken.map(e -> Failure(e.message, "", "", []))
     forget()
-    val back = if cutOff then renewed() else reconnect().isOk
+    val back = if cutOff and not unreached then renewed() else reconnect().isOk
+    unreached = false
     if not back then return lost()
     cutOff = false
     None

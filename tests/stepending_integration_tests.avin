@@ -42,7 +42,8 @@ private stepsOn(image: string, systemd: bool)
   val (target, name) = restartableOf(image, kh, "steps") match
     Some(x) -> x
     None -> return
-  val b = Box(target, name)
+  // Made anew where a test cuts the login user's connections.
+  var b = Box(target, name)
   defer b.done()
   // `apply` of `body` to the host, as root or as the login user.
   val applied = (body: Vector[string], become: string, more: Vector[string]) ->
@@ -95,12 +96,14 @@ private stepsOn(image: string, systemd: bool)
     cutLater + "echo run >>/opt/at/runs\nsleep 4\necho the disk is on fire >&2\nexit 7\n",
   )
   val (c5, t5) = applied(runs("cut", "sh /opt/at/cut", []), "Sudo", [])
+  b = Box(target, name)
   assertEq((image, c5, b.out("cat /opt/at/runs")), (image, 1, "run"), t5)
   assert(t5.contains("exited with status 7") and t5.contains("the disk is on fire"), t5)
   assert(not t5.contains("is not known"), t5)
   _ = b.out("cat >/opt/at/cut", cutLater + "sleep 4\necho done\n")
   val (c6, t6) = applied(runs("cut", "sh /opt/at/cut", []), "Sudo", [])
   assertEq((image, c6), (image, 0), t6)
+  b = Box(target, name)
   // One that handles a secret: its exit code too, and its output is on no disk meanwhile.
   _ = b.out(
     "cat >/opt/at/cut",
@@ -115,6 +118,7 @@ private stepsOn(image: string, systemd: bool)
     "Sudo",
     [],
   )
+  b = Box(target, name)
   assertEq((image, c7, b.out("cat /opt/at/found")), (image, 1, ""), t7)
   assert(t7.contains("exited with status 7") and not t7.contains("hunter2"), t7)
 
