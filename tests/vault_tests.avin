@@ -35,7 +35,7 @@ textOf(b: ByteBlock) -> string = string.fromUtf8(b.copy()).getOrElse("<not UTF-8
 bytesOf(hex: string) -> Array[byte]
   val out = Array.fill(hex.byteLength / 2, byte(0))
   for i in 0..<out.length
-    out(i) = byte(hex.slice(2 * i, 2 * i + 2).toInt(16))
+    out(i) = byte(hex.slice(2 * i, 2 * i + 2).parseInt(16).get)
   out
 
 // A new scratch directory.
@@ -237,9 +237,7 @@ vaultPlaintext()
   )
   assertEq(plainOf("dollars = \"$$5 and $$x $${y}\"\n"), "dollars=$5 and $x ${y}")
   assertEq(
-    plainOf(
-      "key = \"\"\"\n  -----BEGIN KEY-----\n  abc\n  -----END KEY-----\n  \"\"\"\nafter = \"x\"\n"
-    ),
+    plainOf("key = \"\"\"\n  -----BEGIN KEY-----\n  abc\n  -----END KEY-----\n  \"\"\"\nafter = \"x\"\n"),
     "key=-----BEGIN KEY-----\nabc\n-----END KEY-----|after=x",
   )
   assertEq(plainOf("q = \"a\\\"\\\"\\\"b\"\n"), "q=a\"\"\"b")
@@ -328,9 +326,12 @@ vaultPassphraseSources()
   assertEq(given(Sources(None, Some("echo from-echo"), None, typed)), "from-echo")
   // Missing, empty and failing sources are errors, not a fall to the next source.
   assertEq(
-    given(
-      Sources(Some(s"$dir/none"), None, Some("from-env"), typed)
-    ).startsWith("error: the vault passphrase file: "),
+    given(Sources(
+      Some(s"$dir/none"),
+      None,
+      Some("from-env"),
+      typed,
+    )).startsWith("error: the vault passphrase file: "),
     true,
   )
   fs.writeText(s"$dir/empty", "\n").getOrElse(())
@@ -339,16 +340,18 @@ vaultPassphraseSources()
     "error: the vault passphrase is empty",
   )
   assertEq(
-    given(
-      Sources(None, Some("exit 3"), Some("from-env"), typed)
-    ).startsWith("error: the vault passphrase command `exit 3` failed"),
+    given(Sources(
+      None,
+      Some("exit 3"),
+      Some("from-env"),
+      typed,
+    )).startsWith("error: the vault passphrase command `exit 3` failed"),
     true,
   )
   assertEq(given(Sources(None, None, Some(""), typed)), "error: the vault passphrase is empty")
   // Typed twice where it is confirmed; the two must agree. Other sources are not asked twice.
-  val differ: @sendable (string) -> Result[string, string] = q -> Ok(
-    if q == "Vault passphrase: " then "one" else "two"
-  )
+  val differ: @sendable (string) -> Result[string, string] =
+    q -> Ok(if q == "Vault passphrase: " then "one" else "two")
   assertEq(given(Sources(None, None, None, differ), true), "error: the two passphrases differ")
   assertEq(given(Sources(None, None, None, differ)), "one")
   assertEq(given(Sources(None, None, None, typed), true), "typed")
@@ -380,13 +383,10 @@ editor(dir: string, body: string) -> Editing
   Editing(s"sh $script", _ -> false)
 
 // Each line of the file `file`.
-linesOf(file: string) -> Vector[string] = fs.readText(file).getOrElse("").split("\n").filter(
-  l -> not l.isEmpty
-)
+linesOf(file: string) -> Vector[string] =
+  fs.readText(file).getOrElse("").split("\n").filter(l -> not l.isEmpty)
 
-@test(
-  "edit opens the plaintext in a private directory, seals the result afresh and leaves no plaintext"
-)
+@test("edit opens the plaintext in a private directory, seals the result afresh and leaves no plaintext")
 vaultEdit()
   val dir = scratch()
   val file = s"$dir/s.vault"
@@ -531,14 +531,12 @@ vaultChecked()
 @test("secret.vault's file is relative to the declaring file, and its arguments are two strings")
 vaultCheckedShapes()
   assertEq(
-    projectDiags(
-      [
-        (
-          "roles/web.fettle",
-          src(["role web()", "  file \"/a\"", "    content = secret.vault(\"x.vault\", \"db\")"]),
-        ),
-      ]
-    ),
+    projectDiags([
+      (
+        "roles/web.fettle",
+        src(["role web()", "  file \"/a\"", "    content = secret.vault(\"x.vault\", \"db\")"]),
+      ),
+    ]),
     "roles/web.fettle:3:28 E0250 `secret.vault` reads `roles/x.vault`, which does not exist",
   )
   assertEq(
@@ -563,33 +561,19 @@ vaultCheckedShapes()
     true,
   )
 
-@test(
-  "secret.vault evaluates to an opaque secret, and a name the vault lacks is an error at the call"
-)
+@test("secret.vault evaluates to an opaque secret, and a name the vault lacks is an error at the call")
 vaultEvaluated()
   val dir = vaultProject("api")
   val p = load(dir).ok.get
   val vaults = Vaults(dir, envSource("pw"), true)
-  val e = evaluate(
-    p.files,
-    "web1",
-    facts("debian12"),
-    x -> p.read(x),
-    p.templates,
-    x -> vaults.names(x),
-  )
+  val e =
+    evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates, x -> vaults.names(x))
   assertEq(e.diagnostics.length, 0)
   val graph = showGraph(e.graph)
   assertEq(graph, "1. file \"/etc/app/secret\"\n     content = (secret)\n     mode = 0o600\n")
   assertEq(graph.contains("k"), false)
-  val lacking = evaluate(
-    p.files,
-    "web1",
-    facts("debian12"),
-    x -> p.read(x),
-    p.templates,
-    _ -> Names(["db"]),
-  )
+  val lacking =
+    evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates, _ -> Names(["db"]))
   assertEq(
     lacking.diagnostics.map(d -> shown(d)),
     ["main.fettle:3:15 E0322 the vault `secrets.vault` holds no secret `api`"],
@@ -606,20 +590,12 @@ vaultEvaluated()
     unreadable.diagnostics.map(d -> shown(d)),
     ["main.fettle:3:15 E0323 the vault `secrets.vault` cannot be opened: no terminal"],
   )
-  val unopened = evaluate(
-    p.files,
-    "web1",
-    facts("debian12"),
-    x -> p.read(x),
-    p.templates,
-    _ -> Unopened,
-  )
+  val unopened =
+    evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates, _ -> Unopened)
   assertEq(unopened.diagnostics.length, 0)
   fs.removeDirAll(dir).getOrElse(())
 
-@test(
-  "a project's vaults are opened once each, and unattended without a passphrase they stay unopened"
-)
+@test("a project's vaults are opened once each, and unattended without a passphrase they stay unopened")
 vaultCache()
   val dir = vaultProject("db")
   val prompt = CountingPrompt("pw")
@@ -683,9 +659,7 @@ private vaultAt(file: string, mode: int = 0o644)
   fs.writeText(file, sealed(twoSecrets, "pw")).getOrElse(())
   fs.setPermissions(file, mode).getOrElse(())
 
-@test(
-  "decrypt writes the plaintext 0600, whatever the vault's mode was, and leaves nothing beside it"
-)
+@test("decrypt writes the plaintext 0600, whatever the vault's mode was, and leaves nothing beside it")
 decryptMode()
   val dir = scratch()
   val file = s"$dir/s.vault"

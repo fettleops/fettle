@@ -48,41 +48,41 @@ private pathProbe(path: string, wanted: Option[string]) -> Result[Command, strin
   Ok(
     Shell(
       s"p=$p\n" + "if [ -L \"$p\" ]; then\n"
-        + "  echo type=link\n"
-        + "  printf 'target=%s\\n' \"$(printf '%s' \"$(readlink \"$p\")\" | od -An -tx1 | tr -d ' \\n')\"\n"
-        + "elif [ -d \"$p\" ]; then\n"
-        + "  echo type=dir\n"
-        + stat
-        + "elif [ -f \"$p\" ]; then\n"
-        + "  echo type=file\n"
-        + stat
-        + "  s=$(wc -c <\"$p\")\n"
-        + "  s=${s##* }\n"
-        + "  printf 'size=%s\\n' \"$s\"\n"
-        + "  if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum <\"$p\")\n"
-        + "  elif command -v shasum >/dev/null 2>&1; then h=$(shasum -a 256 <\"$p\")\n"
-        + "  else h=$(openssl dgst -sha256 -r <\"$p\"); fi\n"
-        + "  h=${h%% *}\n"
-        + "  printf 'sha256=%s\\n' \"$h\"\n"
-        + content
-        + "elif [ -e \"$p\" ] || [ -h \"$p\" ]; then\n"
-        + "  echo type=other\n"
-        + "else\n"
-        + "  echo type=absent\n"
-        + "fi"
+      + "  echo type=link\n"
+      + "  printf 'target=%s\\n' \"$(printf '%s' \"$(readlink \"$p\")\" | od -An -tx1 | tr -d ' \\n')\"\n"
+      + "elif [ -d \"$p\" ]; then\n"
+      + "  echo type=dir\n"
+      + stat
+      + "elif [ -f \"$p\" ]; then\n"
+      + "  echo type=file\n"
+      + stat
+      + "  s=$(wc -c <\"$p\")\n"
+      + "  s=${s##* }\n"
+      + "  printf 'size=%s\\n' \"$s\"\n"
+      + "  if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum <\"$p\")\n"
+      + "  elif command -v shasum >/dev/null 2>&1; then h=$(shasum -a 256 <\"$p\")\n"
+      + "  else h=$(openssl dgst -sha256 -r <\"$p\"); fi\n"
+      + "  h=${h%% *}\n"
+      + "  printf 'sha256=%s\\n' \"$h\"\n"
+      + content
+      + "elif [ -e \"$p\" ] || [ -h \"$p\" ]; then\n"
+      + "  echo type=other\n"
+      + "else\n"
+      + "  echo type=absent\n"
+      + "fi"
     )
   )
 
 // What is at a path, as the probe found it.
 private data Found(
-    kind: string,
-    mode: long,
-    owner: string,
-    group: string,
-    size: long,
-    sha256: string,
-    target: string,
-    content: Option[string],
+  kind: string,
+  mode: long,
+  owner: string,
+  group: string,
+  size: long,
+  sha256: string,
+  target: string,
+  content: Option[string],
 )
 
 // The probe's output for a path read into what it found; a probe that failed is an error.
@@ -98,7 +98,7 @@ private foundIn(p: Probed) -> Result[Found, string]
   val kind = p.value("type")
   if kind.isEmpty then return Err("the probe printed no type")
   val attrs = p.value("attrs").split(' ').filter(w -> w.nonEmpty)
-  val mode = if attrs.length > 0 then attrs(0).toLongOption(8).getOrElse(-1) else -1
+  val mode = if attrs.length > 0 then attrs(0).parseLong(8).getOrElse(-1) else -1
   val owner = if attrs.length > 1 then attrs(1) else ""
   val group = if attrs.length > 2 then attrs(2) else ""
   val target = encoding.fromHex(p.value("target")) match
@@ -110,7 +110,7 @@ private foundIn(p: Probed) -> Result[Found, string]
       mode,
       owner,
       group,
-      p.value("size").toLongOption().getOrElse(-1),
+      p.value("size").toLongOption.getOrElse(-1),
       p.value("sha256"),
       target,
       p.rest,
@@ -165,8 +165,8 @@ private kindWords(kind: string) -> string = kind match
 // The owner and group of `node` as the plan writes them: `owner root:root`, `owner root`, `group
 // adm`, or nothing.
 private ownership(
-    owner: Option[string],
-    group: Option[string],
+  owner: Option[string],
+  group: Option[string],
 ) -> Option[string] = (owner, group) match
   (Some(o), Some(g)) -> Some(s"owner $o:$g")
   (Some(o), None) -> Some(s"owner $o")
@@ -206,11 +206,11 @@ private declaredAttributes(node: Node) -> Vector[string]
 // The script lines that give `target` (a shell word) the declared owner, group and mode, or, for
 // the ones not declared, those of what is replaced (`f`) when there is one, else `fallback` mode.
 private attributeLines(
-    node: Node,
-    target: string,
-    f: Option[Found],
-    fallback: long,
-    root: bool,
+  node: Node,
+  target: string,
+  f: Option[Found],
+  fallback: long,
+  root: bool,
 ) -> Result[string, string]
   val out = StringWriter()
   val owner = text(node, "owner").orElse(
@@ -230,9 +230,9 @@ private attributeLines(
 
 // The script lines that set only the attributes in `changes` on `target`.
 private changedAttributeLines(
-    node: Node,
-    target: string,
-    changes: Vector[FieldChange],
+  node: Node,
+  target: string,
+  changes: Vector[FieldChange],
 ) -> Result[string, string]
   val out = StringWriter()
   val owner = changes.exists(c -> c.field == "owner")

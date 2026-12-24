@@ -17,8 +17,10 @@ avin build . -o fettle
 ```
 
 On Debian, libsodium is `libsodium-dev`. fettle depends on
-[avin-lang/parsing](https://github.com/avin-lang/parsing) 0.6.0 for its parsing of token streams,
-and on [avin-lang/ssh](https://github.com/avin-lang/ssh) for its SSH transport.
+[avin-lang/parsing](https://github.com/avin-lang/parsing) for its parsing of token streams, on
+[avin-lang/json](https://github.com/avin-lang/json), and on
+[avin-lang/ssh](https://github.com/avin-lang/ssh) for its SSH transport. `avin.hocon` names the
+version of each, and the Avin version fettle is written for.
 
 ## Tests
 
