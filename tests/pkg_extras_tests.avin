@@ -137,6 +137,28 @@ holdDnf()
     "dnf versionlock delete nginx\ndnf remove -y nginx",
   )
 
+@test("a transaction that fails gives back the hold lifted for it, and one that succeeds is left alone")
+holdAfterFailure()
+  val dir = stubHost("hold-failure")
+  val log = s"$dir/log"
+  val n = pkg("nginx", 1, [("version", StrV("1.2")), ("hold", BoolV(true))])
+  val ctx = contextOn("rocky93", graphOf([n]))
+  val d = deltaFor(n, ctx, "installed:nginx=installed 1.0-1\nheld:nginx=\n")
+  val steps = PackageProvider().together([(n, d)], ctx).ok.get
+  assertEq(
+    shownOf(steps),
+    "dnf versionlock delete nginx\ndnf install -y nginx-1.2\ndnf versionlock add nginx",
+  )
+  for (code, ran) in [
+    (0, "install -y nginx-1.2\n"),
+    (3, "install -y nginx-1.2\nversionlock add nginx\n"),
+  ]
+    _ = fs.writeText(log, "")
+    val dnf = s"dnf() { echo \"$$*\" >>${sq(log)}; [ \"$$1\" != install ] || return $code; }\n"
+    assertEq(shOut(s"$dnf(\n${steps(1).script}\n)\necho $$?"), s"$code\n")
+    assertEq(textAt(log), ran)
+  _ = fs.removeDirAll(dir)
+
 @test("the versionlock plugin declared in the program lets a hold be planned, and comes first")
 holdDnfPlugin()
   val plugin = pkg("python3-dnf-plugin-versionlock", 2)

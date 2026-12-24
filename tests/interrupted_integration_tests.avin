@@ -11,7 +11,7 @@ import dev.avinlang.fettle.cli.{apply as applyCommand}
 
 import dev.avinlang.fettle.engine.{Applied, Engine, Plan, builtinProvider, locked}
 import dev.avinlang.fettle.facts.{gather}
-import dev.avinlang.fettle.graph.{Graph, Node, StrV}
+import dev.avinlang.fettle.graph.{Graph, Node, PathV, StrV}
 
 import dev.avinlang.fettle.transport.{
   BecomeTransport, Ran, RenewableTransport, SshTarget, Sudo, Transport, TransportError, connectSsh
@@ -247,3 +247,47 @@ interruptedDebian() = interruptedOn("debian12")
 
 @test("ssh target: applies killed midway on alpine3 end as declared when run again")
 interruptedAlpine() = interruptedOn("alpine3")
+
+// The install of a package from a file on a container of `image` killed twice, `begins` starting the
+// manager's line in its script: with fettle's step just before the manager is run, and the manager's
+// processes `names` as the newer version is installed. Neither leaves a scratch directory.
+private interruptedFileOn(image: string, begins: string, names: string, files: string)
+  val h = fileHost(image, "cutfile") match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  _ = h.sh("mkdir -p /opt/it; ! command -v apt-get || apt-get update; ! command -v rpm || rpm --import /srv/acme/key.asc")
+  val tarry = (version: string) -> resourceOf(
+    "package",
+    "fettle-tarry",
+    [("path", PathV(s"$acmeDir/${files.replace("VERSION", version)}"))],
+  )
+  val scratch = () -> h.sh("find /var/tmp /tmp -name 'fettle.*' -o -name '.fettle.*'")
+  killedAndRerun(h.target, tarry("1.0"), begins, "kill -9 $$; exit 1\n")
+  assertEq((h.sh("cat /usr/share/fettle-tarry/version").startsWith("1.0"), scratch()), (true, ""))
+  _ = h.sh("rm -f /run/fettle-tarry")
+  killedAndRerun(h.target, tarry("1.1"), begins, killOnce("/run/fettle-tarry", names))
+  assertEq((h.sh("cat /usr/share/fettle-tarry/version").startsWith("1.1"), scratch()), (true, ""))
+  assertEq(h.sh("! command -v dpkg >/dev/null || dpkg --audit"), "")
+
+@test(
+    "ssh target: a package file's install killed midway on debian12 is finished by the next apply",
+    timeout: 900,
+)
+interruptedDeb() = interruptedFileOn(
+  "debian12",
+  "DEBIAN_FRONTEND=noninteractive apt-get install",
+  "dpkg|apt-get",
+  "fettle-tarry_VERSION-1_all.deb",
+)
+
+@test(
+    "ssh target: a package file's install killed midway on rocky9 is finished by the next apply",
+    timeout: 900,
+)
+interruptedRpm() = interruptedFileOn(
+  "rocky9",
+  "dnf install",
+  "dnf",
+  "signed/fettle-tarry-VERSION-1.noarch.rpm",
+)

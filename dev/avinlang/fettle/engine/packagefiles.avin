@@ -170,7 +170,8 @@ packageHead(bytes: Vector[byte], format: string) -> Result[(Vector[byte], bool),
 // that architecture, and `hostarch` its own; `have <name> <arch> <version>` prints the installed
 // version, that very one where several are installed; `order <installed> <version>` prints `older`,
 // `same` or `newer`, as the installed one is; and `sign <file>` prints `ok`, `unsigned`, `untrusted`
-// (signed with a key the host's rpm does not have) or `bad`.
+// (signed with a key the host's rpm does not have), `bad`, or `busy` where another program holds rpm's
+// lock for longer than the script's `patience`, in seconds.
 private fileTools(format: string) -> string
   val plain = "plain() { case \"$1\" in *[!A-Za-z0-9._+~^:\\ -]*) ;; *' '*' '*) printf '%s\\n' \"$1\" ;; esac; }\n"
   if format == "deb" then plain
@@ -210,14 +211,27 @@ private fileTools(format: string) -> string
     + "  [ \"$c\" != 0 ] || c=$(part \"${x##*-}\" \"${y##*-}\")\n"
     + "  case \"$c\" in -1) echo older ;; 0) echo same ;; *) echo newer ;; esac\n"
     + "}\n"
+    // What a command of rpm's says goes into `k` and its status into `r`. rpm 6 reads the keys it trusts
+    // under its database's lock, and while another program holds that it knows none.
+    + "asked() {\n"
+    + "  w=0\n"
+    + "  while :; do\n"
+    + "    r=0; k=$(LC_ALL=C \"$@\" 2>&1) || r=$?\n"
+    + "    case \"$k\" in *'transaction lock on'*) ;; *) return 0 ;; esac\n"
+    + "    [ \"$w\" -lt \"$patience\" ] || return 0\n"
+    + "    sleep 1; w=$((w + 1))\n"
+    + "  done\n"
+    + "}\n"
     + "sign() {\n"
-    + "  k=$(LC_ALL=C rpmkeys -K \"$1\" 2>&1)\n"
+    + "  asked rpmkeys -K \"$1\"\n"
     + "  case \"$k\" in\n"
-    + "    *DIGESTS*) echo bad ;;\n"
-    + "    *'signatures OK') if rpmkeys --define '_pkgverify_level signature' -K \"$1\" >/dev/null 2>&1; then echo ok; else echo bad; fi ;;\n"
-    + "    *'digests OK') echo unsigned ;;\n"
-    + "    *) case \"$(LC_ALL=C rpmkeys -Kv \"$1\" 2>&1)\" in *NOKEY*) echo untrusted ;; *) echo bad ;; esac ;;\n"
+    + "    *'transaction lock on'*) echo busy; return 0 ;;\n"
+    + "    *DIGESTS*) echo bad; return 0 ;;\n"
+    + "    *'signatures OK') asked rpmkeys --define '_pkgverify_level signature' -K \"$1\"; [ \"$r\" != 0 ] || { echo ok; return 0; } ;;\n"
+    + "    *'digests OK') echo unsigned; return 0 ;;\n"
+    + "    *) asked rpmkeys -Kv \"$1\" ;;\n"
     + "  esac\n"
+    + "  case \"$k\" in *'transaction lock on'*) echo busy ;; *NOKEY*) echo untrusted ;; *) echo bad ;; esac\n"
     + "}\n"
 
 // The lines that fetch the shell word `url` into `"$f"` with what the host has, leaving what the
@@ -226,6 +240,7 @@ private getLines(url: string) -> string =
   "rc=0\n"
     + s"if command -v curl >/dev/null 2>&1; then e=$$( { ${fetchLine("curl", url, "f")}; } 2>&1) || rc=$$?\n"
     + s"else e=$$( { ${fetchLine("wget", url, "f")}; } 2>&1) || rc=$$?; fi\n"
+    + "[ \"$rc\" = 0 ] || [ -n \"$e\" ] || e=\"the program that fetches it exited with status $rc\"\n"
 
 // The host's record of the package `name`, on a host whose files are under `root`.
 private recordOf(name: string, root: string) -> string = s"$root/var/lib/fettle/packages/$name"
@@ -246,8 +261,10 @@ private packageFileProbe(
     ctx: Context,
 ) -> Result[Command, string]
   val out = StringWriter()
-  out.write("export LC_ALL=C\n")
+  // A plan waits only briefly for another program at work, as the step checks the signature again.
+  out.write("export LC_ALL=C\npatience=5\n")
   out.write(fileTools(pf.format))
+  val checked = if pf.signed then "[ -z \"$m\" ] || s=$(sign \"$f\")\n" else ""
   out.write(s"n=${quote(name)?}\nd=; f=; m=; s=\n")
   out.write("trap '[ -z \"$d\" ] || rm -rf \"$d\"' EXIT\n")
   val scratch = (where: string) ->
@@ -268,14 +285,14 @@ private packageFileProbe(
       out.write(scratch("/tmp"))
       out.write("base64 -d >\"$f\" || exit 1\nm=$(meta \"$f\")\n")
       // The head has no payload to check, but rpm says of its header whether it has the key.
-      if pf.format == "rpm" then out.write(
-        if signed then "case \"$(rpm -qp \"$f\" 2>&1)\" in *NOKEY*) s=untrusted ;; *) s=ok ;; esac\n" else "s=unsigned\n"
+      if pf.format == "rpm" and pf.signed then out.write(
+        if signed then "asked rpm -qp \"$f\"\ncase \"$k\" in *'transaction lock on'*) s=busy ;; *NOKEY*) s=untrusted ;; *) s=ok ;; esac\n" else "s=unsigned\n"
       )
     HostPackage(p) ->
       val q = quote(p)?
       out.write(s"[ -f $q ] || { echo file=missing; exit 0; }\nf=$q\n")
       out.write(hashed)
-      out.write("m=$(meta \"$f\"); [ -z \"$m\" ] || s=$(sign \"$f\")\n")
+      out.write("m=$(meta \"$f\")\n" + checked)
     WebPackage(url) ->
       val fetcher = "command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || { echo file=nofetcher; exit 0; }\n"
       val fetch = "i=$(have \"$n\"); echo \"file-installed=$i\"\n"
@@ -300,7 +317,7 @@ private packageFileProbe(
             "[ \"$rc\" = 0 ] || { echo file=failed; echo \"file-error=$(printf '%s\\n' \"$e\" | tail -n 1)\"; exit 0; }\n"
           )
           out.write(hashed)
-          out.write("m=$(meta \"$f\"); [ -z \"$m\" ] || s=$(sign \"$f\")\nfi\n")
+          out.write("m=$(meta \"$f\")\n" + checked + "fi\n")
   out.write("[ -n \"$m\" ] || { echo file=bad; exit 0; }\n")
   out.write("set -- $m\n")
   out.write(
@@ -445,6 +462,8 @@ private packageFileDelta(
           if q.value("file-sign") != "untrusted" then return Err(why)
           leftToEarlier(node, ctx, keyLack(pf.shown), why)?
           Ok(change(version, " (its signing key is not trusted yet)", true))
+        None if q.value("file-sign") == "busy" ->
+          Ok(change(version, " (its signature is checked once rpm's lock is free)", false))
         None -> Ok(change(version, "", false))
     other -> Err(s"the probe printed nothing of `${pf.shown}`")
 
@@ -462,7 +481,7 @@ private packageFileStep(
   val name = node.id.title
   val shown = quote(pf.shown)?
   val out = StringWriter()
-  out.write("set -e\n")
+  out.write(s"set -e\npatience=${lockWait(resourceTimeout(node))}\n")
   out.write(fileTools(pf.format))
   out.write("stop() { printf 'fettle: %s\\n' \"$1\" >&2; exit 1; }\n")
   out.write(s"n=${quote(name)?}\nu=$shown\n")
@@ -502,6 +521,9 @@ private packageFileStep(
   if pf.format == "rpm" and pf.signed
     out.write("case \"$(sign \"$f\")\" in\n  ok) ;;\n")
     out.write("  unsigned) stop \"$u is not signed, and gpgcheck = false is not declared\" ;;\n")
+    out.write(
+      "  busy) stop \"rpm can't create transaction lock on its database: another program holds it\" ;;\n"
+    )
     out.write("  untrusted) stop \"$u is signed with a key the host's rpm does not trust\" ;;\n")
     out.write("  *) stop \"the signature or a digest of $u is wrong\" ;;\nesac\n")
   // The file of a URL is read here for the first time where the plan did not fetch it.

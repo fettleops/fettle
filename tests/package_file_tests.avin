@@ -190,6 +190,11 @@ fileSigned()
     fileNeeds(rpm, "rocky93", acmeRead(["file-sign=bad"])),
     "error: the signature or a digest of `/p/acme.rpm` is wrong: the file is damaged or was changed",
   )
+  // Another program holds the lock rpm reads its keys under: the step waits for it, then checks.
+  assertEq(
+    fileNeeds(rpm, "rocky93", acmeRead(["file-sign=busy"])),
+    "+ install 1.1-1 from /p/acme.rpm (its signature is checked once rpm's lock is free)",
+  )
   // One that is installed already is left alone, whatever its signature.
   assertEq(
     fileNeeds(
@@ -279,4 +284,106 @@ fileInstalls()
       acmeRead(["file-sign=unsigned"]),
     ),
     "check /p/acme.rpm and run dnf install -y --setopt=localpkg_gpgcheck=0 acme.rpm",
+  )
+
+@test("the checker places each fault of a package's file at its field (E0415 to E0419)")
+fileFaultPlaces()
+  val at = (fields: Vector[string]) -> baseDiags(["package \"acme\""] ++ fields.map(f -> s"  $f"))
+  val sum = s"sha256 = \"$someSha\""
+  assertEq(at(["path = \"/srv/acme.deb\"", sum]), "")
+  assertEq(
+    at(["path = \"/srv/acme.deb\"", "url = \"https://example.com/acme.deb\"", sum]),
+    "main.fettle:4:5 E0415 a package is installed from one file, and this one names `path` and `url`",
+  )
+  // The second of them as the kind lists them, wherever it is written.
+  assertEq(
+    at([sum, "url = \"https://example.com/acme.deb\"", "path = \"/srv/acme.deb\""]),
+    "main.fettle:4:5 E0415 a package is installed from one file, and this one names `path` and `url`",
+  )
+  val apk = "fettle installs a package from a .deb file (apt) or an .rpm file (dnf, zypper), and not with apk: there, install it by name from a repository"
+  assertEq(at(["path = \"/srv/acme.apk\""]), s"main.fettle:3:5 E0416 $apk")
+  assertEq(at(["after = []", "path = \"/srv/acme.apk\""]), s"main.fettle:4:5 E0416 $apk")
+  // The end of a computed path is enough to tell.
+  assertEq(
+    at(["path = \"/srv/${\"acme\"}.apk\""]),
+    s"main.fettle:3:5 E0416 $apk",
+  )
+  assertEq(
+    at(["url = \"https://example.com/acme.deb\""]),
+    "main.fettle:3:5 E0417 a package's `url` needs `sha256` or `sha256From`; only an .rpm file, whose signature is checked, may do without",
+  )
+  assertEq(
+    at(["path = \"/srv/acme.deb\"", "gpgcheck = false"]),
+    "main.fettle:4:5 E0418 `gpgcheck` is for an .rpm file: a .deb file carries no signature that apt checks",
+  )
+  assertEq(
+    at(["path = \"/srv/acme.deb\"", "version = \"latest\""]),
+    "main.fettle:4:5 E0419 a package installed from a file has the file's version, so it cannot be `version = \"latest\"`",
+  )
+  assertEq(at(["path = \"/srv/acme.deb\"", "version = \"1.0-1\""]), "")
+  assertEq(at(["version = \"latest\""]), "")
+
+// What a package installed from /p/acme.deb needs in a plan where `first`, before it, is still to
+// apply, and the probe printed `lines` of the file.
+private afterMaker(first: Node, lines: Vector[string]) -> string
+  val deb = pkg("acme", 2, [("path", PathV("/p/acme.deb"))])
+  val ctx = contextOn("debian12", graphOf([first, deb]))
+  ctx.toApply += first.id
+  val outputs = [Output(0, "index-age=5\n", ""), Output(0, lines.mkString("\n") + "\n", "")]
+  PackageProvider().delta(deb, outputs, ctx) match
+    Ok(d) -> s"${opMark(d.op)} ${d.summary}${if d.waits then ", waits" else ""}"
+    Err(e) -> s"error: $e"
+
+@test("a package waits for the file an earlier resource puts at its path, there already or not")
+fileFromEarlier()
+  val makers = [
+    node("file", "/p/acme.deb", 1),
+    node("download", "/p/acme.deb", 1),
+    node("symlink", "/p/acme.deb", 1),
+    node("directory", "/p", 1, [("source", PathV("/project/p"))]),
+  ]
+  val there = acmeRead(["file-installed=1.1-1", "file-order=same"])
+  for m in makers
+    assertEq(
+      (m.id.kind, afterMaker(m, ["file=missing"])),
+      (m.id.kind, "+ install from /p/acme.deb (not on the host yet), waits"),
+    )
+    assertEq(
+      (m.id.kind, afterMaker(m, there)),
+      (
+        m.id.kind,
+        "~ 1.1-1 -> the file's version from /p/acme.deb (once the file there is replaced), waits",
+      ),
+    )
+  // What is there may be no package yet, or one for another machine.
+  assertEq(
+    afterMaker(makers(0), ["file=bad"]),
+    "+ install from /p/acme.deb (once the file there is replaced), waits",
+  )
+  // These put no file at the path.
+  for m in [
+    node("directory", "/p", 1),
+    node("file", "/p/other.deb", 1),
+    node("file", "/p/acme.deb", 1, [("present", BoolV(false))]),
+  ]
+    assertEq(
+      (m.id.shown, afterMaker(m, ["file=missing"])),
+      (m.id.shown, "error: there is no file `/p/acme.deb` on the host"),
+    )
+    assertEq((m.id.shown, afterMaker(m, there)), (m.id.shown, "= "))
+
+@test("a hold dnf has on a package is kept when a file changes it, though the program names none")
+fileKeepsLock()
+  val rpm = acmeFile("rpm")
+  val probe = probeText(PackageProvider(), rpm, contextOn("rocky93", graphOf([rpm])))
+  assertEq(probe.contains("versionlock list"), true)
+  val older = acmeRead(["file-sign=ok", "file-installed=1.0-1", "file-order=older"])
+  assertEq(
+    fileSteps(rpm, "rocky93", "held:acme=\n", older),
+    "dnf versionlock delete acme\ncheck /p/acme.rpm and run dnf install -y --setopt=localpkg_gpgcheck=1 acme.rpm\ndnf versionlock add acme",
+  )
+  // A host without the command holds nothing.
+  assertEq(
+    fileSteps(rpm, "rocky93", "versionlock=missing\n", older),
+    "check /p/acme.rpm and run dnf install -y --setopt=localpkg_gpgcheck=1 acme.rpm",
   )

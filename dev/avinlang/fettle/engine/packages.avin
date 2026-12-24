@@ -154,9 +154,14 @@ private wantedHold(node: Node) -> Result[Option[bool], string] = node.field("hol
   Some(BoolV(b)) -> Ok(Some(b))
   Some(other) -> Err(s"a package's `hold` is true or false, not `${other.shown}`")
 
-// Whether any package of the graph `ctx` holds sets `hold`, so that dnf's probe reads its locks.
-private anyHold(ctx: Context) -> bool =
-  ctx.graph.exists(g -> g.nodes.exists(n -> n.id.kind == "package" and n.field("hold").isDefined))
+// Whether dnf's probe reads its locks: when a package of the graph `ctx` holds sets `hold`, or is
+// installed from a file, which dnf4 installs past a lock that then names another version, and dnf5
+// refuses to.
+private readsLocks(ctx: Context) -> bool = ctx.graph.exists(
+  g -> g.nodes.exists(
+    n -> n.id.kind == "package" and (n.field("hold").isDefined or namesFile(n))
+  )
+)
 
 // The package that gives dnf4 its `versionlock` command; dnf5 has the command itself.
 val versionlockPlugin: string = "python3-dnf-plugin-versionlock"
@@ -614,7 +619,7 @@ class PackageProvider(val root: string = ""): Provider
     val words = wordsOf(packageNames(node, ctx))?
     val text = m match
       Apt -> aptProbe(words, root)
-      Dnf -> dnfProbe(declaredStates(node, ctx), anyHold(ctx))
+      Dnf -> dnfProbe(declaredStates(node, ctx), readsLocks(ctx))
       Apk -> apkProbe(words, root)
       Pacman -> pacmanProbe(declaredStates(node, ctx), root)
       Zypper -> zypperProbe(declaredStates(node, ctx), root)
