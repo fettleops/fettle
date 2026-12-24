@@ -5,6 +5,7 @@ import avin.process
 import dev.avinlang.fettle.cli.{getAnswer, updateAnswer, vendorAnswer}
 import dev.avinlang.fettle.eval.{evaluate}
 import dev.avinlang.fettle.graph.{showGraph}
+import dev.avinlang.fettle.localfile.{Lack}
 
 import dev.avinlang.fettle.pkg.{
   Manifest, SumEntry, Version, cacheKey, gitUrl, nameOfUrl, parseManifest, parseSum, parseVersion,
@@ -728,7 +729,17 @@ pathEscapesEvaluated()
   )
   val p = loaded(root, cache)
   assertEq(p.read("esc@v1.0.0/files/ok.txt"), Some("ok\n"))
-  assertEq(p.lacks("esc@v1.0.0/../secret.txt"), Some("is outside the package"))
+  assertEq(
+    p.lack("esc@v1.0.0/../secret.txt", false),
+    Some(Lack("is outside the package", "")),
+  )
+  // What a run reads a `source` with is held to the same.
+  assertEq(
+    p.bytes("esc@v1.0.0/../secret.txt").map(b -> b.length),
+    Err("it is outside the package"),
+  )
+  assertEq(p.tree("esc@v1.0.0/..").map(t -> t.length), Err("it is outside the package"))
+  assertEq(p.bytes("esc@v1.0.0/files/ok.txt").map(b -> b.length), Ok(3))
   // Given a path inside the package, the role evaluates; its `source` is the package's own file.
   _ = fs.writeText(
     s"$root/site.fettle",
@@ -746,7 +757,7 @@ pathEscapesEvaluated()
     "import esc.{use}\n\ngroup web\n  host web1 at \"203.0.113.10\"\n\napply all -> use(\"files\")\n",
   )
   val g = graphOfProject(root, cache)
-  assertEq(g.contains(s"source = ${cachedOf(root, cache, esc)}/files/ok.txt"), true)
+  assertEq(g.contains("source = esc@v1.0.0/files/ok.txt"), true)
   assertEq(g.contains("content = \"ok\\n\""), true)
   assertEq(g.contains("content = \"the package's\\n\""), true)
   done(dir)
@@ -772,7 +783,18 @@ packageLinks()
   val cache = s"$dir/cache"
   assertEq(getAnswer([s"$dir/lnk.git@1.0.0", "--dir", root], cache).code, 0)
   val p = loaded(root, cache)
-  assertEq(p.lacks("lnk@v1.0.0/out/hosts"), Some("leads out of the package through a link"))
+  assertEq(
+    p.lack("lnk@v1.0.0/out/hosts", false),
+    Some(Lack("leads out of the package through a link", "")),
+  )
+  assertEq(
+    p.bytes("lnk@v1.0.0/out/hosts").map(b -> b.length),
+    Err("it leads out of the package through a link"),
+  )
+  assertEq(
+    p.tree("lnk@v1.0.0/out").map(t -> t.length),
+    Err("it leads out of the package through a link"),
+  )
   assertEq(p.read("lnk@v1.0.0/out/hosts"), None)
   assertEq(getAnswer([s"$dir/lnk.git@2.0.0", "--dir", root], cache).code, 0)
   assertEq(
