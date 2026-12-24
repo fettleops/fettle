@@ -1,6 +1,7 @@
 module tests
 
 import avin.fs
+import avin.time
 
 import dev.avinlang.fettle.engine.{
   LostEnded, LostNotBegun, LostOver, LostStep, LostUnknown, Running, earlierScript, earlierText,
@@ -104,6 +105,16 @@ readAfterwards()
   assertEq(said(asked(sq(s"$dir/none"), "a")), "unknown")
   _ = local(stepScript(Running(f, "c"), "kill -9 $fettle_m"))
   assertEq(said(asked(f, "c")), "unknown")
+  _ = fs.removeDirAll(dir)
+
+@test("where what waits for a step is killed with it, nothing holds the connection open until its time is up")
+killedLetsGo()
+  val dir = scratchDir("step-killed")
+  val f = sq(s"$dir/step")
+  val script = stepScript(Running(f, "a", left = Some(40)), "echo out\nkill -9 $fettle_m\nexit 1")
+  val began = time.monotonic()
+  assertEq(shOut(s"sh -c ${sq(script)} | cat"), "out\n")
+  assert((time.monotonic() - began).toSeconds < 30, "its output stayed open")
   _ = fs.removeDirAll(dir)
 
 @test("the output of a step that handles a secret is in no file, and its exit code is still known")

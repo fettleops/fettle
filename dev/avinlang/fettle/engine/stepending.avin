@@ -92,6 +92,9 @@ private val endingFunctions: string = raw"""
 // lets what it left behind go on. `fettle_watch` ends it when its time is up, whether or not fettle is
 // still there; its `sleep` is killed with -9, as a signal it could catch is lost where it has not begun yet. `fettle_group` makes the cgroup of the step below the one the login is in: with cgroup
 // v2, or in systemd's own hierarchy of v1. It prints nothing where none can be made or entered.
+//
+// The step and what waits for it run as `( … )`, not as a function given redirections: for one of those a
+// shell keeps copies of what it redirects, and whoever has a copy of a pipe keeps the connection open.
 private val stepFunctions: string = raw"""
   fettle_group() (
     while IFS= read -r l; do
@@ -137,7 +140,7 @@ private val stepFunctions: string = raw"""
     ( umask 077; { echo "$$fettle_m $$fettle_b$${fettle_time:+ $(($(date +%s) + fettle_time))}"
       [ -z "$$fettle_g" ] || echo "group:$$fettle_g"
       [ -z "$$fettle_keep" ] || echo keep; } >"$$fettle_step" ) 2>/dev/null
-    fettle_body <&3 3<&- 5>&- 6>&- 7>&- &
+    ( fettle_body ) <&3 3<&- 5>&- 6>&- 7>&- &
     fettle_c=$!
     { echo "child:$$fettle_c" >>"$$fettle_step"; } 2>/dev/null
     fettle_w=
@@ -157,7 +160,7 @@ private val stepFunctions: string = raw"""
     rm -f "$$fettle_step" "$$fettle_step.code" "$$fettle_step.out" "$$fettle_step.err" "$$fettle_step.over" "$$fettle_step.id" 2>/dev/null
     ( umask 077; echo "$$fettle_id" >"$$fettle_step.id" ) 2>/dev/null
     exec 3<&0 6>&1 7>&2
-    fettle_r=$({ { fettle_main 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
+    fettle_r=$({ { ( fettle_main ) 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
     case $$fettle_r in ''|*[!0-9]*) fettle_r=124 ;; esac
     exit "$$fettle_r"
   }
