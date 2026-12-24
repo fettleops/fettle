@@ -174,7 +174,8 @@ private val sinceFunction: string = [
   "  set -f",
   "  if [ -r \"/proc/$1/stat\" ]; then",
   "    IFS= read -r l <\"/proc/$1/stat\" || exit 0",
-  "    set -- $l",
+  // A program's name, the second field, may hold spaces.
+  "    set -- - - ${l##*) }",
   "    [ \"$3\" = Z ] || { shift 21; printf %s \"$1\"; }",
   "  else",
   "    case $(ps -o stat= -p \"$1\") in ''|Z*) exit 0 ;; esac",
@@ -199,21 +200,6 @@ val runningFunction: string = sinceFunction
     ") 2>/dev/null",
   ].mkString("\n")
 
-// The lines put before the script of a step: they write in `file`, a shell word, the process that
-// runs it and when that started (`sinceFunction`), and, where `scratch`, make
-// `mktemp` add each path it makes. A later run, or this one connected again, then waits for the step to
-// end and removes what it left (`leftoverLines`). `input` is the length of the step's input, in bytes
-// (`takeInput`), and `left` how many seconds the step has before fettle gives it up, which the file says
-// as a time by the host's clock. Where the file cannot be written nothing is.
-stepPrologue(file: string, scratch: bool, input: int, left: Option[long] = None) -> string
-  val until = left.map(n -> s" $$(($$(date +%s) + $n))").getOrElse("")
-  val begun = s"fettle_input=$input\nfettle_step=$file\n$sinceFunction\n"
-    + s"( umask 077; echo $$$$ \"$$(fettle_since $$$$)\"$until >\"$$fettle_step\" ) 2>/dev/null || :\n"
-  if not scratch then begun
-  else begun
-    + "mktemp() { fettle_t=$(command mktemp \"$@\") || return; "
-    + "{ printf '%s\\n' \"$fettle_t\" >>\"$fettle_step\"; } 2>/dev/null || :; printf '%s\\n' \"$fettle_t\"; }\n"
-
 // The shell function that removes the lock file it is given where no process has it open, as a program
 // that takes its lock by making a file does for as long as it holds it. Only Linux tells, in `/proc`;
 // elsewhere the file stays.
@@ -225,63 +211,26 @@ val freeLockFunction: string = [
   "}",
 ].mkString("\n")
 
-// The shell function that ends the process of the number it is given and every process it started, and
-// those they started: asked to end, and killed five seconds later where they have not. Linux tells
-// who started what in `/proc`; elsewhere `ps` does.
-private val endFunction: string = [
-  "fettle_procs() {",
-  "  if [ -r /proc/self/stat ]; then",
-  "    for c in /proc/[0-9]*; do",
-  "      l=; { IFS= read -r l <\"$c/stat\"; } 2>/dev/null || continue",
-  "      set -- ${l##*) }",
-  "      echo \"${c#/proc/} $2\"",
-  "    done",
-  "  else ps -A -o pid= -o ppid=; fi",
-  "}",
-  "fettle_end() {",
-  "  w=\" $1 \"; l=$(fettle_procs); more=1",
-  "  while [ -n \"$more\" ]; do",
-  "    more=",
-  "    while read -r c q; do",
-  "      case $w in *\" $c \"*) continue ;; esac",
-  "      case $w in *\" $q \"*) w=\"$w$c \"; more=1 ;; esac",
-  "    done <<EOF",
-  "$l",
-  "EOF",
-  "  done",
-  "  kill $w 2>/dev/null || :",
-  "  for k in 1 2 3 4 5; do",
-  "    r=",
-  "    for q in $w; do if kill -0 \"$q\" 2>/dev/null; then r=\"$r $q\"; fi; done",
-  "    if [ -z \"$r\" ]; then return 0; fi",
-  "    sleep 1",
-  "  done",
-  "  kill -9 $r 2>/dev/null || :",
-  "  sleep 1",
-  "}",
-].mkString("\n")
-
 // The lines that deal with a step an earlier connection left on the host, `file` (a shell word)
-// naming it: while its process runs, `busy` is run once and then a second is waited at a time, until
-// `$n` of them are spent, when `held` is run; then the scratch files it made are removed,
-// and the lock file it says it made (`lock:` and its path, until `unlocked`), once free. A step
-// past the time it was given is ended (`endFunction`) and not waited for further: at once where
-// `$mine` is not empty, which says that this very run left it, else once the wait is over.
+// naming it: while it runs, `busy` is run once and then a second is waited at a time, until `$n` of them
+// are spent, when `held` is run; then the scratch files it made are removed, and the lock file it says it
+// made (`lock:` and its path, until `unlocked`), once free. A step past the time it was given is ended
+// with all it started (`endingFunctions`) and not waited for further, as the host itself does unless
+// what waits for the step there was killed; a package manager's only once the wait is over
+// (`goesOnPastItsTime`). How the step ended is left for `resultScript` or `earlierScript` to read.
+// `$mine` is not empty where this very run left the step.
 leftoverLines(file: string, busy: string, held: string) -> string =
   [
     s"s=$file",
-    sinceFunction,
-    endFunction,
+    stepAskFunctions,
     freeLockFunction,
-    "over() { [ -n \"$u\" ] && [ \"$(date +%s)\" -ge \"$u\" ]; }",
-    "live() { [ -n \"$b\" ] && [ \"$(fettle_since \"$p\")\" = \"$b\" ]; }",
     "if [ -s \"$s\" ]; then",
-    "  p=; b=; u=; told=",
-    "  read -r p b u <\"$s\" || :",
-    "  while live; do",
-    "    if over && { [ -n \"${mine-}\" ] || [ \"$n\" -le 0 ]; }; then",
-    "      fettle_end \"$p\"",
-    s"      if live; then $held; fi",
+    "  told=",
+    "  while fettle_running \"$s\"; do",
+    "    fettle_names",
+    "    if fettle_due && { [ -z \"$keep\" ] || [ \"$n\" -le 0 ]; }; then",
+    "      fettle_stop",
+    s"      if fettle_running \"$$s\"; then $held; fi",
     "      break",
     "    fi",
     s"    if [ -z \"$$told\" ]; then told=1; $busy; fi",
@@ -289,19 +238,31 @@ leftoverLines(file: string, busy: string, held: string) -> string =
     "    sleep 1",
     "    n=$((n - 1))",
     "  done",
+    "  fettle_names",
+    // What waited for the step was killed, or the host restarted: a process number says nothing now.
+    "  if ! [ -e \"$s.code\" ]; then",
+    "    fettle_end \"$g\" '' \"$p-$b\" || :",
+    "    if [ -n \"$g\" ]; then fettle_drop \"$g\"; fi",
+    "  fi",
     "  k=",
     "  while IFS= read -r t; do",
     "    case $t in lock:*) k=${t#lock:} ;; unlocked) k= ;; esac",
-    "    case ${t##*/} in .fettle.??????|fettle.??????) rm -rf \"$t\" ;; esac",
+    "    case ${t##*/} in",
+    "      .fettle.??????|fettle.??????|tmp.??????|tmp.??????????) rm -rf \"$t\" ;;",
+    "    esac",
     "  done <\"$s\"",
     "  if [ -n \"$k\" ]; then fettle_free \"$k\"; fi",
-    "  rm -f \"$s\"",
+    "  rm -f \"$s\" \"$s.over\"",
+    "fi",
+    // A step the host never ran is told by the name of another being here (`resultScript`).
+    "if [ -z \"${mine-}\" ] && ! [ -e \"$s.id\" ]; then",
+    "  ( umask 077; echo none >\"$s.id\" ) 2>/dev/null || :",
     "fi",
   ].mkString("\n")
 
 // The lines that write a step's input to the file in the shell variable `name`, and fail unless all of
 // it came: a connection lost while the input is sent ends it early, as its end does. `fettle_input`
-// is the input's length, which the engine sets (`stepPrologue`).
+// is the input's length, which the engine sets (`stepScript`).
 takeInput(name: string) -> string =
   s"cat >\"$$$name\"\nif [ $$(wc -c <\"$$$name\") -ne \"$${fettle_input:-$$(wc -c <\"$$$name\")}\" ]; then echo 'fettle: the input was cut short' >&2; exit 1; fi\n"
 

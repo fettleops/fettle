@@ -4,7 +4,7 @@ import avin.fs
 
 import dev.avinlang.fettle.engine.{
   Applied, Engine, Failed, Failure, Passing, automaticPause, builtinProvider, leftoverLines,
-  passingOf, repeatable, runningFunction, stepPrologue, takeInput
+  passingOf, repeatable, runningFunction, Running, stepScript, takeInput
 }
 
 import dev.avinlang.fettle.graph.{BoolV, Graph, IntV, Node, PathV, StrV}
@@ -295,15 +295,17 @@ leftovers()
   val dir = pollHost("leftovers")
   val f = sq(s"$dir/step")
   // Killed with its staged file made, beside a file that only looks like one.
-  _ = shOut(stepPrologue(f, true, 0)
-    + s"t=$$(mktemp ${sq(dir)}/.fettle.XXXXXX)\nd=$$(mktemp -d ${sq(dir)}/.fettle.XXXXXX)\n"
-    + s"mktemp ${sq(dir)}/mine.XXXXXX\nkill -9 $$$$\n")
+  _ = shOut(stepScript(
+    Running(f, "a", scratch = true),
+    s"t=$$(mktemp ${sq(dir)}/.fettle.XXXXXX)\nd=$$(mktemp -d ${sq(dir)}/.fettle.XXXXXX)\n"
+      + s"mktemp ${sq(dir)}/mine.XXXXXX\nmktemp >${sq(dir)}/plain\nkill -9 $$fettle_m $$$$\n",
+  ))
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c '^.fettle'").trim, "2")
   _ = shOut("n=5\n" + leftoverLines(f, "echo busy", "exit 4"))
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c -e '^.fettle' -e '^step'").trim, "0")
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c '^mine'").trim, "1")
   // One still at work is waited for, until the time is up.
-  _ = shOut(s"( exec sh -c ${sq(stepPrologue(f, true, 0) + "sleep 3")} ) >/dev/null 2>&1 &\nsleep 1")
+  _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", scratch = true), "sleep 3"))} ) >/dev/null 2>&1 &\nsleep 1")
   assertEq(shOut("n=0\n" + leftoverLines(f, "echo busy", "echo held; exit 4")), "busy\nheld\n")
   assertEq(
     shOut("n=9\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
@@ -317,7 +319,7 @@ stepAtWork()
   val f = sq(s"$dir/step")
   val asked = () -> shOut(s"$runningFunction\nif fettle_running $f; then echo yes; else echo no; fi").trim
   assertEq(asked(), "no")
-  _ = shOut(s"( exec sh -c ${sq(stepPrologue(f, true, 0, Some(60)) + "sleep 3")} ) >/dev/null 2>&1 &\nsleep 1")
+  _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", left = Some(60)), "sleep 3"))} ) >/dev/null 2>&1 &\nsleep 1")
   assertEq(asked(), "yes")
   _ = fs.writeText(s"$dir/step.code", "0\n")
   assertEq(asked(), "no")
@@ -335,32 +337,27 @@ stepAtWork()
 private asleep(seconds: string) -> int =
   shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
 
-@test("a step past its time is ended with all it started: at once by its own run, else after the wait")
+@test("a step past its time is ended with all it started, at once")
 leftoverPastItsTime()
   val dir = pollHost("leftover-late")
   val f = sq(s"$dir/step")
   val begin = (
       left: long,
       seconds: string,
-  ) -> _ = shOut(s"( exec sh -c ${sq(stepPrologue(f, true, 0, Some(left)) + s"sleep $seconds & sh -c 'sleep $seconds; :'; wait")} ) >/dev/null 2>&1 &\nsleep 1")
-  // This run's own, given up: nobody waits.
-  begin(1, "4301")
+  ) -> _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", left = Some(left)), s"sleep $seconds & sh -c 'sleep $seconds; :'; wait"))} ) >/dev/null 2>&1 &\nsleep 1")
+  // This run's own, given up.
+  begin(2, "4301")
   assertEq(asleep("4301"), 2)
   assertEq(
-    shOut("sleep 1; n=60\nmine=1\n"
+    shOut("sleep 2; n=60\nmine=1\n"
       + leftoverLines(f, "echo busy", "echo held; exit 4")
       + "\necho on"),
     "on\n",
   )
   assertEq(asleep("4301"), 0)
-  // Another run's is waited for first.
+  // Another run's too, and the host ends one by itself.
   begin(1, "4302")
-  assertEq(
-    shOut("sleep 1; n=1\nmine=\n"
-      + leftoverLines(f, "echo busy", "echo held; exit 4")
-      + "\necho on"),
-    "busy\non\n",
-  )
+  _ = shOut("sleep 2")
   assertEq(asleep("4302"), 0)
   // One within its time is never ended, whoever left it.
   begin(60, "4303")
