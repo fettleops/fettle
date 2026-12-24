@@ -103,15 +103,24 @@ private reportsStatus(l: string, code: string, names: Vector[string]) -> bool =
     w -> l.contains(w + code)
   ) or names.exists(n -> l.contains(s"$code $n") or l.contains(s"$code  $n"))
 
+// The command that finishes what an interrupted dpkg left: it configures what was unpacked, and where
+// that fails for packages dpkg was killed while it unpacked, which it marks as to be installed again,
+// has apt do that.
+private val finishDpkg: string = "export DEBIAN_FRONTEND=noninteractive; dpkg --force-confold --configure -a || { "
+  + "l=$(dpkg-query -W -f='${db:Status-Eflag} ${binary:Package}\\n' | awk '$1 == \"reinstreq\" { print $2 }'); "
+  + "[ -n \"$l\" ] && apt-get install -y --reinstall -o Dpkg::Options::=--force-confold $l; }"
+
 // Why what a failed step printed says it is likely to pass, if it does. A missing file (`404`), a
 // package no repository has, a refused login and a wrong checksum say nothing of the kind.
 passingOf(printed: string) -> Option[Passing]
   val lines = printed.toLower.lines
-  if lines.exists(l -> l.contains("dpkg was interrupted"))
+  if lines.exists(
+    l -> l.contains("dpkg was interrupted") or l.contains("in a very bad inconsistent state")
+  )
     return Some(
       Passing(
         "an earlier run of dpkg was interrupted",
-        repair = "DEBIAN_FRONTEND=noninteractive dpkg --force-confold --configure -a",
+        repair = finishDpkg,
       )
     )
   if lines.exists(l -> lockWords.exists(w -> l.contains(w)))

@@ -1,0 +1,498 @@
+module tests
+
+import avin.fs
+import avin.process
+import dev.avinlang.fettle.cli.{RunArgs, apply as applyCommand, plans as runPlans}
+import dev.avinlang.fettle.eval.{evaluate}
+import dev.avinlang.fettle.graph.{showGraph}
+import dev.avinlang.fettle.project.{checkProject, load}
+import dev.avinlang.fettle.syntax.{Diagnostic}
+import dev.avinlang.fettle.vault.{Sources}
+
+// Decision 417: a relative `source` in a program names a file of the project, wherever fettle is run
+// from, as `local(…)` reads it, and one written in a package names a file of the package.
+
+// Writes `files`, each a path below `dir` and its text.
+private lay(dir: string, files: List[(string, string)])
+  for (rel, text) in files
+    _ = fs.writeText(s"$dir/$rel", text, createParents = true)
+
+// A scratch directory, its links resolved, holding a project `site` with the files `files/motd` and
+// `files/tree/`, and `outside.txt` beside it. `body` is the program before its inventory of one host,
+// `me`, to which it applies the role `r`.
+private siteWith(name: string, body: Vector[string]) -> string
+  val dir = fs.canonicalize(scratchDir(name)).getOrElse("/nonexistent")
+  lay(
+    dir,
+    [
+      ("site/main.fettle", program(body)),
+      ("site/files/motd", "hello\n"),
+      ("site/files/tree/a.txt", "a\n"),
+      ("site/files/tree/sub/b.txt", "b\n"),
+      ("outside.txt", "outside\n"),
+    ],
+  )
+  dir
+
+private program(body: Vector[string]) -> string =
+  src(body ++ ["", "group here", "  host me at \"localhost\"", "", "apply here -> r()"])
+
+// The errors of checking the project at `root`.
+private diagsOf(root: string) -> Vector[Diagnostic] = load(root, s"$root/no-cache") match
+  Ok(p) -> checkProject(p).filter(d -> not d.warning)
+  Err(e) ->
+    assertEq(e, "")
+    []
+
+private errorsAt(root: string) -> string = diagsOf(root).map(d -> shown(d)).mkString("\n")
+
+// The graph of `me`, of the project at `root`, evaluated without a check, or its errors, each with
+// its notes.
+private siteGraph(root: string) -> string = load(root, s"$root/no-cache") match
+  Ok(p) ->
+    val e = evaluate(
+      p.files,
+      "me",
+      facts("debian12"),
+      x -> p.read(x),
+      p.templates,
+      listTree = x -> p.tree(x),
+      packages = p.mounts,
+      lack = (x, tree) -> p.lack(x, tree),
+    )
+    if e.diagnostics.isEmpty then showGraph(e.graph)
+    else e.diagnostics.map(d -> (shown(d) :: d.notes).mkString(" | ")).mkString("\n")
+  Err(e) -> s"load: $e"
+
+// The plan of this machine by the project `dir`, `at` in it written `/T`, or why there is none.
+private planAt(dir: string, at: string) -> string = runPlans(
+  RunArgs(true, "", true, dir),
+  Sources(None, None, None, _ -> Err("no terminal here")),
+) match
+  Ok(hosts) -> hosts.map(h -> h match
+    Ok(p) -> planText(p, at)
+    Err(u) -> u.why
+  ).mkString("\n")
+  Err(r) -> r.message
+
+// --- The check --------------------------------------------------------------------------------
+
+@test("a relative `source` of a file, a directory and an archive names what the project holds")
+sourcesFound()
+  val dir = siteWith(
+    "source-found",
+    [
+      "role r()",
+      "  file \"/etc/motd\"",
+      "    source = \"files/motd\"",
+      "  directory \"/srv/tree\"",
+      "    source = \"./files//tree/\"",
+      "  archive \"/opt/a.tar\"",
+      "    source = \"files/motd\"",
+      "    into = \"/opt/a\"",
+      "    creates = \"/opt/a/x\"",
+      "    sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"",
+    ],
+  )
+  assertEq(errorsAt(s"$dir/site"), "")
+  val g = siteGraph(s"$dir/site")
+  assertEq(
+    g.split("\n").filter(l -> l.contains("source =")).map(l -> l.trim).mkString("; "),
+    "source = files/motd; source = files/tree; source = files/tree/a.txt; source = files/tree/sub/b.txt; source = files/motd",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "a `source` that is not there, or is not what the kind reads, is found by the check",
+    timeout: 20,
+)
+sourcesLacking()
+  val dir = siteWith("source-lacking", ["role r()", "  package \"git\""])
+  val site = s"$dir/site"
+  assertEq(process.Command("mkfifo", s"$site/files/pipe").run().map(s -> s.isSuccess), Ok(true))
+  val found = (kind: string, source: string) ->
+    lay(
+      site,
+      [("main.fettle", program(["role r()", s"  $kind \"/x\"", s"    source = \"$source\""]))],
+    )
+    diagsOf(site).map(
+      d -> (
+        [s"${d.code} ${d.message}", d.label, d.help] ++ d.notes
+      ).mkString(" | ").replace(dir, "/T")
+    ).mkString("\n")
+  val help = "local files are read relative to the project"
+  assertEq(
+    found("file", "files/none"),
+    s"E0211 `source` reads `files/none`, which does not exist | no such file | $help | it was looked for at `/T/site/files/none`",
+  )
+  assertEq(
+    found("directory", "files/none"),
+    s"E0211 `source` reads `files/none`, which does not exist | no such directory | $help | it was looked for at `/T/site/files/none`",
+  )
+  assertEq(
+    found("file", "files/tree"),
+    s"E0211 `source` reads `files/tree`, which is a directory | not a regular file | $help | it was looked for at `/T/site/files/tree`",
+  )
+  assertEq(
+    found("directory", "files/motd"),
+    s"E0211 `source` reads `files/motd`, which is a file, not a directory | not a directory | $help | it was looked for at `/T/site/files/motd`",
+  )
+  assertEq(
+    found("file", "files/pipe"),
+    s"E0211 `source` reads `files/pipe`, which is a FIFO, not a regular file | not a regular file | $help | it was looked for at `/T/site/files/pipe`",
+  )
+  assertEq(
+    found("file", "~/motd"),
+    "E0211 `source` reads `~/motd`, which does not exist | no such file | `~` is a name like any other here, not your home directory: write the whole path, or one relative to the project | it was looked for at `/T/site/~/motd`",
+  )
+  // An empty path would be the project itself, with all it holds.
+  assertEq(
+    found("directory", ""),
+    "E0211 `source` is given an empty path, which names nothing to read | empty | ",
+  )
+  // An absolute path is for the machine the plan is made on, so only the plan looks for it.
+  assertEq(found("file", "/nowhere/motd"), "")
+  _ = fs.removeDirAll(dir)
+
+@test("each path an `if` or a `match` may give a `source` is looked for by the check")
+sourceBranches()
+  val dir = siteWith(
+    "source-branches",
+    [
+      "role r()",
+      "  file \"/a\"",
+      "    source = if host.root then \"files/motd\" else \"files/none\"",
+      "  file \"/b\"",
+      "    source = match host.name",
+      "      \"me\" -> \"files/motd\"",
+      "      _ -> \"files/gone\"",
+    ],
+  )
+  assertEq(
+    errorsAt(s"$dir/site"),
+    "main.fettle:3:50 E0211 `source` reads `files/none`, which does not exist\nmain.fettle:7:12 E0211 `source` reads `files/gone`, which does not exist",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a `source` of another type and a secret one are refused, and the help says what a source is")
+sourceTypes()
+  val dir = siteWith(
+    "source-types",
+    [
+      "role r()",
+      "  file \"/a\"",
+      "    source = 1",
+      "  file \"/b\"",
+      "    source = secret.literal(\"files/motd\")",
+    ],
+  )
+  assertEq(
+    diagsOf(s"$dir/site").map(d -> s"${d.code} ${d.message} | ${d.help}").mkString("\n"),
+    "E0207 the field `source` of `file` is a `path`, but this is an `int` | a local file is named by a string: a path relative to the project, or an absolute one\nE0209 a secret cannot be the field `source` of `file` | only a field that may hold a secret, such as `file.content`, takes one",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a path on the host stays absolute, a declared kind's `source` too, and no help says otherwise"
+)
+hostPaths()
+  val dir = siteWith(
+    "source-host-paths",
+    [
+      "kind copy(name: string, source: path)",
+      "  probe = cmd(\"true\")",
+      "  ok = probe.exit == 0",
+      "  apply = cmd(\"cp\", source, name)",
+      "  show = \"copy $name\"",
+      "",
+      "role r()",
+      "  file \"files/motd\"",
+      "    source = \"files/motd\"",
+      "  command \"x\"",
+      "    run = cmd(\"true\")",
+      "    creates = \"files/motd\"",
+      "  copy \"c\"",
+      "    source = \"files/motd\"",
+    ],
+  )
+  val ds = diagsOf(s"$dir/site")
+  assertEq(
+    ds.map(d -> s"${d.span.start.line} ${d.code} ${d.message} | ${d.help}").mkString("\n"),
+    [8, 12, 14].map(
+      n -> s"$n E0220 `files/motd` is not an absolute path | a path begins with `/`"
+    ).mkString("\n"),
+  )
+  _ = fs.removeDirAll(dir)
+
+// --- Computed paths ---------------------------------------------------------------------------
+
+@test(
+  "a computed `source` is the project's file, and one that names nothing is found on evaluation"
+)
+sourceComputed()
+  val body = (last: string) -> [
+    "val top = \"files/motd\"",
+    "",
+    "under(name: string) -> string = \"files/${name}\"",
+    "",
+    "role put(at: path, from: string)",
+    "  file at",
+    "    source = from",
+    "",
+    "role r()",
+    "  file \"/a\"",
+    "    source = top",
+    "  val b = file \"/b\"",
+    "    source = under(\"motd\")",
+    "  file \"/c\"",
+    "    source = b.source",
+    s"  put(\"/d\", \"$last\")",
+  ]
+  val dir = siteWith("source-computed", body("files/tree/a.txt"))
+  val site = s"$dir/site"
+  assertEq(errorsAt(site), "")
+  assertEq(
+    siteGraph(site).split("\n").filter(l -> l.contains("source =")).map(l -> l.trim).mkString("; "),
+    "source = files/motd; source = files/motd; source = files/motd; source = files/tree/a.txt",
+  )
+  for (last, why) in [
+    (
+      "files/none",
+      s"reads `files/none`, which does not exist | it was looked for at `$site/files/none`",
+    ),
+    (
+      "files/tree",
+      s"reads `files/tree`, which is a directory | it was looked for at `$site/files/tree`",
+    ),
+    ("", "is given an empty path, which names nothing to read"),
+  ]
+    lay(site, [("main.fettle", program(body(last)))])
+    assertEq((last, errorsAt(site)), (last, ""))
+    assertEq((last, siteGraph(site)), (last, s"main.fettle:7:14 E0318 `source` $why"))
+  _ = fs.removeDirAll(dir)
+
+@test("a computed `local(…)` that names nothing says where it was looked for, as a `source` does")
+localComputed()
+  val dir = siteWith(
+    "source-local-computed",
+    [
+      "role put(from: string)", "  file \"/a\"", "    content = local(from)", "", "role r()",
+      "  put(\"files/none\")"
+    ],
+  )
+  assertEq(
+    siteGraph(s"$dir/site"),
+    s"main.fettle:3:21 E0318 `local` reads `files/none`, which does not exist | it was looked for at `$dir/site/files/none`",
+  )
+  _ = fs.removeDirAll(dir)
+
+// --- Links and `..` -----------------------------------------------------------------------------
+
+@test("a project's `source` may leave the project, by `..` or through a link, as `local(…)` may")
+sourceLeaves()
+  val dir = siteWith(
+    "source-leaves",
+    [
+      "role r()",
+      "  file \"/a\"",
+      "    source = \"../outside.txt\"",
+      "  file \"/b\"",
+      "    source = \"files/tree/../motd\"",
+      "  file \"/c\"",
+      "    source = \"files/out\"",
+      "  file \"/d\"",
+      "    content = local(\"../outside.txt\")",
+      "  file \"/e\"",
+      "    source = \"files/dangling\"",
+    ],
+  )
+  assertEq(fs.symlink("../../outside.txt", s"$dir/site/files/out"), Ok(()))
+  assertEq(fs.symlink("nothing", s"$dir/site/files/dangling"), Ok(()))
+  assertEq(
+    errorsAt(s"$dir/site"),
+    "main.fettle:11:14 E0211 `source` reads `files/dangling`, which does not exist",
+  )
+  val p = load(s"$dir/site", s"$dir/no-cache").getOrElse(fail("the project loads"))
+  assertEq(p.bytes("../outside.txt").map(b -> b.length), Ok(8))
+  assertEq(p.bytes("files/tree/../motd").map(b -> b.length), Ok(6))
+  assertEq(p.bytes("files/out").map(b -> b.length), Ok(8))
+  assertEq(p.bytes(s"$dir/outside.txt").map(b -> b.length), Ok(8))
+  _ = fs.removeDirAll(dir)
+
+// --- Packages -----------------------------------------------------------------------------------
+
+// The project of `siteWith` using by `path` the package `pk`, whose program is `main`; the package
+// and the project each have a file `files/who`, holding which it is.
+private withPackage(name: string, main: Vector[string], body: Vector[string]) -> string
+  val dir = siteWith(name, body)
+  lay(
+    dir,
+    [
+      ("site/main.fettle", "import pk.{put, where}\n\n" + program(body)),
+      ("site/fettle.hocon", "dependencies {\n  pk { path = \"../pk\" }\n}\n"),
+      ("site/files/who", "the project\n"),
+      ("site/files/own", "the project's own\n"),
+      ("pk/fettle.hocon", "package { name = \"pk\" }\n"),
+      ("pk/main.fettle", src(main)),
+      ("pk/files/who", "the package\n"),
+    ],
+  )
+  dir
+
+private val putting: Vector[string] = [
+  "where() -> string = \"files/who\"",
+  "",
+  "role put(from: string)",
+  "  file \"/pk\"",
+  "    source = from",
+]
+
+@test("where a `source` is written says whose file it names, wherever its path comes from")
+whoseFile()
+  val dir = withPackage(
+    "source-whose",
+    putting,
+    ["role r()", "  file \"/own\"", "    source = where()", "  put(\"files/who\")"],
+  )
+  assertEq(errorsAt(s"$dir/site"), "")
+  assertEq(
+    siteGraph(s"$dir/site").split("\n").filter(
+      l -> l.contains("source =")
+    ).map(l -> l.trim).mkString("; "),
+    "source = files/who; source = pk@path/files/who",
+  )
+  val p = load(s"$dir/site", s"$dir/no-cache").getOrElse(fail("the project loads"))
+  val text = (file: string) -> p.bytes(file).map(b -> string.fromUtf8(b).getOrElse("?"))
+  assertEq(text("files/who"), Ok("the project\n"))
+  assertEq(text("pk@path/files/who"), Ok("the package\n"))
+  _ = fs.removeDirAll(dir)
+
+@test("a package's role given a path by the program reads no file of the project or of the machine")
+packageReadsOwn()
+  for (given, why) in [
+    ("files/own", "E0318 `source` reads `pk@path/files/own`, which does not exist"),
+    (
+      "../site/files/own",
+      "E0324 `source` in a package names `../site/files/own`, which is outside the package",
+    ),
+    ("/etc/hosts", "E0324 `source` in a package names `/etc/hosts`, which is outside the package"),
+    ("", "E0318 `source` is given an empty path, which names nothing to read"),
+  ]
+    val dir = withPackage("source-package-own", putting, ["role r()", s"  put(\"$given\")"])
+    assertEq((given, errorsAt(s"$dir/site")), (given, ""))
+    val found = siteGraph(s"$dir/site").split(" | ")(0)
+    assertEq((given, found.startsWith(s"pk@path/main.fettle:5:14 $why")), (given, true))
+    _ = fs.removeDirAll(dir)
+
+@test("each path a package's `if` may give a `source` is held to the package by the check")
+packageBranches()
+  val dir = withPackage(
+    "source-package-branches",
+    [
+      "where() -> string = \"files/who\"",
+      "",
+      "role put(from: string)",
+      "  file \"/pk\"",
+      "    source = if host.root then \"/etc/hosts\" else \"../site/files/own\"",
+      "  file \"/none\"",
+      "    source = \"files/none\"",
+    ],
+    ["role r()", "  put(where())"],
+  )
+  assertEq(
+    errorsAt(s"$dir/site"),
+    [
+      "5:32 E0282 `source` in a package names `/etc/hosts`, which is outside the package",
+      "5:50 E0282 `source` in a package names `../site/files/own`, which is outside the package",
+      "7:14 E0211 `source` reads `pk@path/files/none`, which does not exist",
+    ].map(l -> s"pk@path/main.fettle:$l").mkString("\n"),
+  )
+  _ = fs.removeDirAll(dir)
+
+// --- A run --------------------------------------------------------------------------------------
+
+@test("a relative `source` is read in the project wherever fettle is run from", timeout: 60)
+fromAnywhere()
+  val dir = siteWith("source-anywhere", ["role r()", "  package \"git\""])
+  val site = s"$dir/site"
+  lay(
+    site,
+    [
+      (
+        "main.fettle",
+        program(
+          [
+            "role r()",
+            s"  file \"$dir/made\"",
+            "    source = \"files/motd\"",
+            s"  directory \"$dir/copy\"",
+            "    source = \"files/tree\"",
+          ]
+        ),
+      ),
+    ],
+  )
+  // A file of the same name where fettle is run from is not the project's.
+  lay(dir, [("files/motd", "not the project's\nat all\n")])
+  val plan = planAt(site, dir)
+  assert(plan.contains("file /T/made"))
+  assert(plan.contains("directory /T/copy"))
+  assertEq(plan.contains("cannot"), false)
+  for (here, given) in [(dir, "site"), (dir, "./site/"), (site, "."), (s"$site/files", "..")]
+    assertEq(process.setCurrentDir(here), Ok(()))
+    assertEq((given, planAt(given, dir)), (given, plan))
+  assertEq(process.setCurrentDir(dir), Ok(()))
+  assertEq(applyCommand(["--local", "--yes", "site"]), 0)
+  assertEq(textAt(s"$dir/made"), "hello\n")
+  assertEq(textAt(s"$dir/copy/a.txt"), "a\n")
+  assertEq(textAt(s"$dir/copy/sub/b.txt"), "b\n")
+  assertEq(planAt("site", dir).contains("made"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("a source that cannot be read is said by the plan as written and by its whole path")
+planUnreadable()
+  val dir = siteWith("source-unreadable", ["role r()", "  package \"git\""])
+  lay(
+    s"$dir/site",
+    [
+      (
+        "main.fettle",
+        program(
+          [
+            "role r()",
+            s"  file \"$dir/made\"",
+            "    source = \"files/motd\"",
+            s"  directory \"$dir/copy\"",
+            "    source = \"files/tree\"",
+            s"  archive \"$dir/a.tar\"",
+            "    source = \"files/tree/a.txt\"",
+            s"    into = \"$dir\"",
+            s"    creates = \"$dir/x\"",
+            s"    sha256 = \"${sha("x")}\"",
+          ]
+        ),
+      ),
+    ],
+  )
+  assertEq(fs.symlink("nothing", s"$dir/site/files/tree/gone"), Ok(()))
+  assertEq(fs.setPermissions(s"$dir/site/files/motd", 0o000), Ok(()))
+  assertEq(process.setCurrentDir(dir), Ok(()))
+  val plan = planAt("site", dir)
+  _ = fs.setPermissions(s"$dir/site/files/motd", 0o644)
+  assert(
+    plan.contains(
+      "the source `files/motd` cannot be read: cannot read /T/site/files/motd: permission denied"
+    )
+  )
+  assert(
+    plan.contains(
+      "the source `files/tree` cannot be copied: `/T/site/files/tree/gone` is a link that names nothing"
+    )
+  )
+  assert(plan.contains("the source `files/tree/a.txt` has the SHA-256 "))
+  _ = fs.removeDirAll(dir)
+
+@test("`fettle fmt` leaves a relative `source` as it is written")
+sourceFormatted()
+  val text = program(["role r()", "  file \"/a\"", "    source = \"./files/motd\""])
+  assertEq(reformat(text), text)

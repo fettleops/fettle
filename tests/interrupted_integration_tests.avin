@@ -162,6 +162,14 @@ private interruptedOn(image: string)
       killOnce("/var/lib/dpkg/info/nginx-common.list", "dpkg|apt-get"),
     )
     assertEq(outOf(t, "dpkg --audit"), "")
+    // Killed while it unpacked, dpkg marks the package as to be installed again.
+    _ = outOf(
+      t,
+      "apt-get remove -y nginx; awk '/^Package: / { p = $2 } p == \"nginx-common\" && /^Status: / { $0 = \"Status: install reinstreq unpacked\" } { print }' /var/lib/dpkg/status >/tmp/status && cat /tmp/status >/var/lib/dpkg/status; rm /tmp/status",
+    )
+    assert(outOf(t, "dpkg --audit").contains("must be reinstalled"), outOf(t, "dpkg --audit"))
+    assertEq(outcomesOf(appliedOn(t, graphOf([resourceOf("package", "nginx")]))), "changed")
+    assertEq(outOf(t, "dpkg --audit"), "")
   else killedAndRerun(
     target,
     resourceOf("package", "nginx"),

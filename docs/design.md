@@ -504,7 +504,8 @@ For each host, in this order:
 3. **Evaluate** the program for each host, with `host` bound to its facts and vars. Evaluation is
    **pure and deterministic**: no clock, no randomness, no environment variables, no network. The
    only inputs are the source files, files read with `local(…)` (read relative to the project, at
-   check time, so they are part of the program), the inventory and the facts. Secrets are handles,
+   check time, so they are part of the program), the names in a tree a `source` copies (relative to
+   the project too, decision 417), the inventory and the facts. Secrets are handles,
    resolved only by the engine when it needs the bytes.
 4. The result is a **desired-state graph** of typed resources and trigger edges. It is checked:
    duplicate titles with conflicting fields, ordering cycles (reported with the cycle's path through
@@ -2325,7 +2326,7 @@ user.
 163. **A directory tree is copied by a `directory`'s `source`, a local directory, and each of its
     entries becomes a resource of its own when the program is evaluated** (Ansible's `copy` of a
     directory). `source` is a field and not a kind, as `file` already has one: `directory
-    "/srv/site" { source = "/home/me/site" }` is the directory, and evaluation adds, right after it
+    "/srv/site" { source = "files/site" }` is the directory, and evaluation adds, right after it
     in declaration order, a `directory` for every subdirectory and a `file` (whose `source` is the
     local file) for every file of the tree, titled by its path on the host. Each plans, applies, is
     identified and is ordered as if written out (a path after its parent `directory`, an owner
@@ -5720,7 +5721,8 @@ stays out too, its `rescue` having run.
     words of curl, wget, apt, dnf, apk, git, pip or npm: the network, or a status 408, 429, 500,
     502, 503 or 504, tried again after 2, 8 and 30 seconds; a lock another program holds, every 5 to
     15 seconds until half the resource's `timeout` (the managers' own wait, 235); an interrupted
-    dpkg, once, after `dpkg --configure -a`. A pacman that was killed leaves its `db.lck`, which
+    dpkg, once, after `dpkg --configure -a` and, where that fails for a package dpkg was killed
+    while unpacking (`reinstreq`), `apt-get install --reinstall` of it. A pacman that was killed leaves its `db.lck`, which
     stops every later one: the step that ran it removes the lock, or the next to take the apply lock
     does (352), only where the step found no lock before it and no process has the file open.
     Everything else fails at once, a 404 and an unknown package among them. A name that does not
@@ -6126,3 +6128,71 @@ stays out too, its `rescue` having run.
     change or an action. Where nothing does, `before` does not run and the answer stands. A step's
     change is always `may change first`. An action left pending by an earlier run is not foreseen here,
     though it begins a block too.
+417. **A relative `source` in a program names a file of the project** (found 2026-12-23: `source =
+    "files/known_hosts"` was `E0220`, though the same path in a package, `local(…)` and an
+    inventory's `key` were read relative to the package or the project). Review with the user. (a)
+    **The rule is the field's type**: `source` of `file` and `archive` is a local file, of
+    `directory` a local tree, and such a field takes a path of the project, wherever fettle is run
+    from, or an absolute one, taken as it is. It resolves as `local(…)` does, by the same code. A
+    path on the host (a title, `creates`, `into`, `dir`, a declared kind's field of type `path`,
+    `source` by name or not) stays absolute (`E0220`, `E0313`). (b) **Where the field is written
+    says whose file it is**, as in 393b, not where the path was made: a package's role given
+    `"files/x"` by the program reads the package's `files/x`, and the program given it by a
+    package's function reads its own. A package's `source` may still not leave the package (393c, 410);
+    a project's may, by `..` or a link, as its `local(…)` may. A relative path is passed to a role as
+    a `string`, since a `path` is absolute. (c) **What is not there is found as early as it is
+    known**: a path written out, in each branch of an `if` or a `match` too, by the check (`E0211`),
+    a computed one when the host is evaluated (`E0318`); so is a directory where a file is read, or
+    the reverse. Both name the path, and a note gives the whole path it was looked for at, for
+    `local(…)` too. A package's missing `source`, found only by the plan until now, is the same
+    error. An absolute path of the project's is still looked for by the plan alone, as the check may
+    run on another machine. An empty path is refused: it would be the whole project. (d) **The graph
+    has the name the project knows the file by**, `files/motd` or `ufw@v1.2.0/files/motd`, so
+    `fettle graph` prints the same text in every checkout; the run finds the file by it, and holds a
+    package's to the package again as it reads. The plan's errors give that name and the whole path.
+    (e) `~` is not expanded, as in `local(…)`; the help says so. Nothing holds back a tree that has
+    the project's vault in it, `source = "."` say: the vault goes to the host encrypted, as before
+    with its absolute path.
+
+412. **The making of an account is recorded, and one cut off is finished** (2026-12-23). Review with
+    the user. `useradd` and `adduser` write the account first and make its home after, so one killed
+    in between, or stopped by a full disk, left an account that the next plan took for made, with no
+    home or half of one. (a) **The record**: `user-<name>` beside the pending record, root's and 0600,
+    is on the disk before the tool starts and is removed when the account is whole. It holds one line,
+    `home <path>` where the step is to make the home, which it is not where something stands at that
+    path already, or `home`; never a password or a key. Where the tool fails without having made the
+    account, the record goes at once; where it fails after, it stays, as after a kill. busybox's
+    `adduser` succeeds also where it could not make the home or copy a file, so there the home is
+    looked over after it, as in 413 (c), and the step fails where it cannot be made whole. (b) **The
+    plan**: the user's probe, in the same round trip as before, prints the record, and the plan says
+    `~ user ana finish an interrupted account`, with whatever else differs after it. The plan of a
+    host without a record is what it was. (c) **Only the tool's own work is covered.** The groups of
+    busybox's `addgroup`, the password and the authorized keys come after it and are compared field by
+    field, so a cut among them always showed. A `group` is one line written at once and needs no
+    record. (d) **A record that outlived its account**: declared present, the account is made as new,
+    and a home the cut-off step had begun is filled; declared absent, there is nothing to do, or the
+    record goes with the account. One finished by hand is still shown once, as fettle cannot tell that
+    all of it was, and the apply removes the record. (e) **Another person's run** waits for the apply
+    lock before it plans, so it never takes an account being made for one cut off. A bare `fettle
+    plan` takes no lock and can show it in that moment, as it can a checkout (353). (f) FreeBSD has
+    neither tool, and fettle makes no accounts there yet.
+
+413. **Finishing an account adds to it and takes nothing away** (2026-12-23). Review with the user.
+    (a) **The account**: the tools write `/etc/passwd`, `/etc/shadow` and `/etc/group` in that order,
+    then the home. An account with no shadow entry has never been one to log in with, so it alone is
+    removed and made again, by the host's own tools and with the uid it had. A primary group that is
+    missing is made by `groupadd` with the gid the account has. (b) **Any other is not removed and
+    made again**, though the tools would then do it all: the record may be months old, and by then the
+    account may have a password, groups, a crontab or processes that somebody gave it. (c) **The
+    home** is made as the tools make it, which none of them does for an account that exists: `useradd
+    -D` says where the skeleton is and whether there is a mailbox, `login.defs` gives the mode
+    (`HOME_MODE`, else `UMASK`), busybox's is 2755, and `restorecon` gives the SELinux labels.
+    pam's `mkhomedir_helper` was not used: on Rocky 9 it makes the home 0755 where `login.defs` says
+    0700, and it leaves a home that exists as it is. (d) **What is in the home stays.** A skeleton file that
+    is missing is copied; one that is there is copied again only where it is shorter than the
+    skeleton's and holds exactly its beginning, as a copy cut short does, so nothing is lost by it. A
+    home that is still root's becomes the user's only where all in it is the skeleton's; one that
+    somebody gave to root, for a chroot, is left. A home of another path than the recorded one is
+    left. (e) **The user copies the files, not root**, from a copy of the skeleton it may read, so a
+    link in the home cannot lead root to write elsewhere. (f) **Not made good**: the subordinate ids
+    (`/etc/subuid`), where the kill falls between the last two files the tool writes, before the home.

@@ -195,17 +195,24 @@ class GroupProvider(): Provider
 
 // --- user ------------------------------------------------------------------------------------------
 
-// The probe of the user `name`. It prints `tools=`, then `passwd=` with the user's entry (empty when
+// The probe of the user `name`. It prints `tools=`, `cut=` where `record` says its making was cut off
+// (`recordProbe`), then `passwd=` with the user's entry (empty when
 // there is no such user), and for a user that exists `primary=` and `groups=` (from `id`); when
 // `password` is set, `password=` with the SHA-256 of the hash in `/etc/shadow` (the hash itself
 // never leaves the host), or `password=unreadable`; when `keys` is set, `ssh=` with the mode, owner
 // and group of `~/.ssh` (or `absent`, `link`, `other`), `keys=` the same of its `authorized_keys`,
 // and after `--` that file.
-private userProbe(name: string, keys: bool, password: bool) -> Result[Command, string]
+private userProbe(
+    name: string,
+    record: string,
+    keys: bool,
+    password: bool,
+) -> Result[Command, string]
   val n = quote(accountName(name)?)?
   val out = StringWriter()
   out.write(s"n=$n\n")
   out.write(accountTools)
+  out.write(recordProbe(record))
   out.write(entryLines("passwd"))
   out.write("if [ -z \"$e\" ]; then echo passwd=; exit 0; fi\n")
   out.write("printf 'passwd=%s\\n' \"$e\"\n")
@@ -358,6 +365,7 @@ class UserProvider(): Provider
       [
         userProbe(
           node.id.title,
+          accountRecord(accountName(node.id.title)?, ctx)?,
           on and node.field("authorizedKeys").isDefined,
           on and node.field("password").isDefined,
         )?,
@@ -379,6 +387,9 @@ class UserProvider(): Provider
         return Ok(Delta(Create, created(w), [], None, p))
     val changes = Buffer[FieldChange]()
     val words = Buffer[string]()
+    if p.get("cut").isDefined
+      changes += FieldChange("account", "interrupted", "done")
+      words += "finish an interrupted account"
     w.uid match
       Some(id) if id != u.entry.uid ->
         changes += FieldChange("uid", s"${u.entry.uid}", s"$id")
@@ -460,18 +471,49 @@ class UserProvider(): Provider
     val name = accountName(node.id.title)?
     val n = quote(name)?
     val busybox = accountToolsOf(delta.current)? == "busybox"
+    val cut = delta.current.get("cut").isDefined
     if delta.op == Remove
       val line = if busybox then s"deluser $n" else s"userdel $n"
-      return Ok([Step(script(line + "\n"), Array.empty[byte](), line)])
+      // What is left of its making is of no account any more.
+      val forget = if cut then s"rm -f ${accountRecord(name, ctx)?}\n" else ""
+      return Ok([Step(script(line + "\n" + forget), Array.empty[byte](), line)])
     val w = wantedUser(node, ctx, true)?
     val out = Buffer[Step]()
     val changed = (f: string) -> delta.op == Create or delta.changes.exists(c -> c.field == f)
     if delta.op == Create
       val bare = homeIsCheckout(node, ctx)
-      val body = if busybox then busyboxCreate(n, w, bare)? else shadowCreate(n, w, bare)?
-      out += Step(script(body), Array.empty[byte](), body.trim.replace("\n", "; "))
+      val create = if busybox then busyboxCreate(n, w, bare)? else shadowCreate(n, w, bare)?
+      val joins = if busybox then busyboxJoins(
+        n,
+        others(w.groups.getOrElse([]), w.group.getOrElse("")),
+      )?
+      else ""
+      val home = w.home match
+        Some(h) -> Some(quote(h)?)
+        None -> None
+      val body = s"n=$n\nr=${accountRecord(name, ctx)?}\n"
+        + recordLines(makesHome(w), home, busybox)
+        + creationLines(create)
+        + joins
+        // The home may be left of a try that was cut off, which the tools then do not fill; and
+        // busybox's `adduser` ends well where it could not make the home or copy a file.
+        + (if cut or busybox and makesHome(w) then homeLines(busybox, bare, w.system) else "")
+        + "rm -f \"$r\"\n"
+      val shown = (create + "\n" + joins).trim.replace("\n", "; ")
+      out += Step(script(body), Array.empty[byte](), shown)
     else
       val found = foundUser(delta.current)?
+      if cut
+        val bare = homeIsCheckout(node, ctx)
+        val again = w with {uid = Some(w.uid.getOrElse(found.get.entry.uid))}
+        val create = if busybox then busyboxCreate(
+          n,
+          again,
+          bare,
+        )? else shadowCreate(n, again, bare)?
+        val body = s"n=$n\nr=${accountRecord(name, ctx)?}\n"
+          + finishLines(create, busybox, bare, w.system)
+        out += Step(script(body), Array.empty[byte](), s"finish the interrupted account $n")
       val primary = found.map(u -> u.primary).getOrElse("")
       val body = if busybox then busyboxGroups(n, w, found)? else shadowModify(
         n,
@@ -552,10 +594,9 @@ private shadowCreate(n: string, w: WantedUser, bare: bool) -> Result[string, str
   words += if makesHome(w) then "-m" else "-M"
   if makesHome(w) and bare then words ++= ["-k", "/dev/null"]
   words += n
-  Ok(words.mkString(" ") + "\n")
+  Ok(words.mkString(" "))
 
-// busybox's `adduser` for a new user, its home left empty when `bare`, then `addgroup` for each of
-// its other groups.
+// busybox's `adduser` for a new user, its home left empty when `bare`.
 private busyboxCreate(n: string, w: WantedUser, bare: bool) -> Result[string, string]
   val words = Buffer[string]()
   words ++= ["adduser", "-D"]
@@ -573,9 +614,12 @@ private busyboxCreate(n: string, w: WantedUser, bare: bool) -> Result[string, st
   if not makesHome(w) then words += "-H"
   else if bare then words ++= ["-k", "/dev/null"]
   words += n
+  Ok(words.mkString(" "))
+
+// busybox's `addgroup` for each of the `groups` the new user `n` joins.
+private busyboxJoins(n: string, groups: Vector[string]) -> Result[string, string]
   val out = StringWriter()
-  out.write(words.mkString(" ") + "\n")
-  for g in w.groups.map(gs -> others(gs, w.group.getOrElse(""))).getOrElse([])
+  for g in groups
     out.write(s"addgroup $n ${quote(g)?}\n")
   Ok(out.text)
 

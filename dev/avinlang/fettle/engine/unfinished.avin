@@ -1,0 +1,180 @@
+module dev.avinlang.fettle.engine
+
+import dev.avinlang.fettle.shell.{quote}
+
+// What makes an account whole whose making was cut off (decisions 412 and 413). `useradd` and
+// `adduser` write the account first and fill its home after, so one that is killed, or finds the
+// disk full, leaves an account that looks made. The step that makes a user therefore keeps a record
+// beside fettle's other state from before it starts until the account is whole: `user-<name>`, one
+// line, `home <path>` for the home the step makes, or `home` where it makes none. The user's probe
+// prints a record it finds, and the next apply does what is missing.
+//
+// The scripts share these variables: `n` the user's name, `r` its record, `e` its passwd entry, `u`
+// and `g` its uid and gid.
+
+// The record of the user `name` being made, as a shell word.
+accountRecord(name: string, ctx: Context) -> Result[string, string] =
+  hostPath(s"${ctx.stateAt}/user-$name")
+
+// The lines of the user's probe that print `cut=` and the record at the shell word `record`, if
+// there is one.
+recordProbe(record: string) -> string =
+  s"r=$record\nif [ -f \"$$r\" ]; then printf 'cut=%s\\n' \"$$(cat \"$$r\")\"; fi\n"
+
+// The lines that write the record of an account about to be made: its home is the step's to make
+// where there is nothing at its path, or where an earlier record already says so. The home is the
+// shell word `home` where the program names it, else the one the tools choose. The record is on the
+// disk before the account is, so a power cut does not lose it alone.
+recordLines(makes: bool, home: Option[string], busybox: bool) -> string
+  val place = home.getOrElse(
+    if busybox then "/home/\"$n\"" else "$(useradd -D | awk -F= '$1 == \"HOME\" { print $2 }')/\"$n\""
+  )
+  val said =
+    if makes
+      s"h=$place\nif { [ -e \"$$h\" ] || [ -L \"$$h\" ]; } && [ \"$$(cat \"$$r\" 2>/dev/null)\" != \"home $$h\" ]; then h=; fi\n"
+    else "h=\n"
+  said + [
+    "( umask 077; mkdir -p \"${r%/*}\"; echo \"home${h:+ $h}\" >\"$r.new\" )",
+    "sync \"$r.new\" 2>/dev/null || sync",
+    "mv -f \"$r.new\" \"$r\"",
+    "",
+  ].mkString("\n")
+
+// The lines that run `create`, the command that makes the account, and take the record away again
+// where it failed with no account made. One that failed after it made the account leaves it unfinished
+// as one that was killed does, and the record says so.
+creationLines(create: string) -> string =
+  s"$create || {\n  c=$$?\n  if ! ${localEntry("passwd")}; then rm -f \"$$r\"; fi\n  exit $$c\n}\n"
+
+// The command that succeeds where the file `db` (`passwd` or `shadow`) of the host holds the user.
+private localEntry(db: string) -> string =
+  s"awk -F: -v n=\"$$n\" '$$1 == n { f = 1 } END { exit !f }' /etc/$db"
+
+// The lines that set `e`, `u` and `g` to the user's entry, uid and gid.
+private val accountLines: string = [
+  s"e=$$(awk -F: -v n=\"$$n\" '$$1 == n { print; exit }' /etc/passwd)",
+  "u=$(printf '%s\\n' \"$e\" | cut -d: -f3)",
+  "g=$(printf '%s\\n' \"$e\" | cut -d: -f4)",
+  "",
+].mkString("\n")
+
+// The lines that make an account whole whose making was cut off, and then remove its record.
+// `remake` makes the account again with the uid it has; `bare` and `system` say that its home gets
+// no skeleton files, and that it is a system account.
+//
+// The tools write `/etc/passwd`, then `/etc/shadow`, then `/etc/group`, and make the home last. An
+// account without a shadow entry has never been one to log in with, so it is removed and made again by
+// the same tools, which gives it everything they give; its primary group alone is made as they make
+// it. From there on someone may have used the account, so it is only added to (`homeLines`). An account that is not in the host's own
+// `/etc/passwd` is not one the step made.
+finishLines(remake: string, busybox: bool, bare: bool, system: bool) -> string
+  val remove = if busybox then "deluser" else "userdel"
+  val addGroup = if busybox then "addgroup" else "groupadd"
+  s"if ${localEntry("passwd")}; then\n"
+    + accountLines
+    + s"if [ -f /etc/shadow ] && ! ${localEntry("shadow")}; then\n"
+    + s"  $remove \"$$n\"\n"
+    + s"  $remake\n"
+    + "elif ! awk -F: -v n=\"$n\" -v g=\"$g\" '$1 == n || $3 == g { f = 1 } END { exit !f }' /etc/group; then\n"
+    + s"  $addGroup -g \"$$g\" \"$$n\"\n"
+    + "fi\n"
+    + homeLines(busybox, bare, system)
+    + "fi\n"
+    + "rm -f \"$r\"\n"
+
+// The lines that make whole the home the record names, where it is still the user's: the directory, if
+// it is missing or still root's, with the mode the tools give it, and each file of the skeleton it
+// lacks. What is there stays: only a file that holds nothing but the beginning of the skeleton's, as a
+// copy cut short does, is copied again, which loses nothing. A home of root's is the user's to have
+// only while all in it is the skeleton's. The files are copied into it by the user itself, so nothing
+// it put in its home (a link) can lead root's hand elsewhere, and from a copy given to it, as only
+// root may read the skeleton of SUSE. Then the SELinux labels, and the mailbox where the host's
+// `useradd` makes one.
+homeLines(busybox: bool, bare: bool, system: bool) -> string
+  val skeleton =
+    if bare or busybox and system then "k="
+    else if busybox then "k=/etc/skel"
+    else "k=$(useradd -D | awk -F= '$1 == \"SKEL\" || $1 == \"USRSKEL\" { print $2 }')"
+  val mode =
+    if busybox then ["m=2755"]
+    else [
+      "defs() { cat /usr/etc/login.defs /etc/login.defs /etc/login.defs.d/*.defs 2>/dev/null | awk -v k=\"$1\" '$1 == k { v = $2 } END { print v }'; }",
+      "m=$(defs HOME_MODE)",
+      "if [ -z \"$m\" ]; then m=$(defs UMASK); m=$(printf '%o' $((0777 & ~0${m:-022}))); fi",
+    ]
+  val mailbox =
+    if busybox or system then []
+    else [
+      "    s=$(defs MAIL_DIR)/$n",
+      "    if [ \"$(useradd -D | awk -F= '$1 == \"CREATE_MAIL_SPOOL\" { print $2 }')\" = yes ] && [ -d \"${s%/*}\" ] && [ ! -e \"$s\" ] && [ ! -L \"$s\" ]; then",
+      "      ( umask 077; set -C; : >\"$s\" )",
+      "      if chown \"$u:mail\" \"$s\" 2>/dev/null; then chmod 0660 \"$s\"; else chown \"$u:$g\" \"$s\"; fi",
+      "      if selinuxenabled 2>/dev/null; then restorecon \"$s\"; fi",
+      "    fi",
+    ]
+  accountLines + (
+    ["h=$(printf '%s\\n' \"$e\" | cut -d: -f6)", "if [ \"$(cat \"$r\")\" = \"home $h\" ]; then", skeleton]++ mode++ [
+      "  if [ ! -e \"$h\" ] && [ ! -L \"$h\" ]; then",
+      "    ( umask 022; mkdir -p \"$(dirname \"$h\")\" )",
+      "    ( umask 077; mkdir \"$h\" )",
+      "  fi",
+      "  o=",
+      "  if [ -d \"$h\" ] && [ ! -L \"$h\" ]; then o=$(stat -c %u \"$h\"); fi",
+      "  if [ \"$o\" = 0 ] && [ \"$u\" != 0 ]; then",
+      "    x=$(cd \"$h\" && find . | while IFS= read -r p; do",
+      "      f=; for d in $k; do if [ -e \"$d/$p\" ] || [ -L \"$d/$p\" ]; then f=1; fi; done",
+      "      if [ -z \"$f\" ] && [ \"$p\" != . ]; then echo \"$p\"; fi",
+      "    done)",
+      "    if [ -z \"$x\" ]; then",
+      "      chmod \"$m\" \"$h\"",
+      "      find \"$h\" -depth -exec chown -h \"$u:$g\" {} +",
+      "      o=$u",
+      "    fi",
+      "  elif [ \"$o\" = \"$u\" ] && [ \"$(stat -c %a \"$h\")\" = 0 ]; then chmod \"$m\" \"$h\"",
+      "  fi",
+      "  if [ \"$o\" = \"$u\" ]; then",
+      "    for d in $k; do",
+      "      if [ ! -d \"$d\" ]; then continue; fi",
+      "      s=$(mktemp -d /tmp/fettle.XXXXXX)",
+      "      cp -RpP \"$d/.\" \"$s\"",
+      "      find \"$s\" -depth -exec chown -h \"$u:$g\" {} +",
+      s"      fettle_skel=${if busybox then "$s" else "$d"} fettle_from=$$s fettle_to=$$h su -s /bin/sh \"$$n\" -c ${quote(fillScript).getOrElse("")}",
+      "      rm -rf \"$s\"",
+      "    done",
+      "    if selinuxenabled 2>/dev/null; then restorecon -R \"$h\"; fi",
+    ]++ mailbox++ ["  fi", "fi", ""]
+  ).mkString("\n")
+
+// The script, run as the user, that copies into its home `$fettle_to` what it lacks of the skeleton
+// `$fettle_skel`, whose copy is `$fettle_from`, with its modes and times; a link into the skeleton leads
+// into the home, as `useradd` has it (busybox copies it as it is, so for it `$fettle_skel` is the copy,
+// which no link names). What stands below a directory the user cannot write in is left.
+private val fillScript: string = [
+  "set -e",
+  "cd \"$fettle_from\"",
+  "find . | while IFS= read -r p; do",
+  "  if [ \"$p\" = . ]; then continue; fi",
+  "  t=$fettle_to/${p#./}",
+  "  if [ ! -w \"${t%/*}\" ]; then continue; fi",
+  "  if [ -L \"$p\" ]; then",
+  "    if [ -e \"$t\" ] || [ -L \"$t\" ]; then continue; fi",
+  "    l=$(readlink \"$p\")",
+  "    case $l in \"$fettle_skel\"/*) l=$fettle_to${l#\"$fettle_skel\"} ;; esac",
+  "    ln -s \"$l\" \"$t\"",
+  "  elif [ -d \"$p\" ]; then",
+  "    if [ -d \"$t\" ] && [ ! -L \"$t\" ] && [ ! -O \"$t\" ]; then rmdir \"$t\" 2>/dev/null || :; fi",
+  "    if [ -e \"$t\" ] || [ -L \"$t\" ]; then continue; fi",
+  "    mkdir \"$t\"",
+  "    chmod \"$(stat -c %a \"$p\")\" \"$t\"",
+  "  elif [ -f \"$p\" ]; then",
+  "    if [ -f \"$t\" ] && [ ! -L \"$t\" ]; then",
+  "      s=$(stat -c %s \"$t\")",
+  "      if [ \"$s\" -ge \"$(stat -c %s \"$p\")\" ]; then continue; fi",
+  "      if [ \"$s\" != 0 ] && [ \"$(head -c \"$s\" \"$p\" | cksum)\" != \"$(cksum <\"$t\")\" ]; then continue; fi",
+  "      rm -f \"$t\"",
+  "    fi",
+  "    if [ -e \"$t\" ] || [ -L \"$t\" ]; then continue; fi",
+  "    cp -p \"$p\" \"$t\"",
+  "  fi",
+  "done",
+].mkString("\n")
