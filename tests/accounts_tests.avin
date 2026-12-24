@@ -57,9 +57,7 @@ val anaAsIs: List[(string, Value)] = [
 
 // --- names and entries -----------------------------------------------------------------------------
 
-@test(
-  "a user or group name is a letter or `_`, then letters, digits, `_`, `.`, `-`, and a final `$`"
-)
+@test("a user or group name is a letter or `_`, then letters, digits, `_`, `.`, `-`, and a final `$`")
 accountNames()
   for ok in [
     "ana",
@@ -86,28 +84,26 @@ accountNames()
     "a234567890123456789012345678901bc",
   ]
     assert(accountName(bad).isErr)
-  assert(
-    probeText(UserProvider(), user("-rf")).startsWith("error: `-rf` is not a user or group name")
-  )
-  assert(
-    probeText(GroupProvider(), group("a:b")).startsWith("error: `a:b` is not a user or group name")
-  )
+  assert(probeText(
+    UserProvider(),
+    user("-rf"),
+  ).startsWith("error: `-rf` is not a user or group name"))
+  assert(probeText(
+    GroupProvider(),
+    group("a:b"),
+  ).startsWith("error: `a:b` is not a user or group name"))
   assertEq(
-    planned(
-      deltaOf(
-        UserProvider(),
-        user("ana", [("groups", strs(["ok", "bad name"]))]),
-        [probeFixture("debian12-user-ana")],
-      )
-    ),
+    planned(deltaOf(
+      UserProvider(),
+      user("ana", [("groups", strs(["ok", "bad name"]))]),
+      [probeFixture("debian12-user-ana")],
+    )),
     "error: `bad name` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32",
   )
 
 @test("a passwd entry keeps a Unicode comment, and empty fields, and a malformed one is refused")
 passwdEntries()
-  val zoe = passwdEntry("zoe:x:1003:1003:Zoë Ångström-Øberg 🎻,Raum 3,,:/home/zoe:/bin/bash").getOrElse(
-    fail("no entry")
-  )
+  val zoe = passwdEntry("zoe:x:1003:1003:Zoë Ångström-Øberg 🎻,Raum 3,,:/home/zoe:/bin/bash").getOrElse(fail("no entry"))
   assertEq(zoe.gecos, "Zoë Ångström-Øberg 🎻,Raum 3,,")
   assertEq(
     s"${zoe.name} ${zoe.uid} ${zoe.gid} ${zoe.home} ${zoe.shell}",
@@ -468,13 +464,11 @@ authorizedKeys()
 authorizedKeysAttributes()
   val base = "tools=shadow\npasswd=ana:x:1001:1001::/home/ana:/bin/bash\nprimary=ana\ngroups=ana\n"
   val keys: List[(string, Value)] = [("authorizedKeys", strs([laptopKey]))]
-  val probe = (ssh: string, file: string) -> planned(
-    deltaOf(
-      UserProvider(),
-      user("ana", keys),
-      [printed(base + s"ssh=$ssh\nkeys=$file\n--\n$laptopKey\r\n\n")],
-    )
-  )
+  val probe = (ssh: string, file: string) -> planned(deltaOf(
+    UserProvider(),
+    user("ana", keys),
+    [printed(base + s"ssh=$ssh\nkeys=$file\n--\n$laptopKey\r\n\n")],
+  ))
   assertEq(probe("700 ana ana", "600 ana ana"), "=")
   assertEq(probe("755 ana ana", "600 ana ana"), "~ authorizedKeys ownership and modes")
   assertEq(probe("700 ana ana", "644 ana ana"), "~ authorizedKeys ownership and modes")
@@ -487,15 +481,11 @@ authorizedKeysAttributes()
   assertEq(probe("other", ""), "error: `/home/ana/.ssh` is not a directory")
   assertEq(probe("700 ana ana", "other"), "error: `/home/ana/.ssh/authorized_keys` is not a file")
   for bad in ["", "ssh-ed25519 AAAA\nssh-rsa BBBB"]
-    assert(
-      planned(
-        deltaOf(
-          UserProvider(),
-          user("ana", [("authorizedKeys", strs([bad]))]),
-          [probeFixture("debian12-user-ana")],
-        )
-      ).startsWith("error: an authorized key is")
-    )
+    assert(planned(deltaOf(
+      UserProvider(),
+      user("ana", [("authorizedKeys", strs([bad]))]),
+      [probeFixture("debian12-user-ana")],
+    )).startsWith("error: an authorized key is"))
 
 @test("a password is a hash compared by its SHA-256 on the host, and a secret one is never shown")
 passwords()
@@ -532,19 +522,19 @@ passwords()
   )
   val unreadable = "tools=shadow\npasswd=ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\nprimary=ubuntu\ngroups=ubuntu\npassword=unreadable\n"
   assertEq(
-    planned(
-      deltaOf(UserProvider(), user("ubuntu", [("password", StrV("$6$x"))]), [printed(unreadable)])
-    ),
+    planned(deltaOf(
+      UserProvider(),
+      user("ubuntu", [("password", StrV("$6$x"))]),
+      [printed(unreadable)],
+    )),
     "error: `/etc/shadow` cannot be read, so the password cannot be compared",
   )
   assertEq(
-    planned(
-      deltaOf(
-        UserProvider(),
-        user("ana", [("password", SecretV("env FETTLE_NO_SUCH_VARIABLE", []))]),
-        [probeFixture("debian12-user-ana")],
-      )
-    ),
+    planned(deltaOf(
+      UserProvider(),
+      user("ana", [("password", SecretV("env FETTLE_NO_SUCH_VARIABLE", []))]),
+      [probeFixture("debian12-user-ana")],
+    )),
     "error: the secret from the environment variable `FETTLE_NO_SUCH_VARIABLE` is not set",
   )
 
@@ -572,12 +562,10 @@ userRemoves()
 
 @test("a user's primary group declared in the same program is ordered before the user")
 primaryGroupOrdering()
-  val g = graphText(
-    [
-      "role r()", "  user \"ana\"", "    group = \"staff\"", "    groups = [\"admins\"]",
-      "  group \"admins\"", "  group \"staff\"", "    gid = 1050"
-    ]
-  )
+  val g = graphText([
+    "role r()", "  user \"ana\"", "    group = \"staff\"", "    groups = [\"admins\"]",
+    "  group \"admins\"", "  group \"staff\"", "    gid = 1050"
+  ])
   assertEq(
     g,
     "1. group \"admins\"\n2. group \"staff\"\n     gid = 1050\n3. user \"ana\"\n     group = \"staff\"\n     groups = [\"admins\"]\nedges:\n  group staff -> user ana: the user is in that group\n  group admins -> user ana: the user is in that group\n",
@@ -585,30 +573,26 @@ primaryGroupOrdering()
 
 @test("a host's plan and apply of a group and a user, through a transport replaying Debian 12")
 engineOnDebian()
-  val graph = graphOf(
-    [
-      group("admins", [("gid", IntV(1050))]),
-      user(
-        "ana",
-        [
-          ("groups", strs(["admins"])),
-          ("shell", PathV("/bin/bash")),
-          ("authorizedKeys", strs([laptopKey])),
-        ],
-      ),
-    ]
-  )
+  val graph = graphOf([
+    group("admins", [("gid", IntV(1050))]),
+    user(
+      "ana",
+      [
+        ("groups", strs(["admins"])),
+        ("shell", PathV("/bin/bash")),
+        ("authorizedKeys", strs([laptopKey])),
+      ],
+    ),
+  ])
   val created = "tools=shadow\npasswd=ana:x:1001:1001::/home/ana:/bin/bash\nprimary=ana\ngroups=ana admins\nssh=700 ana ana\nkeys=600 ana ana\n--\n"
     + laptopKey
     + "\n"
-  val t = Scripted(
-    [
-      [printed(""), probeFixture("debian12-group-absent"), probeFixture("debian12-user-absent")],
-      [printed("tools=shadow\ngroup=admins:x:1050:\n")],
-      [probeFixture("debian12-user-absent")],
-      [printed(created)],
-    ]
-  )
+  val t = Scripted([
+    [printed(""), probeFixture("debian12-group-absent"), probeFixture("debian12-user-absent")],
+    [printed("tools=shadow\ngroup=admins:x:1050:\n")],
+    [probeFixture("debian12-user-absent")],
+    [printed(created)],
+  ])
   val e = Engine(t, rootContext(), "/var/lib/fettle/pending", k -> builtinProvider(k))
   val p = e.plan("web1", facts("debian12"), graph).getOrElse(fail("no plan"))
   assertEq(

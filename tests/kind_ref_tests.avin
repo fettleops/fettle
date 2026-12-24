@@ -37,9 +37,8 @@ containerKind(netType: string = "[ref network]") -> Vector[string] = [
 ]
 
 // The two kinds and the role `r` of `role`.
-refProgram(role: Vector[string]) -> Evaluated = kindProgram(
-  networkKind ++ containerKind() ++ ["role r()"] ++ role
-)
+refProgram(role: Vector[string]) -> Evaluated =
+  kindProgram(networkKind ++ containerKind() ++ ["role r()"] ++ role)
 
 // The graph of `e` as `fettle graph` prints it.
 graphOf(e: Evaluated) -> string = showGraph(e.graph)
@@ -59,17 +58,14 @@ refKindLines(params: string) -> Vector[string] = [
 
 // --- Parsing and formatting ---------------------------------------------------------------------
 
-@test(
-  "`ref K` is a type: alone, in a list, optional, on a `key` parameter; `ref` may still name a parameter"
-)
+@test("`ref K` is a type: alone, in a list, optional, on a `key` parameter; `ref` may still name a parameter")
 parsesRefTypes()
   val f = parseSource(
     "t.fettle",
-    src(
-      [
+    src([
         "kind k(name: string, a: ref network, b: [ref network] = [], c: ref network?, ref: string, key d: ref user)",
-      ] ++ refKindLines("x: int").drop(1)
-    ),
+      ]
+      ++ refKindLines("x: int").drop(1)),
   )
   assertEq(f.diagnostics.map(d -> shown(d)).mkString("\n"), "")
   f.file.decls match
@@ -84,9 +80,7 @@ parsesRefTypes()
       assertEq(k.params(1).declared.extent.end.column, 36)
     other -> fail(s"parsed to ${other.length} declarations")
 
-@test(
-  "`ref` with no name after it is a type's name like any other, and `ref ref` names a kind `ref`"
-)
+@test("`ref` with no name after it is a type's name like any other, and `ref ref` names a kind `ref`")
 refContextual()
   val f = parseSource(
     "t.fettle",
@@ -103,14 +97,12 @@ refContextual()
 @test("the formatter writes `ref K` with one space, in a list and optional")
 formatsRefTypes()
   val parts = ["  probe = cmd(\"true\")", "  ok = true", "  apply = cmd(\"true\")", "  show = name"]
-  val text = src(
-    ["kind k(name: string, a: ref network, b: [ref network] = [], c: ref network?)"] ++ parts
-  )
+  val text =
+    src(["kind k(name: string, a: ref network, b: [ref network] = [], c: ref network?)"] ++ parts)
   assertEq(reformat(text), text)
   assertEq(
-    reformat(
-      src(["kind k(name:string,a:ref   network,b:[ ref network ]=[],c:ref network ?)"] ++ parts)
-    ),
+    reformat(src(["kind k(name:string,a:ref   network,b:[ ref network ]=[],c:ref network ?)"]
+      ++ parts)),
     text,
   )
 
@@ -145,14 +137,11 @@ val dockerExample: Vector[string] = [
   "  network \"n2\"",
 ]
 
-@test(
-  "the reference page's Docker example checks clean, is as `fettle fmt` writes it, and orders the network first"
-)
+@test("the reference page's Docker example checks clean, is as `fettle fmt` writes it, and orders the network first")
 dockerExampleChecks()
   assertEq(
-    errorsIn(
-      dockerExample ++ ["", "group web", "  host web1 at \"10.0.0.1\"", "", "apply web -> apps()"]
-    ),
+    errorsIn(dockerExample
+      ++ ["", "group web", "  host web1 at \"10.0.0.1\"", "", "apply web -> apps()"]),
     "",
   )
   assertEq(reformat(src(dockerExample)), src(dockerExample))
@@ -163,9 +152,7 @@ dockerExampleChecks()
     true,
   )
 
-@test(
-  "a kind's references to a kind of the module, declared before or after it, and to built-in kinds check clean"
-)
+@test("a kind's references to a kind of the module, declared before or after it, and to built-in kinds check clean")
 refChecks()
   assertEq(kindErrors(containerKind() ++ networkKind), "")
   assertEq(kindErrors(refKindLines("u: ref user, d: [ref directory] = [], f: ref file?")), "")
@@ -217,7 +204,8 @@ refUnknownKind()
 
 @test("`ref` outside a kind's parameter, or inside a map, is E0336")
 refOutsideKind()
-  val message = "E0336 `ref network` is a type only of a kind's parameter, or a list or optional value of one"
+  val message =
+    "E0336 `ref network` is a type only of a kind's parameter, or a list or optional value of one"
   assertEq(
     kindErrors(
       networkKind,
@@ -264,55 +252,45 @@ refCreateOrder()
 
 @test("both removed: the referring resource is removed first, as a built-in reference turns round")
 refRemoveOrder()
-  val e = refProgram(
-    [
-      "  container \"c2\"", "    networks = [\"n2\"]", "    present = false", "  network \"n2\"",
-      "    present = false"
-    ]
-  )
+  val e = refProgram([
+    "  container \"c2\"", "    networks = [\"n2\"]", "    present = false", "  network \"n2\"",
+    "    present = false"
+  ])
   assertEq(orderOf(e), "container c2, network n2")
   assertEq(
-    graphOf(e).contains(
-      "  network n2 -> container c2: its `networks` names it; removed, so `network n2` goes after `container c2`\n"
-    ),
+    graphOf(e).contains("  network n2 -> container c2: its `networks` names it; removed, so `network n2` goes after `container c2`\n"),
     true,
   )
   // Declared the other way round, the same order.
-  val other = refProgram(
-    [
-      "  network \"n2\"", "    present = false", "  container \"c2\"", "    networks = [\"n2\"]",
-      "    present = false"
-    ]
-  )
+  val other = refProgram([
+    "  network \"n2\"", "    present = false", "  container \"c2\"", "    networks = [\"n2\"]",
+    "    present = false"
+  ])
   assertEq(orderOf(other), "container c2, network n2")
 
-@test(
-  "one removed and one made follow the built-in rule: the edge turns round only when the named one is removed"
-)
+@test("one removed and one made follow the built-in rule: the edge turns round only when the named one is removed")
 refMixedOrder()
   // The network removed, the container kept: the container comes first, the network after it.
-  val gone = refProgram(
-    ["  network \"n2\"", "    present = false", "  container \"c2\"", "    networks = [\"n2\"]"]
-  )
+  val gone = refProgram([
+    "  network \"n2\"", "    present = false", "  container \"c2\"", "    networks = [\"n2\"]"
+  ])
   assertEq(orderOf(gone), "container c2, network n2")
   // The container removed, the network kept: the network first, as every removal goes last.
-  val kept = refProgram(
-    ["  container \"c2\"", "    networks = [\"n2\"]", "    present = false", "  network \"n2\""]
-  )
+  val kept = refProgram([
+    "  container \"c2\"", "    networks = [\"n2\"]", "    present = false", "  network \"n2\""
+  ])
   assertEq(orderOf(kept), "network n2, container c2")
   assertEq(graphOf(kept).contains("  network n2 -> container c2: its `networks` names it\n"), true)
 
 @test("each title of a list is an edge; a repeated title one")
 refListEdges()
-  val e = refProgram(
-    [
-      "  container \"c\"",
-      "    networks = [\"b\", \"a\", \"b\"]",
-      "  network \"a\"",
-      "  network \"b\"",
-      "  network \"z\"",
-    ]
-  )
+  val e = refProgram([
+    "  container \"c\"",
+    "    networks = [\"b\", \"a\", \"b\"]",
+    "  network \"a\"",
+    "  network \"b\"",
+    "  network \"z\"",
+  ])
   val g = graphOf(e)
   assertEq(g.contains("  network a -> container c: its `networks` names it\n"), true)
   assertEq(g.contains("  network b -> container c: its `networks` names it\n"), true)
@@ -333,15 +311,13 @@ refOptional()
   val unset = kindProgram(networkKind ++ k ++ ["role r()", "  attach \"x\"", "  network \"n\""])
   assertEq(unset.graph.edges.length, 0)
   assertEq(orderOf(unset), "attach x, network n")
-  val set = kindProgram(
-    networkKind ++ k ++ ["role r()", "  attach \"x\"", "    net = \"n\"", "  network \"n\""]
-  )
+  val set = kindProgram(networkKind
+    ++ k
+    ++ ["role r()", "  attach \"x\"", "    net = \"n\"", "  network \"n\""])
   assertEq(graphOf(set).contains("  network n -> attach x: its `net` names it\n"), true)
   assertEq(orderOf(set), "network n, attach x")
 
-@test(
-  "a title no resource of the host has names nothing, and is no error: it may exist outside the program"
-)
+@test("a title no resource of the host has names nothing, and is no error: it may exist outside the program")
 refMissingTarget()
   val e = refProgram(["  container \"c\"", "    networks = [\"bridge\"]", "  network \"n\""])
   assertEq(e.graph.edges.length, 0)
@@ -363,8 +339,8 @@ refKeyedTarget()
     "  show = name",
     "",
   ]
-  val e = kindProgram(
-    k ++ [
+  val e = kindProgram(k
+    ++ [
       "role r()",
       "  box \"b\"",
       "    nets = [\"n\"]",
@@ -374,8 +350,7 @@ refKeyedTarget()
       "    driver = \"overlay\"",
       "  net \"m\"",
       "    driver = \"bridge\"",
-    ]
-  )
+    ])
   val g = graphOf(e)
   assertEq(g.contains("  net n driver=bridge -> box b: its `nets` names it\n"), true)
   assertEq(g.contains("  net n driver=overlay -> box b: its `nets` names it\n"), true)
@@ -385,16 +360,15 @@ refKeyedTarget()
 @test("a reference to a built-in kind orders too, a path title made normal as the kind's own is")
 refBuiltinTarget()
   val k = refKindLines("root: ref directory, owner: ref user? = none")
-  val e = kindProgram(
-    k ++ [
+  val e = kindProgram(k
+    ++ [
       "role r()",
       "  k \"site\"",
       "    root = \"/srv//www/\"",
       "    owner = \"web\"",
       "  directory \"/srv/www\"",
       "  user \"web\"",
-    ]
-  )
+    ])
   val g = graphOf(e)
   assertEq(g.contains("  directory /srv/www -> k site: its `root` names it\n"), true)
   assertEq(g.contains("  user web -> k site: its `owner` names it\n"), true)
@@ -410,9 +384,8 @@ refSelf()
     "  show = name",
     "",
   ]
-  val e = kindProgram(
-    k ++ ["role r()", "  node \"a\"", "    peers = [\"a\", \"b\"]", "  node \"b\""]
-  )
+  val e =
+    kindProgram(k ++ ["role r()", "  node \"a\"", "    peers = [\"a\", \"b\"]", "  node \"b\""])
   assertEq(graphOf(e).contains("  node b -> node a: its `peers` names it\n"), true)
   assertEq(e.graph.edges.length, 1)
   assertEq(orderOf(e), "node b, node a")
@@ -427,18 +400,17 @@ refCycle()
     "  show = name",
     "",
   ]
-  val all = k ++ [
-    "role r()",
-    "  node \"a\"",
-    "    peers = [\"b\"]",
-    "  node \"b\"",
-    "    peers = [\"a\"]",
-  ]
+  val all = k
+    ++ [
+      "role r()",
+      "  node \"a\"",
+      "    peers = [\"b\"]",
+      "  node \"b\"",
+      "    peers = [\"a\"]",
+    ]
   assertEq(evalErrors(all).contains("E0402"), true)
 
-@test(
-  "a stub host removes a container and its network declared in that order in one apply; with `[string]` it cannot"
-)
+@test("a stub host removes a container and its network declared in that order in one apply; with `[string]` it cannot")
 refRemovesInOneApply()
   val role = [
     "role r()", "  container \"c2\"", "    networks = [\"n2\"]", "    present = false",

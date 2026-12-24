@@ -17,14 +17,12 @@ rejectUnknownName()
 @test("an unknown field of a record, a resource or a host is refused with the nearest spelling")
 rejectUnknownField()
   assertEq(
-    errorsIn(
-      [
-        "data Site(domain: string, port: int = 443)",
-        "",
-        "role r(site: Site)",
-        "  package \"p${site.prot}\"",
-      ]
-    ),
+    errorsIn([
+      "data Site(domain: string, port: int = 443)",
+      "",
+      "role r(site: Site)",
+      "  package \"p${site.prot}\"",
+    ]),
     "main.fettle:4:15 E0202 `Site` has no field `prot`",
   )
   assertEq(
@@ -46,24 +44,20 @@ rejectTypeMismatch()
 @test("a match that does not cover every variant is refused, naming those missing")
 rejectNonExhaustive()
   assertEq(
-    errorsIn(
-      [
-        "role r()", "  val n = match host.distro", "    Debian(_) -> \"apt\"",
-        "    Alpine(_) -> \"apk\"", "  package n"
-      ]
-    ),
+    errorsIn([
+      "role r()", "  val n = match host.distro", "    Debian(_) -> \"apt\"",
+      "    Alpine(_) -> \"apk\"", "  package n"
+    ]),
     "main.fettle:2:11 E0204 this `match` does not cover `Ubuntu(_)`, `Fedora(_)`, `Rhel(_)`, `Suse(_)`, `Arch`, `Macos(_)`, `Other(_)`",
   )
 
 @test("an arm after every value is covered is refused as unreachable")
 rejectUnreachable()
   assertEq(
-    errorsIn(
-      [
-        "role r()", "  val n = match host.distro", "    _ -> \"x\"", "    Debian(_) -> \"apt\"",
-        "  package n"
-      ]
-    ),
+    errorsIn([
+      "role r()", "  val n = match host.distro", "    _ -> \"x\"", "    Debian(_) -> \"apt\"",
+      "  package n"
+    ]),
     "main.fettle:4:5 E0205 this arm is never reached: the arms before it cover every value",
   )
 
@@ -84,9 +78,9 @@ rejectMissingVars()
 @test("a secret in a command's argument list or in a string is refused")
 rejectSecretFlows()
   assertEq(
-    errorsIn(
-      ["role r(k: secret)", "  command \"c\"", "    run = cmd(\"login\", k)", "    always = true"]
-    ),
+    errorsIn([
+      "role r(k: secret)", "  command \"c\"", "    run = cmd(\"login\", k)", "    always = true"
+    ]),
     "main.fettle:3:24 E0209 a secret cannot be in a command's argument list",
   )
   assertEq(
@@ -97,14 +91,12 @@ rejectSecretFlows()
 @test("a secret on a command's standard input is accepted")
 acceptSecretOnStdin()
   assertEq(
-    errorsIn(
-      [
-        "role r(k: secret)",
-        "  command \"c\"",
-        "    run = cmd(\"login\").stdin(k)",
-        "    always = true",
-      ]
-    ),
+    errorsIn([
+      "role r(k: secret)",
+      "  command \"c\"",
+      "    run = cmd(\"login\").stdin(k)",
+      "    always = true",
+    ]),
     "",
   )
 
@@ -125,14 +117,12 @@ rejectStaged()
 @test("staged is the staged file in a lineInFile's validate, and refused in its line")
 rejectStagedInLine()
   assertEq(
-    errorsIn(
-      [
-        "role r()",
-        "  lineInFile \"/etc/sudoers\"",
-        "    line = \"a\"",
-        "    validate = cmd(\"visudo\", \"-cf\", staged)",
-      ]
-    ),
+    errorsIn([
+      "role r()",
+      "  lineInFile \"/etc/sudoers\"",
+      "    line = \"a\"",
+      "    validate = cmd(\"visudo\", \"-cf\", staged)",
+    ]),
     "",
   )
   assertEq(
@@ -168,12 +158,10 @@ warnUnused()
     "main.fettle:2:7 W0216 `x` is never used",
   )
   assertEq(
-    projectDiags(
-      [
-        ("roles/a.fettle", "module roles\n\ndata Site(domain: string)\n"),
-        ("main.fettle", "import roles.{Site}\n\nval x = 1\n"),
-      ]
-    ),
+    projectDiags([
+      ("roles/a.fettle", "module roles\n\ndata Site(domain: string)\n"),
+      ("main.fettle", "import roles.{Site}\n\nval x = 1\n"),
+    ]),
     "main.fettle:1:15 W0217 `Site` is imported and never used",
   )
 
@@ -185,15 +173,14 @@ rejectDuplicateTitles()
   )
   assertEq(errorsIn(["role r()", "  package \"git\"", "  package \"git\""]), "")
 
-@test(
-  "a template refuses an unknown field of its parameters, at the template's line, and a wrong argument type at the call"
-)
+@test("a template refuses an unknown field of its parameters, at the template's line, and a wrong argument type at the call")
 rejectTemplateMistakes()
   val role = "module roles\n\ndata Site(domain: string, port: int = 443)\n\nrole web(site: Site)\n  file \"/a\"\n    content = render(\"t.tmpl\", site = site)\n"
   assertEq(
-    projectDiags(
-      [("roles/web.fettle", role), ("roles/t.tmpl", "@params(site: Site)\nlisten ${site.prot};\n")]
-    ),
+    projectDiags([
+      ("roles/web.fettle", role),
+      ("roles/t.tmpl", "@params(site: Site)\nlisten ${site.prot};\n"),
+    ]),
     "roles/t.tmpl:2:10 E0202 `Site` has no field `prot`",
   )
   val wrong = "module roles\n\nrole web(d: string)\n  file \"/a\"\n    content = render(\"t.tmpl\", site = d)\n"
@@ -238,9 +225,7 @@ rejectTemplateBlockStructure()
     "t.tmpl:3:1 E0155 `@else` belongs to an `@if`, and this is in a `@for`",
   )
 
-@test(
-  "a template's block refuses a condition that is not a `bool`, an iterable that is not one, and a name out of its block"
-)
+@test("a template's block refuses a condition that is not a `bool`, an iterable that is not one, and a name out of its block")
 rejectTemplateBlockTypes()
   assertEq(
     templateDiags("@params(n: int)\n@if n\na\n@end\n"),
@@ -274,8 +259,9 @@ rejectWrongModule()
     "a.fettle:1:1 E0151 this file is in the project's root, so its module is the root module, not `roles`",
   )
   assertEq(
-    projectDiags(
-      [("roles/a.fettle", "val x = 1\n"), ("main.fettle", "import roles.{x}\n\nval y = x\n")]
-    ),
+    projectDiags([
+      ("roles/a.fettle", "val x = 1\n"),
+      ("main.fettle", "import roles.{x}\n\nval y = x\n"),
+    ]),
     "",
   )

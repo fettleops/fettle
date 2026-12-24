@@ -115,22 +115,20 @@ refusalOf(ran: Ran) -> Refusal
   val err = ran.err.toLower
   val says = (words: Vector[string]) -> words.exists(w -> err.contains(w))
   if says(["must have a tty"]) then return NeedsTerminal
-  if says(
-    ["incorrect password", "sorry, try again", "no password was provided", "authentication failed"]
-  )
+  if says([
+    "incorrect password", "sorry, try again", "no password was provided", "authentication failed"
+  ])
     return WrongPassword
-  if says(
-    [
-      "password is required", "terminal is required", "authentication required",
-      "authentication is required", "authorization required"
-    ]
-  ) then return NeedsPassword
-  if says(
-    [
-      "not in the sudoers", "not allowed to", "may not run sudo", "operation not permitted",
-      "can't do that"
-    ]
-  ) then return NotPermitted
+  if says([
+    "password is required", "terminal is required", "authentication required",
+    "authentication is required", "authorization required"
+  ])
+    return NeedsPassword
+  if says([
+    "not in the sudoers", "not allowed to", "may not run sudo", "operation not permitted",
+    "can't do that"
+  ])
+    return NotPermitted
   if ran.ending == ExitCode(127) then NotInstalled else OtherRefusal
 
 // The message for a refusal of `how`, `ran` being what the host printed.
@@ -142,10 +140,13 @@ refusalText(how: Become, user: string, refusal: Refusal, ran: Ran) -> string
   val detail = if said.isEmpty then ran.endingText else said
   refusal match
     NeedsPassword -> how match
-      Doas -> s"doas needs a password to run as `$user`, and `become = Doas` runs it with -n: permit the login user `nopass` in doas.conf ($detail)"
-      _ -> s"sudo needs a password to run as `$user`, and `become = Sudo` gives none: use `SudoPassword(…)` or let the login user run sudo without one (NOPASSWD) ($detail)"
+      Doas ->
+        s"doas needs a password to run as `$user`, and `become = Doas` runs it with -n: permit the login user `nopass` in doas.conf ($detail)"
+      _ ->
+        s"sudo needs a password to run as `$user`, and `become = Sudo` gives none: use `SudoPassword(…)` or let the login user run sudo without one (NOPASSWD) ($detail)"
     WrongPassword -> s"sudo refused the password `SudoPassword` gives ($detail)"
-    NeedsTerminal -> s"sudo wants a terminal (`Defaults requiretty`) and the transport has none to give it ($detail)"
+    NeedsTerminal ->
+      s"sudo wants a terminal (`Defaults requiretty`) and the transport has none to give it ($detail)"
     NotPermitted -> s"the login user may not use $tool to run as `$user` ($detail)"
     NotInstalled -> s"$tool is not installed on the host ($detail)"
     OtherRefusal -> s"$tool could not run the script as `$user` ($detail)"
@@ -247,9 +248,8 @@ class BecomeTransport(
       "umask 077\nd=$(mktemp -d \"${TMPDIR:-/tmp}/fettle.XXXXXX\") || exit 1\ncat >\"$d/in\" || exit 1\nprintf '%s' \"$d\"",
       input,
     )?
-    if not made.succeeded then return Err(
-      refused(s"cannot make a scratch directory on the host: ${made.err.trim}")
-    )
+    if not made.succeeded
+      return Err(refused(s"cannot make a scratch directory on the host: ${made.err.trim}"))
     quote(made.out).mapErr(e -> refused(e))
 
   // `script` run as the user with sudo on a terminal: its input written to a private scratch directory
@@ -268,10 +268,11 @@ class BecomeTransport(
     val wrapped = becomeScript(how, user, script, marker, feed).mapErr(e -> refused(e))?
     val viaTerminal =
       if feed == NoPassword then run(s"$wrapped <$q/in >$q/out 2>$q/err", line)
-      else run(
-        s"${readPassword}{ ${pipedAhead(marker, feed)}cat $q/in; } | ${wrapped.stripPrefix("exec ")} >$q/out 2>$q/err",
-        line,
-      )
+      else
+        run(
+          s"${readPassword}{ ${pipedAhead(marker, feed)}cat $q/in; } | ${wrapped.stripPrefix("exec ")} >$q/out 2>$q/err",
+          line,
+        )
     val back = inner.run(s"cat $q/out\ncat $q/err >&2\nrm -rf $q", Array.empty[byte]())
     val ending = viaTerminal?.ending
     val read = back?
@@ -309,9 +310,8 @@ class BecomeTransport(
     if not needsTerminal then return inner.hold(wrapped, fed(input, marker, feed)?)
     holdTerminal match
       Some(h) -> heldOnTerminal(h, wrapped, input, marker, feed)
-      None -> Err(
-        refused("sudo wants a terminal, and this connection cannot keep a script running on one")
-      )
+      None ->
+        Err(refused("sudo wants a terminal, and this connection cannot keep a script running on one"))
 
   // `wrapped` kept running on a terminal by `h`. The password comes over the terminal to a shell and
   // `input` from a scratch directory, removed once read; both are piped to sudo, which would drop a
@@ -328,19 +328,16 @@ class BecomeTransport(
   ) -> Result[Holding, TransportError]
     if feed == NoPassword and input.length == 0 then return h(wrapped, input)
     val line = fed(Array.empty[byte](), "", if feed == NoPassword then feed else PasswordAlone)?
-    val rest = if input.length == 0 then "" else scratchOf(input).map(
-      q -> s"cat $q/in; rm -rf $q; "
-    )?
+    val rest =
+      if input.length == 0 then "" else scratchOf(input).map(q -> s"cat $q/in; rm -rf $q; ")?
     val read = if feed == NoPassword then "" else readPassword
     h(
       s"$read{ trap '' PIPE HUP; ${pipedAhead(marker, feed)}${rest}while read -r fettle_l; do :; done; } 2>/dev/null | { ${wrapped.stripPrefix("exec ")}\nkill -HUP $$$$; }",
       line,
     )
 
-  private refused(reason: string) -> TransportError = TransportError(
-    s"become $user: $reason",
-    BecomeRefused,
-  )
+  private refused(reason: string) -> TransportError =
+    TransportError(s"become $user: $reason", BecomeRefused)
 
   // A marker no script can have printed before it ran.
   private newMarker() -> string = "fettle-become-" + random.alphanumeric().take(20).mkString("")

@@ -34,26 +34,21 @@ private kindWith(lines: Vector[string]) -> Vector[string]
   out.toVector
 
 // The warnings of the kind `k` and the role `r()` using it.
-private kindWarnings(k: Vector[string]) -> string = checkProject(
-  projectOf(
-    [
-      (
-        "main.fettle",
-        src(
-          k ++ [
-            "role r()",
-            "  k \"a\"",
-            "",
-            "group web",
-            "  host web1 at \"10.0.0.1\"",
-            "",
-            "apply web -> r()",
-          ]
-        ),
-      ),
-    ]
-  )
-).filter(d -> d.warning).map(d -> shown(d)).mkString("\n")
+private kindWarnings(k: Vector[string]) -> string = checkProject(projectOf([
+  (
+    "main.fettle",
+    src(k
+      ++ [
+        "role r()",
+        "  k \"a\"",
+        "",
+        "group web",
+        "  host web1 at \"10.0.0.1\"",
+        "",
+        "apply web -> r()",
+      ]),
+  ),
+])).filter(d -> d.warning).map(d -> shown(d)).mkString("\n")
 
 // --- Parsing and formatting ---------------------------------------------------------------------
 
@@ -106,29 +101,22 @@ kindValChecks()
   // A `val` over the parameters alone serves `probe` and `makes`.
   assertEq(kindErrors(kindWith(["  val dir = \"/srv/$name\"", "  makes = [dir]"])), "")
   assertEq(
-    kindErrors(
-      [
-        "kind k(name: string)", "  val c = cmd(\"x\", name)", "  probe = c", "  ok = true",
-        "  apply = c", "  show = name"
-      ]
-    ),
+    kindErrors([
+      "kind k(name: string)", "  val c = cmd(\"x\", name)", "  probe = c", "  ok = true",
+      "  apply = c", "  show = name"
+    ]),
     "",
   )
   // One `val` reads another before it.
   assertEq(kindErrors(kindWith(["  val a = name", "  val b = \"$a!\"", "  show = b"])), "")
 
-@test(
-  "a `val` that reads the probe's result serves `ok`, `apply` and `show`, and not `probe`, `makes` or an action"
-)
+@test("a `val` that reads the probe's result serves `ok`, `apply` and `show`, and not `probe`, `makes` or an action")
 kindValProbe()
   assertEq(
-    kindErrors(
-      [
-        "kind k(name: string)", "  val early = name", "  probe = cmd(\"x\", early)",
-        "  val out = probe.stdout", "  ok = out == \"\"", "  apply = cmd(\"y\", out)",
-        "  show = out"
-      ]
-    ),
+    kindErrors([
+      "kind k(name: string)", "  val early = name", "  probe = cmd(\"x\", early)",
+      "  val out = probe.stdout", "  ok = out == \"\"", "  apply = cmd(\"y\", out)", "  show = out"
+    ]),
     "",
   )
   assertEq(
@@ -136,18 +124,16 @@ kindValProbe()
     "main.fettle:4:11 E0304 a kind's `makes` cannot read `out`, which reads the probe's result",
   )
   assertEq(
-    kindErrors(
-      kindWith(["  val out = probe.stdout", "  action a = cmd(\"z\", out)", "  show = out"])
-    ),
+    kindErrors(kindWith([
+      "  val out = probe.stdout", "  action a = cmd(\"z\", out)", "  show = out"
+    ])),
     "main.fettle:4:14 E0304 the action `a` cannot read `out`, which reads the probe's result",
   )
   // Through another `val`: reading one that reads the result reads it too.
   assertEq(
-    kindErrors(
-      kindWith(
-        ["  val out = probe.stdout", "  val word = out.trim()", "  action a = cmd(\"z\", word)"]
-      )
-    ),
+    kindErrors(kindWith([
+      "  val out = probe.stdout", "  val word = out.trim()", "  action a = cmd(\"z\", word)"
+    ])),
     "main.fettle:5:14 E0304 the action `a` cannot read `word`, which reads the probe's result",
   )
   // An interpolation reads what it names, in any kind of string.
@@ -156,34 +142,26 @@ kindValProbe()
     "main.fettle:4:14 E0304 the action `a` cannot read `word`, which reads the probe's result",
   )
   assertEq(
-    kindErrors(
-      kindWith(
-        [
-          "  val pat = re\"^${probe.stdout}$$\"",
-          "  action a = cmd(\"z\", \"x\".replaceAll(pat, \"y\"))",
-        ]
-      )
-    ),
+    kindErrors(kindWith([
+      "  val pat = re\"^${probe.stdout}$$\"",
+      "  action a = cmd(\"z\", \"x\".replaceAll(pat, \"y\"))",
+    ])),
     "main.fettle:4:14 E0304 the action `a` cannot read `pat`, which reads the probe's result",
   )
   // `probe` runs before there is a result, so it cannot read one through a `val` written above it;
   // such a `val` still serves the parts that read the result.
   assertEq(
-    kindErrors(
-      [
-        "kind k(name: string)", "  val out = probe.stdout", "  probe = cmd(\"x\", out)",
-        "  ok = true", "  apply = cmd(\"y\")", "  show = name"
-      ]
-    ),
+    kindErrors([
+      "kind k(name: string)", "  val out = probe.stdout", "  probe = cmd(\"x\", out)",
+      "  ok = true", "  apply = cmd(\"y\")", "  show = name"
+    ]),
     "main.fettle:3:11 E0304 a kind's `probe` cannot read `out`, which reads the probe's result",
   )
   assertEq(
-    kindErrors(
-      [
-        "kind k(name: string)", "  val out = probe.stdout", "  probe = cmd(\"x\")",
-        "  ok = out == \"\"", "  apply = cmd(\"y\")", "  show = out"
-      ]
-    ),
+    kindErrors([
+      "kind k(name: string)", "  val out = probe.stdout", "  probe = cmd(\"x\")",
+      "  ok = out == \"\"", "  apply = cmd(\"y\")", "  show = out"
+    ]),
     "",
   )
   val advice = kindAdvice(
@@ -227,7 +205,8 @@ kindValNames()
   )
   assertEq(
     kindErrors(kindWith(["  val ok = true", "  val show = name", "  val makes = [\"/a\"]"])),
-    "main.fettle:3:7 E0303 a kind's `val` cannot be named `ok`, which names one of its parts\n" + "main.fettle:4:7 E0303 a kind's `val` cannot be named `show`, which names one of its parts\n"
+    "main.fettle:3:7 E0303 a kind's `val` cannot be named `ok`, which names one of its parts\n"
+      + "main.fettle:4:7 E0303 a kind's `val` cannot be named `show`, which names one of its parts\n"
       + "main.fettle:5:7 E0303 a kind's `val` cannot be named `makes`, which names one of its parts",
   )
   // `apply` is a keyword, so a `val` cannot be named so at all.
@@ -264,15 +243,12 @@ private valProgram(dir: string, settings: List[(string, string)], vault: string)
     out ++= [s"  kernel \"$k\"", s"    value = \"$v\"", "    on v -> notify"]
   out.toVector
 
-@test(
-  "a kind's `val`s are evaluated per resource: in `apply`, in `ok` and `show` from the probe, and in an action"
-)
+@test("a kind's `val`s are evaluated per resource: in `apply`, in `ok` and `show` from the probe, and in an action")
 kindValApplies()
   val dir = kindHost("kind-val")
   put(dir, "sysctl/vm.swappiness", "60")
-  val e = kindProgram(
-    valProgram(dir, [("vm.swappiness", "10"), ("net.ipv4.ip_forward", "1")], "v1")
-  )
+  val e =
+    kindProgram(valProgram(dir, [("vm.swappiness", "10"), ("net.ipv4.ip_forward", "1")], "v1"))
   val plan = planText(kindPlan(dir, e), dir)
   assertEq(plan.contains(" ~ kernel vm.swappiness vm.swappiness = 60 -> 10\n"), true)
   assertEq(plan.contains(" ~ kernel net.ipv4.ip_forward net.ipv4.ip_forward = -> 1\n"), true)
@@ -299,18 +275,16 @@ kindValApplies()
 @test("a `val` that stops evaluating leaves the resource unplanned with the reason, as a part does")
 kindValStops()
   val dir = kindHost("kind-val-fail")
-  val e = kindProgram(
-    [
-      "kind k(name: string)",
-      "  probe = cmd(\"true\")",
-      "  val bad = if probe.exit == 0 then fail \"no $name\" else name",
-      "  ok = bad == name",
-      "  apply = cmd(\"true\")",
-      "  show = name",
-      "",
-      "role r()",
-      "  k \"a\"",
-    ]
-  )
+  val e = kindProgram([
+    "kind k(name: string)",
+    "  probe = cmd(\"true\")",
+    "  val bad = if probe.exit == 0 then fail \"no $name\" else name",
+    "  ok = bad == name",
+    "  apply = cmd(\"true\")",
+    "  show = name",
+    "",
+    "role r()",
+    "  k \"a\"",
+  ])
   assertEq(failures(kindApply(dir, e)), "its `val bad` stopped: no a")
   _ = fs.removeDirAll(dir)

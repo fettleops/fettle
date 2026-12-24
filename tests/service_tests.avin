@@ -26,11 +26,8 @@ svc(
 val upAndOn: List[(string, Value)] = [("running", BoolV(true)), ("enabled", BoolV(true))]
 
 // What `n` needs on `fixture` when its probe printed `text`, as `<mark> <summary>`.
-svcNeeds(n: Node, fixture: string, text: string) -> string = svcNeedsIn(
-  n,
-  contextOn(fixture, graphOf([n])),
-  text,
-)
+svcNeeds(n: Node, fixture: string, text: string) -> string =
+  svcNeedsIn(n, contextOn(fixture, graphOf([n])), text)
 
 svcNeedsIn(
     n: Node,
@@ -60,7 +57,8 @@ systemd(load: string, enabled: string, active: string, reload: string = "no") ->
 serviceProbes()
   assertEq(
     systemdProbe("caddy"),
-    "export LC_ALL=C\nu=caddy\n" + "printf 'load=%s\\n' \"$(systemctl show -p LoadState --value \"$u\" 2>/dev/null)\"\n"
+    "export LC_ALL=C\nu=caddy\n"
+      + "printf 'load=%s\\n' \"$(systemctl show -p LoadState --value \"$u\" 2>/dev/null)\"\n"
       + "e=$(systemctl is-enabled \"$u\" 2>/dev/null)\n"
       + "if [ \"$e\" = alias ]; then e=$(systemctl is-enabled \"$(systemctl show -p Id --value \"$u\")\" 2>/dev/null); fi\n"
       + "printf 'enabled=%s\\n' \"$e\"\n"
@@ -70,7 +68,8 @@ serviceProbes()
   )
   assertEq(
     openrcProbe("chronyd"),
-    "export LC_ALL=C\nu=chronyd\n" + "if rc-service --exists \"$u\" 2>/dev/null; then echo load=loaded; else echo load=not-found; fi\n"
+    "export LC_ALL=C\nu=chronyd\n"
+      + "if rc-service --exists \"$u\" 2>/dev/null; then echo load=loaded; else echo load=not-found; fi\n"
       + "if rc-update show default 2>/dev/null | awk -v u=\"$u\" '$1 == u { found = 1 } END { exit !found }'; then echo enabled=enabled; else echo enabled=disabled; fi\n"
       + "if rc-service \"$u\" status >/dev/null 2>&1; then echo active=active; else echo active=inactive; fi",
   )
@@ -230,9 +229,7 @@ openrcDeltas()
     "rc-update del chronyd default; rc-service chronyd stop",
   )
 
-@test(
-  "systemd's steps: enable --now and disable --now when both change, one command each otherwise"
-)
+@test("systemd's steps: enable --now and disable --now when both change, one command each otherwise")
 systemdSteps()
   val n = svc("caddy", 1, upAndOn)
   assertEq(
@@ -262,9 +259,7 @@ systemdSteps()
     "systemctl daemon-reload; systemctl enable --now caddy",
   )
 
-@test(
-  "a unit file changed in this run reloads systemd's units once, before the service or its action"
-)
+@test("a unit file changed in this run reloads systemd's units once, before the service or its action")
 daemonReloadAfterUnitChange()
   val n = svc("caddy", 1, upAndOn)
   val ctx = contextOn("debian12", graphOf([n]))
@@ -347,11 +342,8 @@ maskDeltas()
   assertEq(svcSteps(m, "debian12", systemd("not-found", "", "inactive")), "systemctl mask caddy")
   // `running = false` and `enabled = false` beside it say what masking does, and `enabled = false`
   // also removes the unit's links.
-  val off = svc(
-    "caddy",
-    1,
-    [("masked", BoolV(true)), ("running", BoolV(false)), ("enabled", BoolV(false))],
-  )
+  val off =
+    svc("caddy", 1, [("masked", BoolV(true)), ("running", BoolV(false)), ("enabled", BoolV(false))])
   assertEq(
     svcNeeds(off, "debian12", systemd("loaded", "enabled", "active")),
     "~ stop, disable, mask",
@@ -364,11 +356,8 @@ maskDeltas()
 
 @test("systemd: `masked = false` unmasks first, then starts and enables")
 unmaskDeltas()
-  val on = svc(
-    "caddy",
-    1,
-    [("masked", BoolV(false)), ("running", BoolV(true)), ("enabled", BoolV(true))],
-  )
+  val on =
+    svc("caddy", 1, [("masked", BoolV(false)), ("running", BoolV(true)), ("enabled", BoolV(true))])
   assertEq(svcNeeds(on, "debian12", maskedUnit), "~ unmask, start, enable")
   assertEq(
     svcSteps(on, "debian12", maskedUnit),
@@ -393,17 +382,13 @@ unmaskDeltas()
     "systemctl unmask caddy; systemctl disable caddy",
   )
 
-@test(
-  "`masked = true` beside `running = true` or `enabled = true` cannot be planned (E0410's words)"
-)
+@test("`masked = true` beside `running = true` or `enabled = true` cannot be planned (E0410's words)")
 maskConflicts()
   val run = svc("caddy", 1, [("masked", BoolV(true)), ("running", BoolV(true))])
   val en = svc("caddy", 1, [("masked", BoolV(true)), ("enabled", BoolV(true))])
   assertEq(
     serviceFieldsError(run),
-    Some(
-      "a masked service is never started, so `masked = true` and `running = true` contradict each other"
-    ),
+    Some("a masked service is never started, so `masked = true` and `running = true` contradict each other"),
   )
   assertEq(
     svcNeeds(en, "debian12", maskedUnit),
@@ -437,9 +422,9 @@ maskConflictChecked()
   ]
     assertEq(baseDiags(body), "")
   assertEq(
-    baseDiags(
-      ["service \"caddy\"", "  masked = \"yes\""]
-    ).contains("E0207 the field `masked` of `service`"),
+    baseDiags([
+      "service \"caddy\"", "  masked = \"yes\""
+    ]).contains("E0207 the field `masked` of `service`"),
     true,
   )
   assertEq(
@@ -447,9 +432,7 @@ maskConflictChecked()
     true,
   )
 
-@test(
-  "OpenRC has no masking: `masked = true` cannot be planned there, `masked = false` always holds"
-)
+@test("OpenRC has no masking: `masked = true` cannot be planned there, `masked = false` always holds")
 maskOnOpenrc()
   val fine = "load=loaded\nenabled=enabled\nactive=active\n"
   assertEq(
@@ -462,9 +445,7 @@ maskOnOpenrc()
     "error: `user` runs the service in the user's own systemd manager, and this host's init is OpenRc",
   )
 
-@test(
-  "while a host is planned, unit files found to change reload the next service of their manager, once"
-)
+@test("while a host is planned, unit files found to change reload the next service of their manager, once")
 daemonReloadPlanned()
   val n = svc("caddy", 1, upAndOn)
   val fine = systemd("loaded", "enabled", "active")
@@ -486,9 +467,7 @@ serviceUserProbes()
   assertEq(serviceUser(svc("sync", 1, [("user", StrV("ana"))])), Ok(Some("ana")))
   assertEq(
     serviceUser(svc("sync", 1, [("user", StrV("a b"))])),
-    Err(
-      "`a b` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32"
-    ),
+    Err("`a b` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32"),
   )
   assertGolden("service-user-probe.txt", userProbe("sync", "ana", "/var/lib/systemd/linger"))
   val n = svc("sync", 1, [("user", StrV("ana")), ("running", BoolV(true))])
@@ -507,9 +486,7 @@ serviceUserProbes()
   val bad = svc("sync", 1, [("user", StrV("-x"))])
   assertEq(
     ServiceProvider().probes(bad, contextOn("debian12", graphOf([bad]))),
-    Err(
-      "`-x` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32"
-    ),
+    Err("`-x` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32"),
   )
   // The same unit for the system and for two users is three resources.
   assertEq(svc("sync", 1, [("user", StrV("ana"))]).id, ResourceId("service", "sync", Some("ana")))
@@ -522,11 +499,8 @@ userSays(account: string, linger: string, manager: string, state: string = "") -
 
 @test("a user's service: lingering, the user's manager, and the unit through it")
 userDeltas()
-  val n = svc(
-    "sync",
-    1,
-    [("user", StrV("ana")), ("running", BoolV(true)), ("enabled", BoolV(true))],
-  )
+  val n =
+    svc("sync", 1, [("user", StrV("ana")), ("running", BoolV(true)), ("enabled", BoolV(true))])
   val off = systemd("loaded", "disabled", "inactive")
   val up = systemd("loaded", "enabled", "active")
   assertEq(svcNeeds(n, "debian12", userSays("present", "yes", "active", up)), "=")
@@ -558,11 +532,8 @@ userDeltas()
     svcNeeds(n, "debian12", userSays("missing", "", "")),
     "~ linger, start, enable (user not created yet)",
   )
-  val stopped = svc(
-    "sync",
-    1,
-    [("user", StrV("ana")), ("running", BoolV(false)), ("enabled", BoolV(false))],
-  )
+  val stopped =
+    svc("sync", 1, [("user", StrV("ana")), ("running", BoolV(false)), ("enabled", BoolV(false))])
   assertEq(
     svcNeeds(stopped, "debian12", userSays("present", "yes", "inactive")),
     "~ start manager, disable (the manager of ana not running yet)",
@@ -590,19 +561,14 @@ userDeltas()
   assertEq(svcNeedsIn(n, ctx, userSays("present", "yes", "active", up)), "~ daemon-reload")
   assertEq(
     ServiceProvider().action(n, "restart", ctx).map(s -> s.map(x -> x.shown).mkString("\n")),
-    Ok(
-      "runuser -u ana -- systemctl --user daemon-reload; runuser -u ana -- systemctl --user restart sync"
-    ),
+    Ok("runuser -u ana -- systemctl --user daemon-reload; runuser -u ana -- systemctl --user restart sync"),
   )
   assertEq(svcNeedsIn(n, ctx, userSays("present", "yes", "active", up)), "=")
 
 @test("a user's service's step and action scripts")
 userScripts()
-  val n = svc(
-    "sync",
-    1,
-    [("user", StrV("ana")), ("running", BoolV(true)), ("enabled", BoolV(true))],
-  )
+  val n =
+    svc("sync", 1, [("user", StrV("ana")), ("running", BoolV(true)), ("enabled", BoolV(true))])
   val ctx = contextOn("debian12", graphOf([n]))
   val p = ServiceProvider()
   val d = p.delta(n, stubbed(userSays("present", "no", "inactive")), ctx).ok.get
@@ -676,11 +642,8 @@ restartTakesInReload()
   assertEq(logOf(dir), "systemctl restart caddy\n")
   assertEq(fs.exists(pendingIn(dir)), false)
   // Only the configuration changing: a reload alone.
-  val q = stubPlan(
-    stubEngine(dir, StubTransport(dir)),
-    reloadAndRestart(dir, "a2\n", "b\n"),
-    "debian12",
-  )
+  val q =
+    stubPlan(stubEngine(dir, StubTransport(dir)), reloadAndRestart(dir, "a2\n", "b\n"), "debian12")
   assertEq(q.actions.map(a -> a.action), ["reload"])
   _ = stubEngine(dir, StubTransport(dir)).apply(q)
   assertEq(logOf(dir), "systemctl restart caddy\nsystemctl reload caddy\n")
@@ -703,9 +666,7 @@ confAndService(dir: string, conf: string, action: string, serviceFirst: bool = f
   b.trigger([c], s, action, at(2))
   b.finish()
 
-@test(
-  "a service the run starts after its configuration changed is not restarted or reloaded as well"
-)
+@test("a service the run starts after its configuration changed is not restarted or reloaded as well")
 startDoesRestart()
   for action in ["restart", "reload", "start"]
     val dir = caddyHost(s"svc-start-$action")
@@ -725,9 +686,7 @@ startDoesRestart()
     assertEq(fs.exists(pendingIn(dir)), false)
     _ = fs.removeDirAll(dir)
 
-@test(
-  "a service started before its configuration changes, or only enabled, still runs the action; `stop` too"
-)
+@test("a service started before its configuration changes, or only enabled, still runs the action; `stop` too")
 startBeforeSourceRestarts()
   val dir = caddyHost("svc-start-first")
   put(dir, "units/caddy.service.active", "inactive")
@@ -743,11 +702,8 @@ startBeforeSourceRestarts()
   // Running already, only enabled: the enable reads no configuration.
   val on = caddyHost("svc-enable-only")
   put(on, "units/caddy.service.enabled", "disabled")
-  val q = stubPlan(
-    stubEngine(on, StubTransport(on)),
-    confAndService(on, "a\n", "restart"),
-    "debian12",
-  )
+  val q =
+    stubPlan(stubEngine(on, StubTransport(on)), confAndService(on, "a\n", "restart"), "debian12")
   assertEq(q.actions.map(a -> a.action), ["restart"])
   _ = stubEngine(on, StubTransport(on)).apply(q)
   assertEq(logOf(on), "systemctl enable caddy\nsystemctl restart caddy\n")
@@ -755,17 +711,12 @@ startBeforeSourceRestarts()
   // A start does nothing a stop would.
   val stop = caddyHost("svc-start-stop")
   put(stop, "units/caddy.service.active", "inactive")
-  val r = stubPlan(
-    stubEngine(stop, StubTransport(stop)),
-    confAndService(stop, "a\n", "stop"),
-    "debian12",
-  )
+  val r =
+    stubPlan(stubEngine(stop, StubTransport(stop)), confAndService(stop, "a\n", "stop"), "debian12")
   assertEq(r.actions.map(a -> a.action), ["stop"])
   _ = fs.removeDirAll(stop)
 
-@test(
-  "a restart left pending by an earlier run is done by this run's start of the service, and cleared"
-)
+@test("a restart left pending by an earlier run is done by this run's start of the service, and cleared")
 pendingRestartUnderStart()
   val dir = caddyHost("svc-pending-start")
   put(dir, "units/caddy.service.active", "inactive")
@@ -818,16 +769,15 @@ serviceAfterPackage()
   // The package's install puts the unit in place, as caddy's does.
   _ = fs.writeText(
     s"$dir/bin/apt-get",
-    aptGetStub + "printf 'loaded\\n' >\"$STUB/units/caddy.service.load\"; printf 'disabled\\n' >\"$STUB/units/caddy.service.enabled\"\n",
+    aptGetStub
+      + "printf 'loaded\\n' >\"$STUB/units/caddy.service.load\"; printf 'disabled\\n' >\"$STUB/units/caddy.service.enabled\"\n",
   )
   _ = shOut(s"chmod +x ${sq(dir)}/bin/apt-get")
   assertEq(outcomesOf(e.apply(p)), "changed changed")
   assertEq(logOf(dir).lines.slice(2, 3), ["systemctl enable --now caddy"])
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a service not installed when planned keeps its restart in the plan; started after its file, it is not restarted"
-)
+@test("a service not installed when planned keeps its restart in the plan; started after its file, it is not restarted")
 startAfterInstallDoesRestart()
   val dir = stubHost("svc-new-restart")
   put(dir, "repo/caddy", "2.9.1")
@@ -843,7 +793,8 @@ startAfterInstallDoesRestart()
   // The install puts the unit in place, stopped: fettle starts it after the file, which does the restart.
   _ = fs.writeText(
     s"$dir/bin/apt-get",
-    aptGetStub + "printf 'loaded\\n' >\"$STUB/units/caddy.service.load\"; printf 'disabled\\n' >\"$STUB/units/caddy.service.enabled\"\n",
+    aptGetStub
+      + "printf 'loaded\\n' >\"$STUB/units/caddy.service.load\"; printf 'disabled\\n' >\"$STUB/units/caddy.service.enabled\"\n",
   )
   _ = shOut(s"chmod +x ${sq(dir)}/bin/apt-get")
   val a = e.apply(p)
@@ -854,9 +805,7 @@ startAfterInstallDoesRestart()
   assertEq(fs.exists(pendingIn(dir)), false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a service declared by an alias of its unit is as enabled as the unit, which the alias enables and disables"
-)
+@test("a service declared by an alias of its unit is as enabled as the unit, which the alias enables and disables")
 aliasOnStub()
   val dir = stubHost("svc-alias")
   put(dir, "units/dnf-automatic.timer.alias", "dnf5-automatic.timer")
@@ -901,15 +850,13 @@ maskOnStub()
   assertEq(outcomesOf(e.apply(p)), "changed")
   assertEq(logOf(dir), "systemctl mask --now caddy\n")
   assertEq(stubPlan(stubEngine(dir, StubTransport(dir)), masked, "debian12").hasWork, false)
-  val back = graphOf(
-    [
-      svc(
-        "caddy",
-        1,
-        [("masked", BoolV(false)), ("running", BoolV(true)), ("enabled", BoolV(true))],
-      ),
-    ]
-  )
+  val back = graphOf([
+    svc(
+      "caddy",
+      1,
+      [("masked", BoolV(false)), ("running", BoolV(true)), ("enabled", BoolV(true))],
+    ),
+  ])
   val e2 = stubEngine(dir, StubTransport(dir))
   val q = stubPlan(e2, back, "debian12")
   assertEq(planText(q, dir).lines(1), " ~ service caddy unmask, start, enable")
@@ -921,9 +868,7 @@ maskOnStub()
 // What the probe prints of a unit its package's removal left masked.
 private val leftMasked: string = systemd("masked", "masked", "inactive") + "masker=package\n"
 
-@test(
-  "a unit its removed package left masked waits for the package planned before it, and only then"
-)
+@test("a unit its removed package left masked waits for the package planned before it, and only then")
 leftoverMaskPlanned()
   val n = svc("caddy", 2, upAndOn)
   val refused = "error: the removal of its package left `caddy` masked, so it cannot be started or enabled; install the package before it, or declare `masked = false` to unmask it"
@@ -1021,9 +966,11 @@ leftoverMaskStays()
   val other = removedCaddy("svc-other-package")
   put(other, "repo/jq", "1.6")
   val e2 = stubEngine(other, StubTransport(other))
-  val q = e2.apply(
-    stubPlan(e2, graphOf([node("package", "jq", 1), svc("caddy", 2, upAndOn)]), "debian12")
-  )
+  val q = e2.apply(stubPlan(
+    e2,
+    graphOf([node("package", "jq", 1), svc("caddy", 2, upAndOn)]),
+    "debian12",
+  ))
   assertEq(outcomesOf(q), "changed failed")
   assertEq(
     reasonAt(q, 1, other),
@@ -1047,17 +994,15 @@ leftoverUnmaskedByHand()
   assertEq(logOf(dir), "systemctl unmask caddy\nsystemctl enable --now caddy\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a user's service on a systemd stub host: lingering, its manager started, the unit enabled and started"
-)
+@test("a user's service on a systemd stub host: lingering, its manager started, the unit enabled and started")
 userServiceOnStub()
   val dir = stubHost("svc-user")
   put(dir, "users/ana", "1001")
   put(dir, "user-units/sync.service.load", "loaded")
   put(dir, "user-units/sync.service.enabled", "disabled")
-  val g = graphOf(
-    [svc("sync", 1, [("user", StrV("ana")), ("running", BoolV(true)), ("enabled", BoolV(true))])]
-  )
+  val g = graphOf([
+    svc("sync", 1, [("user", StrV("ana")), ("running", BoolV(true)), ("enabled", BoolV(true))]),
+  ])
   val e = stubEngine(dir, StubTransport(dir))
   val p = stubPlan(e, g, "debian12")
   assertEq(
@@ -1083,9 +1028,7 @@ userServiceOnStub()
   assertEq(logOf(dir).endsWith("\nsystemctl --user restart sync\n"), true)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a user's service whose user is not created yet is planned, and a pending action keeps its user"
-)
+@test("a user's service whose user is not created yet is planned, and a pending action keeps its user")
 userPending()
   val dir = stubHost("svc-user-pending")
   val g = graphOf([svc("sync", 1, [("user", StrV("bea")), ("running", BoolV(true))])])
@@ -1106,9 +1049,10 @@ userPending()
     "[\"service\",\"sync\",\"restart\"]",
   )
   assertEq(
-    readPending(
-      keyed.line + "\n" + keyed.line + "\n[\"service\",\"sync\",\"restart\"]\n[1,2,3,4]\n"
-    ).length,
+    readPending(keyed.line
+      + "\n"
+      + keyed.line
+      + "\n[\"service\",\"sync\",\"restart\"]\n[1,2,3,4]\n").length,
     2,
   )
   assertEq(readPending(keyed.line)(0), keyed)

@@ -29,31 +29,27 @@ field(target: Expr, n: string, line: int = 1) -> Expr = FieldE(target, n, sp(lin
 @test("a well-formed role checks clean")
 clean()
   assertEq(
-    diags(
-      inRole(
-        [
-          res("package", str("nginx"), [], 2),
-          res("directory", str("/etc/nginx/tls"), [fieldS("mode", ModeE(488, sp(4)), 4)], 3, "tls"),
-          res(
-            "file",
-            StrE(
-              [
-                ExprP(field(nm("tls"), "path")),
-                TextP("/"),
-                ExprP(field(nm("site"), "domain")),
-                TextP(".key"),
-              ],
-              false,
-              sp(5),
-            ),
-            [fieldS("content", nm("key"), 6), fieldS("mode", ModeE(384, sp(7)), 7)],
-            5,
-            "k",
-          ),
-          res("service", str("nginx"), [OnS([nm("k")], "reload", sp(9))], 8),
-        ]
-      )
-    ),
+    diags(inRole([
+      res("package", str("nginx"), [], 2),
+      res("directory", str("/etc/nginx/tls"), [fieldS("mode", ModeE(488, sp(4)), 4)], 3, "tls"),
+      res(
+        "file",
+        StrE(
+          [
+            ExprP(field(nm("tls"), "path")),
+            TextP("/"),
+            ExprP(field(nm("site"), "domain")),
+            TextP(".key"),
+          ],
+          false,
+          sp(5),
+        ),
+        [fieldS("content", nm("key"), 6), fieldS("mode", ModeE(384, sp(7)), 7)],
+        5,
+        "k",
+      ),
+      res("service", str("nginx"), [OnS([nm("k")], "reload", sp(9))], 8),
+    ])),
     "",
   )
 
@@ -67,9 +63,9 @@ unknownName()
 
 @test("an unknown field is an error suggesting the nearest spelling")
 unknownField()
-  val d = check(
-    inRole([res("package", StrE([ExprP(field(nm("site"), "prot", 3))], false, sp(3)), [], 3)])
-  )
+  val d = check(inRole([
+    res("package", StrE([ExprP(field(nm("site"), "prot", 3))], false, sp(3)), [], 3),
+  ]))
   assertEq(
     d.map(x -> s"${x.span.start.line} ${x.code} ${x.message} | ${x.help}").mkString("; "),
     "3 E0202 `Site` has no field `prot` | did you mean `port`?",
@@ -113,9 +109,8 @@ nearestSpelling()
 modeMismatch()
   val d = check(inRole([res("file", str("/x"), [fieldS("mode", str("0600", 17), 17)], 16)]))
   assertEq(
-    d.map(
-      x -> s"${x.span.start.line} ${x.code} ${x.message} | ${x.label} | ${x.help}"
-    ).mkString("; "),
+    d.map(x ->
+      s"${x.span.start.line} ${x.code} ${x.message} | ${x.label} | ${x.help}").mkString("; "),
     "17 E0207 the field `mode` of `file` is a `mode`, but this is a `string` | a string | a mode is written as an octal literal: `mode = 0o600`",
   )
 
@@ -138,24 +133,22 @@ scalarLiterals()
 // `match host.distro` with the arms given, each yielding a pair of strings.
 distroMatch(arms: List[Arm]) -> List[SourceFile] =
   [
-    source(
-      [
-        role(
-          "timeSync",
-          [],
-          [
-            ValS(
-              TupleP([BindP("unit", sp(2)), BindP("config", sp(2))], sp(2)),
-              None,
-              MatchE(field(nm("host"), "distro"), arms, sp(2)),
-              sp(2),
-            ),
-            res("service", nm("unit"), [], 8),
-            res("file", nm("config"), [], 9),
-          ],
-        ),
-      ]
-    ),
+    source([
+      role(
+        "timeSync",
+        [],
+        [
+          ValS(
+            TupleP([BindP("unit", sp(2)), BindP("config", sp(2))], sp(2)),
+            None,
+            MatchE(field(nm("host"), "distro"), arms, sp(2)),
+            sp(2),
+          ),
+          res("service", nm("unit"), [], 8),
+          res("file", nm("config"), [], 9),
+        ],
+      ),
+    ]),
   ]
 
 pair(a: string, b: string, line: int) -> Expr = TupleE([str(a), str(b)], sp(line))
@@ -208,16 +201,12 @@ missingFields()
   val files: List[SourceFile] = [source([siteData(), valD("s", call("Site", [], 3), 3)])]
   assertEq(errors(files), "3 E0206 `Site` is missing `domain`")
   assertEq(
-    errors(
-      [
-        source(
-          [
-            siteData(),
-            valD("s", callArgs("Site", [arg(str("a.example")), named("port", num(8443))], 3), 3),
-          ]
-        ),
-      ]
-    ),
+    errors([
+      source([
+        siteData(),
+        valD("s", callArgs("Site", [arg(str("a.example")), named("port", num(8443))], 3), 3),
+      ]),
+    ]),
     "",
   )
   assertEq(
@@ -228,12 +217,10 @@ missingFields()
 // `data WebVars(domain: string, workers: int = 4)`, a group of it, and its hosts.
 inventory(groupFields: List[Stmt], hosts: List[HostDecl]) -> List[SourceFile] =
   [
-    source(
-      [
-        record("WebVars", [param("domain", ty("string")), paramD("workers", ty("int"), num(4))]),
-        GroupD(GroupDecl("web", "WebVars", groupFields, hosts, sp(2))),
-      ]
-    ),
+    source([
+      record("WebVars", [param("domain", ty("string")), paramD("workers", ty("int"), num(4))]),
+      GroupD(GroupDecl("web", "WebVars", groupFields, hosts, sp(2))),
+    ]),
   ]
 
 @test("a host of a group that sets none of a var without a default is an error at the host")
@@ -251,9 +238,7 @@ groupHostVars()
   )
   assertEq(errors(inventory([fieldS("user", str("deploy"), 3)], [ok])), "")
 
-@test(
-  "a secret in a command's arguments or in a string is refused; on standard input it is accepted"
-)
+@test("a secret in a command's arguments or in a string is refused; on standard input it is accepted")
 secretFlow()
   val inArgs = res(
     "command",
@@ -293,12 +278,8 @@ secretFlow()
     2,
   )
   assertEq(errors(inRole([inShell])), "3 E0209 a secret cannot be in a command's argument list")
-  val compared = res(
-    "package",
-    str("x"),
-    [fieldS("present", BinaryE("==", nm("key"), str("k"), sp(3)), 3)],
-    2,
-  )
+  val compared =
+    res("package", str("x"), [fieldS("present", BinaryE("==", nm("key"), str("k"), sp(3)), 3)], 2)
   assertEq(errors(inRole([compared])), "3 E0210 a secret cannot be compared")
   val wrongField = res("file", str("/x"), [fieldS("owner", nm("key", 3), 3)], 2)
   assertEq(errors(inRole([wrongField])), "3 E0209 a secret cannot be the field `owner` of `file`")
@@ -309,17 +290,17 @@ localFiles()
     source([valD("cert", call("local", [str("certs/a.crt", 2)], 2), 2)]),
   ]
   assertEq(
-    check(files, (f, _) -> Some(Lack("does not exist", s"/site/$f"))).map(
-      d -> s"${d.span.start.line} ${d.code} ${d.message}"
-    ).mkString("; "),
+    check(
+      files,
+      (f, _) -> Some(Lack("does not exist", s"/site/$f")),
+    ).map(d -> s"${d.span.start.line} ${d.code} ${d.message}").mkString("; "),
     "2 E0211 `local` reads `certs/a.crt`, which does not exist",
   )
   assertEq(
     check(
       files,
-      (f, tree) -> if f == "certs/a.crt" and not tree then None else Some(
-        Lack("does not exist", "")
-      ),
+      (f, tree) -> if f == "certs/a.crt" and not tree then None
+        else Some(Lack("does not exist", "")),
     ).length,
     0,
   )
@@ -339,12 +320,8 @@ staged()
     2,
   )
   assertEq(errors(inRole([inside])), "")
-  val outside = res(
-    "file",
-    str("/x"),
-    [fieldS("content", StrE([ExprP(nm("staged", 3))], false, sp(3)), 3)],
-    2,
-  )
+  val outside =
+    res("file", str("/x"), [fieldS("content", StrE([ExprP(nm("staged", 3))], false, sp(3)), 3)], 2)
   assertEq(errors(inRole([outside])), "3 E0212 `staged` exists only inside a `validate`")
 
 @test("on names resources only, and only an action the target kind offers")
@@ -355,9 +332,8 @@ onAndActions()
   val noAction = res("file", str("/etc/b"), [OnS([nm("conf")], "reload", sp(4))], 3)
   val d = check(inRole([conf, noAction]))
   assertEq(
-    d.map(
-      x -> s"${x.span.start.line} ${x.code} ${x.message} | ${x.notes.mkString("")}"
-    ).mkString("; "),
+    d.map(x ->
+      s"${x.span.start.line} ${x.code} ${x.message} | ${x.notes.mkString("")}").mkString("; "),
     "4 E0214 `file` has no action `reload` | `file` offers no actions",
   )
   val badAction = res("service", str("s"), [OnS([nm("conf")], "relaod", sp(4))], 3)
@@ -408,11 +384,10 @@ forCollections()
 
 @test("unused values and imports are warnings")
 unused()
-  val d = check(
-    inRole(
-      [ValS(BindP("unusedThing", sp(2)), None, num(1), sp(2)), res("package", str("p"), [], 3)]
-    )
-  )
+  val d = check(inRole([
+    ValS(BindP("unusedThing", sp(2)), None, num(1), sp(2)),
+    res("package", str("p"), [], 3),
+  ]))
   assertEq(
     d.map(x -> s"${x.span.start.line} ${x.code} ${x.message} ${x.warning}").mkString("; "),
     "2 W0216 `unusedThing` is never used true",
@@ -459,24 +434,20 @@ duplicateTitles()
 @test("a command with no guard and no trigger is refused unless it says always")
 commandGuard()
   assertEq(
-    errors(
-      inRole([res("command", str("migrate"), [fieldS("run", call("cmd", [str("migrate")]))], 2)])
-    ),
+    errors(inRole([
+      res("command", str("migrate"), [fieldS("run", call("cmd", [str("migrate")]))], 2),
+    ])),
     "2 E0222 a `command` with no guard runs on every apply",
   )
   assertEq(
-    errors(
-      inRole(
-        [
-          res(
-            "command",
-            str("migrate"),
-            [fieldS("run", call("cmd", [str("m")])), fieldS("creates", str("/var/done"))],
-            2,
-          ),
-        ]
-      )
-    ),
+    errors(inRole([
+      res(
+        "command",
+        str("migrate"),
+        [fieldS("run", call("cmd", [str("m")])), fieldS("creates", str("/var/done"))],
+        2,
+      ),
+    ])),
     "",
   )
 

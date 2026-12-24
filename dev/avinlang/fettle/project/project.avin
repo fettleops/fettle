@@ -102,9 +102,10 @@ inside(dir: string, rel: string) -> Result[string, string]
   if not fs.exists(at) then return Ok(at)
   val resolved = fs.canonicalize(at).mapErr(e -> e.message)?
   val base = fs.canonicalize(dir).mapErr(e -> e.message)?
-  if resolved == base or resolved.startsWith(s"$base/") then Ok(at) else Err(
-    "leads out of the package through a link"
-  )
+  if resolved == base or resolved.startsWith(s"$base/")
+    Ok(at)
+  else
+    Err("leads out of the package through a link")
 
 // The link that a `source` naming `rel` in the package directory `dir` would follow out of the package:
 // `rel` itself where it is one or leads through one, else the first link out in the directory `rel`,
@@ -236,9 +237,7 @@ load(root: string, cache: string = defaultCache()) -> Result[Project, string]
     for rel in findFiles(p.dir, ".fettle")? ++ findFiles(p.dir, ".tmpl")?
       val at = fs.join(p.dir, rel)
       if fs.isLink(at)
-        return Err(
-          s"the package `${p.url}` holds `$rel`, a symbolic link; a package's files are its own, not links"
-        )
+        return Err(s"the package `${p.url}` holds `$rel`, a symbolic link; a package's files are its own, not links")
       readLocal(at) match
         Ok(t) -> texts += (s"${p.prefix}/$rel", t)
         Err(e) -> return Err(s"$e")
@@ -247,9 +246,7 @@ load(root: string, cache: string = defaultCache()) -> Result[Project, string]
   if p.isPackage
     for rel in manifestFile :: own
       if fs.isLink(under(root, rel))
-        return Err(
-          s"this package holds `$rel`, a symbolic link; a package's files are its own, not links"
-        )
+        return Err(s"this package holds `$rel`, a symbolic link; a package's files are its own, not links")
   Ok(p)
 
 // The project at `root` whose files, by their paths relative to it, hold `texts`: `.fettle` files
@@ -316,13 +313,9 @@ fromTexts(
           hostsInPackage(d, x.url) match
             Some(diag) -> diagnostics += diag
             None -> ()
-        val imports = f.imports.map(
-          i -> if x.deps.contains(i.moduleName.split(".")(0)) then i else Import(
-            inPackage(x.name, i.moduleName),
-            i.names,
-            i.span,
-          )
-        )
+        val imports = f.imports.map(i ->
+          if x.deps.contains(i.moduleName.split(".")(0)) then i
+          else Import(inPackage(x.name, i.moduleName), i.names, i.span))
         files += SourceFile(
           f.path,
           inPackage(x.name, m),
@@ -332,34 +325,28 @@ fromTexts(
           f.blankLines,
           f.trailingCommas,
         )
-  val ownDecls = files.toList.filter(
-    f -> not packages.exists(p -> f.path.startsWith(s"${p.prefix}/"))
-  ).flatMap(f -> f.decls)
+  val ownDecls = files.toList.filter(f ->
+    not packages.exists(p -> f.path.startsWith(s"${p.prefix}/"))).flatMap(f -> f.decls)
   val firstGroup = ownDecls.find(d -> d match
     GroupD(_) -> true
     _ -> false)
   val isPackage = about != About() and firstGroup.isEmpty
   if isPackage
     val name = about.name.getOrElse(named(root))
-    diagnostics ++= ownDecls.flatMap(d -> hostsInPackage(d, name).toList).map(
-      d -> d with {notes = [packageNote]}
-    )
+    diagnostics ++= ownDecls.flatMap(d ->
+      hostsInPackage(d, name).toList).map(d -> d with {notes = [packageNote]})
   else (firstGroup, about.name) match
-    (Some(g), Some(n)) -> diagnostics ++= hostsInPackage(g, n).map(
-      d -> d with {
-        help = "if this is a package, move the hosts to a project of its own, such as `examples/web/`; if it is a project, remove `name` from the `package` block of fettle.hocon",
-        warning = true,
-      }
-    ).toList
+    (Some(g), Some(n)) -> diagnostics ++= hostsInPackage(g, n).map(d -> d with {
+      help = "if this is a package, move the hosts to a project of its own, such as `examples/web/`; if it is a project, remove `name` from the `package` block of fettle.hocon",
+      warning = true,
+    }).toList
     _ -> ()
   val templates = Buffer[Template]()
   for (rel, text) in texts
     if not rel.endsWith(".tmpl") then continue
     val m = packages.find(p -> rel.startsWith(s"${p.prefix}/")) match
-      Some(p) -> inPackage(
-        p.name,
-        moduleOfDir(dirOf(rel.slice(p.prefix.byteLength + 1, rel.byteLength))),
-      )
+      Some(p) ->
+        inPackage(p.name, moduleOfDir(dirOf(rel.slice(p.prefix.byteLength + 1, rel.byteLength))))
       None -> moduleOfDir(dirOf(rel))
     val p = parseTemplate(rel, m, text)
     diagnostics ++= p.diagnostics
@@ -386,16 +373,14 @@ private hostsInPackage(d: Decl, url: string) -> Option[Diagnostic]
     ApplyD(x) -> ("apply", x.span)
     ConnectD(x) -> ("connect", x.span)
     _ -> return None
-  Some(
-    Diagnostic(
-      "E0158",
-      s"a package declares no `$what`: hosts, and what applies to them, are the project's",
-      span,
-      s"`$what` in the package `$url`",
-      [],
-      "declare roles and kinds in the package, and the hosts in the project that uses it",
-    )
-  )
+  Some(Diagnostic(
+    "E0158",
+    s"a package declares no `$what`: hosts, and what applies to them, are the project's",
+    span,
+    s"`$what` in the package `$url`",
+    [],
+    "declare roles and kinds in the package, and the hosts in the project that uses it",
+  ))
 
 // Checks a loaded project: its lexical and syntax errors, then the checker's diagnostics. `vaults`
 // says what a vault holds, by its path relative to the root.
@@ -438,18 +423,12 @@ private stmts(
 private resolved(s: Stmt, isRole: (string) -> bool) -> Stmt = s match
   ValS(BindP(n, _), None, CallE(NameE(r, rs), args, cs), sp) ->
     if isRole(r) then CallS(CallE(NameE(r, rs), args, cs), [], n, sp) else s
-  ResourceS(d, n, sp) -> ResourceS(
-    ResourceDecl(d.kind, d.title, stmts(d.body, isRole), d.span),
-    n,
-    sp,
-  )
+  ResourceS(d, n, sp) ->
+    ResourceS(ResourceDecl(d.kind, d.title, stmts(d.body, isRole), d.span), n, sp)
   IfS(c, t, e, sp) -> IfS(c, stmts(t, isRole), stmts(e, isRole), sp)
   ForS(p, over, body, sp) -> ForS(p, over, stmts(body, isRole), sp)
-  MatchS(x, arms, sp) -> MatchS(
-    x,
-    arms.map(a -> StmtArm(a.pattern, stmts(a.body, isRole), a.span)),
-    sp,
-  )
+  MatchS(x, arms, sp) ->
+    MatchS(x, arms.map(a -> StmtArm(a.pattern, stmts(a.body, isRole), a.span)), sp)
   AsS(u, body, sp) -> AsS(u, stmts(body, isRole), sp)
   OnceS(body, n, sp) -> OnceS(stmts(body, isRole), n, sp)
   GroupS(p, of, sp) -> GroupS(p, resolved(of, isRole), sp)

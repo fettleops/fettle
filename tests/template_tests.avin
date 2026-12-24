@@ -17,17 +17,15 @@ rendered(template: string, args: string, decls: string = "") -> string
   if not checked.isEmpty then return checked.map(d -> shown(d)).mkString("\n")
   val e = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates)
   if not e.diagnostics.isEmpty then return e.diagnostics.map(d -> shown(d)).mkString("\n")
-  val content = e.graph.nodes.find(n -> n.id.kind == "file").flatMap(
-    n -> n.fields.find((k, _) -> k == "content")
-  )
+  val content = e.graph.nodes.find(n -> n.id.kind == "file").flatMap(n ->
+    n.fields.find((k, _) -> k == "content"))
   content match
     Some((_, StrV(t))) -> t
     _ -> "(no content)"
 
 // The diagnostics of parsing `text` as the template `t.tmpl`.
-templateSyntax(text: string) -> string = parseTemplate("t.tmpl", "", text).diagnostics.map(d -> shown(d)).mkString(
-  "\n"
-)
+templateSyntax(text: string) -> string =
+  parseTemplate("t.tmpl", "", text).diagnostics.map(d -> shown(d)).mkString("\n")
 
 val forList: string = "@params(xs: [string])\nbefore\n@for x in xs\nserver ${x};\n@end\nafter\n"
 
@@ -36,9 +34,7 @@ forBlock()
   assertEq(rendered(forList, ", xs = [\"a\", \"b\"]"), "before\nserver a;\nserver b;\nafter\n")
   assertEq(rendered(forList, ", xs = []"), "before\nafter\n")
 
-@test(
-  "a `@for` takes the binding forms of the language's `for`: a tuple over a map, a range of ints"
-)
+@test("a `@for` takes the binding forms of the language's `for`: a tuple over a map, a range of ints")
 forForms()
   assertEq(
     rendered(
@@ -71,12 +67,11 @@ nested()
     rendered(t, ", xs = [\"a\", \"b\", \"c\"]"),
     "upstream {\n    server a;\n    server c;\n}\n",
   )
-  val inner = "@params(xs: [string], ys: [int])\n@for x in xs\n@for y in ys\n${x}${y} \n@end\n@end\n"
+  val inner =
+    "@params(xs: [string], ys: [int])\n@for x in xs\n@for y in ys\n${x}${y} \n@end\n@end\n"
   assertEq(rendered(inner, ", xs = [\"a\", \"b\"], ys = [1, 2]"), "a1 \na2 \nb1 \nb2 \n")
 
-@test(
-  "an `@end` on the last line without a line end closes its block, and text after it keeps its own"
-)
+@test("an `@end` on the last line without a line end closes its block, and text after it keeps its own")
 endAtEndOfFile()
   assertEq(
     rendered("@params(xs: [string])\n@for x in xs\n${x}\n@end", ", xs = [\"a\", \"b\"]"),
@@ -91,9 +86,7 @@ endAtEndOfFile()
     "no\n",
   )
 
-@test(
-  "a CRLF template renders as its LF form: directive lines go whole, carriage returns as before"
-)
+@test("a CRLF template renders as its LF form: directive lines go whole, carriage returns as before")
 crlf()
   val t = "@params(xs: [string], enabled: bool)\r\n@for x in xs\r\nserver ${x};\r\n@end\r\n@if enabled\r\nyes\r\n@else\r\nno\r\n@end\r\n"
   assertEq(rendered(t, ", xs = [\"a\", \"b\"], enabled =false"), "server a;\nserver b;\nno\n")
@@ -118,9 +111,7 @@ atSignText()
   )
   assertEq(rendered("@params()\na @@ b @end\n@@@x\n", ""), "a @@ b @end\n@@x\n")
 
-@test(
-  "`${…}` works inside a block, an expression-level `for … yield` too, and `$${` stays an escape"
-)
+@test("`${…}` works inside a block, an expression-level `for … yield` too, and `$${` stays an escape")
 interpolationInBlocks()
   val t = "@params(xs: [string], enabled: bool)\n@if enabled\nall ${(for x in xs yield x).mkString(\",\")} $${not}\n@for x in xs\n${if x == \"a\" then \"A\" else x}\n@end\n@end\n"
   assertEq(rendered(t, ", xs = [\"a\", \"b\"], enabled =true"), "all a,b ${not}\nA\nb\n")
@@ -167,9 +158,7 @@ templateDollarUnknown()
     "t.tmpl:2:12 E0201 there is no value `MAINPID`",
   )
 
-@test(
-  "a block's bound name is a module declaration's or a parameter's outside it, and conditions see the module"
-)
+@test("a block's bound name is a module declaration's or a parameter's outside it, and conditions see the module")
 scopes()
   val t = "@params(xs: [string])\n@for x in xs\n${x}\n@end\n@if limit > 1\n${x}\n@end\n"
   assertEq(
@@ -187,9 +176,7 @@ blockParts()
   assertEq(t.diagnostics.length, 0)
   assertEq(t.template.parts.length, 3)
   assertEq(
-    templateSyntax(
-      "@params(xs: [int])\n@for x in xs\n@if x > 1\n@else if x > 0\n@else\n@end\n@end\n"
-    ),
+    templateSyntax("@params(xs: [int])\n@for x in xs\n@if x > 1\n@else if x > 0\n@else\n@end\n@end\n"),
     "",
   )
 
@@ -212,9 +199,7 @@ directiveSyntax()
     "t.tmpl:2:7 E0150 expected `if` or the end of the line, found `iffy`",
   )
 
-@test(
-  "a directive line and the header may hold block comments, which close on their line outside brackets"
-)
+@test("a directive line and the header may hold block comments, which close on their line outside brackets")
 directiveBlockComments()
   val t = "@params(xs: [string] /* the\n  servers */)\n@for x in xs /* each */\n${x}\n@end /* for */ // done\n"
   assertEq(rendered(t, ", xs = [\"a\", \"b\"]"), "a\nb\n")
@@ -241,9 +226,7 @@ templateComments()
   assertEq(rendered("@params()\n@/* a /* b */ c */\nx\n", ""), "x\n")
   assertEq(rendered("@params()\nx @/* a /* b */ c */\n", ""), "x \n")
 
-@test(
-  "a line holding only template comments leaves no blank line, and a comment amid text takes only itself"
-)
+@test("a line holding only template comments leaves no blank line, and a comment amid text takes only itself")
 templateCommentLines()
   assertEq(rendered("@params()\nbefore\n@/* gone */\nafter\n", ""), "before\nafter\n")
   assertEq(rendered("@params()\nbefore\n  @/* gone */  \nafter\n", ""), "before\nafter\n")

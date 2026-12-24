@@ -42,12 +42,13 @@ packageFileFaults(f: PackageFields) -> Vector[PackageFault]
   val origins = packageOrigins.filter(o -> f.set.contains(o))
   if origins.isEmpty
     for field in ["sha256", "sha256From", "gpgcheck"]
-      if f.set.contains(field) then out += PackageFault(
-        "E0418",
-        field,
-        s"`$field` checks the file a package is installed from, and this package names none",
-        "name the file with `source`, `path` or `url`, or leave the check out: the repositories' packages are checked by their manager",
-      )
+      if f.set.contains(field)
+        out += PackageFault(
+          "E0418",
+          field,
+          s"`$field` checks the file a package is installed from, and this package names none",
+          "name the file with `source`, `path` or `url`, or leave the check out: the repositories' packages are checked by their manager",
+        )
     return out.toVector
   val origin = origins(0)
   if origins.length > 1
@@ -78,36 +79,42 @@ packageFileFaults(f: PackageFields) -> Vector[PackageFault]
       return out.toVector
     _ -> ()
   val hashed = f.set.contains("sha256") or f.set.contains("sha256From")
-  if format == Some("deb") and f.set.contains("gpgcheck") then out += PackageFault(
-    "E0418",
-    "gpgcheck",
-    "`gpgcheck` is for an .rpm file: a .deb file carries no signature that apt checks",
-    "pin the file with `sha256`",
-  )
-  if f.set.contains("sha256From") and origin != "url" then out += PackageFault(
-    "E0418",
-    "sha256From",
-    s"`sha256From` looks up the file of a `url`, and this package has a `$origin`",
-    "write the hash in `sha256`",
-  )
+  if format == Some("deb") and f.set.contains("gpgcheck")
+    out += PackageFault(
+      "E0418",
+      "gpgcheck",
+      "`gpgcheck` is for an .rpm file: a .deb file carries no signature that apt checks",
+      "pin the file with `sha256`",
+    )
+  if f.set.contains("sha256From") and origin != "url"
+    out += PackageFault(
+      "E0418",
+      "sha256From",
+      s"`sha256From` looks up the file of a `url`, and this package has a `$origin`",
+      "write the hash in `sha256`",
+    )
   // The end of a computed URL may not be known yet; the plan knows it.
   val known = f.ends.exists((n, _) -> n == "url")
-  if origin == "url" and not hashed and f.unchecked then out += PackageFault(
-    "E0417",
-    "url",
-    "a package fetched with `gpgcheck = false` needs `sha256` or `sha256From`: nothing else says the file is the one meant",
-    "pin the file with `sha256`",
-  )
-  else if origin == "url" and not hashed and known and format != Some("rpm") then out += PackageFault(
-    "E0417",
-    "url",
-    "a package's `url` needs `sha256` or `sha256From`; only an .rpm file, whose signature is checked, may do without",
-    "pin the file with `sha256`",
-  )
-  if (f.ends.exists((n, t) -> n == "version" and t == "latest")) then out += PackageFault(
-    "E0419",
-    "version",
-    s"a package installed from a file has the file's version, so it cannot be `version = \"latest\"`",
-    "leave `version` out: a newer file upgrades the package, and a newer version on the host is kept",
-  )
+  if origin == "url" and not hashed and f.unchecked
+    out += PackageFault(
+      "E0417",
+      "url",
+      "a package fetched with `gpgcheck = false` needs `sha256` or `sha256From`: nothing else says the file is the one meant",
+      "pin the file with `sha256`",
+    )
+  else
+    if origin == "url" and not hashed and known and format != Some("rpm")
+      out += PackageFault(
+        "E0417",
+        "url",
+        "a package's `url` needs `sha256` or `sha256From`; only an .rpm file, whose signature is checked, may do without",
+        "pin the file with `sha256`",
+      )
+  if (f.ends.exists((n, t) -> n == "version" and t == "latest"))
+    out += PackageFault(
+      "E0419",
+      "version",
+      s"a package installed from a file has the file's version, so it cannot be `version = \"latest\"`",
+      "leave `version` out: a newer file upgrades the package, and a newer version on the host is kept",
+    )
   out.toVector

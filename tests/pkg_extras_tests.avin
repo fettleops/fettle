@@ -81,7 +81,8 @@ holdStepsApt()
     stepsFor([pkg("nginx", 1, heldFields)], "debian12", missing),
     s"$install nginx\napt-mark hold nginx",
   )
-  val held = "index-age=10\ninstalled:nginx=installed 1.22.1-9\nwant:nginx=hold\nversion:nginx=1.22.1-8\n"
+  val held =
+    "index-age=10\ninstalled:nginx=installed 1.22.1-9\nwant:nginx=hold\nversion:nginx=1.22.1-8\n"
   assertEq(stepsFor([pkg("nginx", 1, releasedFields)], "debian12", held), "apt-mark unhold nginx")
   assertEq(
     stepsFor(
@@ -103,9 +104,10 @@ holdDnf()
   assertEq(probe.contains("versionlock list"), true)
   val plain = graphOf([pkg("nginx", 1)])
   assertEq(
-    scriptOf(PackageProvider().probes(plain.nodes(0), contextOn("rocky93", plain))).contains(
-      "versionlock"
-    ),
+    scriptOf(PackageProvider().probes(
+      plain.nodes(0),
+      contextOn("rocky93", plain),
+    )).contains("versionlock"),
     false,
   )
   val installed = "installed:nginx=installed 1.20.1-14.el9\n"
@@ -137,9 +139,7 @@ holdDnf()
     "dnf versionlock delete nginx\ndnf remove -y nginx",
   )
 
-@test(
-  "a transaction that fails gives back the hold lifted for it, and one that succeeds is left alone"
-)
+@test("a transaction that fails gives back the hold lifted for it, and one that succeeds is left alone")
 holdAfterFailure()
   val dir = stubHost("hold-failure")
   val log = s"$dir/log"
@@ -173,9 +173,7 @@ holdDnfPlugin()
     Ok("hold"),
   )
 
-@test(
-  "apk holds by pinning its world entry to the installed version, and releases after installing"
-)
+@test("apk holds by pinning its world entry to the installed version, and releases after installing")
 holdApk()
   val installed = "index-age=10\ninstalled:nginx=installed 1.26.2-r0\nworld:nginx=nginx\n"
   assertEq(needs(pkg("nginx", 1, heldFields), "alpine320", installed), "~ hold")
@@ -236,12 +234,8 @@ debconfChecked()
 debconfOrdered()
   val g = graphOf([pkg("tzdata", 1), etc])
   assertEq(g.nodes.map(n -> n.id.kind).mkString(" "), "debconf package")
-  val other = debconfOf(
-    "shared/accepted-license",
-    "boolean",
-    StrV("true"),
-    [("package", StrV("tzdata"))],
-  )
+  val other =
+    debconfOf("shared/accepted-license", "boolean", StrV("true"), [("package", StrV("tzdata"))])
   assertEq(graphOf([pkg("tzdata", 1), other]).nodes(0).id.kind, "debconf")
 
 @test("the plan sets a missing answer, changes another, and leaves the same one")
@@ -262,32 +256,25 @@ debconfElsewhere()
   val g = graphOf([etc])
   assertEq(
     DebconfProvider().probes(etc, contextOn("rocky93", g)).err,
-    Some(
-      "a `debconf` answer is for Debian and Ubuntu, whose packages ask their questions through debconf; this host is Rhel"
-    ),
+    Some("a `debconf` answer is for Debian and Ubuntu, whose packages ask their questions through debconf; this host is Rhel"),
   )
   assertEq(DebconfProvider().probes(etc, contextOn("alpine320", g)).isErr, true)
 
 @test("a debconf answer is a string or a secret, at check as at plan, and nothing else")
 debconfValueChecked()
-  val answer = (value: string) -> baseDiags(
-    [
-      "debconf \"mysql-server/root_password\"",
-      "  type = \"password\"",
-      s"  value = $value",
-    ]
-  )
+  val answer = (value: string) -> baseDiags([
+    "debconf \"mysql-server/root_password\"",
+    "  type = \"password\"",
+    s"  value = $value",
+  ])
   assertEq(answer("secret.file(\"root_password\")"), "")
   assertEq(answer("\"plain\""), "")
   assert(answer("3").contains("E0207"))
 
 @test("a secret or a password question's answer is never shown, nor printed by the probe")
 debconfSecret()
-  val secret = debconfOf(
-    "mysql-server/root_password",
-    "password",
-    SecretV("literal", [StrV("s3cret")]),
-  )
+  val secret =
+    debconfOf("mysql-server/root_password", "password", SecretV("literal", [StrV("s3cret")]))
   assertEq(asked(secret, "debian12", "found=no\n"), "+ set password (secret)")
   assertEq(
     asked(secret, "debian12", s"found=yes\nsha=${sha256Hex("other")}\n"),
@@ -326,12 +313,8 @@ debconfSteps()
   assertEq(step.shown, "debconf-set-selections (tzdata tzdata/Areas select Etc)")
   assertEq(step.withheld, false)
   assertEq(bytesText(step.input), "tzdata tzdata/Areas select Etc\n")
-  val owned = debconfOf(
-    "shared/accepted-license",
-    "boolean",
-    StrV("true"),
-    [("package", StrV("lic"))],
-  )
+  val owned =
+    debconfOf("shared/accepted-license", "boolean", StrV("true"), [("package", StrV("lic"))])
   val octx = contextOn("debian12", graphOf([owned]))
   val d = DebconfProvider().delta(owned, stubbed("found=no\n"), octx).ok.get
   assertEq(
@@ -359,15 +342,13 @@ private locksRead(listed: string, code: int = 0) -> (string, Vector[bool])
 @test("dnf's lock lines read dnf4's and dnf5's `versionlock list` as held packages")
 dnfLocksRun()
   // dnf4: a comment, then `<name>-<epoch>:<version>-<release>.*`.
-  val (four, fourHeld) = locksRead(
-    "# Added lock on Thu Dec 17 2026\nfettle-upkeep-0:1.0-1.*\nnginx-1:1.20.1-14.el9.*\n"
-  )
+  val (four, fourHeld) =
+    locksRead("# Added lock on Thu Dec 17 2026\nfettle-upkeep-0:1.0-1.*\nnginx-1:1.20.1-14.el9.*\n")
   assertEq(four, "held:fettle-upkeep=\nheld:nginx=\n")
   assertEq(fourHeld, [true, true, false])
   // dnf5: a comment, `Package name: <name>`, then its conditions.
-  val (five, fiveHeld) = locksRead(
-    "# Added by 'versionlock add' command\nPackage name: fettle-upkeep\nevr = 1.0-1\n"
-  )
+  val (five, fiveHeld) =
+    locksRead("# Added by 'versionlock add' command\nPackage name: fettle-upkeep\nevr = 1.0-1\n")
   assertEq(five, "held:fettle-upkeep=\n")
   assertEq(fiveHeld, [false, true, false])
   // Nothing locked, and no `versionlock` command at all.
@@ -380,7 +361,8 @@ dnfLocksNoCache()
   // dnf4 as it answers a user who cannot read or write the metadata in root's cache.
   _ = fs.writeText(
     s"$dir/dnf",
-    "#!/bin/sh\ncase \"$*\" in\n" + "  *'--disablerepo=* versionlock list') echo 'nginx-1:1.20.1-14.el9.*' ;;\n"
+    "#!/bin/sh\ncase \"$*\" in\n"
+      + "  *'--disablerepo=* versionlock list') echo 'nginx-1:1.20.1-14.el9.*' ;;\n"
       + "  *) echo \"Error: Cache-only enabled but no cache for 'baseos'\" >&2; exit 1 ;;\nesac\n",
   )
   _ = local(s"chmod +x $dir/dnf")
@@ -415,9 +397,7 @@ dnfLocksUnreadable()
 @test("dnf's lock lines pass over what dnf says beside the locks")
 dnfLocksWarnings()
   assertEq(
-    locksRead(
-      "Not root, Subscription Management repositories not updated\nnginx-1:1.20.1-14.el9.*\n"
-    ).0,
+    locksRead("Not root, Subscription Management repositories not updated\nnginx-1:1.20.1-14.el9.*\n").0,
     "held:nginx=\n",
   )
 

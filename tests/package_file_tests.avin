@@ -17,9 +17,12 @@ private fileFaults(
     absent: bool = false,
     unchecked: bool = false,
 ) -> string =
-  packageFileFaults(PackageFields(set, ends, absent, unchecked)).map(
-    f -> s"${f.code} ${f.field}"
-  ).mkString(", ")
+  packageFileFaults(PackageFields(
+    set,
+    ends,
+    absent,
+    unchecked,
+  )).map(f -> s"${f.code} ${f.field}").mkString(", ")
 
 @test("the fields of a package's file go together, or each fault has its code")
 packageFileRules()
@@ -64,9 +67,9 @@ private asciiBytes(text: string) -> Vector[byte] = text.utf8.toVector
 
 // A member of an ar archive named `name` that holds `body`.
 private arMember(name: string, body: string) -> string =
-  name.padEnd(48) + s"${body.byteLength}".padEnd(10) + "`\n" + body + (
-    if body.byteLength rem 2 == 1 then "\n" else ""
-  )
+  name.padEnd(48) + s"${body.byteLength}".padEnd(10) + "`\n" + body + (if body.byteLength rem 2
+      == 1 then "\n"
+    else "")
 
 @test("of a .deb the probe is sent what comes before its data, and no other file passes for one")
 debHead()
@@ -88,19 +91,25 @@ private fourBytes(n: long) -> Vector[byte] = [long(16777216), long(65536), long(
 
 // An rpm header section with the entries `tags` and `size` bytes of data.
 private rpmSection(tags: Vector[long], size: int) -> Vector[byte] =
-  fourBytes(2393761793) ++ fourBytes(0) ++ fourBytes(long(tags.length)) ++ fourBytes(long(size)) ++ tags.flatMap(
-    t -> fourBytes(t) ++ fourBytes(0) ++ fourBytes(0) ++ fourBytes(0)
-  ) ++ asciiBytes("d".repeat(size))
+  fourBytes(2393761793)
+    ++ fourBytes(0)
+    ++ fourBytes(long(tags.length))
+    ++ fourBytes(long(size))
+    ++ tags.flatMap(t -> fourBytes(t) ++ fourBytes(0) ++ fourBytes(0) ++ fourBytes(0))
+    ++ asciiBytes("d".repeat(size))
 
 @test("of an .rpm the probe is sent its headers, whose tags say whether it is signed")
 rpmHead()
   val lead = fourBytes(3987467995) ++ asciiBytes("l".repeat(92))
   for (tag, signed) in [(long(1000), false), (long(268), true), (long(278), true)]
     // Five bytes of data, so three of padding before the header.
-    val head = lead ++ rpmSection([tag], 5) ++ asciiBytes("ppp") ++ rpmSection(
-      [long(1000), long(1001)],
-      9,
-    )
+    val head = lead
+      ++ rpmSection([tag], 5)
+      ++ asciiBytes("ppp")
+      ++ rpmSection(
+        [long(1000), long(1001)],
+        9,
+      )
     val got = packageHead(head ++ asciiBytes("payload"), "rpm")
     assertEq(got.map((b, s) -> (b.length, s)), Ok((head.length, signed)))
     assertEq(packageHead(head.slice(0, head.length - 1), "rpm").isErr, true)
@@ -229,11 +238,8 @@ urlPlans()
     fileNeeds(url, "debian12", ["file=nofetcher"]),
     "error: the host has neither `curl` nor `wget` to fetch with",
   )
-  val said = pkg(
-    "acme",
-    1,
-    [("url", StrV(at)), ("sha256", StrV(someSha)), ("version", StrV("1.1-1"))],
-  )
+  val said =
+    pkg("acme", 1, [("url", StrV(at)), ("sha256", StrV(someSha)), ("version", StrV("1.1-1"))])
   assertEq(fileNeeds(said, "debian12", ["file-installed=1.1-1", "file=declared"]), "=")
   assertEq(
     fileNeeds(said, "debian12", ["file-installed=1.0-1", "file=declared"]),

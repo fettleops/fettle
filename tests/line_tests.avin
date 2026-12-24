@@ -18,12 +18,8 @@ lif(file: string, line: string, at: int = 1, more: List[(string, Value)] = []) -
   node("lineInFile", file, at, ("line", StrV(line)) :: more)
 
 // The same, declared absent.
-noLine(file: string, line: string, at: int = 1) -> Node = lif(
-  file,
-  line,
-  at,
-  [("present", BoolV(false))],
-)
+noLine(file: string, line: string, at: int = 1) -> Node =
+  lif(file, line, at, [("present", BoolV(false))])
 
 // A stub host holding the file `etc/conf` with `text`; answers the host's directory and the file.
 lineHost(name: string, text: string) -> (string, string)
@@ -33,11 +29,8 @@ lineHost(name: string, text: string) -> (string, string)
   (dir, s"$dir/etc/conf")
 
 // The plan of `g` on the stub host `dir`.
-linePlan(dir: string, g: Graph) -> Plan = stubPlan(
-  stubEngine(dir, StubTransport(dir)),
-  g,
-  "debian12",
-)
+linePlan(dir: string, g: Graph) -> Plan =
+  stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12")
 
 // `g` planned and applied on the stub host `dir`.
 lineApply(dir: string, g: Graph) -> Applied
@@ -56,9 +49,7 @@ edited(dir: string, file: string, nodes: Vector[Node]) -> string
   assertEq(linePlan(dir, g).hasWork, false)
   textAt(file)
 
-@test(
-  "a line the file lacks is added at its end, the plan showing it; a second run changes nothing"
-)
+@test("a line the file lacks is added at its end, the plan showing it; a second run changes nothing")
 lineAdded()
   val (dir, f) = lineHost("line-add", "Port 22\nUsePAM yes\n")
   val g = graphOf([lif(f, "PermitRootLogin no")])
@@ -127,9 +118,7 @@ lineRemovedEdges()
   assertEq(edited(dir, f, [noLine(f, "only")]), "")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a file that is not there, with nothing before the line to make it, cannot be planned, and no file is made"
-)
+@test("a file that is not there, with nothing before the line to make it, cannot be planned, and no file is made")
 lineFileMissing()
   val dir = stubHost("line-missing")
   val f = s"$dir/etc-conf"
@@ -172,9 +161,8 @@ whyFailed(a: Applied, i: int) -> string = a.outcomes(i) match
   _ -> "it did not fail"
 
 // The words a missing file `file` is reported in.
-noFile(
-    file: string
-) -> string = s"there is no file `$file` on the host, and a `lineInFile` does not create one"
+noFile(file: string) -> string =
+  s"there is no file `$file` on the host, and a `lineInFile` does not create one"
 
 // A graph of `first`, then the line `x` of `file` ordered after it.
 lineAfter(first: Node, file: string) -> Graph
@@ -184,16 +172,12 @@ lineAfter(first: Node, file: string) -> Graph
   b.order(k, l, After, at(2))
   b.finish()
 
-@test(
-  "a line ordered after a command still to run plans against its missing file; still missing at apply, it fails in the plan's words"
-)
+@test("a line ordered after a command still to run plans against its missing file; still missing at apply, it fails in the plan's words")
 lineAfterCommand()
   val dir = stubHost("line-after-command")
   val f = s"$dir/made.conf"
-  val makes = lineAfter(
-    command("make", [("run", shc(s"touch ${sq(f)}")), ("creates", PathV(f))]),
-    f,
-  )
+  val makes =
+    lineAfter(command("make", [("run", shc(s"touch ${sq(f)}")), ("creates", PathV(f))]), f)
   assertEq(
     lineShown(dir, makes).lines.last,
     " ~ lineInFile /T/made.conf \"x\" 1 line added (no such file yet)",
@@ -214,18 +198,14 @@ lineAfterCommand()
   assertEq(fs.exists(g), false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a line after a command already as declared, or after a resource that makes no file, cannot be planned"
-)
+@test("a line after a command already as declared, or after a resource that makes no file, cannot be planned")
 lineAfterNothingToMake()
   val dir = stubHost("line-after-nothing")
   val flag = s"$dir/flag"
   _ = fs.writeText(flag, "")
   val f = s"$dir/missing.conf"
-  val done = lineAfter(
-    command("done", [("run", shc(s"touch ${sq(f)}")), ("creates", PathV(flag))]),
-    f,
-  )
+  val done =
+    lineAfter(command("done", [("run", shc(s"touch ${sq(f)}")), ("creates", PathV(flag))]), f)
   assertEq(
     lineShown(dir, done),
     s" x lineInFile /T/missing.conf \"x\" cannot be planned: ${noFile("/T/missing.conf")}",
@@ -279,15 +259,14 @@ lineAfterTransitively()
   assertEq(textAt(f), "x\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a command declared before a line, with nothing ordering them, makes its file before the line is applied"
-)
+@test("a command declared before a line, with nothing ordering them, makes its file before the line is applied")
 lineAfterDeclaredCommand()
   val dir = stubHost("line-declared-after")
   val f = s"$dir/made.conf"
-  val g = graphOf(
-    [command("make", [("run", shc(s"touch ${sq(f)}")), ("creates", PathV(f))]), lif(f, "x", 2)]
-  )
+  val g = graphOf([
+    command("make", [("run", shc(s"touch ${sq(f)}")), ("creates", PathV(f))]),
+    lif(f, "x", 2),
+  ])
   assertEq(g.edges.length, 0)
   assertEq(
     lineShown(dir, g).lines.last,
@@ -298,9 +277,7 @@ lineAfterDeclaredCommand()
   assertEq(linePlan(dir, g).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a package declared before a line defers its missing file; one declared after it, or already installed, does not"
-)
+@test("a package declared before a line defers its missing file; one declared after it, or already installed, does not")
 lineDeclarationOrder()
   val p = LineInFileProvider()
   val absent = [printed("type=absent\n")]
@@ -323,9 +300,7 @@ lineDeclarationOrder()
     s"error: ${noFile("/etc/default/ufw")}",
   )
 
-@test(
-  "only a package, command, archive or gitCheckout above the path still to apply, or a `file` of the path, may make a line's file"
-)
+@test("only a package, command, archive or gitCheckout above the path still to apply, or a `file` of the path, may make a line's file")
 lineMadeBefore()
   val p = LineInFileProvider()
   val absent = [printed("type=absent\n")]
@@ -350,22 +325,22 @@ lineMadeBefore()
     // Planned as already as declared, nothing before the line is still to apply.
     assertEq(planned(deltaOf(p, line, absent, ctx)), s"error: ${noFile("/etc/conf")}")
     ctx.toApply += other.id
-    val expected = if defers then "~ 1 line added (no such file yet)" else s"error: ${noFile("/etc/conf")}"
+    val expected =
+      if defers then "~ 1 line added (no such file yet)" else s"error: ${noFile("/etc/conf")}"
     assertEq(planned(deltaOf(p, line, absent, ctx)), expected)
     // Once applying, everything before the line has had its turn: a missing file is an error.
     ctx.toApply.clear()
     assertEq(planned(deltaOf(p, line, absent, ctx)), s"error: ${noFile("/etc/conf")}")
 
-@test(
-  "several lines of one missing file each cannot be planned, and an absent line of it plans as declared"
-)
+@test("several lines of one missing file each cannot be planned, and an absent line of it plans as declared")
 lineSeveralMissing()
   val dir = stubHost("line-several-missing")
   val f = s"$dir/etc-conf"
   val g = graphOf([lif(f, "a"), lif(f, "b", 2), noLine(f, "c", 3)])
   assertEq(
     planText(linePlan(dir, g), dir).lines.filter(l -> l.startsWith(" x")).mkString("\n"),
-    s" x lineInFile /T/etc-conf \"a\" cannot be planned: ${noFile("/T/etc-conf")}\n" + s" x lineInFile /T/etc-conf \"b\" cannot be planned: ${noFile("/T/etc-conf")}",
+    s" x lineInFile /T/etc-conf \"a\" cannot be planned: ${noFile("/T/etc-conf")}\n"
+      + s" x lineInFile /T/etc-conf \"b\" cannot be planned: ${noFile("/T/etc-conf")}",
   )
   assertEq(
     planText(linePlan(dir, g), dir).lines.last,
@@ -376,9 +351,7 @@ lineSeveralMissing()
   assertEq(fs.exists(f), false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a directory or a special file at the path cannot be planned, whether the line is present or absent"
-)
+@test("a directory or a special file at the path cannot be planned, whether the line is present or absent")
 lineNotAFile()
   val dir = stubHost("line-not-a-file")
   _ = shOut(s"cd ${sq(dir)} && mkdir d && mkfifo p")
@@ -408,9 +381,7 @@ lineNoTrailingNewline()
   assertEq(edited(dir, f, [noLine(f, "b")]), "a\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a CRLF file: its lines are matched without their carriage return, and the line added ends as they do"
-)
+@test("a CRLF file: its lines are matched without their carriage return, and the line added ends as they do")
 lineCrlf()
   val (dir, f) = lineHost("line-crlf", "a\r\nb\r\n")
   assertEq(linePlan(dir, graphOf([lif(f, "b")])).hasWork, false)
@@ -456,9 +427,7 @@ val awkwardLines: Vector[string] = [
   " ",
 ]
 
-@test(
-  "a line of quotes, `$`, backslashes, `/`, `&`, spaces and tabs is written byte for byte and found again"
-)
+@test("a line of quotes, `$`, backslashes, `/`, `&`, spaces and tabs is written byte for byte and found again")
 lineByteExact()
   val (dir, f) = lineHost("line-exact", "keep\n")
   var want = "keep\n"
@@ -480,9 +449,7 @@ lineIsNoPattern()
   assertEq(linePlan(dir, graphOf([noLine(f, ".*")])).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a very long line is added whole; one past the limit, or holding a line break, cannot be planned"
-)
+@test("a very long line is added whole; one past the limit, or holding a line break, cannot be planned")
 lineLong()
   val (dir, f) = lineHost("line-long", "a\n")
   val wide = "k=" + "0123456789".repeat(6000)
@@ -504,9 +471,7 @@ lineLong()
   assertEq(textAt(f), "a\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "the file keeps its mode, is replaced whole rather than written into, and no staged file is left"
-)
+@test("the file keeps its mode, is replaced whole rather than written into, and no staged file is left")
 lineKeepsMode()
   val (dir, f) = lineHost("line-mode", "a\n")
   for mode in ["600", "640", "755", "444"]
@@ -554,9 +519,7 @@ lineSymlinkAtApply()
   assertEq(linkOf(f), other)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "`validate` checks the staged file before it replaces the file, and a failure leaves the file as it was"
-)
+@test("`validate` checks the staged file before it replaces the file, and a failure leaves the file as it was")
 lineValidate()
   val (dir, f) = lineHost("line-validate", "good\n")
   val check = CommandV("grep", [StrV("-q"), StrV("good"), StrV("%s")], None, false)
@@ -644,9 +607,7 @@ lineOrder()
   assertEq(textAt(g2), "s\ntwo\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "two different lines for one path are two resources; the same line twice is one, or an error if they differ"
-)
+@test("two different lines for one path are two resources; the same line twice is one, or an error if they differ")
 lineIdentity()
   val b = GraphBuilder()
   b.add(lif("/etc/conf", "a = 1", 1))
@@ -672,9 +633,7 @@ lineIdentity()
   assertEq(errorsOf(empty), "")
   assertEq(orderOf(empty), "lineInFile /etc/conf \"\", lineInFile /etc/conf \" \"")
 
-@test(
-  "a line of a path whose content a `file`, `download`, `symlink` or `directory` declares is an error"
-)
+@test("a line of a path whose content a `file`, `download`, `symlink` or `directory` declares is an error")
 lineConflicts()
   val owners = [
     node("file", "/etc/conf", 1, [("content", StrV("x\n"))]),
@@ -703,9 +662,7 @@ lineConflicts()
   _ = other.finish()
   assertEq(errorsOf(other), "")
 
-@test(
-  "a line comes after a `file` of its path that declares only attributes, and after its directory"
-)
+@test("a line comes after a `file` of its path that declares only attributes, and after its directory")
 lineAfterAttributes()
   val b = GraphBuilder()
   b.add(lif("/etc/app/conf", "a", 1))
@@ -715,11 +672,8 @@ lineAfterAttributes()
   assertEq(errorsOf(b), "")
 
 // A line for `sshd_config`, and one absent whose text and path are syntax to a shell, under `validate`.
-val sshdLine: Node = resourceOf(
-  "lineInFile",
-  "/etc/ssh/sshd_config",
-  [("line", StrV("PermitRootLogin no"))],
-)
+val sshdLine: Node =
+  resourceOf("lineInFile", "/etc/ssh/sshd_config", [("line", StrV("PermitRootLogin no"))])
 
 val oddLine: Node = resourceOf(
   "lineInFile",
@@ -735,10 +689,8 @@ val oddLine: Node = resourceOf(
 lineGoldenProbe() = assertGolden("line-probe.txt", probeText(LineInFileProvider(), sshdLine))
 
 @test("the probe script of an absent `lineInFile` whose line and path are syntax to a shell")
-lineGoldenRemoveProbe() = assertGolden(
-  "line-remove-probe.txt",
-  probeText(LineInFileProvider(), oddLine),
-)
+lineGoldenRemoveProbe() =
+  assertGolden("line-remove-probe.txt", probeText(LineInFileProvider(), oddLine))
 
 @test("the script that adds a line, as root")
 lineGoldenAdd()
@@ -841,15 +793,13 @@ lineRejected()
 @test("the design's `match` cannot be written as a field: the word is the language's `match`")
 lineMatchIsKeyword()
   assertEq(
-    errorsIn(
-      ["role r()", "  lineInFile \"/etc/conf\"", "    line = \"a = 1\"", "    match = \"a = .*\""]
-    ),
+    errorsIn([
+      "role r()", "  lineInFile \"/etc/conf\"", "    line = \"a = 1\"", "    match = \"a = .*\""
+    ]),
     "main.fettle:4:11 E0150 expected `if`, `match`, `for`, `fail`, `-`, `!`, a value, a name, `(`, `[` or `{`, found `=`",
   )
 
-@test(
-  "one line for one path declared twice with different fields, and a line of a file whose content is declared, are refused"
-)
+@test("one line for one path declared twice with different fields, and a line of a file whose content is declared, are refused")
 lineGraphErrors()
   val cases = [
     // In one role, by the checker.

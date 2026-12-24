@@ -143,13 +143,8 @@ private class TemplateBlocks(
       close match
         None -> break
         Some(Directive(BadF(_), _)) -> ()
-        Some(Directive(EndF, s)) -> structure(
-          "E0153",
-          "`@end` closes no block",
-          s,
-          "nothing to close",
-          "",
-        )
+        Some(Directive(EndF, s)) ->
+          structure("E0153", "`@end` closes no block", s, "nothing to close", "")
         Some(Directive(_, s)) -> structure(
           "E0155",
           "`@else` is outside an `@if`",
@@ -209,9 +204,7 @@ private class TemplateBlocks(
             val at = t.lastIndexOf("\n")
             val tail = if at < 0 then t else t.slice(at + 1, t.byteLength)
             val blank = tail.charIterator().toVector.forall(c -> c == ' ' or c == '\t')
-            lead = if not blank then None else if at >= 0 then Some(tail) else lead.map(
-              l -> l + tail
-            )
+            lead = if not blank then None else if at >= 0 then Some(tail) else lead.map(l -> l + tail)
           ExprP(x) ->
             out += ((lead, lineEndAfter(parts, k + 1)) match
               (Some(l), Some(ended)) -> LineP(x, l, ended)
@@ -383,9 +376,8 @@ private syntaxError(
     help: string = "",
 ) -> Diagnostic
   val at = Pos(e.pos.offset, e.pos.line, e.pos.column)
-  val i = tokens.indexWhere(
-    t -> t.extent.start.offset == e.pos.offset and not (t is Dedent(_)) and not (t is Indent(_))
-  )
+  val i = tokens.indexWhere(t ->
+    t.extent.start.offset == e.pos.offset and not (t is Dedent(_)) and not (t is Indent(_)))
   strayHost(tokens, i) match
     Some(h) -> Diagnostic(
       "E0156",
@@ -411,12 +403,10 @@ private syntaxError(
 // Whether the token at `i`, where a syntax error was found, is a `[` written directly after a value: a
 // name or a closing bracket, as `xs[0]` indexes a list in other languages.
 private indexing(tokens: Vector[Token], i: int) -> bool =
-  i >= 1 and isSym(tokens(i), "[") and touching(tokens(i - 1), tokens(i)) and (
-    isName(tokens(i - 1))
-      or isSym(tokens(i - 1), ")")
-      or isSym(tokens(i - 1), "]")
-      or isSym(tokens(i - 1), "}")
-  )
+  i >= 1 and isSym(tokens(i), "[") and touching(tokens(i - 1), tokens(i)) and (isName(tokens(i - 1))
+    or isSym(tokens(i - 1), ")")
+    or isSym(tokens(i - 1), "]")
+    or isSym(tokens(i - 1), "}"))
 
 // The `host` of the line a syntax error at token `i` stands on, where that line declares a host
 // outside a group: `host <name>` beginning a line the grammar could not read at its name (at the top
@@ -670,9 +660,10 @@ object Grammar: TokenParsers[Token]
       Some(m) -> OptionalT(t, t.extent.through(m.extent))
       None -> t)
 
-  lazy val baseType: P[TypeExpr] = guard(
-    token("a type", t -> isSym(t, "[") or isSym(t, "{") or isSym(t, "(") or isName(t))
-  )
+  lazy val baseType: P[TypeExpr] = guard(token(
+    "a type",
+    t -> isSym(t, "[") or isSym(t, "{") or isSym(t, "(") or isName(t),
+  ))
     ~> (listType | mapType | tupleType | refType | namedType)
 
   // A tuple's type, as its value is written (decision 293): `(string, int)`, and `(T,)` for one of a
@@ -735,27 +726,29 @@ object Grammar: TokenParsers[Token]
 
   // `if c then a else b` on one line; over lines, `else b` on the line under `if c then a`, lined up
   // with it, or each branch in the indented block under its `if c` or `else` line.
-  lazy val ifExpr: P[Expr] = kw("if") ~! (
-    expr ~ (kw("then") ~> expr | valueBlock) ~ (opt(newline) ~> kw("else") ~> (valueBlock | expr))
-  )
-    ^^ (
-      match (i, ((c, t), e)) -> IfE(c, t, e, i.extent.through(e.extent))
-    )
+  lazy val ifExpr: P[Expr] = kw("if") ~! (expr
+    ~ (kw("then") ~> expr | valueBlock)
+    ~ (opt(newline) ~> kw("else") ~> (valueBlock | expr)))
+    ^^ (match (i, ((c, t), e)) -> IfE(c, t, e, i.extent.through(e.extent)))
 
   // A value in the indented block under the line before, which it ends: alone, or after the `val`s it
   // reads.
   lazy val valueBlock: P[Expr] = newline ~> indent ~> blockValue <~ dedent
 
   // The lines of a value's block: each `val pattern[: T] = value`, then the value.
-  lazy val blockValue: P[Expr] = valLine ~ blockValue ^^ (
-    match ((v, (p, t, x)), body) -> ValE(p, t, x, body, v.extent.through(body.extent))
-  )
+  lazy val blockValue: P[Expr] = valLine ~ blockValue ^^ (match ((v, (p, t, x)), body) -> ValE(
+    p,
+    t,
+    x,
+    body,
+    v.extent.through(body.extent),
+  ))
     | expr <~ lineEnd
 
   // `val pattern[: T] = value` in a block that holds no resources, with its `val`.
-  lazy val valLine: P[(Token, (Pattern, Option[TypeExpr], Expr))] = kw("val") ~! (
-    pattern ~ opt(sym(":") ~> typeExpr) ~ (sym("=") ~> rhs)
-  )
+  lazy val valLine: P[(Token, (Pattern, Option[TypeExpr], Expr))] = kw("val") ~! (pattern
+    ~ opt(sym(":") ~> typeExpr)
+    ~ (sym("=") ~> rhs))
     ^^ (match (v, ((p, t), x)) -> (v, (p, t, x)))
 
   // A value after `=`: on its line, or alone in the indented block under a line that ends at the `=`.
@@ -763,17 +756,13 @@ object Grammar: TokenParsers[Token]
   lazy val rhs: P[Expr] = valueBlock | expr <~ lineEnd
 
   lazy val matchExpr: P[Expr] = kw("match") ~! (orExpr ~ (inlineArms | blockArms))
-    ^^ (
-      match (m, (s, (arms, end))) -> MatchE(s, arms, m.extent.through(end))
-    )
+    ^^ (match (m, (s, (arms, end))) -> MatchE(s, arms, m.extent.through(end)))
 
   lazy val exprArm: P[Arm] = pattern ~ (sym("->") ~> expr)
     ^^ (match (p, e) -> Arm(p, e, p.extent.through(e.extent)))
 
   lazy val inlineArms: P[(List[Arm], Span)] = sym("{") ~> rep1sep(exprArm, sym(";")) ~ sym("}")
-    ^^ (
-      match (arms, close) -> (arms, close.extent)
-    )
+    ^^ (match (arms, close) -> (arms, close.extent))
 
   // An arm on a line of its own: its value after the `->` on that line, or alone in the indented
   // block under a line that ends at the `->`, as a value after `=` may be.
@@ -781,22 +770,19 @@ object Grammar: TokenParsers[Token]
     ^^ (match (p, e) -> Arm(p, e, p.extent.through(e.extent)))
 
   lazy val blockArms: P[(List[Arm], Span)] = newline ~> indent ~> rep1(lineArm) <~ dedent
-    ^^ (
-      arms -> (arms, arms.last.span)
-    )
+    ^^ (arms -> (arms, arms.last.span))
 
-  lazy val forExpr: P[Expr] = kw("for") ~! (
-    pattern ~ (kw("in") ~> orExpr) ~ opt(kw("if") ~> orExpr) ~ (kw("yield") ~> expr)
-  )
-    ^^ (
-      match (f, (((p, over), cond), body)) -> ForE(
-        p,
-        over,
-        cond,
-        body,
-        f.extent.through(body.extent),
-      )
-    )
+  lazy val forExpr: P[Expr] = kw("for") ~! (pattern
+    ~ (kw("in") ~> orExpr)
+    ~ opt(kw("if") ~> orExpr)
+    ~ (kw("yield") ~> expr))
+    ^^ (match (f, (((p, over), cond), body)) -> ForE(
+      p,
+      over,
+      cond,
+      body,
+      f.extent.through(body.extent),
+    ))
 
   lazy val failExpr: P[Expr] = kw("fail") ~! expr
     ^^ (match (f, m) -> FailE(m, f.extent.through(m.extent)))
@@ -823,28 +809,32 @@ object Grammar: TokenParsers[Token]
 
   lazy val mulExpr: P[Expr] = chainl1(unaryExpr, binary(["*", "/", "%"]))
 
-  lazy val unaryExpr: P[Expr] = (sym("-") | sym("!")) ~ unaryExpr ^^ (
-    match (o, x) -> UnaryE(textOf(o), x, o.extent.through(x.extent))
-  )
+  lazy val unaryExpr: P[Expr] = (sym("-") | sym("!")) ~ unaryExpr ^^ (match (o, x) -> UnaryE(
+    textOf(o),
+    x,
+    o.extent.through(x.extent),
+  ))
     | postfixExpr
 
   lazy val postfixExpr: P[Expr] = primary ~ rep(suffix) ^^ (match (e, fs) -> applyAll(e, fs))
 
   // A field read after `.` takes the names a field is set by, `group` included (`f.group`).
-  lazy val suffix: P[(Expr) -> Expr] = sym(".") ~> fieldName ^^ (
-    match (n, s) -> (e: Expr) -> FieldE(e, n, e.extent.through(s))
-  )
-    | sym("(") ~> args ~ sym(")") ^^ (
-      match (given, close) -> (e: Expr) -> CallE(e, given, e.extent.through(close.extent))
-    )
-    | kw("with") ~> sym("{") ~> commas(fieldInit) ~ (opt(sym(",")) ~> sym("}")) ^^ (
-      match (fs, close) -> (e: Expr) -> WithE(e, fs, e.extent.through(close.extent))
-    )
+  lazy val suffix: P[(Expr) -> Expr] = sym(".") ~> fieldName ^^ (match (
+    n,
+    s,
+  ) -> (e: Expr) -> FieldE(e, n, e.extent.through(s)))
+    | sym("(") ~> args ~ sym(")") ^^ (match (given, close) -> (e: Expr) -> CallE(
+      e,
+      given,
+      e.extent.through(close.extent),
+    ))
+    | kw("with") ~> sym("{") ~> commas(fieldInit) ~ (opt(sym(",")) ~> sym("}")) ^^ (match (
+      fs,
+      close,
+    ) -> (e: Expr) -> WithE(e, fs, e.extent.through(close.extent)))
 
   lazy val fieldInit: P[FieldInit] = name ~ (sym("=") ~> expr)
-    ^^ (
-      match ((n, s), v) -> FieldInit(n, v, s.through(v.extent))
-    )
+    ^^ (match ((n, s), v) -> FieldInit(n, v, s.through(v.extent)))
 
   lazy val args: P[List[Arg]] = commas(arg) <~ opt(sym(","))
 
@@ -854,43 +844,53 @@ object Grammar: TokenParsers[Token]
 
   // `x -> body`, or `(p, q) -> body`. A parameter in parentheses may itself be a tuple of them,
   // `((host, port), weight) -> …`, as a `for`'s pattern may.
-  lazy val lambda: P[Expr] = lambdaName ~ (sym("->") ~> expr) ^^ (
-    match (p, body) -> LambdaE([p], body, p.extent.through(body.extent))
-  )
-    | sym("(") ~ repsep(lambdaParam, sym(",")) ~ (sym(")") ~ sym("->") ~> expr) ^^ (
-      match ((open, ps), body) -> LambdaE(ps, body, open.extent.through(body.extent))
-    )
+  lazy val lambda: P[Expr] = lambdaName ~ (sym("->") ~> expr) ^^ (match (p, body) -> LambdaE(
+    [p],
+    body,
+    p.extent.through(body.extent),
+  ))
+    | sym("(") ~ repsep(lambdaParam, sym(",")) ~ (sym(")") ~ sym("->") ~> expr) ^^ (match (
+      (open, ps),
+      body,
+    ) -> LambdaE(ps, body, open.extent.through(body.extent)))
 
   // A function after a field's `=`, outside brackets: its body on the line of its `->`, or in the
   // block under a line that ends there. Either way its line is ended.
-  lazy val lineLambda: P[Expr] = lambdaName ~ (sym("->") ~> rhs) ^^ (
-    match (p, body) -> LambdaE([p], body, p.extent.through(body.extent))
-  )
-    | sym("(") ~ repsep(lambdaParam, sym(",")) ~ (sym(")") ~ sym("->") ~> rhs) ^^ (
-      match ((open, ps), body) -> LambdaE(ps, body, open.extent.through(body.extent))
-    )
+  lazy val lineLambda: P[Expr] = lambdaName ~ (sym("->") ~> rhs) ^^ (match (p, body) -> LambdaE(
+    [p],
+    body,
+    p.extent.through(body.extent),
+  ))
+    | sym("(") ~ repsep(lambdaParam, sym(",")) ~ (sym(")") ~ sym("->") ~> rhs) ^^ (match (
+      (open, ps),
+      body,
+    ) -> LambdaE(ps, body, open.extent.through(body.extent)))
 
   lazy val lambdaName: P[Pattern] = kw("_") ^^ (t -> WildP(t.extent))
     | name ^^ (match (n, s) -> BindP(n, s))
 
   lazy val lambdaParam: P[Pattern] = lambdaName
-    | sym("(") ~ rep1sep(lambdaParam, sym(",")) ~ sym(")") ^^ (
-      match ((open, ps), close) -> TupleP(ps, open.extent.through(close.extent))
-    )
+    | sym("(") ~ rep1sep(lambdaParam, sym(",")) ~ sym(")") ^^ (match ((open, ps), close) -> TupleP(
+      ps,
+      open.extent.through(close.extent),
+    ))
 
   lazy val primary: P[Expr] = literal
     | name ^^ (match (n, s) -> NameE(n, s))
     | sym("(") ~ commas(expr) ~ opt(sym(",")) ~ sym(")") ^^ (match (((open, items), comma), close) ->
       if items.length == 1 and comma.isEmpty then items.head else TupleE(items, open.extent.through(close.extent)))
-    | sym("(") ~ expr ~ (sym(":") ~> typeExpr) ~ sym(")") ^^ (
-      match (((open, x), t), close) -> AscribeE(x, t, open.extent.through(close.extent))
-    )
-    | sym("[") ~ commas(expr) ~ (opt(sym(",")) ~> sym("]")) ^^ (
-      match ((open, items), close) -> ListE(items, open.extent.through(close.extent))
-    )
-    | sym("{") ~ commas(entry) ~ (opt(sym(",")) ~> sym("}")) ^^ (
-      match ((open, es), close) -> MapE(es, open.extent.through(close.extent))
-    )
+    | sym("(") ~ expr ~ (sym(":") ~> typeExpr) ~ sym(")") ^^ (match (
+      ((open, x), t),
+      close,
+    ) -> AscribeE(x, t, open.extent.through(close.extent)))
+    | sym("[") ~ commas(expr) ~ (opt(sym(",")) ~> sym("]")) ^^ (match (
+      (open, items),
+      close,
+    ) -> ListE(items, open.extent.through(close.extent)))
+    | sym("{") ~ commas(entry) ~ (opt(sym(",")) ~> sym("}")) ^^ (match ((open, es), close) -> MapE(
+      es,
+      open.extent.through(close.extent),
+    ))
 
   lazy val entry: P[(Expr, Expr)] = expr ~ (sym(":") ~> expr)
 
@@ -917,12 +917,14 @@ object Grammar: TokenParsers[Token]
     | name ~ opt(sym("(") ~> repsep(pattern, sym(",")) ~ sym(")")) ^^ (match ((n, s), fields) -> fields match
       Some((fs, close)) -> VariantP(n, fs, s.through(close.extent))
       None -> BindP(n, s))
-    | sym("(") ~ rep1sep(pattern, sym(",")) ~ sym(")") ^^ (
-      match ((open, ps), close) -> TupleP(ps, open.extent.through(close.extent))
-    )
-    | sym("-") ~ tokenMatch("a number", match IntLit(v, s) -> (v, s)) ^^ (
-      match (m, (v, s)) -> LitP(IntE(-v, m.extent.through(s)), m.extent.through(s))
-    )
+    | sym("(") ~ rep1sep(pattern, sym(",")) ~ sym(")") ^^ (match ((open, ps), close) -> TupleP(
+      ps,
+      open.extent.through(close.extent),
+    ))
+    | sym("-") ~ tokenMatch("a number", match IntLit(v, s) -> (v, s)) ^^ (match (m, (v, s)) -> LitP(
+      IntE(-v, m.extent.through(s)),
+      m.extent.through(s),
+    ))
     | literal ^^ (e -> LitP(e, e.extent))
 
   // --- Statements -----------------------------------------------------------------------------
@@ -952,22 +954,19 @@ object Grammar: TokenParsers[Token]
 
   // A block of a `try`: its word alone on its line, then its statements. Anywhere else the word is a
   // name (decision 360).
-  private section(w: string) -> P[Section] = guard(
-    token(s"`$w`", t -> isName(t) and textOf(t) == w) ~ newline ~ indent,
-  ) ~> nameTok ~! (newline ~> block)
+  private section(w: string) -> P[Section] = guard(token(s"`$w`", t -> isName(t) and textOf(t) == w)
+    ~ newline
+    ~ indent) ~> nameTok ~! (newline ~> block)
     ^^ (match (t, body) -> Section(w, body, blockSpan(t.extent, body)))
 
   // `before`, `try`, `rescue` and `always`, in that order, `try` with one of the others.
-  lazy val tryStmt: P[Stmt] = (
-    section("before") ~! (section("try") ~ opt(section("rescue")) ~ opt(section("always")))
+  lazy val tryStmt: P[Stmt] = (section("before")
+        ~! (section("try") ~ opt(section("rescue")) ~ opt(section("always")))
       ^^ (match (b, ((t, r), a)) -> b :: t :: (r.toList ++ a.toList))
-      | section("try")
-        ~! (
-          section("rescue") ~ opt(section("always")) ^^ (match (r, a) -> r :: a.toList)
-            | section("always") ^^ (a -> [a].toList)
-        )
-        ^^ (match (t, rest) -> t :: rest)
-  )
+    | section("try")
+      ~! (section("rescue") ~ opt(section("always")) ^^ (match (r, a) -> r :: a.toList)
+        | section("always") ^^ (a -> [a].toList))
+      ^^ (match (t, rest) -> t :: rest))
     ^^ (ss -> TryS(ss, ss.head.span.through(ss.last.span)))
 
   // `assert cond`, or `assert cond else message`.
@@ -979,9 +978,7 @@ object Grammar: TokenParsers[Token]
   // also the inventory's word. The value may be a function (`indent -> "${indent}x"`), which only a
   // `replaceInFile`'s `replacement` takes; the checker refuses one anywhere else.
   lazy val fieldStmt: P[Stmt] = fieldName ~ (sym("=") ~! (lineLambda | rhs))
-    ^^ (
-      match ((n, s), (_, v)) -> FieldS(n, v, s.through(v.extent))
-    )
+    ^^ (match ((n, s), (_, v)) -> FieldS(n, v, s.through(v.extent)))
 
   lazy val fieldName: P[(string, Span)] = token(
     "a field",
@@ -1021,12 +1018,8 @@ object Grammar: TokenParsers[Token]
     other -> other)
 
   // `pattern: T = value`, after a `val`.
-  lazy val typedVal: P[Stmt] = guard(pattern ~ sym(":")) ~> pattern ~ (
-    sym(":") ~> typeExpr
-  ) ~ (sym("=") ~> rhs)
-    ^^ (
-      match ((p, t), e) -> ValS(p, Some(t), e, e.extent)
-    )
+  lazy val typedVal: P[Stmt] = guard(pattern ~ sym(":")) ~> pattern ~ (sym(":") ~> typeExpr) ~ (sym("=") ~> rhs)
+    ^^ (match ((p, t), e) -> ValS(p, Some(t), e, e.extent))
 
   // `pattern = value`, after a `val`: a value, a resource, a role call, or a block whose resources it
   // names. A resource, a call written with `after` or a block under a pattern that takes values apart
@@ -1057,28 +1050,28 @@ object Grammar: TokenParsers[Token]
 
   // A `val`'s value in the indented block under its line, which ends at the `=`: alone, or after the
   // `val`s it reads.
-  lazy val valBlock: P[Stmt] = guard(newline ~ indent ~ kw("val")) ~> valueBlock ^^ (
-    e -> ValS(WildP(e.extent), None, e, e.extent)
-  )
+  lazy val valBlock: P[Stmt] = guard(newline ~ indent ~ kw("val")) ~> valueBlock ^^ (e ->
+    ValS(WildP(e.extent), None, e, e.extent))
     | newline ~> indent ~> valValue <~ dedent
 
   // A `for`, `if`, `match` or `as` block as a `val`'s value: the group of the resources it declares.
   // An `if` or a `match` that reads as a value is one (`valValue`), and one that reads as neither is
   // taken for what its first line begins, so its mistake is reported as that.
-  lazy val valGroup: P[Stmt] = (
-    guard(kw("as")) ~> asStmt
-      | guard(kw("for") ~ pattern ~ kw("in") ~ expr ~ newline ~ indent ~ declares) ~> forStmt
-      | guard(kw("if") ~ expr ~ newline ~ indent ~ declares) ~> notFollowedBy(valValue) ~> ifStmt
-      | guard(kw("match") ~ expr ~ newline ~ indent ~ declaringArm)
-        ~> notFollowedBy(valValue)
-        ~> matchStmt
-  )
+  lazy val valGroup: P[Stmt] = (guard(kw("as")) ~> asStmt
+    | guard(kw("for") ~ pattern ~ kw("in") ~ expr ~ newline ~ indent ~ declares) ~> forStmt
+    | guard(kw("if") ~ expr ~ newline ~ indent ~ declares) ~> notFollowedBy(valValue) ~> ifStmt
+    | guard(kw("match") ~ expr ~ newline ~ indent ~ declaringArm)
+      ~> notFollowedBy(valValue)
+      ~> matchStmt)
     ^^ (s -> GroupS(WildP(s.extent), s, s.extent))
 
   // The beginning of a statement a block of resources may open with.
-  lazy val declares: P[unit] = (
-    kw("val") | kw("for") | kw("if") | kw("match") | kw("as") | kw("assert")
-  ) ^^^ ()
+  lazy val declares: P[unit] = (kw("val")
+    | kw("for")
+    | kw("if")
+    | kw("match")
+    | kw("as")
+    | kw("assert")) ^^^ ()
     | kindName ~ token("a title", t -> isTitleStart(t)) ^^^ ()
     | nameTok ~ sym("(") ^^^ ()
     | nameTok ~ newline ~ indent ^^^ ()
@@ -1099,44 +1092,31 @@ object Grammar: TokenParsers[Token]
     IfS(c, t, elseS, blockSpan(i.extent.through(c.extent), t ++ elseS)))
 
   lazy val forStmt: P[Stmt] = kw("for") ~! (pattern ~ (kw("in") ~> expr) ~ (newline ~> block))
-    ^^ (
-      match (f, ((p, over), body)) -> ForS(
-        p,
-        over,
-        body,
-        blockSpan(f.extent.through(over.extent), body),
-      )
-    )
+    ^^ (match (f, ((p, over), body)) -> ForS(
+      p,
+      over,
+      body,
+      blockSpan(f.extent.through(over.extent), body),
+    ))
 
   // An arm of a `match` statement: its block on the lines under it, or `fail message` on the arm's
   // line or alone on the line under it, the statement `val _ = fail message`, which stops the host's
   // plan where the arm is taken. An arm with nothing under it declares nothing: a `match` covers every
   // value, so an arm may be needed where there is nothing to do.
-  lazy val stmtArm: P[StmtArm] = pattern ~ (
-    sym("->")
-      ~> (
-        failArm | newline
-          ~> (indent ~> failArm <~ dedent | block | notFollowedBy(indent) ^^^ List[Stmt]())
-      )
-  )
-    ^^ (
-      match (p, body) -> StmtArm(p, body, blockSpan(p.extent, body))
-    )
+  lazy val stmtArm: P[StmtArm] = pattern ~ (sym("->")
+    ~> (failArm
+      | newline ~> (indent ~> failArm <~ dedent | block | notFollowedBy(indent) ^^^ List[Stmt]())))
+    ^^ (match (p, body) -> StmtArm(p, body, blockSpan(p.extent, body)))
 
   lazy val failArm: P[List[Stmt]] = failExpr <~ lineEnd
     ^^ (f -> List[Stmt](ValS(WildP(f.extent), None, f, f.extent)))
 
-  lazy val matchStmt: P[Stmt] = kw("match") ~! (
-    expr ~ (newline ~> indent ~> rep1(stmtArm) <~ dedent)
-  )
-    ^^ (
-      match (m, (s, arms)) -> MatchS(s, arms, m.extent.through(arms.last.span))
-    )
+  lazy val matchStmt: P[Stmt] = kw("match") ~! (expr
+    ~ (newline ~> indent ~> rep1(stmtArm) <~ dedent))
+    ^^ (match (m, (s, arms)) -> MatchS(s, arms, m.extent.through(arms.last.span)))
 
   lazy val asStmt: P[Stmt] = kw("as") ~! (expr ~ (newline ~> block))
-    ^^ (
-      match (a, (u, body)) -> AsS(u, body, blockSpan(a.extent.through(u.extent), body))
-    )
+    ^^ (match (a, (u, body)) -> AsS(u, body, blockSpan(a.extent.through(u.extent), body)))
 
   // `once` alone on its line, and its block. The word is no keyword: nothing else that starts a
   // statement is one name alone on its line, so a value, a field or a role may be called `once`.
@@ -1146,19 +1126,13 @@ object Grammar: TokenParsers[Token]
   lazy val valOnce: P[Stmt] = guard(kw("once") ~ newline ~ indent) ~> onceBlock
 
   lazy val onceBlock: P[Stmt] = kw("once") ~! (newline ~> block)
-    ^^ (
-      match (o, body) -> OnceS(body, "", blockSpan(o.extent, body))
-    )
+    ^^ (match (o, body) -> OnceS(body, "", blockSpan(o.extent, body)))
 
   lazy val onStmt: P[Stmt] = kw("on") ~! (refs ~ (sym("->") ~> name) <~ newline)
-    ^^ (
-      match (o, (sources, (action, s))) -> OnS(sources, action, o.extent.through(s))
-    )
+    ^^ (match (o, (sources, (action, s))) -> OnS(sources, action, o.extent.through(s)))
 
   lazy val afterStmt: P[Stmt] = kw("after") ~! (refs <~ newline)
-    ^^ (
-      match (a, list) -> AfterS(list, a.extent.through(list.last.extent))
-    )
+    ^^ (match (a, list) -> AfterS(list, a.extent.through(list.last.extent)))
 
   // --- Declarations ---------------------------------------------------------------------------
 
@@ -1190,16 +1164,12 @@ object Grammar: TokenParsers[Token]
 
   lazy val dataDecl: P[Decl] = opt(kw("private")) ~ (kw("data") ~! (name ~ opt(params) ~ (newline ~> opt(indent ~> rep1(variant) <~ dedent)))) ^^ (match (p, (d, (((n, s), ps), vs))) ->
     val variants = vs.getOrElse(List[Variant]())
-    val end = variants.lastOption.map(v -> v.span).getOrElse(
-      ps.flatMap(x -> x.lastOption).map(x -> x.span).getOrElse(s)
-    )
+    val end = variants.lastOption.map(v -> v.span).getOrElse(ps.flatMap(x -> x.lastOption).map(x -> x.span).getOrElse(s))
     val start = p.map(t -> t.extent).getOrElse(d.extent)
     DataD(DataDecl(n, ps.getOrElse(List[Param]()), variants, p.isDefined, start.through(end))))
 
   lazy val variant: P[Variant] = name ~ opt(params) <~ newline
-    ^^ (
-      match ((n, s), ps) -> Variant(n, ps.getOrElse(List[Param]()), s)
-    )
+    ^^ (match ((n, s), ps) -> Variant(n, ps.getOrElse(List[Param]()), s))
 
   lazy val roleDecl: P[Decl] = opt(kw("private")) ~ (kw("role") ~! (name ~ params ~ (newline ~> block))) ^^ (match (p, (r, (((n, s), ps), body))) ->
     val start = p.map(t -> t.extent).getOrElse(r.extent)
@@ -1223,37 +1193,24 @@ object Grammar: TokenParsers[Token]
       (msg, at) -> None,
     )
 
-  lazy val kindAction: P[Stmt] = guard(
-    kw("action") ~ nameTok
-  ) ~> kw("action") ~ name ~ (sym("=") ~! rhs)
-    ^^ (
-      match ((a, (n, _)), (_, v)) -> ActionS(n, v, a.extent.through(v.extent))
-    )
+  lazy val kindAction: P[Stmt] = guard(kw("action") ~ nameTok) ~> kw("action") ~ name ~ (sym("=") ~! rhs)
+    ^^ (match ((a, (n, _)), (_, v)) -> ActionS(n, v, a.extent.through(v.extent)))
 
   // `needs = service "docker", …` in a kind's block: each a kind's name and a title, as a resource is
   // declared. `needs` is a name elsewhere.
-  lazy val kindNeeds: P[Stmt] = guard(kw("needs") ~ sym("=")) ~> kw("needs") ~ (
-    sym("=") ~! (rep1sep(need, sym(",")) <~ lineEnd)
-  )
-    ^^ (
-      match (n, (_, list)) -> NeedsS(list, n.extent.through(list.last.span))
-    )
+  lazy val kindNeeds: P[Stmt] = guard(kw("needs") ~ sym("=")) ~> kw("needs") ~ (sym("=")
+    ~! (rep1sep(need, sym(",")) <~ lineEnd))
+    ^^ (match (n, (_, list)) -> NeedsS(list, n.extent.through(list.last.span)))
 
   lazy val need: P[Need] = token("a service, as `service \"docker\"`", t -> isName(t)) ~ orExpr
-    ^^ (
-      match (k, title) -> Need(textOf(k), k.extent, title, k.extent.through(title.extent))
-    )
+    ^^ (match (k, title) -> Need(textOf(k), k.extent, title, k.extent.through(title.extent)))
 
   // `val pattern[: T] = value` in a kind's block: a value its parts and actions after it read.
   lazy val kindVal: P[Stmt] = valLine
-    ^^ (
-      match (v, (p, t, e)) -> ValS(p, t, e, v.extent.through(e.extent))
-    )
+    ^^ (match (v, (p, t, e)) -> ValS(p, t, e, v.extent.through(e.extent)))
 
   lazy val kindPart: P[Stmt] = kindPartName ~ (sym("=") ~! rhs)
-    ^^ (
-      match ((n, s), (_, v)) -> FieldS(n, v, s.through(v.extent))
-    )
+    ^^ (match ((n, s), (_, v)) -> FieldS(n, v, s.through(v.extent)))
 
   lazy val kindPartName: P[(string, Span)] = token(
     "a kind's part (`probe`, `ok`, `apply` or `show`)",
@@ -1320,15 +1277,11 @@ object Grammar: TokenParsers[Token]
   // A template's directive line: `@for p in xs`, `@if c`, `@else if c`, `@else` or `@end`, and nothing
   // after it on the line.
   private lazy val templateDirective: P[DirectiveForm] = sym("@")
-    ~> (
-      forDirective | ifDirective | elseDirective | endDirective
-    )
+    ~> (forDirective | ifDirective | elseDirective | endDirective)
     <~ eof
 
   private lazy val forDirective: P[DirectiveForm] = kw("for") ~! (pattern ~ (kw("in") ~> expr))
-    ^^ (
-      match (_, (p, over)) -> ForF(p, over)
-    )
+    ^^ (match (_, (p, over)) -> ForF(p, over))
 
   private lazy val ifDirective: P[DirectiveForm] = kw("if") ~! expr ^^ (match (_, c) -> IfF(c))
 

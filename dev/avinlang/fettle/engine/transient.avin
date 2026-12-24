@@ -23,9 +23,8 @@ private val passingKinds: Vector[string] = [
 // Whether the change of `node`, or an action on it, may be made again when the connection was lost
 // while it ran: a built-in kind's, which brings the host to one state however often it runs, and not
 // a `command`'s.
-repeatable(node: Node) -> bool = node.id.kind != "command" and builtinProvider(
-  node.id.kind
-).isDefined
+repeatable(node: Node) -> bool =
+  node.id.kind != "command" and builtinProvider(node.id.kind).isDefined
 
 // What programs say of a lock another process holds.
 private val lockWords: Vector[string] = [
@@ -100,9 +99,11 @@ private val passingStatuses: Vector[(string, Vector[string])] = [
 // Whether the line `l`, in lower case, reports the HTTP status `code`, named `names`: after the words
 // the programs put before a status, or before its name.
 private reportsStatus(l: string, code: string, names: Vector[string]) -> bool =
-  ["returned error: ", "http/1.0 ", "http/1.1 ", "status code: ", "http error ", "npm error code e", "npm err! code e"].exists(
-    w -> l.contains(w + code)
-  ) or names.exists(n -> l.contains(s"$code $n") or l.contains(s"$code  $n"))
+  [
+    "returned error: ", "http/1.0 ", "http/1.1 ", "status code: ", "http error ",
+    "npm error code e", "npm err! code e"
+  ].exists(w -> l.contains(w + code)) or names.exists(n ->
+    l.contains(s"$code $n") or l.contains(s"$code  $n"))
 
 // The command that finishes what an interrupted dpkg left: it configures what was unpacked, and where
 // that fails for packages dpkg was killed while it unpacked, which it marks as to be installed again,
@@ -115,24 +116,19 @@ private val finishDpkg: string = "export DEBIAN_FRONTEND=noninteractive; dpkg --
 // package no repository has, a refused login and a wrong checksum say nothing of the kind.
 passingOf(printed: string) -> Option[Passing]
   val lines = printed.toLower.lines
-  if lines.exists(
-    l -> l.contains("dpkg was interrupted") or l.contains("in a very bad inconsistent state")
-  )
-    return Some(
-      Passing(
-        "an earlier run of dpkg was interrupted",
-        repair = finishDpkg,
-      )
-    )
+  if lines.exists(l -> l.contains("dpkg was interrupted")
+      or l.contains("in a very bad inconsistent state"))
+    return Some(Passing(
+      "an earlier run of dpkg was interrupted",
+      repair = finishDpkg,
+    ))
   if lines.exists(l -> lockWords.exists(w -> l.contains(w)))
     return Some(Passing("another program holds the lock it needs", true))
   for (code, names) in passingStatuses
-    if lines.exists(l -> reportsStatus(l, code, names)) then return Some(
-      Passing(s"the server answered $code")
-    )
-  if lines.exists(l -> networkWords.exists(w -> l.contains(w))) then return Some(
-    Passing("the network failed")
-  )
+    if lines.exists(l -> reportsStatus(l, code, names))
+      return Some(Passing(s"the server answered $code"))
+  if lines.exists(l -> networkWords.exists(w -> l.contains(w)))
+    return Some(Passing("the network failed"))
   None
 
 // The pauses before each automatic try after a failure of the network or a server.
@@ -151,9 +147,7 @@ automaticPause(node: Node, f: Failure, tries: int, spent: long) -> Option[long]
   if f.lost then return if repeatable(node) and tries < lostTries then Some(0) else None
   if node.field("retries").isDefined or not passingKinds.contains(node.id.kind) then return None
   f.passing match
-    Some(p) if p.lock -> if spent < lockWait(resourceTimeout(node)) * 1000 then Some(
-      (5000 * long(tries + 1)).min(15000)
-    )
+    Some(p) if p.lock -> if spent < lockWait(resourceTimeout(node)) * 1000 then Some((5000 * long(tries + 1)).min(15000))
     else None
     Some(p) if p.repair.nonEmpty -> if tries == 0 then Some(0) else None
     Some(_) if tries < networkPauses.length -> Some(networkPauses(tries))

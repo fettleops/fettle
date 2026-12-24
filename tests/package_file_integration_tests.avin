@@ -52,9 +52,7 @@ class FileHost(
   sum(file: string) -> string = sh(s"sha256sum $acmeDir/$file | cut -d' ' -f1").trim
 
   // The paths and clients the web server has answered since it was last asked, one a line.
-  requests() -> string = sh(
-    s"touch $acmeDir/requests; cat $acmeDir/requests; : >$acmeDir/requests"
-  )
+  requests() -> string = sh(s"touch $acmeDir/requests; cat $acmeDir/requests; : >$acmeDir/requests")
 
   // The role's body, for the runs that follow.
   body(lines: Vector[string]) = writeProject(dir, target, "Sudo", lines)
@@ -101,10 +99,8 @@ class FileHost(
     removeContainer(name)
 
 // That `text` holds `words`, or the test fails showing it.
-private holds(text: string, words: string) = assert(
-  text.contains(words),
-  s"expected `$words` in:\n$text",
-)
+private holds(text: string, words: string) =
+  assert(text.contains(words), s"expected `$words` in:\n$text")
 
 // A container made from the image of the target `image`, its packages built and served, or `None` where
 // the target is not up.
@@ -123,15 +119,12 @@ fileHost(image: string, base: string = "files") -> Option[FileHost]
       s"mkdir -p $acmeDir /opt/in /var/lib/fettle-it; cat >$acmeDir/$script",
       text.utf8,
     )
-  val made = h.sh(
-    s"sh $acmeDir/$maker >/root/make.log 2>&1 && echo made || tail -n 5 /root/make.log"
-  )
+  val made =
+    h.sh(s"sh $acmeDir/$maker >/root/make.log 2>&1 && echo made || tail -n 5 /root/make.log")
   if made != "made\n"
     h.close()
     fail(s"$image: the packages were not made: $made")
-  _ = h.sh(
-    s"systemd-run --unit=acme-server systemd-socket-activate --accept --inetd -l 127.0.0.1:8099 sh $acmeDir/serve.sh 2>&1"
-  )
+  _ = h.sh(s"systemd-run --unit=acme-server systemd-socket-activate --accept --inetd -l 127.0.0.1:8099 sh $acmeDir/serve.sh 2>&1")
   Some(h)
 
 // `package "fettle-acme"` with `fields`.
@@ -150,14 +143,10 @@ private atWork(service: string, command: string) -> string =
 // --- .deb ----------------------------------------------------------------------------------------
 
 // The `Status` and version dpkg has of `fettle-acme`, `none` where it has none.
-private debState(h: FileHost) -> string = h.sh(
-  "dpkg-query -W -f '${db:Status-Status} ${Version} ${Architecture}' fettle-acme 2>/dev/null || echo none"
-).trim
+private debState(h: FileHost) -> string = h.sh("dpkg-query -W -f '${db:Status-Status} ${Version} ${Architecture}' fettle-acme 2>/dev/null || echo none").trim
 
 private withoutDeb(h: FileHost) =
-  _ = h.sh(
-    "apt-mark unhold fettle-acme; apt-get purge -y fettle-acme; rm -rf /var/lib/fettle/packages"
-  )
+  _ = h.sh("apt-mark unhold fettle-acme; apt-get purge -y fettle-acme; rm -rf /var/lib/fettle/packages")
 
 private val deb10 = "fettle-acme_1.0-1_all.deb"
 private val deb11 = "fettle-acme_1.1-1_all.deb"
@@ -322,9 +311,8 @@ private debPaths(h: FileHost)
   _ = fs.createDirAll(s"${h.dir}/tree")
   _ = h.here(deb11, "tree/acme.deb")
   h.brings(
-    ["directory \"/opt/in/tree\"", s"  source = \"${h.dir}/tree\""] ++ acme(
-      ["path = \"/opt/in/tree/acme.deb\""]
-    ),
+    ["directory \"/opt/in/tree\"", s"  source = \"${h.dir}/tree\""]
+      ++ acme(["path = \"/opt/in/tree/acme.deb\""]),
     "1.0-1 -> the file's version from /opt/in/tree/acme.deb (not on the host yet)",
   )
   assertEq(debState(h), "installed 1.1-1 all")
@@ -364,9 +352,8 @@ private val rpm11 = "fettle-acme-1.1-1.noarch.rpm"
 private val rpm12 = "fettle-acme-1.2-1.noarch.rpm"
 
 // `<version>` of `fettle-acme` in rpm's database, `none` where it has none.
-private rpmState(h: FileHost) -> string = h.sh(
-  "rpm -q --qf '%{VERSION}' fettle-acme >/root/q 2>/dev/null && cat /root/q || echo none"
-).trim
+private rpmState(h: FileHost) -> string =
+  h.sh("rpm -q --qf '%{VERSION}' fettle-acme >/root/q 2>/dev/null && cat /root/q || echo none").trim
 
 private withoutRpm(h: FileHost) =
   _ = h.sh("rpm -e fettle-acme; rm -rf /var/lib/fettle/packages /opt/in/*")
@@ -448,11 +435,12 @@ private rpmTrust(h: FileHost)
     s"  keySha256 = \"$pinned\"",
     "  enabled = false",
   ]
-  else [
-    "command \"acme's key\"",
-    s"  run = cmd\"rpm --import $acmeDir/key.asc\"",
-    "  unless = sh\"rpm -q gpg-pubkey --qf '%{SUMMARY}\\n' | grep -q tests@example.com\"",
-  ]
+  else
+    [
+      "command \"acme's key\"",
+      s"  run = cmd\"rpm --import $acmeDir/key.asc\"",
+      "  unless = sh\"rpm -q gpg-pubkey --qf '%{SUMMARY}\\n' | grep -q tests@example.com\"",
+    ]
   h.brings(
     key ++ acme([s"source = \"$one\""]),
     s"+ package fettle-acme install 1.0-1 from $one (its signing key is not trusted yet)",
@@ -509,13 +497,11 @@ private rpmUrls(h: FileHost)
   )
   // Not signed, it needs both words.
   h.brings(
-    acme(
-      [
-        s"url = \"$acmeUrl/unsigned/$rpm12\"",
-        s"sha256 = \"${h.sum(s"unsigned/$rpm12")}\"",
-        "gpgcheck = false",
-      ]
-    ),
+    acme([
+      s"url = \"$acmeUrl/unsigned/$rpm12\"",
+      s"sha256 = \"${h.sum(s"unsigned/$rpm12")}\"",
+      "gpgcheck = false",
+    ]),
     s"1.1-1 -> 1.2-1 from $acmeUrl/unsigned/$rpm12, signature not checked",
   )
   withoutRpm(h)
@@ -537,22 +523,20 @@ private rpmPaths(h: FileHost)
       s"download \"$at\"",
       s"  url = \"$acmeUrl/signed/$rpm12\"",
       s"  sha256 = \"${h.sum(s"signed/$rpm12")}\"",
-    ] ++ here,
+    ]
+      ++ here,
     s"~ package fettle-acme 1.0-1 -> the file's version from $at (once the file there is replaced)",
   )
   assertEq(rpmState(h), "1.2")
 
 // What holds `fettle-acme`: dnf's lock names a version, zypper's only the package.
-private rpmLocks(h: FileHost) -> string = h.sh(
-  "if command -v dnf >/dev/null; then dnf -q versionlock list | sed -n -e 's/^fettle-acme-0:\\(.*\\)-1[.][*]$/\\1/p' -e 's/^evr = \\(.*\\)-1$/\\1/p'; else zypper locks | grep -o fettle-acme; fi"
-).trim
+private rpmLocks(h: FileHost) -> string = h.sh("if command -v dnf >/dev/null; then dnf -q versionlock list | sed -n -e 's/^fettle-acme-0:\\(.*\\)-1[.][*]$/\\1/p' -e 's/^evr = \\(.*\\)-1$/\\1/p'; else zypper locks | grep -o fettle-acme; fi").trim
 
 private rpmHolds(h: FileHost, image: string)
   withoutRpm(h)
   val dnf = image != "leap16"
-  val plugin: Vector[string] = if image == "rocky9" then [
-    "package \"python3-dnf-plugin-versionlock\"",
-  ] else []
+  val plugin: Vector[string] =
+    if image == "rocky9" then ["package \"python3-dnf-plugin-versionlock\""] else []
   val source = (file: string) -> s"source = \"${h.here(s"signed/$file")}\""
   val lock = (version: string) -> if dnf then version else "fettle-acme"
   h.brings(plugin ++ acme([source(rpm10), "hold = true"]), "package fettle-acme install 1.0-1 from")

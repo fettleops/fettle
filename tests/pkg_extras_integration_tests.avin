@@ -64,9 +64,7 @@ debconfDebian()
   val h = pkgHost("fettle-debian12") match
     Some(x) -> x
     None -> return
-  val was = h.sh(
-    "awk '/^Name: tzdata\\/Areas$/ { q = 1 } q && /^Value:/ { print $2; exit }' /var/cache/debconf/config.dat"
-  ).trim
+  val was = h.sh("awk '/^Name: tzdata\\/Areas$/ { q = 1 } q && /^Value:/ { print $2; exit }' /var/cache/debconf/config.dat").trim
   val wanted = if was == "Europe" then "Asia" else "Europe"
   h.body(["debconf \"tzdata/Areas\"", "  type = \"select\"", s"  value = \"$wanted\""])
   val plan = h.planned()
@@ -96,20 +94,16 @@ holdDebian()
     Some(x) -> x
     None -> return
   val mark = named("/tmp/fettle-has")
-  _ = h.sh(
-    "apt-mark unhold hello >/dev/null 2>&1; apt-get purge -y hello >/dev/null 2>&1; apt-get update >/dev/null 2>&1"
-  )
-  h.body(
-    [
-      "package \"hello\"",
-      "  hold = true",
-      "val sshd = if host.hasPackage(\"openssh-server\") then \"yes\" else \"no\"",
-      "val had = if host.hasPackage(\"hello\") then \"yes\" else \"no\"",
-      "val missing = if host.hasPackage(\"fettle-no-such-package\") then \"yes\" else \"no\"",
-      s"file \"$mark\"",
-      "  content = \"$sshd $had $missing\\n\"",
-    ]
-  )
+  _ = h.sh("apt-mark unhold hello >/dev/null 2>&1; apt-get purge -y hello >/dev/null 2>&1; apt-get update >/dev/null 2>&1")
+  h.body([
+    "package \"hello\"",
+    "  hold = true",
+    "val sshd = if host.hasPackage(\"openssh-server\") then \"yes\" else \"no\"",
+    "val had = if host.hasPackage(\"hello\") then \"yes\" else \"no\"",
+    "val missing = if host.hasPackage(\"fettle-no-such-package\") then \"yes\" else \"no\"",
+    s"file \"$mark\"",
+    "  content = \"$sshd $had $missing\\n\"",
+  ])
   val plan = h.planned()
   assert(plan.contains("+ package hello install"))
   assert(plan.contains(", hold"))
@@ -135,9 +129,8 @@ private holdDnfOn(alias: string, plugin: Option[string])
     Some(x) -> x
     None -> return
   val lock = dnfLock(h.root)
-  _ = h.sh(
-    "dnf versionlock delete fettle-locked >/dev/null 2>&1; rpm -e fettle-locked >/dev/null 2>&1\n" + "cd /srv/fettle/base && rpm -i fettle-locked-1.0-1.noarch.rpm"
-  )
+  _ = h.sh("dnf versionlock delete fettle-locked >/dev/null 2>&1; rpm -e fettle-locked >/dev/null 2>&1\n"
+    + "cd /srv/fettle/base && rpm -i fettle-locked-1.0-1.noarch.rpm")
   val first = plugin match
     Some(p) ->
       _ = h.sh(s"rpm -e $p >/dev/null 2>&1")
@@ -213,14 +206,12 @@ private hasPackageOn(alias: string)
     Some(x) -> x
     None -> return
   val mark = named("/tmp/fettle-has")
-  h.body(
-    [
-      "val sshd = if host.hasPackage(\"openssh-server\") then \"yes\" else \"no\"",
-      "val missing = if host.hasPackage(\"fettle-no-such-package\") then \"yes\" else \"no\"",
-      s"file \"$mark\"",
-      "  content = \"$sshd $missing\\n\"",
-    ]
-  )
+  h.body([
+    "val sshd = if host.hasPackage(\"openssh-server\") then \"yes\" else \"no\"",
+    "val missing = if host.hasPackage(\"fettle-no-such-package\") then \"yes\" else \"no\"",
+    s"file \"$mark\"",
+    "  content = \"$sshd $missing\\n\"",
+  ])
   h.converges()
   assertEq(h.sh(s"cat $mark"), "yes no\n")
   _ = h.sh(s"rm -f $mark")

@@ -131,9 +131,8 @@ class Printer(
       val s = d.extent
       // A declaration written directly under a one-line declaration of its sort stays with it.
       val together = previous match
-        Some(
-          (p, sort)
-        ) -> p.start.line == p.end.line and s.start.line == p.end.line + 1 and sort == sortOf(d)
+        Some((p, sort)) ->
+          p.start.line == p.end.line and s.start.line == p.end.line + 1 and sort == sortOf(d)
         None -> false
       gap(s.start.line, 0, not start and not together)
       start = false
@@ -230,9 +229,8 @@ class Printer(
       line(level + 1, showParams([p]) + ",", p.span.start.line)
 
   // Whether a comment stands on a line after `from` and up to `until`.
-  private commentWithin(from: int, until: int) -> bool = pending.exists(
-    c -> from < c.span.start.line <= until
-  )
+  private commentWithin(from: int, until: int) -> bool =
+    pending.exists(c -> from < c.span.start.line <= until)
 
   // Whether the bracketed list whose closing bracket ends at the offset `end` was written with a
   // comma after its last item.
@@ -240,9 +238,8 @@ class Printer(
 
   // Whether brackets around the offsets `from` to `until` were closed right after a comma: for a
   // header's parameters and an import's names, which no other bracket encloses.
-  private commaAround(from: int, until: int) -> bool = trailingCommas.exists(
-    (o, c) -> o < from and until <= c
-  )
+  private commaAround(from: int, until: int) -> bool =
+    trailingCommas.exists((o, c) -> o < from and until <= c)
 
   // An import on one line when it fits, holds no comment and was not written with a comma after its
   // last name, else its names one a line, each followed by a comma, between `{` and `}`.
@@ -420,7 +417,8 @@ class Printer(
       ValS(p, t, v, _) -> assigned(s"val ${showPattern(p)}${declared(t)} = ", v, level, at)
       CallS(call, after, name, _) ->
         val bind = if name.isEmpty then named else s"val $name = "
-        val a = if after.isEmpty then "" else s" after ${after.map(e -> showExpr(e)).mkString(", ")}"
+        val a =
+          if after.isEmpty then "" else s" after ${after.map(e -> showExpr(e)).mkString(", ")}"
         value(bind, call, level, at, a)
       IfS(c, t, e, _) ->
         opening(s"${named}if ", c, level, at)
@@ -459,11 +457,8 @@ class Printer(
       OnceS(body, name, _) ->
         line(level, if name.isEmpty then s"${named}once" else s"val $name = once", at)
         block(body, level + 1)
-      OnS(sources, action, _) -> line(
-        level,
-        s"on ${sources.map(e -> showExpr(e)).mkString(", ")} -> $action",
-        at,
-      )
+      OnS(sources, action, _) ->
+        line(level, s"on ${sources.map(e -> showExpr(e)).mkString(", ")} -> $action", at)
       AfterS(refs, _) -> line(level, s"after ${refs.map(e -> showExpr(e)).mkString(", ")}", at)
       FieldS(name, v, _) -> assigned(s"$name = ", v, level, at)
       ActionS(name, v, _) -> assigned(s"action $name = ", v, level, at)
@@ -569,13 +564,8 @@ class Printer(
             line(level, s"}$tail", close.end.line)
           FailE(m, _) -> value(s"${head}fail ", m, level, at, tail)
           ForE(_, _, _, body, _) -> value(s"$head${forHead(v)}", body, level, at, tail)
-          _ if methodCalls(v) >= 2 and not fits(level, whole) -> chainLines(
-            head,
-            v,
-            level,
-            at,
-            tail,
-          )
+          _ if methodCalls(v) >= 2 and not fits(level, whole) ->
+            chainLines(head, v, level, at, tail)
           CallE(FieldE(target, n, _), args, _) if breaksAtBracket(head, target, level, at) ->
             value(head, target, level, at, s".$n(${args.map(a -> showArg(a)).mkString(", ")})$tail")
           CallE(FieldE(target, n, s), args, close) if chained(head, target, n, level) ->
@@ -691,11 +681,9 @@ class Printer(
       WithE(_, fields, _) -> not fields.isEmpty
       _ -> false
     bracketed
-      and (
-        forced(target)
-          or not fits(level, s"$head${showExpr(target)}")
-          or commentWithin(at, target.extent.end.line)
-      )
+      and (forced(target)
+        or not fits(level, s"$head${showExpr(target)}")
+        or commentWithin(at, target.extent.end.line))
 
   // `head`, the chain of method calls `v` and `tail` at `level`, broken before each method call after
   // the first: the first stays on the line with what it is called on, and each other goes on a
@@ -802,18 +790,14 @@ class Printer(
         FieldE(t, _, _) if tightness(t) >= 7 -> forced(t)
         _ -> false
       target or not args.isEmpty and commaBefore(s.end.offset) or args.exists(a -> forced(a.value))
-    ListE(items, s) -> not items.isEmpty and commaBefore(s.end.offset) or items.exists(
-      x -> forced(x)
-    )
-    MapE(entries, s) -> not entries.isEmpty and commaBefore(s.end.offset) or entries.exists(
-      (_, x) -> forced(x)
-    )
-    TupleE(items, s) -> items.length > 1 and (
-      commaBefore(s.end.offset) or items.exists(x -> forced(x))
-    )
-    WithE(_, fields, s) -> not fields.isEmpty and commaBefore(s.end.offset) or fields.exists(
-      f -> forced(f.value)
-    )
+    ListE(items, s) ->
+      not items.isEmpty and commaBefore(s.end.offset) or items.exists(x -> forced(x))
+    MapE(entries, s) ->
+      not entries.isEmpty and commaBefore(s.end.offset) or entries.exists((_, x) -> forced(x))
+    TupleE(items, s) ->
+      items.length > 1 and (commaBefore(s.end.offset) or items.exists(x -> forced(x)))
+    WithE(_, fields, s) ->
+      not fields.isEmpty and commaBefore(s.end.offset) or fields.exists(f -> forced(f.value))
     LambdaE(_, body, _) -> forced(body)
     ValE(_, _, _, _, _) | IfE(_, _, _, _) | MatchE(_, _, _) -> holdsVals(e)
     BinaryE(op, _, _, _) if continuing(op) ->
@@ -846,9 +830,8 @@ private codeWidth(level: int, text: string) -> int
 // the line it begins on, and the quotes' column is the margin taken off its lines.
 private indented(text: string, level: int) -> string
   if not text.contains("\n") then return text
-  text.split("\n").zipWithIndex.map(
-    (l, i) -> if i == 0 or l.isEmpty then l else pad(level) + l
-  ).mkString("\n")
+  text.split("\n").zipWithIndex.map((l, i) ->
+    if i == 0 or l.isEmpty then l else pad(level) + l).mkString("\n")
 
 // Whether `text` stays on one line at `level`: it fits and holds no line end.
 private oneLine(level: int, text: string) -> bool = not text.contains("\n") and fits(level, text)
@@ -888,9 +871,9 @@ private continuing(op: string) -> bool = op != ".." and op != "..<"
 // The operands of the chain `e` of operators binding as tightly as `p`, each after the operator
 // before it; the first after none.
 private chain(e: Expr, p: int) -> List[(string, Expr)] = e match
-  BinaryE(op, l, r, _) if precedence(op) == p -> (
-    if leftLeast(l, p) > p then List[(string, Expr)](("", l)) else chain(l, p)
-  ) ++ [(op, r)]
+  BinaryE(op, l, r, _) if precedence(op) == p -> (if leftLeast(l, p)
+      > p then List[(string, Expr)](("", l))
+    else chain(l, p)) ++ [(op, r)]
   _ -> [("", e)]
 
 showImport(i: Import) -> string = i.names match
@@ -934,9 +917,8 @@ precedence(op: string) -> int = op match
 // parentheses: as tightly as the operator, which reads left to right, except that a comparison keeps
 // parentheses around a comparison on its left (`(a == b) == c`), which reads to people as a chain of
 // comparisons otherwise. An `is` there needs none (`x is none == true`).
-private leftLeast(l: Expr, p: int) -> int = if p == 3 and (
-  l is BinaryE(_, _, _, _)
-) and tightness(l) == 3 then 4 else p
+private leftLeast(l: Expr, p: int) -> int =
+  if p == 3 and (l is BinaryE(_, _, _, _)) and tightness(l) == 3 then 4 else p
 
 // The precedence of an expression where it is an operand: an operator's, or above every operator.
 private tightness(e: Expr) -> int = e match
@@ -965,10 +947,11 @@ showExpr(e: Expr) -> string = e match
   FieldE(t, n, _) -> s"${operand(t, 7)}.$n"
   CallE(callee, args, _) -> s"${operand(callee, 7)}(${args.map(a -> showArg(a)).mkString(", ")})"
   ListE(items, _) -> s"[${items.map(i -> showExpr(i)).mkString(", ")}]"
-  MapE(
-    entries,
-    _,
-  ) -> if entries.isEmpty then "{}" else s"{ ${entries.map((k, v) -> s"${showExpr(k)}: ${showExpr(v)}").mkString(", ")} }"
+  MapE(entries, _) ->
+    if entries.isEmpty
+      "{}"
+    else
+      s"{ ${entries.map((k, v) -> s"${showExpr(k)}: ${showExpr(v)}").mkString(", ")} }"
   // One item needs its comma, or it is that item in parentheses.
   TupleE([x], _) -> s"(${showExpr(x)},)"
   TupleE(items, _) -> s"(${items.map(i -> showExpr(i)).mkString(", ")})"
@@ -977,17 +960,11 @@ showExpr(e: Expr) -> string = e match
     val p = precedence(op)
     s"${operand(l, leftLeast(l, p))} $op ${operand(r, p + 1)}"
   IfE(c, t, f, _) -> s"if ${showExpr(c)} then ${showExpr(t)} else ${showExpr(f)}"
-  MatchE(
-    s,
-    arms,
-    _,
-  ) -> s"match ${operand(s, 1)} { ${arms.map(a -> s"${showPattern(a.pattern)} -> ${showExpr(a.body)}").mkString("; ")} }"
+  MatchE(s, arms, _) ->
+    s"match ${operand(s, 1)} { ${arms.map(a -> s"${showPattern(a.pattern)} -> ${showExpr(a.body)}").mkString("; ")} }"
   ForE(_, _, _, body, _) -> s"${forHead(e)}${showExpr(body)}"
-  WithE(
-    t,
-    fields,
-    _,
-  ) -> s"${operand(t, 7)} with { ${fields.map(f -> s"${f.name} = ${showExpr(f.value)}").mkString(", ")} }"
+  WithE(t, fields, _) ->
+    s"${operand(t, 7)} with { ${fields.map(f -> s"${f.name} = ${showExpr(f.value)}").mkString(", ")} }"
   LambdaE(_, body, _) -> s"${lambdaHead(e)}${showExpr(body)}"
   AscribeE(x, t, _) -> s"(${showExpr(x)}: ${showType(t)})"
   FailE(m, _) -> s"fail ${showExpr(m)}"
@@ -1010,9 +987,8 @@ private lambdaHead(e: Expr) -> string = e match
   LambdaE(ps, _, _) -> s"(${ps.map(p -> showPattern(p)).mkString(", ")}) -> "
   _ -> ""
 
-private showArg(a: Arg) -> string = if a.name.isEmpty then showExpr(
-  a.value
-) else s"${a.name} = ${showExpr(a.value)}"
+private showArg(a: Arg) -> string =
+  if a.name.isEmpty then showExpr(a.value) else s"${a.name} = ${showExpr(a.value)}"
 
 // A string, `sh"…"` or `cmd"…"` (after `prefix`) as written. Written over lines, a `"""…"""` form
 // keeps its lines under a margin (`indented`); on one line its closing quotes follow the text.
@@ -1061,10 +1037,8 @@ showParts(
             _ -> out.writeChar(c)
         if held then out.write("\\\\")
         if run > 0 then out.write(quoteRun(run, closesAfter and i == parts.length - 1))
-      ExprP(NameE(n, _)) if not n.isEmpty and not nameCharFollows(
-        parts.toVector,
-        i + 1,
-      ) -> out.write(s"$$$n")
+      ExprP(NameE(n, _)) if not n.isEmpty and not nameCharFollows(parts.toVector, i + 1) ->
+        out.write(s"$$$n")
       ExprP(x) -> out.write(s"$${${showExpr(x)}}")
       LineP(x, _, _) -> out.write(s"$${${showExpr(x)}}")
   out.text
@@ -1076,10 +1050,8 @@ private showRegexParts(parts: List[StrPart]) -> string
   for (p, i) in parts.zipWithIndex
     p match
       TextP(t) -> out.write(rawText(t, i + 1 < parts.length))
-      ExprP(NameE(n, _)) if not n.isEmpty and not nameCharFollows(
-        parts.toVector,
-        i + 1,
-      ) -> out.write(s"$$$n")
+      ExprP(NameE(n, _)) if not n.isEmpty and not nameCharFollows(parts.toVector, i + 1) ->
+        out.write(s"$$$n")
       ExprP(x) -> out.write(s"$${${showExpr(x)}}")
       LineP(x, _, _) -> out.write(s"$${${showExpr(x)}}")
   out.text

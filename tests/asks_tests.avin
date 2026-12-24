@@ -120,9 +120,7 @@ guardFollows()
   assertEq(whyLast([entry(moved.node, InSync), held]), "same")
   assertEq(follow([held, moved])(0).follows.length, 0)
 
-@test(
-  "what a guard does not look at leaves it alone: another path, a command, a package, PATH's files"
-)
+@test("what a guard does not look at leaves it alone: another path, a command, a package, PATH's files")
 guardUntouched()
   val held = heldBy(["unless"], [("unless", dueCheck)])
   for other in [
@@ -145,9 +143,7 @@ guardModes()
     "its `unless` reads /srv/app/bin/migrate, which `file /srv/app/bin/migrate` changes first",
   )
 
-@test(
-  "a guard that still keeps the command from running, and reads nothing that changes, settles it"
-)
+@test("a guard that still keeps the command from running, and reads nothing that changes, settles it")
 guardSettled()
   val both: List[(string, Value)] = [("creates", PathV("/var/done")), ("unless", dueCheck)]
   assertEq(whyLast([moved, heldBy(["creates", "unless"], both)]), "same")
@@ -169,13 +165,15 @@ guardFollowsDeferred()
 
 // The graph of the role body `lines` on the host `web1`, `/T` in them written for `dir`.
 private roleGraph(dir: string, lines: Vector[string]) -> Graph
-  val text = ["role r()"] ++ lines.map(l -> "  " + l.replace("/T", dir)) ++ [
-    "",
-    "group web",
-    "  host web1 at \"203.0.113.10\"",
-    "",
-    "apply web -> r()",
-  ]
+  val text = ["role r()"]
+    ++ lines.map(l -> "  " + l.replace("/T", dir))
+    ++ [
+      "",
+      "group web",
+      "  host web1 at \"203.0.113.10\"",
+      "",
+      "apply web -> r()",
+    ]
   val p = projectOf([("main.fettle", src(text))])
   assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
   evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates).graph
@@ -200,9 +198,7 @@ private migrate(version: string) -> Vector[string] = [
   "  unless = cmd\"/T/check\"",
 ]
 
-@test(
-  "a guard whose program a file before it brings waits for it, and the host then has nothing to do"
-)
+@test("a guard whose program a file before it brings waits for it, and the host then has nothing to do")
 guardWaitsForFile()
   val dir = scratchDir("asks-file")
   assertEq(
@@ -224,9 +220,7 @@ guardWaitsForFile()
 @test("a guard whose program a checkout before it brings waits for it")
 guardWaitsForCheckout()
   val dir = scratchDir("asks-checkout")
-  _ = shOut(
-    s"cd ${sq(dir)} && git init -q src && cd src && printf '#!/bin/sh\\ntest -s $dir/log\\n' >check && chmod +x check && git add check && git -c user.name=t -c user.email=t@example.com commit -qm x && git branch -M main"
-  )
+  _ = shOut(s"cd ${sq(dir)} && git init -q src && cd src && printf '#!/bin/sh\\ntest -s $dir/log\\n' >check && chmod +x check && git add check && git -c user.name=t -c user.email=t@example.com commit -qm x && git branch -M main")
   val lines = [
     "gitCheckout \"/T/app\"",
     "  repo = \"/T/src\"",
@@ -283,11 +277,14 @@ private indented(lines: Vector[string]) -> Vector[string] = lines.map(l -> "  " 
 @test("a guard in a `try` that may answer otherwise shows that the block may begin")
 guardInTry()
   val dir = scratchDir("asks-try")
-  val lines = (v: string) -> tool(v) ++ ["try"] ++ indented(migrate(v)) ++ [
-    "always",
-    "  command \"told\"",
-    "    run = sh\"echo t >> /T/told\"",
-  ]
+  val lines = (v: string) -> tool(v)
+    ++ ["try"]
+    ++ indented(migrate(v))
+    ++ [
+      "always",
+      "  command \"told\"",
+      "    run = sh\"echo t >> /T/told\"",
+    ]
   _ = applied(dir, lines("v1"))
   assertEq(textAt(s"$dir/told"), "t\n")
   assertEq(planned(dir, lines("v1")), " no changes")
@@ -298,9 +295,7 @@ guardInTry()
   assertEq((textAt(s"$dir/log"), textAt(s"$dir/told")), ("v1\nv2\n", "t\nt\n"))
   _ = fs.removeDirAll(dir)
 
-@test(
-  "in a `before`, a `rescue` and an `always`, a guard waits for the file that brings its program"
-)
+@test("in a `before`, a `rescue` and an `always`, a guard waits for the file that brings its program")
 guardInSections()
   for word in ["before", "rescue", "always"]
     val dir = scratchDir(s"asks-$word")
@@ -332,9 +327,7 @@ private work(name: string, version: string = "v1") -> Vector[string] = [
   s"  creates = \"/T/$name-$version\"",
 ]
 
-@test(
-  "a guard in a `try` waits for the program its `before` brings, and is asked once that has run"
-)
+@test("a guard in a `try` waits for the program its `before` brings, and is asked once that has run")
 guardWaitsForBefore()
   val dir = scratchDir("asks-own-before")
   val lines = around("before", tool("v1"), migrate("v1"))
@@ -388,22 +381,20 @@ fileGuardWaitsForBefore()
 @test("a declared kind's probe waits for the program the `before` of its block brings")
 probeWaitsForBefore()
   val dir = toolHost("asks-probe-before")
-  val e = kindProgram(
-    [
-      "kind tooled(n: string)",
-      "  probe = cmd(\"fettle-tooly\")",
-      "  ok = probe.stdout.trim() == \"up\"",
-      "  apply = cmd(\"true\")",
-      "  show = n",
-      "",
-      "role r()",
-      "  before",
-      "    command \"install\"",
-      s"      run = cmd(\"cp\", \"$dir/tool\", \"$dir/bin/fettle-tooly\")",
-      "  try",
-      "    tooled \"a\"",
-    ]
-  )
+  val e = kindProgram([
+    "kind tooled(n: string)",
+    "  probe = cmd(\"fettle-tooly\")",
+    "  ok = probe.stdout.trim() == \"up\"",
+    "  apply = cmd(\"true\")",
+    "  show = n",
+    "",
+    "role r()",
+    "  before",
+    "    command \"install\"",
+    s"      run = cmd(\"cp\", \"$dir/tool\", \"$dir/bin/fettle-tooly\")",
+    "  try",
+    "    tooled \"a\"",
+  ])
   val p = planText(kindPlan(dir, e), dir)
   assert(p.contains("tooled a (fettle-tooly is not installed yet)"), p)
   val a = kindApply(dir, e)
@@ -443,9 +434,7 @@ suppliersInBefore()
     assertEq((section(0), p.contains("cannot be planned")), (section(0), not waits))
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a directory a `before` makes is waited for too, by a command run in it and a file made in it"
-)
+@test("a directory a `before` makes is waited for too, by a command run in it and a file made in it")
 directoryInBefore()
   val dir = scratchDir("asks-before-directory")
   val made = ["directory \"/T/d\""]
@@ -483,26 +472,26 @@ laterSectionsFindTheBodys()
   for word in ["rescue", "always"]
     val dir = scratchDir(s"asks-body-$word")
     val then_ = if word == "rescue" then "false" else "true"
-    val body = tool("v1") ++ [
-      "command \"work\"",
-      s"  run = sh\"$then_\"",
-      "  creates = \"/T/worked\"",
-      "  after code",
-    ]
+    val body = tool("v1")
+      ++ [
+        "command \"work\"",
+        s"  run = sh\"$then_\"",
+        "  creates = \"/T/worked\"",
+        "  after code",
+      ]
     _ = applied(dir, around(word, migrate("v1"), body))
     assertEq((word, textAt(s"$dir/log")), (word, "v1\n"))
     _ = fs.removeDirAll(dir)
 
-@test(
-  "a program the `before` was to bring and did not fails the resource, and the block still ends"
-)
+@test("a program the `before` was to bring and did not fails the resource, and the block still ends")
 beforeBringsNothing()
   val dir = scratchDir("asks-before-nothing")
-  val lines = ["before", "  command \"get\"", "    run = cmd\"true\""] ++ around(
-    "always",
-    work("told"),
-    migrate("v1"),
-  )
+  val lines = ["before", "  command \"get\"", "    run = cmd\"true\""]
+    ++ around(
+      "always",
+      work("told"),
+      migrate("v1"),
+    )
   assertEq(applied(dir, lines), "failed")
   assertEq((textAt(s"$dir/log"), textAt(s"$dir/steps")), ("(missing)", "told\n"))
   _ = fs.removeDirAll(dir)
@@ -515,9 +504,7 @@ beforeChangesTheAnswer()
   assertEq(planned(dir, lines("v1")), " no changes")
   val p = planned(dir, lines("v2"))
   assert(
-    p.contains(
-      " * command migrate may run: its `unless` reads /T/check, which `file /T/check` may change first"
-    ),
+    p.contains(" * command migrate may run: its `unless` reads /T/check, which `file /T/check` may change first"),
     p,
   )
   assertEq(applied(dir, lines("v2")), "changed changed")
@@ -542,11 +529,12 @@ beforeThatDoesNotRun()
 @test("an action begins a block too, and its `before` may then change a later guard's answer")
 actionBeginsTheBlock()
   val dir = scratchDir("asks-action-begins")
-  val lines = (v: string) -> ["val conf = file \"/T/conf\"", s"  content = \"$v\""] ++ around(
-    "before",
-    tool(v),
-    ["command \"reload\"", "  run = cmd\"true\"", "  on conf -> run"] ++ migrate(v),
-  )
+  val lines = (v: string) -> ["val conf = file \"/T/conf\"", s"  content = \"$v\""]
+    ++ around(
+      "before",
+      tool(v),
+      ["command \"reload\"", "  run = cmd\"true\"", "  on conf -> run"] ++ migrate(v),
+    )
   _ = applied(dir, lines("v1"))
   assertEq(textAt(s"$dir/log"), "v1\n")
   assertEq(planned(dir, lines("v1")), " no changes")
@@ -556,9 +544,7 @@ actionBeginsTheBlock()
   assertEq(textAt(s"$dir/log"), "v1\nv2\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "after a block that begins, its `before` and its `always` have run, for a program and an answer"
-)
+@test("after a block that begins, its `before` and its `always` have run, for a program and an answer")
 afterTheBlock()
   for word in ["before", "always"]
     val dir = scratchDir(s"asks-after-$word")
