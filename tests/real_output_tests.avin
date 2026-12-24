@@ -1,0 +1,167 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Safe, Zypper, apkProbe, apkUpgradeProbe, aptProbe, aptUpgradeProbe, dnfLocks, dnfUpgradeProbe,
+  rebootNeedLines
+}
+
+import dev.avinlang.fettle.transport.{LocalTransport}
+
+// fettle's own scripts over what the real programs of each system printed. A file of
+// `tests/fixtures/hosts` is one system's recording (its README says how it is made); a program a
+// script runs is a stub that prints the section recorded of it, with its exit status, and one run
+// with other words than a table names prints `not recorded`, so an answer cannot rest on a command
+// that was never recorded.
+
+// The stub of `program`: `answers` are the words it is run with, as a `case` pattern, and the section.
+private replayer(program: string, answers: Vector[(string, string)]) -> string =
+  "#!/bin/sh\nreplay() {\n"
+    + "  LC_ALL=C awk -v s=\"$1\" '/^### / { on = $2 == s; m = \"\"; next } !on { next } /^stdout:/ { m = \"o\"; next } /^stderr:/ { m = \"e\"; next } /^\\| / && m == \"o\" { print substr($0, 3) } /^\\| / && m == \"e\" { print substr($0, 3) | \"cat 1>&2\" }' \"$RECORDED\"\n"
+    + "  exit $(awk -v s=\"$1\" '/^### / { on = $2 == s } on && /^exit: / { print $2; exit }' \"$RECORDED\")\n}\n"
+    + "case \"$*\" in\n"
+    + answers.map((words, section) -> s"  $words) replay $section ;;\n").mkString("")
+    + s"  *) echo \"not recorded: $program $$*\" >>\"$$MISSED\"; exit 99 ;;\nesac\n"
+
+// What `script` prints on `system`, each program of `programs` answering from its recording; then the
+// commands it ran that have none.
+private replayed(
+    system: string,
+    script: string,
+    programs: Vector[(string, Vector[(string, string)])],
+) -> string
+  val dir = scratchDir("replayed")
+  _ = fs.createDirAll(s"$dir/bin")
+  _ = fs.createDirAll(s"$dir/root/lib/apk/db")
+  _ = fs.writeText(s"$dir/root/lib/apk/db/installed", "")
+  for (program, answers) in programs
+    _ = fs.writeText(s"$dir/bin/$program", replayer(program, answers))
+  val recorded = fs.absolute(s"tests/fixtures/hosts/$system.txt").getOrElse("")
+  val all = s"chmod +x ${sq(dir)}/bin/*\nPATH=${sq(dir)}/bin:$$PATH\nRECORDED=${sq(recorded)}\nMISSED=${sq(dir)}/missed\nexport PATH RECORDED MISSED\n("
+    + script.replace("/T/", dir + "/") + ")\ncat \"$MISSED\" 2>/dev/null; true"
+  val said = outOf(LocalTransport(), all)
+  _ = fs.removeDirAll(dir)
+  said
+
+private linesWith(text: string, start: string) -> Vector[string] =
+  text.lines.filter(l -> l.startsWith(start)).toVector
+
+private val aptPrograms: Vector[(string, Vector[(string, string)])] = [
+  ("dpkg-query", [("-W*' coreutils acl'|-W*'want:'*", "dpkg-query.want")]),
+  ("apt-cache", [("'policy coreutils acl'", "apt-cache.policy")]),
+  ("apt-get", [("'-s -o Debug::NoLocking=1 upgrade'", "apt-get.s-upgrade")]),
+]
+
+@test(
+    "apt: what is installed and the candidate version, from the real output of each Debian and Ubuntu",
+    timeout: 300,
+)
+realAptPackages()
+  for (system, coreutils, acl) in [
+    ("debian12", "9.1-1", "2.3.1-3"),
+    ("debian13", "9.7-3", "2.3.2-2+b1"),
+    ("cloud-debian13", "9.7-3", "2.3.2-2+b1"),
+    ("ubuntu2204", "8.32-4.1ubuntu1.4", "2.3.1-1"),
+    ("ubuntu2404", "9.4-3ubuntu6.3", "2.3.2-1build1.1"),
+    ("ubuntu2604", "9.5-1ubuntu2+0.0.0~ubuntu25", "2.3.2-2"),
+    ("cloud-ubuntu2604", "9.5-1ubuntu2+0.0.0~ubuntu25", "2.3.2-2"),
+  ]
+    val said = replayed(system, aptProbe("coreutils acl", "/T/root"), aptPrograms)
+    assertEq(
+      (system, linesWith(said, "installed:")),
+      (system, [s"installed:coreutils=installed $coreutils"]),
+    )
+    assertEq((system, linesWith(said, "want:")), (system, ["want:coreutils=install"]))
+    assertEq((system, linesWith(said, "candidate:")), (system, [s"candidate:acl=$acl"]))
+    assertEq(
+      (system, linesWith(said, "version:acl=").contains(s"version:acl=$acl")),
+      (system, true),
+    )
+    assertEq((system, linesWith(said, "not recorded")), (system, []))
+
+@test(
+    "apt: the upgrades there are, from the real simulation of each Debian and Ubuntu",
+    timeout: 300,
+)
+realAptUpgrades()
+  for (system, count, first) in [
+    ("debian12", 8, "upgrade:login=1:4.13+dfsg1-1+deb12u2 1:4.13.1+dfsg1-0+deb12u1"),
+    ("debian13", 0, ""),
+    ("cloud-debian13", 10, "upgrade:libc6=2.41-12+deb13u3 2.41-12+deb13u6"),
+    ("ubuntu2204", 8, "upgrade:dpkg=1.21.1ubuntu2.6 1.21.1ubuntu2.7"),
+    ("ubuntu2404", 11, "upgrade:tar=1.35+dfsg-3ubuntu0.4 1.35+dfsg-3ubuntu0.5"),
+    ("ubuntu2604", 15, "upgrade:gcc-16-base=16-20260322-1ubuntu1 16-20260322-1ubuntu1.1"),
+    ("cloud-ubuntu2604", 0, ""),
+  ]
+    val said = replayed(system, aptUpgradeProbe(Safe, "/T/root"), aptPrograms)
+    val ups = linesWith(said, "upgrade:")
+    assertEq((system, ups.length, ups.headOption.getOrElse("")), (system, count, first))
+    assertEq((system, linesWith(said, "not recorded")), (system, []))
+
+private val dnfPrograms: Vector[(string, Vector[(string, string)])] = [
+  (
+    "dnf",
+    [
+      ("'-q check-update'*", "dnf.check-update"),
+      ("'-q -C --disablerepo=* versionlock list'", "dnf.versionlock"),
+      ("'needs-restarting --help'", "dnf.version"),
+      ("'-q needs-restarting -r'", "dnf.needs-restarting"),
+    ],
+  ),
+  ("rpm", [("'-qa --qf have '*", "rpm.qa-have")]),
+  ("needs-restarting", [("-r", "dnf.needs-restarting")]),
+]
+
+@test(
+    "dnf: the first upgrade, whether a reboot is needed and the locks, from the real output of each EL and Fedora",
+    timeout: 300,
+)
+realDnf()
+  for (system, first, reboot, locks) in [
+    ("alma8", "dbus= 1:1.12.8-29.el8_10", "reboot=", "versionlock=missing"),
+    ("alma9", "curl-minimal= 7.76.1-44.el9_9.1", "", "versionlock=missing"),
+    ("alma10", "dbus= 1:1.14.10-6.el10_3.1", "", "versionlock=missing"),
+    ("rocky8", "audit-libs= 3.1.2-1.el8_10.1", "reboot=", "versionlock=missing"),
+    ("rocky9", "curl-minimal= 7.76.1-44.el9_9.1", "", "versionlock=missing"),
+    ("rocky10", "expat= 2.7.3-2.el10_3.11", "", "versionlock=missing"),
+    ("fedora43", "dnf5= 5.2.18.0-7.fc43", "", ""),
+    ("fedora44", "audit-libs= 4.2.2-2.fc44", "", ""),
+  ]
+    val said = replayed(system, dnfUpgradeProbe(Safe), dnfPrograms)
+    // The recording lists only the first installed packages, so the installed version may be unknown.
+    val shown = linesWith(said, "upgrade:").headOption.getOrElse("")
+    val name = first.slice(0, first.indexOf("="))
+    val to = first.slice(first.indexOf(" ") + 1, first.byteLength)
+    assertEq(
+      (system, shown.startsWith(s"upgrade:$name="), shown.endsWith(to)),
+      (system, true, true),
+    )
+    assertEq((system, linesWith(said, "upgrade:Upgrades")), (system, []))
+    assertEq((system, linesWith(said, "reboot").mkString(" ")), (system, reboot))
+    assertEq((system, linesWith(said, "not recorded")), (system, []))
+    assertEq((system, replayed(system, dnfLocks, dnfPrograms).trim), (system, locks))
+
+@test("apk: the versions and the upgrades, from the real output of Alpine", timeout: 120)
+realApk()
+  val programs = [
+    (
+      "apk",
+      [
+        ("'version -l < acl busybox nosuchpackage'", "apk.version"),
+        ("'policy acl busybox nosuchpackage'", "apk.policy"),
+        ("'upgrade --simulate'", "apk.upgrade-simulate"),
+      ],
+    ),
+  ]
+  val said = replayed("alpine322", apkProbe("acl busybox nosuchpackage", "/T/root"), programs)
+  assertEq(linesWith(said, "version:acl="), ["version:acl=2.3.2-r1"])
+  assertEq(linesWith(said, "version:nosuchpackage"), [])
+  assertEq(linesWith(said, "not recorded"), [])
+  val ups = linesWith(replayed("alpine322", apkUpgradeProbe(Safe, "/T/root"), programs), "upgrade:")
+  assertEq((ups.length, ups(0)), (8, "upgrade:busybox=1.37.0-r20 1.37.0-r24"))
+
+@test("zypper: whether a reboot is needed, from the real answer of Leap", timeout: 120)
+realZypperReboot()
+  val programs = [("zypper", [("needs-rebooting", "zypper.needs-rebooting")])]
+  assertEq(replayed("leap16", rebootNeedLines(Zypper, "/T/root"), programs).trim, "")
