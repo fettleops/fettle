@@ -5885,7 +5885,8 @@ stays out too, its `rescue` having run.
     a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
     again. A step may have finished, so its resource is probed: as declared, it has changed and fires
     its triggers; else a built-in kind's is run again, three times at most, and a `command` or
-    declared kind fails with "how it ended is not known" unless its `retries` allow another run. A
+    declared kind fails with "how it ended is not known" unless its `retries` allow another run (since
+    428 only where the host cannot say how it ended). A
     built-in kind's action (a restart) is run again. (c) The lock (294) is taken again with the
     connection; its file's second line is the holder's process, so a run ends its own old holder,
     which sshd may keep for hours after a network that went away. A lock that another run took meanwhile
@@ -6379,3 +6380,66 @@ stays out too, its `rescue` having run.
     left. (e) **The user copies the files, not root**, from a copy of the skeleton it may read, so a
     link in the home cannot lead root to write elsewhere. (f) **Not made good**: the subordinate ids
     (`/etc/subuid`), where the kill falls between the last two files the tool writes, before the home.
+
+426. **A step past its timeout is ended on the host at once** (2026-12-24; extends 352 and 362: until
+    now it ran on for up to ten minutes unless a `rescue` waited, and what it made could appear
+    after the report). Review with the user. (a) **The host ends it by itself**: the shell that waits for
+    the step also watches its time, the resource's or the host's where that is sooner (415), so it is
+    ended where fettle was stopped or the network is gone as well. fettle then connects again and has the
+    host say so before the failure is reported: `it ran longer than its timeout, 8s, so it was ended`; or
+    `…, and the host, which could not be reached, ends it by itself`. That is one more connection for
+    each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
+    does not go on to its next command when the one it waits for is ended; then all are asked to end
+    (SIGTERM), and what is there five seconds later is killed. So a step that ignores SIGTERM may still do
+    something in those five seconds, and never after the report. (c) **A package manager is not ended**
+    (`package`, `upgrade`, and the `dpkg --configure -a` that repairs one). Killed while it unpacks or
+    configures, it leaves packages half installed and its lock behind (350), which costs more than the
+    wait. The report says `its package manager is left to finish on the host, as one ended half way
+    leaves packages half installed, and the next apply waits for it`. A `rescue`, or the next apply,
+    waits for it as for the lock, ten minutes at most, and then ends it, since one that still hangs
+    would fail every later run (352). A `rescue` no longer ends one at once, as it did. A `command` that
+    runs apt itself is a command like any other, and is ended. The other kinds are ended too: an account
+    or a checkout cut off is finished by the next run (353, 412), and a refresh of an index is made again.
+
+427. **Which processes are a step's: those in its cgroup** (2026-12-24). Review with the user. (a) **As
+    root, a cgroup for each step**, `fettle-<pid>`, made below the one the login is in, with cgroup v2 or
+    in systemd's own hierarchy of v1. Nothing a process does by itself leaves it: not `setsid`, not
+    forking twice, not an empty environment. (b) **A plain directory, not `systemd-run --scope`.**
+    systemd's manual wants one writer for each part of the tree and gives a part away only with
+    `Delegate=yes`, which a login session's scope does not have; so the directory is a breach of its
+    letter. It is a safe one: it sits inside the session's scope, enables no controller, and systemd
+    neither looks at nor removes a directory it does not know while the scope lives, and takes it along
+    when the scope ends. `systemd-run` would need the bus and process 1 to answer at each step, on just
+    the hosts where something is wrong, would send each script twice, and would leave a daemon in a scope
+    of fettle's in place of the session's. It also does nothing for OpenRC or a container. A directory at
+    the top of the tree was not taken either, as there it would be beside systemd's own. (c)
+    **OpenRC**: the same, below sshd's cgroup or the top. A service OpenRC starts in a step is in the
+    step's cgroup, so it is ended with a step that times out, and kept by one that ends. (d) **What
+    systemd starts for a step** is in a cgroup of its own and never touched. (e) **A step that ends by
+    itself** has what it left behind moved up to the login's cgroup, where it would be anyway, and the
+    step's is removed; so a daemon goes on. (f) **Where no cgroup can be made** (a login without root, a
+    container whose tree is read-only, FreeBSD, macOS), the step's processes are those with
+    `FETTLE_STEP=<the step>` in their environment, which a daemon keeps, and those the step's own started,
+    by the parents `/proc` or `ps` tells. **Known limit**: a process that forked twice *and* cleared its
+    environment is not found and runs on; and without `/proc`, as on macOS, one that only forked twice is
+    not either. (g) A daemon that keeps the step's output open is waited for, as before, until the timeout.
+
+428. **How a step ended is read after a lost connection** (2026-12-24; replaces most of 351b's "not
+    known"). Review with the user. (a) The shell that waits for a step writes its exit code to `step.code`
+    beside the pending record, by a rename, and the output goes both to the connection and to `step.out`
+    and `step.err`. Once connected again fettle waits for the step, reads them, and goes on as if nothing
+    had happened: a `command` that ended with 7 fails with `exited with status 7` and its last lines, and
+    one that ended well has changed the host. It is not run again. (b) **Each step has a name**, so an
+    older step's end is never taken for it; one the host never got is sent again, a `command` too, as it
+    did not run. (c) **`how it ended is not known` stays** for a host that restarted meanwhile, and for
+    one where the waiting shell was itself killed or fettle's directory cannot be written. (d) **The next
+    apply** says how the last step of one that was cut off (Ctrl-C, a closed laptop) ended, on standard
+    error: ``web1: an earlier apply was cut off while it ran `sh deploy.sh`; it went on, and exited with
+    status 7``, with the last five lines it printed there. It is told and nothing more: the plan goes by what
+    the host is like. (e) **Secrets**: the output of a step that handles one is written to no file. Its
+    exit code is kept, so only the output is lost with the connection; the report never showed it. Where
+    `failIfOutputHas` has to look in such output, the step fails and says why. A secret a program prints
+    that fettle was not told of is in `step.out`, as it is in the report. (f) The files are readable by
+    the login fettle runs as alone (0600), are replaced at each step, and are removed at the end of the
+    apply; `step.id`, the last step's name, stays. A step's output takes as much of the disk as it is
+    long. On a full disk the copy stops and the step does not.

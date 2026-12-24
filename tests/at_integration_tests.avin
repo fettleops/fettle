@@ -26,7 +26,7 @@ private creatFile(file: string, mode: int) -> int
 private closeFd(fd: int) -> int
 
 // What `body` answers, and all it printed on standard output and standard error.
-private printedBy(dir: string, body: () -> int) -> (int, string)
+printedBy(dir: string, body: () -> int) -> (int, string)
   val file = s"$dir/printed"
   flush()
   val (out, err, into) = (dupOf(1), dupOf(2), creatFile(file, 0o600))
@@ -40,8 +40,8 @@ private printedBy(dir: string, body: () -> int) -> (int, string)
     _ = closeFd(fd)
   (code, fs.readText(file).getOrElse(""))
 
-// One of the two containers, and a connection to it as root by the image's administrator.
-private class Box(val target: SshTarget, val container: string)
+// A container of a test's own, and a connection to it as root by the image's administrator.
+class Box(val target: SshTarget, val container: string)
   private val admin = connectSsh(target, emptyConfig()).ok.get
   val root: Transport = BecomeTransport(admin, Sudo)
 
@@ -521,3 +521,32 @@ atReboots()
   assertEq((p.log(p.web), p.log(lb)), ("after", "up own"))
   assertEq(lb.out(s"flock -n ${stateDir(true)}/lock true && echo free"), "free")
   lb.done()
+
+@test(
+    "ssh target: at: a step that hangs at the target is ended there at its timeout, with all it started",
+    timeout: 600,
+)
+atHangEnded()
+  val p = boxPair("athang") match
+    Some(x) -> x
+    None -> return
+  defer p.done()
+  _ = p.lb.out("cat >/opt/at/tree", hangingTree("4431"))
+  p.program([
+    "try",
+    "  at lb1",
+    "    command \"hang\"",
+    "      run = sh\"sh /opt/at/tree\"",
+    "      always = true",
+    "      timeout = 2s",
+    "rescue",
+    "  at lb1",
+    "    command \"look\"",
+    "      run = sh\"ps -ef | grep -c '[s]leep 4431' >/opt/at/left || :\"",
+    "      always = true",
+  ])
+  val (code, text) = p.applies()
+  assertEq(code, 1, text)
+  assert(text.contains("it ran longer than its timeout, 2s, so it was ended"), text)
+  assertEq((p.lb.out("cat /opt/at/left"), p.lb.out("ls /opt/at/mark 2>/dev/null")), ("0", ""))
+  assertEq(stepLeavings(p.lb), "")

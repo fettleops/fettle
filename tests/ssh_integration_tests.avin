@@ -38,8 +38,8 @@ import dev.avinlang.fettle.transport.{
 import dev.avinlang.ssh
 
 import dev.avinlang.fettle.engine.{
-  Blocker, OtherApply, SilentApply, applyLock, fenceCloses, fenceOpens, lockHeldText, lockLost,
-  lockScript, pendingRecord, stateDir, stepPrologue, takeLock
+  Blocker, OtherApply, Running, SilentApply, applyLock, fenceOpens, lockHeldText, lockLost,
+  lockScript, pendingRecord, stateDir, stepScript, takeLock
 }
 
 import dev.avinlang.fettle.shell.{quote}
@@ -1359,8 +1359,8 @@ private lockLeaseOn(alias: string)
     val h = ra.hold(lockScript(file, who, 5, 4).ok.get, Array.empty[byte]()).ok.get
     while h.line().ok.get.exists(l -> not l.startsWith("fettle-lock: taken")) do ()
     h
-  val step = (who: string, body: string) -> fenceOpens(file, who).ok.get
-    + stepPrologue(s"$dir/step", false, 0) + fenceCloses(who).ok.get + body
+  val step = (who: string, body: string) ->
+    stepScript(Running(s"$dir/step", "a", fence = fenceOpens(file, who).ok.get, by = who), body)
   val h = lease("one")
   for _ in 1..6
     assertEq(h.say("\n"), Ok(()))

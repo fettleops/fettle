@@ -1,0 +1,103 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Applied, Engine, Failed, HostLock, LockedTransport, builtinProvider, lockLostText
+}
+
+import dev.avinlang.fettle.graph.{DurationV, Node, PathV}
+
+// A step under the apply lock on a host fettle logs in to: how it ends (decisions 426 to 428) and whose
+// it may be (429 to 431) hold together. The host is this machine, its `flock` a stand-in that finds the
+// lock held.
+
+private class Had(val by: string): HostLock
+  override release() -> unit = ()
+
+  override before -> string = by
+
+// A stub host with the lock taken by the run `me`.
+private lockedHost(name: string) -> string
+  val dir = pollHost(name)
+  _ = fs.writeText(s"$dir/bin/flock", "#!/bin/sh\n[ \"$1\" != -n ]\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/flock")
+  _ = fs.writeText(s"$dir/state/lock", "me\n1\n", createParents = true)
+  dir
+
+// The connection `t` under that lock. `before` had the lock each time it is taken again.
+private heldOver(dir: string, t: Lossy, before: string = "me") -> LockedTransport =
+  LockedTransport(
+    t,
+    Some(Had("")),
+    () ->
+      _ = fs.writeText(s"$dir/state/lock", "me\n2\n")
+      Ok(Had(before)),
+    file = s"$dir/state/lock",
+    holder = "me",
+  )
+
+private appliedLocked(dir: string, t: LockedTransport, nodes: Vector[Node]) -> Applied
+  val e = Engine(t, testContext(), pendingIn(dir), k -> builtinProvider(k), clock = FakeClock())
+  e.apply(stubPlan(e, graphOf(nodes), "debian12"))
+
+private reasonOf(a: Applied, i: int) -> string = a.outcomes(i) match
+  Failed(f) -> f.reason
+  _ -> ""
+
+// A command that notes its title in the host's log.
+private titleNoted(dir: string, title: string, more: string = ":") -> Node =
+  node(
+    "command",
+    title,
+    1,
+    [("run", shc(s"echo $title >>${sq(dir)}/log; $more")), ("creates", PathV(s"$dir/$title"))],
+  )
+
+@test("a step past its timeout is ended under the lock, which is taken again to end it")
+endedUnderTheLock()
+  val dir = lockedHost("lock-timeout")
+  val t = Lossy(dir, "no such text", false)
+  val slow = node(
+    "command",
+    "slow",
+    1,
+    [
+      ("run", shc(s"sleep 4451; touch ${sq(dir)}/mark")),
+      ("creates", PathV(s"$dir/mark")),
+      ("timeout", DurationV(2000)),
+    ],
+  )
+  val a = appliedLocked(dir, heldOver(dir, t), [slow])
+  assertEq(reasonOf(a, 0), "it ran longer than its timeout, 2s, so it was ended")
+  assertEq(shOut("ps -A -o args= | grep -c '^sleep 4451$'").trim, "0")
+  assertEq((textAt(s"$dir/mark"), t.renewed), ("(missing)", 1))
+  _ = fs.removeDirAll(dir)
+
+@test("how a step ended is read after a lost connection, the lock taken again, and it is not run twice")
+readUnderTheLock()
+  val dir = lockedHost("lock-lost")
+  val t = Lossy(dir, "echo first", true)
+  val a = appliedLocked(dir, heldOver(dir, t), [titleNoted(dir, "first"), titleNoted(dir, "second")])
+  assertEq((outcomesOf(a), logOf(dir), t.renewed), ("changed changed", "first\nsecond\n", 1))
+  _ = fs.removeDirAll(dir)
+
+@test("no step begins once another run has the lock, and the host is stopped, whoever had it named")
+notWithoutTheLock()
+  val dir = lockedHost("lock-other")
+  val other = s"printf 'ctl2, pid 5\\n1\\n' >${sq(dir)}/state/lock"
+  val nodes = [titleNoted(dir, "first", other), titleNoted(dir, "second")]
+  val a = appliedLocked(dir, heldOver(dir, Lossy(dir, "no such text", false), "ctl2, pid 5"), nodes)
+  assertEq((logOf(dir), a.severed), ("first\n", true))
+  assertEq(reasonOf(a, 1), lockLostText("ctl2, pid 5"))
+  // The same where the connection was lost meanwhile: the step was done, and nothing follows it.
+  val dir2 = lockedHost("lock-other-lost")
+  val b = appliedLocked(
+    dir2,
+    heldOver(dir2, Lossy(dir2, "echo first", true), "ctl2, pid 5"),
+    [titleNoted(dir2, "first"), titleNoted(dir2, "second")],
+  )
+  assertEq((logOf(dir2), b.severed), ("first\n", true))
+  assertEq(reasonOf(b, 0).contains(lockLostText("ctl2, pid 5")), true)
+  _ = fs.removeDirAll(dir)
+  _ = fs.removeDirAll(dir2)

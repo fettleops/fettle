@@ -1,0 +1,162 @@
+module tests
+
+import avin.fs
+import dev.avinlang.fettle.cli.{apply as applyCommand}
+
+// How a step ends on real hosts (decisions 426 to 428), each on a container of its own: past its timeout,
+// after its connection was lost, and with a daemon left behind.
+
+// A script that starts `sleep <seconds>` in each way a step may, waits for them, and leaves a mark: plainly,
+// in a session of its own, forked twice, both, both with an empty environment, and with TERM ignored.
+hangingTree(seconds: string) -> string =
+  s"""
+  s='sleep $seconds'
+  $$s &
+  setsid $$s &
+  ( $$s & ) &
+  ( setsid $$s & ) &
+  ( env -i "PATH=$$PATH" setsid $$s & ) &
+  sh -c "trap '' TERM; $$s; $$s" &
+  wait
+  sleep 1
+  $$s
+  touch /opt/at/mark
+  """ + "\n"
+
+// What steps left on `b`: cgroups of theirs, scratch files, and anything of the last one's beside the
+// apply lock but its name.
+stepLeavings(b: Box) -> string = b.out("find /sys/fs/cgroup -name 'fettle-*' 2>/dev/null; ls -A /tmp | grep -e fettle -e '^tmp[.]'; "
+  + "ls /var/lib/fettle/step* /var/lib/fettle/*/step* 2>/dev/null | grep -v 'step[.]id$'; true")
+
+// How many processes run `sleep <seconds>` on `b`.
+private asleepOn(b: Box, seconds: string) -> int =
+  b.out(s"ps -ef | grep -c '[s]leep $seconds' || :").toInt
+
+// Cuts the connections of the login user a second from now, once.
+private val cutLater: string = "( sleep 1; for p in /proc/[0-9]*; do case $(tr '\\0' ' ' <$p/cmdline) in "
+  + "'sshd: fettle'*|'sshd-session: fettle'*) kill -9 ${p#/proc/};; esac; done ) >/dev/null 2>&1 &\n"
+
+private stepsOn(image: string, systemd: bool)
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val (target, name) = restartableOf(image, kh, "steps") match
+    Some(x) -> x
+    None -> return
+  // Made anew where a test cuts the login user's connections.
+  var b = Box(target, name)
+  defer b.done()
+  // `apply` of `body` to the host, as root or as the login user.
+  val applied = (body: Vector[string], become: string, more: Vector[string]) ->
+    writeProject(dir, target, become, body)
+    printedBy(dir, () -> applyCommand(boxArgs(dir, kh) ++ ["--yes"] ++ more))
+  val runs = (title: string, script: string, more: Vector[string]) -> [
+    s"command \"$title\"",
+    s"  run = sh\"$script\"",
+    "  always = true",
+  ].toVector
+    ++ more
+  _ = b.out("mkdir -p /opt/at; chmod 777 /opt/at; cat >/opt/at/tree", hangingTree("4421"))
+
+  // Past its timeout: ended at once, whatever it started, and the report says so.
+  val hang = runs("hang", "sh /opt/at/tree", ["  timeout = 2s"])
+  val (c1, t1) = applied(hang, "Sudo", [])
+  assertEq((image, c1), (image, 1), t1)
+  assert(t1.contains("it ran longer than its timeout, 2s, so it was ended"), t1)
+  assertEq((image, asleepOn(b, "4421"), stepLeavings(b)), (image, 0, ""))
+
+  // In a `try`: ended before the `rescue` runs.
+  val (c2, t2) = applied(
+    ["try"].toVector
+      ++ hang.map(l -> s"  $l")
+      ++ ["rescue"]
+      ++ runs("look", "ps -ef | grep -c '[s]leep 4421' >/opt/at/left || :", []).map(l -> s"  $l"),
+    "Sudo",
+    [],
+  )
+  assertEq((image, c2, b.out("cat /opt/at/left")), (image, 1, "0"), t2)
+  assertEq(b.out("ls /opt/at/mark 2>/dev/null"), "")
+
+  // At the end of the host's time too, when fettle no longer waits: the next apply says how it ended.
+  val (c3, t3) = applied(runs("hang", "sh /opt/at/tree", []), "Sudo", ["--host-timeout", "15s"])
+  assertEq((image, c3), (image, 1), t3)
+  _ = b.out("sleep 12")
+  assertEq((image, asleepOn(b, "4421")), (image, 0))
+  val (c4, t4) = applied(runs("fine", "true", []), "Sudo", [])
+  assertEq((image, c4), (image, 0), t4)
+  assert(
+    t4.contains("an earlier apply was cut off while it ran `")
+      and t4.contains("it was ended at its timeout"),
+    t4,
+  )
+  assertEq((image, stepLeavings(b)), (image, ""))
+
+  // The connection lost while it ran: its exit code and what it said are read afterwards, and it runs once.
+  _ = b.out(
+    "cat >/opt/at/cut",
+    cutLater + "echo run >>/opt/at/runs\nsleep 4\necho the disk is on fire >&2\nexit 7\n",
+  )
+  val (c5, t5) = applied(runs("cut", "sh /opt/at/cut", []), "Sudo", [])
+  b = Box(target, name)
+  assertEq((image, c5, b.out("cat /opt/at/runs")), (image, 1, "run"), t5)
+  assert(t5.contains("exited with status 7") and t5.contains("the disk is on fire"), t5)
+  assert(not t5.contains("is not known"), t5)
+  _ = b.out("cat >/opt/at/cut", cutLater + "sleep 4\necho done\n")
+  val (c6, t6) = applied(runs("cut", "sh /opt/at/cut", []), "Sudo", [])
+  assertEq((image, c6), (image, 0), t6)
+  b = Box(target, name)
+  // One that handles a secret: its exit code too, and its output is on no disk meanwhile.
+  _ = b.out(
+    "cat >/opt/at/cut",
+    cutLater + "cat\nsleep 4\ngrep -rl hunter2 /var/lib/fettle /tmp >/opt/at/found\nexit 7\n",
+  )
+  val (c7, t7) = applied(
+    [
+      "command \"cut\"",
+      "  run = sh\"sh /opt/at/cut\".stdin(secret.literal(\"hunter2\"))",
+      "  always = true",
+    ],
+    "Sudo",
+    [],
+  )
+  b = Box(target, name)
+  assertEq((image, c7, b.out("cat /opt/at/found")), (image, 1, ""), t7)
+  assert(t7.contains("exited with status 7") and not t7.contains("hunter2"), t7)
+
+  // A daemon left behind by a step that ended goes on, outside any cgroup of fettle's.
+  val (c8, t8) = applied(
+    runs("daemon", "setsid sleep 4422 </dev/null >/dev/null 2>&1 &", ["  timeout = 3s"]),
+    "Sudo",
+    [],
+  )
+  assertEq((image, c8), (image, 0), t8)
+  _ = b.out("sleep 4")
+  assertEq((image, asleepOn(b, "4422"), stepLeavings(b)), (image, 1, ""))
+
+  // A service systemd started for a step that is ended is not the step's.
+  if systemd
+    val (c9, t9) = applied(
+      runs("serve", "systemd-run --unit steps-own sleep 4423; sleep 4424", ["  timeout = 4s"]),
+      "Sudo",
+      [],
+    )
+    assertEq((image, c9, asleepOn(b, "4423"), asleepOn(b, "4424")), (image, 1, 1, 0), t9)
+
+  // Without root there is no cgroup: all are found but the one that left its parent and dropped its
+  // environment (decision 427).
+  val (c10, t10) = applied(hang, "NoBecome", [])
+  assertEq((image, c10), (image, 1), t10)
+  assert(t10.contains("so it was ended"), t10)
+  assertEq((image, asleepOn(b, "4421")), (image, 1))
+  assertEq(b.out("ls /opt/at/mark 2>/dev/null"), "")
+
+@test("ssh target: how steps end on debian12", timeout: 600)
+stepsOnDebian()
+  stepsOn("debian12", true)
+
+@test("ssh target: how steps end on alpine3", timeout: 600)
+stepsOnAlpine()
+  stepsOn("alpine3", false)
+
+@test("ssh target: how steps end on rocky9", timeout: 600)
+stepsOnRocky()
+  stepsOn("rocky9", true)

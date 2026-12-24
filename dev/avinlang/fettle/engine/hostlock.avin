@@ -167,10 +167,10 @@ private val lockFunctions: string = [
   "fi",
 ].mkString("\n")
 
-// The lines put before the prologue of a step (`stepPrologue`), which let it begin only while the run
+// The lines put before a step (`stepScript`), which let it begin only while the run
 // `holder` names holds the lock on `file`: the file names it, and some process has it locked. Else they
 // print `lostMark` and end with `lostStatus`, nothing done. They hold the file's gate, which a taker needs
-// to write its name, until `fenceCloses`; so a taker either comes after the step is in the file `step`,
+// to write its name, until `letGateGo`; so a taker either comes after the step is in the file `step`,
 // and waits for it, or before, and the step does not begin.
 fenceOpens(file: string, holder: string) -> Result[string, string]
   val f = hostPath(file)?
@@ -186,10 +186,12 @@ fenceOpens(file: string, holder: string) -> Result[string, string]
     "",
   ].mkString("\n"))
 
-// The lines after the prologue of a step begun under `fenceOpens`: whose step it is, and the gate let go.
-fenceCloses(holder: string) -> Result[string, string] = quote(holder).map(h ->
-  s"if [ -n \"$${fettle_step-}\" ]; then { printf 'by:%s\\n' $h >>\"$$fettle_step\"; } 2>/dev/null || :; fi\nexec 8>&-\n"
-)
+// The line that lets go the gate `fenceOpens` holds.
+val letGateGo: string = "exec 8>&-"
+
+// `script`, which is no step and which nobody waits for, begun only as `fence` (`fenceOpens`) lets it.
+underGate(fence: string, script: string) -> string =
+  if fence.isEmpty then script else s"$fence$letGateGo\n$script"
 
 private val lostMark: string = "fettle-lock: lost"
 private val lostStatus: int = 75
@@ -544,10 +546,11 @@ class LockedTransport(
   // Whether another run has held the lock since this one took it first.
   lapsed -> bool = barred.isDefined
 
-  // `prologue`, the lines before a step, so that the step begins only under the lock.
-  fenced(prologue: string) -> Result[string, string]
-    if thisMachine or file.isEmpty then return Ok(prologue)
-    Ok(fenceOpens(file, holder)? + prologue + fenceCloses(holder)?)
+  // The lines that let a step begin only under the lock (`fenceOpens`), and whose step it is; both empty
+  // where the lock is this process's own.
+  gate -> Result[(string, string), string]
+    if thisMachine or file.isEmpty then return Ok(("", ""))
+    Ok((fenceOpens(file, holder)?, holder))
 
   // Takes the lock again, which ran out while this run was not heard from; or why it may not go on.
   relock() -> Result[unit, TransportError]

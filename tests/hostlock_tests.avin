@@ -6,10 +6,10 @@ import avin.time.{millis, seconds}
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 
 import dev.avinlang.fettle.engine.{
-  Blocker, LeftStep, Opening, OtherApply, SilentApply, applyLock, applyLockAt, holderText,
-  localPath, localState, lockHeldText, lockScript, lockWait, fenceCloses, fenceOpens, lockLost,
-  lockLostText, locked, pendingRecord, pendingRecordAt, stateDir, stateDirAt, takeLock, underLock,
-  waitingLine
+  Blocker, LeftStep, Opening, OtherApply, Running, SilentApply, applyLock, applyLockAt, holderText,
+  localPath, localState, lockHeldText, lockScript, lockWait, fenceOpens, lockLost, lockLostText,
+  locked, pendingRecord, pendingRecordAt, stateDir, stateDirAt, stepScript, takeLock, underGate,
+  underLock, waitingLine
 }
 
 import dev.avinlang.fettle.transport.{
@@ -383,15 +383,21 @@ private fakeFlock(name: string, free: bool) -> string
 fenceHolds()
   val held = fakeFlock("fence-held", false)
   _ = fs.writeText(s"$held/lock", "me\n1\n")
-  val step = (dir: string) -> fenceOpens(s"$dir/lock", "me").ok.get
-    + s"fettle_step=$dir/step; echo 1 2 >$dir/step\n" + fenceCloses("me").ok.get + s"echo ran\n"
+  val step = (dir: string) -> stepScript(
+    Running(s"$dir/step", "a", fence = fenceOpens(s"$dir/lock", "me").ok.get, by = "me"),
+    "echo ran; cat \"$fettle_step\"",
+  )
   val ran = shell(held, step(held))
-  assertEq((ran.out, lockLost(ran)), ("ran\n", false))
-  assertEq(textAt(s"$held/step"), "1 2\nby:me\n")
-  // Another run's name in the file: it has the lock, or had it since.
+  assertEq((ran.out.startsWith("ran\n"), lockLost(ran)), (true, false))
+  assertEq(ran.out.lines.contains("by:me"), true)
+  // Another run's name in the file: it has the lock, or had it since, and what is kept of its step stays.
   _ = fs.writeText(s"$held/lock", "other\n1\n")
+  _ = fs.writeText(s"$held/step.out", "theirs\n")
   val refused = shell(held, step(held))
   assertEq((refused.out, lockLost(refused)), ("", true))
+  assertEq(textAt(s"$held/step.out"), "theirs\n")
+  val write = underGate(fenceOpens(s"$held/lock", "me").ok.get, "echo ran\n")
+  assertEq((shell(held, write).out, lockLost(shell(held, write))), ("", true))
   // The run's own name, but nobody holds the lock: it ran out.
   val free = fakeFlock("fence-free", true)
   _ = fs.writeText(s"$free/lock", "me\n1\n")
