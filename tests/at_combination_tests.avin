@@ -1,0 +1,663 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.cli.{Reached, Reaching, RunArgs, Shared, contextOf as runContext}
+
+import dev.avinlang.fettle.engine.{
+  Applied, Checksums, Engine, builtinProvider, pendingRecordFor, stateDirOf
+}
+
+import dev.avinlang.fettle.eval.{Evaluated, evaluate}
+import dev.avinlang.fettle.graph.{showGraph}
+import dev.avinlang.fettle.project.{Project, checkProject, load}
+import dev.avinlang.fettle.report.{showPlan, showRunApplied, showRunPlan}
+import dev.avinlang.fettle.runner.{HostWork, fanOut}
+import dev.avinlang.fettle.transport.{HostKeyRefused, LocalTransport, TransportError}
+import dev.avinlang.fettle.vault.{Sources, Vaults}
+
+// `at` blocks (decisions 340 to 349) together with recovery blocks (360 to 365), named blocks (400 and
+// 401), what a block's sections bring (411), interrupted accounts (412 and 413) and a relative
+// `source` (417).
+
+private val balanced: Vector[string] = [
+  "group lb",
+  "  host lb1 at \"203.0.113.10\"",
+  "  host lb2 at \"203.0.113.12\"",
+  "group web",
+  "  host web1 at \"203.0.113.11\"",
+  "apply web -> r()",
+]
+
+// The errors of `lines`, which start with a role `r`, over the inventory `balanced`, each on its line.
+private saidAt(lines: Vector[string]) -> Vector[string] = said(lines ++ balanced)
+
+// The help of each error `E0201` of the role `r` of `body`.
+private helps(body: Vector[string]) -> Vector[string] = checkProject(projectOf([
+  ("main.fettle", src(["role r()"].toVector ++ body ++ balanced)),
+])).filter(d -> d.code == "E0201").map(d -> s"${d.message}; ${d.help}").toVector
+
+private planOf(r: AloneRun, dir: string) -> string =
+  squeeze(showRunPlan([Ok(r.plan)]).replace(dir, "/T"))
+
+private endOf(r: AloneRun, dir: string) -> string =
+  r.heard + "\n" + showRunApplied([Ok(r.applied)], 3).replace(dir, "/T")
+
+// A command `name` that logs its name once.
+private once_(indent: string, name: string) -> Vector[string] = [
+  s"${indent}command \"$name\"",
+  s"$indent  run = sh\"echo $name >>/T/log; touch /T/$name\"",
+  s"$indent  creates = \"/T/$name\"",
+]
+
+// A command `name` that logs its name when what `on` names changed.
+private told(indent: string, name: string, on: string) -> Vector[string] = [
+  s"${indent}command \"$name\"",
+  s"$indent  run = sh\"echo $name >>/T/log\"",
+  s"$indent  on $on -> run",
+]
+
+// --- Recovery blocks ----------------------------------------------------------------------------
+
+// A `try` of which every part is a block, `work` being what the block of the `try` runs.
+private everyPart(work: Vector[string]) -> Vector[string] = ["before", "  at lb1"].toVector
+  ++ logs("    ", "out")
+  ++ ["try", "  at lb2"]
+  ++ work
+  ++ ["rescue", "  at lb1"]
+  ++ logs("    ", "undo")
+  ++ ["always", "  at lb2"]
+  ++ logs("    ", "off")
+  ++ logs("", "next")
+
+@test("at in every part of a try: each runs in its order, and a second apply runs none")
+atEveryPart()
+  val dir = scratchDir("at-parts")
+  val body = everyPart(once_("    ", "work"))
+  val r = aloneRun(dir, body)
+  assertEq(
+    planOf(r, dir),
+    src([
+      "web1 (debian 12, amd64)",
+      " > command out at lb1, before the `try` at main.fettle:7",
+      " at lb2",
+      " > command work /T/work does not exist",
+      " * command undo at lb1, only if the `try` at main.fettle:7 fails",
+      " > command off at lb2, always after the `try` at main.fettle:7",
+      " ! command next runs every time",
+      "",
+      "Plan: 1 host; 0 to create, 0 to change, 0 to remove, 2 actions. 3 steps around a `try`, 1 only if it fails.",
+    ]),
+  )
+  assertEq(
+    endOf(r, dir),
+    src([
+      "web1  before  the `try` at main.fettle:7",
+      "web1 at lb1  changed command out",
+      "web1 at lb2  changed command work",
+      "web1  always  the `try` at main.fettle:7",
+      "web1 at lb2  changed command off",
+      "web1  changed command next",
+      "",
+      "web1  [4/4]  changed 4",
+      "web1: done in 3 s. 4 changed, 0 failed, 0 unreachable.",
+    ]),
+  )
+  _ = aloneRun(dir, body)
+  assertEq(loggedIn(dir), "out work off next next")
+  _ = fs.removeDirAll(dir)
+
+@test("at in every part of a try: a failure at one target is rescued at another")
+atEveryPartFails()
+  val dir = scratchDir("at-parts-fail")
+  val r = aloneRun(dir, everyPart(logs("    ", "work", "exit 3")))
+  assertEq(loggedIn(dir), "out work undo off")
+  assertEq((r.applied.changed, r.applied.failed, r.applied.skipped), (3, 1, 1))
+  assertEq(
+    r.heard,
+    src([
+      "web1  before  the `try` at main.fettle:7",
+      "web1 at lb1  changed command out",
+      "web1 at lb2  failed  command work",
+      "web1  failed  at lb2",
+      "web1  rescue  the `try` at main.fettle:7: `at lb2` failed",
+      "web1 at lb1  changed command undo",
+      "web1  always  the `try` at main.fettle:7",
+      "web1 at lb2  changed command off",
+      "web1  skipped command next",
+    ]),
+  )
+  assertEq(pendingAt(dir, "state-web1/pending"), "")
+  _ = fs.removeDirAll(dir)
+
+@test("at: a block that fails in a `before` skips the `try`, and a block of the `rescue` still runs")
+atBeforeFails()
+  val dir = scratchDir("at-before-fails")
+  val body = ["before", "  at lb1"].toVector
+    ++ logs("    ", "out", "exit 1")
+    ++ ["try"]
+    ++ once_("  ", "work")
+    ++ ["rescue", "  at lb1"]
+    ++ logs("    ", "undo")
+    ++ ["always", "  at lb2"]
+    ++ logs("    ", "off")
+  val r = aloneRun(dir, body)
+  assertEq(loggedIn(dir), "out undo off")
+  assertEq(fs.exists(s"$dir/work"), false)
+  assertEq(
+    r.heard,
+    src([
+      "web1  before  the `try` at main.fettle:7",
+      "web1 at lb1  failed  command out",
+      "web1  failed  at lb1",
+      "web1  skipped command work",
+      "web1  rescue  the `try` at main.fettle:7: the `before` of the `try` at main.fettle:7 failed",
+      "web1 at lb1  changed command undo",
+      "web1  always  the `try` at main.fettle:7",
+      "web1 at lb2  changed command off",
+    ]),
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("at: a `try` of its own in a block is rescued at the target, and the declaring host still fails")
+tryInAt()
+  val dir = scratchDir("at-holds-try")
+  val body = ["at lb1", "  try"].toVector
+    ++ logs("    ", "bad", "exit 1")
+    ++ ["  rescue"]
+    ++ logs("    ", "undo")
+    ++ ["  always"]
+    ++ logs("    ", "off")
+    ++ logs("", "next")
+  val r = aloneRun(dir, body)
+  assertEq(loggedIn(dir), "bad undo off")
+  assertEq(
+    r.heard,
+    src([
+      "web1 at lb1  failed  command bad",
+      "web1 at lb1  rescue  the `try` at main.fettle:3: `command bad` failed",
+      "web1 at lb1  changed command undo",
+      "web1 at lb1  always  the `try` at main.fettle:3",
+      "web1 at lb1  changed command off",
+      "web1  failed  at lb1",
+      "web1  skipped command next",
+    ]),
+  )
+  assertEq((r.applied.changed, r.applied.failed, r.applied.skipped), (2, 1, 1))
+  _ = fs.removeDirAll(dir)
+
+@test("at: a `try` in a section is E0494 with a block in it, or in a block of the section")
+tryInSection()
+  val nested =
+    "a `before`, `rescue` or `always` holds the steps of a recovery, not a `try` of its own"
+  val command = (indent: string) -> [
+    s"${indent}command \"x\"",
+    s"$indent  run = cmd\"true\"",
+    s"$indent  always = true",
+  ]
+  val last = ["  try"].toVector ++ command("    ")
+  for word in ["before", "always"]
+    val inner = [s"  $word", "    try", "      at lb1"].toVector
+      ++ command("        ") ++ ["    rescue"] ++ command("      ")
+    val outer = [s"  $word", "    at lb1", "      try"].toVector
+      ++ command("        ") ++ ["      rescue"] ++ command("        ")
+    for (section, place) in [(inner, "5"), (outer, "7")]
+      val body = if word == "before" then section ++ last else last ++ section
+      val line = if word == "before" then (if place == "5" then 3 else 4)
+        else if place == "5" then 7
+        else 8
+      assertEq(
+        (word, place, saidAt(["role r()"].toVector ++ body)),
+        (word, place, [s"main.fettle:$line:$place E0494 $nested"].toVector),
+      )
+
+@test("at: the ending counts each thing a block holds, got to or not, and never the block")
+blockProgress()
+  val counted = (r: AloneRun) -> showRunApplied([Ok(r.applied)], 0).lines(0)
+  val two = (name: string) -> once_("  ", s"${name}1") ++ once_("  ", s"${name}2")
+  val dir = scratchDir("at-progress")
+  val body = ["at lb1"].toVector ++ two("a") ++ ["at lb2"] ++ two("b")
+  assertEq(counted(aloneRun(dir, body)), "web1  [4/4]  changed 4")
+  assertEq(counted(aloneRun(dir, body)), "web1  [0/0]  changed 0")
+  _ = fs.removeDirAll(dir)
+  // The second block is skipped, so neither of its two is got to.
+  val bad = scratchDir("at-progress-bad")
+  val broken = ["at lb1"].toVector ++ logs("  ", "bad", "exit 1") ++ ["at lb2"] ++ two("b")
+  assertEq(counted(aloneRun(bad, broken)), "web1  [1/3]  changed 0, failed 1, skipped 1")
+  _ = fs.removeDirAll(bad)
+  // The target of the first is planned and then refuses, so nothing in either is applied.
+  val away = scratchDir("at-progress-away")
+  val r = aloneRun(
+    away,
+    body,
+    (_, _) -> Err(TransportError("its host key is not trusted: changed", HostKeyRefused)),
+  )
+  assertEq(counted(r), "web1  [1/4]  changed 0, failed 1, skipped 1")
+  _ = fs.removeDirAll(away)
+
+// --- Named blocks -------------------------------------------------------------------------------
+
+// A file at each target, `version` in it, and a command at web1 told when one changed.
+private spread(version: string, after: Vector[string]) -> Vector[string] = [
+  "val confs = for b in [\"lb1\", \"lb2\"]",
+  "  at b",
+  "    file \"/T/$b.conf\"",
+  s"      content = if b == \"lb2\" then \"$version\\n\" else b",
+].toVector
+  ++ after
+
+@test("a loop's group of at blocks: `on` fires once when one of them changed, and not when none did")
+loopOfBlocks()
+  val dir = scratchDir("at-loop")
+  val body = (version: string) -> spread(version, told("", "reload", "confs"))
+  _ = aloneRun(dir, body("one"))
+  assertEq(loggedIn(dir), "reload")
+  val still = aloneRun(dir, body("one"))
+  assertEq((loggedIn(dir), still.applied.changed), ("reload", 0))
+  val r = aloneRun(dir, body("two"))
+  assertEq(loggedIn(dir), "reload reload")
+  assertEq(
+    planOf(r, dir),
+    src([
+      "web1 (debian 12, amd64)",
+      " at lb2",
+      " ~ file /T/lb2.conf",
+      " @@ -1 +1 @@",
+      " -one",
+      " +two",
+      " > command reload run (at lb2)",
+      "",
+      "Plan: 1 host; 0 to create, 1 to change, 0 to remove, 1 action.",
+    ]),
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a loop's group of at blocks: `on` in a later block runs the action at that block's target")
+loopOfBlocksInBlock()
+  val dir = scratchDir("at-loop-in")
+  val body = (version: string) ->
+    spread(version, ["at lb1"].toVector ++ told("  ", "reload", "confs"))
+  val r = aloneRun(dir, body("one"))
+  assertEq(loggedIn(dir), "reload")
+  assert(r.heard.contains("web1 at lb1  changed command reload: run\n"), r.heard)
+  assertEq(aloneRun(dir, body("one")).applied.changed, 0)
+  _ = aloneRun(dir, body("two"))
+  assertEq(loggedIn(dir), "reload reload")
+  assertEq(pendingAt(dir, "state-web1/pending"), "")
+  _ = fs.removeDirAll(dir)
+
+@test("a loop's group in an at block is of its target: `on` and `after` name it there")
+loopInBlock()
+  val dir = scratchDir("at-holds-loop")
+  val body = ["at lb1", "  val confs = for n in [\"a\", \"b\"]", "    file \"/T/$n\""].toVector
+    ++ told("  ", "reload", "confs")
+    ++ ["  file \"/T/last\"", "    after confs"]
+  _ = aloneRun(dir, body)
+  assertEq(loggedIn(dir), "reload")
+  assertEq(fs.exists(s"$dir/last"), true)
+  _ = aloneRun(dir, body)
+  assertEq(loggedIn(dir), "reload")
+  _ = fs.removeDirAll(dir)
+
+@test("a loop's group of at blocks: what it holds in the graph, at the declaring host too, or nothing")
+loopOfBlocksGraph()
+  val graph = (hosts: string) ->
+    val p = projectOf([
+      (
+        "main.fettle",
+        src([
+            "role r()",
+            s"  val confs = for b in $hosts",
+            "    at b",
+            "      file \"/etc/m\"",
+            "  service \"app\"",
+            "    running = true",
+            "    on confs -> restart",
+          ]
+          ++ balanced),
+      ),
+    ])
+    assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
+    val e = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates)
+    assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
+    showGraph(e.graph).lines.filter(l -> l.contains(" -> ")).map(l -> l.trim).toVector
+  assertEq(graph("[\"lb1\", \"lb2\"]"), ["at lb1, at lb2 -> service app restart"])
+  assertEq(graph("[\"lb1\", \"lb1\"]"), ["at lb1, at lb1 #2 -> service app restart"])
+  // One at web1 itself holds web1's own resources.
+  assertEq(graph("[\"lb1\", \"web1\"]"), ["at lb1, file /etc/m -> service app restart"])
+  assertEq(graph("[]"), ["nothing -> service app restart"])
+
+@test("a loop's group of at blocks outside a section cannot be named in a block of it (E0493)")
+loopOfBlocksInSection()
+  assertEq(
+    saidAt([
+      "role r()",
+      "  val confs = for b in [\"lb1\", \"lb2\"]",
+      "    at b",
+      "      file \"/etc/m\"",
+      "  before",
+      "    at lb1",
+      "      command \"tell\"",
+      "        run = cmd\"true\"",
+      "        on confs -> run",
+      "  try",
+      "    file \"/etc/n\"",
+    ]),
+    [
+      "main.fettle:9:12 E0493 `on` in a section names `confs`, which the section does not declare, so it is not applied with it",
+    ],
+  )
+
+@test("an at block under a pattern that takes values apart is E0555, bound in a block too")
+atPattern()
+  val refused = "E0555 a group of resources cannot be taken apart by a pattern"
+  assertEq(
+    saidAt([
+      "role r()",
+      "  val (a, b) = at lb1",
+      "    file \"/etc/m\"",
+      "  val (c, d) = at lb1 as there",
+      "    file \"/etc/n\"",
+      "  val _ = at lb2",
+      "    file \"/etc/m\"",
+      "  val (e, f) = for x in [\"lb1\", \"lb2\"]",
+      "    at x",
+      "      file \"/etc/o\"",
+    ]),
+    [s"main.fettle:2:7 $refused", s"main.fettle:4:7 $refused", s"main.fettle:8:7 $refused"],
+  )
+
+@test("fmt prints a named loop of at blocks as written, and a pattern before a block")
+atGroupFormatted()
+  val text = src([
+    "role r(balancers: [string])",
+    "  /* Each in turn. */",
+    "  val confs = for b in balancers",
+    "    val there = at b as lb",
+    "      file \"/etc/m\"",
+    "        content = lb.name",
+    "    at \"lb1\"",
+    "      file \"/etc/n\"",
+    "  val (x, y) = at lb1 as lb",
+    "    file \"/etc/o\"",
+    "  at lb1",
+    "    val inner = for n in [1, 2]",
+    "      file \"/etc/$n\"",
+    "  service \"app\"",
+    "    on confs -> restart",
+  ])
+  assertEq(reformat(text), text)
+  // `_` names nothing, so it goes, as before a `once` or a resource.
+  assertEq(
+    reformat(src(["role r()", "  val _ = at lb1", "    file \"/a\""])),
+    src(["role r()", "  at lb1", "    file \"/a\""]),
+  )
+
+@test("a name used after its at block is E0201, and the help names the block, or how to name it")
+atNameEnded()
+  val service = (source: string) -> ["  service \"z\"", s"    on $source -> restart"]
+  val after = (source: string) -> ["  file \"/z\"", s"    after $source"]
+  val ended = "there is no value `conf`; `conf` is bound in the `at` on line 2 and ends with it"
+  val conf = "    val conf = file \"/c\""
+  assertEq(
+    helps(["  at lb1", conf] ++ service("conf")),
+    [s"$ended: name the whole block, `val all = at …`, and write `on all`"],
+  )
+  assertEq(
+    helps(["  at lb1 as lb", conf] ++ after("conf")),
+    [s"$ended: name the whole block, `val all = at …`, and write `after all`"],
+  )
+  assertEq(
+    helps(["  val moved = at lb1", conf] ++ service("moved") ++ after("conf")),
+    [s"$ended: write `after moved` for all that block declares"],
+  )
+  assertEq(
+    helps(["  val moved = at lb1", conf] ++ after("moved") ++ service("conf")),
+    [s"$ended: write `on moved` for all that block declares"],
+  )
+  // Of nested blocks the outermost is the one whose name is in scope.
+  assertEq(
+    helps(["  val all = for b in [\"lb1\"]", "    at b", "      val conf = file \"/c\""]
+      ++ service("all")
+      ++ after("conf")),
+    [
+      "there is no value `conf`; `conf` is bound in the `for` on line 2 and ends with it: write `after all` for all that block declares",
+    ],
+  )
+  // Bound and used within the loop, it is the `at` alone that ended.
+  assertEq(
+    helps([
+      "  for b in [\"lb1\"]", "    at b", "      val conf = file \"/c\"", "    file \"/z\"",
+      "      after conf"
+    ]),
+    [
+      "there is no value `conf`; `conf` is bound in the `at` on line 3 and ends with it: name the whole block, `val all = at …`, and write `after all`",
+    ],
+  )
+
+// --- What a `before` brings ---------------------------------------------------------------------
+
+// A block that puts the program /T/check at lb1 in a `before`, and one after it whose guard runs it.
+private val bringing: Vector[string] = [
+  "before",
+  "  at lb1",
+  "    file \"/T/check\"",
+  "      content = \"#!/bin/sh\\ntest ! -e /T/migrated\\n\"",
+  "      mode = 0o755",
+  "try",
+  "  at lb1",
+  "    command \"migrate\"",
+  "      run = sh\"echo migrate >>/T/log; touch /T/migrated\"",
+  "      onlyIf = cmd\"/T/check\"",
+]
+
+@test("at: a block that cannot be planned at its turn is planned again once the `before` has run")
+beforeMakesPlannable()
+  val dir = scratchDir("at-brings")
+  _ = fs.writeText(s"$dir/check", "#!/bin/sh\nexit 0\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/check")
+  // The program is there while the run is planned, and gone when the block's turn comes.
+  val r = aloneRun(dir, logs("", "wipe", "rm /T/check") ++ bringing)
+  assertEq(loggedIn(dir), "wipe migrate")
+  assertEq((r.applied.failed, r.applied.changed), (0, 3))
+  _ = fs.removeDirAll(dir)
+
+@test("at: a guard whose program the `before` brings to the block's target waits for it")
+beforeBringsProgram()
+  val dir = scratchDir("at-brings-first")
+  val r = aloneRun(dir, bringing)
+  assert(
+    planOf(r, dir).contains("\n > command migrate (/T/check is not installed yet)\n"),
+    planOf(r, dir),
+  )
+  assertEq(loggedIn(dir), "migrate")
+  assertEq(aloneRun(dir, bringing).applied.changed, 0)
+  _ = fs.removeDirAll(dir)
+
+// --- Accounts -----------------------------------------------------------------------------------
+
+@test("stateDirOf: the state directory of a host's own record, and of one for another host's blocks")
+stateDirOfRecords()
+  assertEq(stateDirOf("/var/lib/fettle/pending"), "/var/lib/fettle")
+  assertEq(stateDirOf(pendingRecordFor("/var/lib/fettle", "web1")), "/var/lib/fettle")
+  // A host may be called as a file of the directory is.
+  assertEq(stateDirOf(pendingRecordFor("/var/lib/fettle", "pending")), "/var/lib/fettle")
+  assertEq(
+    stateDirOf(pendingRecordFor("/home/ana/.local/state/fettle", "web1.example.com")),
+    "/home/ana/.local/state/fettle",
+  )
+  // Only the directory fettle makes for the records is taken off, and only once.
+  assertEq(stateDirOf("/srv/my-pending-for/pending"), "/srv/my-pending-for")
+  assertEq(stateDirOf(pendingRecordFor("/srv/pending-for", "web1")), "/srv/pending-for")
+
+// A host whose `useradd` is killed when it has written the account and not yet made its home. The
+// account is in what `getent` answers and in no file of this machine.
+private cuttingHost(name: string) -> string
+  val dir = stubHost(name)
+  val stubs = [
+    (
+      "useradd",
+      "if [ \"$1\" = -D ]; then echo HOME=/home; exit 0; fi\ntouch \"$STUB/made\"\nkill -9 $PPID\n",
+    ),
+    (
+      "getent",
+      "[ \"$1 $2\" = 'passwd fettle-cut' ] && [ -e \"$STUB/made\" ] || exit 2\necho 'fettle-cut:x:1001:1001::/home/fettle-cut:/bin/sh'\n",
+    ),
+    ("id", "case \"$1\" in -gn|-Gn) echo fettle-cut ;; *) echo 0 ;; esac\n"),
+  ]
+  for (n, text) in stubs
+    _ = fs.writeText(s"$dir/bin/$n", "#!/bin/sh\n" + text)
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  dir
+
+// The engine of lb1's own part of a run.
+private ownEngine(dir: string) -> Engine =
+  Engine(StubTransport(dir), testContext(), s"$dir/state-lb1/pending", k -> builtinProvider(k))
+
+private ownApply(dir: string) -> Applied = applyWith(ownEngine(dir), graphOf([user("fettle-cut")]))
+
+private blockRun(dir: string) -> AloneRun = aloneRun(
+  dir,
+  ["at lb1", "  user \"fettle-cut\""],
+  (_, _) -> Ok(StubTransport(dir)),
+  look = _ -> StubTransport(dir),
+)
+
+private val cutRecord: string = "state-lb1/user-fettle-cut"
+
+@test("an account whose making a block began is finished by the target's own run")
+cutInBlock()
+  val dir = cuttingHost("at-cut-account")
+  assertEq(blockRun(dir).applied.failed, 1)
+  assertEq(pendingAt(dir, cutRecord), "home /home/fettle-cut")
+  val a = ownApply(dir)
+  assertEq(
+    squeeze(showPlan([a.plan])),
+    s"web1 (debian 12, amd64)\n ~ user fettle-cut finish an interrupted account\n\nPlan: 1 host; 0 to create, 1 to change, 0 to remove, 0 actions.\n",
+  )
+  assertEq((a.changed, a.failed), (1, 0))
+  assertEq(fs.exists(s"$dir/$cutRecord"), false)
+  // Neither has anything left to do.
+  assertEq(ownApply(dir).changed, 0)
+  assertEq(blockRun(dir).applied.changed, 0)
+  _ = fs.removeDirAll(dir)
+
+@test("an account whose making the target's own run began is finished by a block")
+cutInOwnRun()
+  val dir = cuttingHost("at-cut-own")
+  assertEq(ownApply(dir).failed, 1)
+  assertEq(pendingAt(dir, cutRecord), "home /home/fettle-cut")
+  val r = blockRun(dir)
+  assertEq(
+    squeeze(planOf(r, dir)),
+    s"web1 (debian 12, amd64)\n at lb1\n ~ user fettle-cut finish an interrupted account\n\nPlan: 1 host; 0 to create, 1 to change, 0 to remove, 0 actions.\n",
+  )
+  assertEq((r.applied.changed, r.applied.failed), (1, 0))
+  assertEq(fs.exists(s"$dir/$cutRecord"), false)
+  assertEq(ownApply(dir).changed, 0)
+  _ = fs.removeDirAll(dir)
+
+// --- A relative `source` ------------------------------------------------------------------------
+
+private val puttingAt: Vector[string] = [
+  "where() -> string = \"files/who\"",
+  "",
+  "role put(from: string, to: string)",
+  "  file to",
+  "    source = from",
+]
+
+// The project `dir` holds, evaluated for its host `me`, the facts of this machine as a target known.
+private siteEvaluated(p: Project) -> Evaluated
+  assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
+  evaluate(
+    p.files,
+    "me",
+    facts("debian12"),
+    x -> p.read(x),
+    p.templates,
+    listTree = x -> p.tree(x),
+    packages = p.mounts,
+    lack = (x, tree) -> p.lack(x, tree),
+    targets = [("localhost", facts("debian12"))],
+  )
+
+private siteIn(dir: string) -> Project =
+  load(s"$dir/site", s"$dir/no-cache").getOrElse(fail("the project does not load"))
+
+// The project in `dir` applied to its host `me`, whose blocks reach their targets as a run's do.
+private siteApplied(dir: string) -> Applied
+  val p = siteIn(dir)
+  val work: HostWork[Applied, unit] = out ->
+    val vaults = Vaults(p.root, Sources(None, None, None, _ -> Err("no terminal here")), false)
+    val checksums = Checksums()
+    val args = RunArgs(false, "me", true, p.root)
+    val others = Reached(Reaching(p, vaults, None, args, checksums, Shared()), "me", 0, out)
+    val engine = Engine(
+      LocalTransport(),
+      runContext(p, vaults, false, checksums),
+      s"$dir/state-me/pending",
+      k -> builtinProvider(k),
+      others = Some(others),
+    )
+    (applyWith(engine, siteEvaluated(p).graph), (_, _) -> ())
+  fanOut(1, [work], (made: Vector[Applied]) -> made.map(_ -> false)).0(0)
+
+@test("a relative `source` in an at block is the project's, and in a package's role called in it the package's")
+sourceInBlock()
+  val dir = withPackage("at-source", puttingAt, ["role r()"])
+  val main = src([
+    "import pk.{put, where}",
+    "",
+    "role r()",
+    "  at localhost",
+    s"    file \"$dir/own\"",
+    "      source = \"files/who\"",
+    s"    file \"$dir/given\"",
+    "      source = where()",
+    s"    directory \"$dir/tree\"",
+    "      source = \"files/tree\"",
+    s"    put(\"files/who\", \"$dir/pk-who\")",
+    "",
+    "group here",
+    "  host me at \"203.0.113.10\"",
+    "",
+    "apply here -> r()",
+  ])
+  _ = fs.writeText(s"$dir/site/main.fettle", main)
+  val e = siteEvaluated(siteIn(dir))
+  assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
+  assertEq(
+    showGraph(e.graph).lines.filter(l -> l.contains("source =")).map(l -> l.trim).mkString("; "),
+    [
+      "files/who", "files/who", "files/tree", "files/tree/a.txt", "files/tree/sub/b.txt",
+      "pk@path/files/who",
+    ].map(f -> s"source = $f").mkString("; "),
+  )
+  assertEq(e.graph.nodes.map(n -> n.id.shown).toVector, ["at localhost"])
+  val a = siteApplied(dir)
+  assertEq(a.failed, 0)
+  assertEq(textAt(s"$dir/own"), "the project\n")
+  assertEq(textAt(s"$dir/given"), "the project\n")
+  assertEq(textAt(s"$dir/tree/sub/b.txt"), "b\n")
+  assertEq(textAt(s"$dir/pk-who"), "the package\n")
+  assertEq(siteApplied(dir).changed, 0)
+  _ = fs.removeDirAll(dir)
+
+@test("a relative `source` that is not there is found in an at block too, the project's and a package's")
+sourceInBlockLacking()
+  val dir = withPackage(
+    "at-source-lacks",
+    puttingAt,
+    ["role r()", "  at localhost", "    put(\"files/own\", \"/pk\")"],
+  )
+  val e = siteEvaluated(siteIn(dir))
+  assertEq(
+    e.diagnostics.map(d -> shown(d)).toVector,
+    ["pk@path/main.fettle:5:14 E0318 `source` reads `pk@path/files/own`, which does not exist"],
+  )
+  _ = fs.removeDirAll(dir)
+  assertEq(
+    saidAt(["role r()", "  at lb1", "    file \"/etc/m\"", "      source = \"files/none\""]),
+    ["main.fettle:4:16 E0211 `source` reads `files/none`, which does not exist"],
+  )

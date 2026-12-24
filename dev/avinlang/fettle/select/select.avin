@@ -98,8 +98,16 @@ impl Selection
 
   // How `n` stands. Each call that declares a resource is judged by itself, and one that is wanted
   // and not skipped selects it: a package two roles declare is still planned when one is skipped.
+  // An `at` block stands as what it holds: selected where one of its resources is (decision 342).
   standing(n: Node) -> Standing
     if whole then return Selected
+    n.block match
+      Some(b) ->
+        val within = b.nodes.map(x -> standing(x))
+        return if within.contains(Selected) then Selected
+        else if within.contains(SetAside) then SetAside
+        else Unnamed
+      None -> ()
     val calls: List[List[string]] = if n.calls.isEmpty then [[]] else n.calls
     val skipped = (c: List[string]) -> skip.exists(t -> t.names(n, c))
     if calls.exists(c -> (only.isEmpty or only.exists(t -> t.names(n, c))) and not skipped(c))
@@ -116,6 +124,15 @@ impl Selection
       near: (string, Vector[string]) -> Option[string],
   ) -> Option[string]
     if whole or graphs.isEmpty then return None
+    if graphs.exists(g -> g.nodes.exists(n -> n.block.isDefined))
+      return mistaken(
+        graphs.flatMap(g ->
+          [
+            g with {nodes = g.nodes.filter(n -> n.block.isEmpty)},
+          ]
+            ++ g.nodes.flatMap(n -> n.block.toVector)),
+        near,
+      )
     val has = (t: Term) -> graphs.exists(g -> g.nodes.exists(n -> t.namesAny(n)))
     for t in only ++ skip.filter(x -> x.isResource)
       if not has(t)

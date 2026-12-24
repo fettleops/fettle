@@ -150,9 +150,11 @@ private wantedHold(node: Node) -> Result[Option[bool], string] = node.field("hol
   Some(BoolV(b)) -> Ok(Some(b))
   Some(other) -> Err(s"a package's `hold` is true or false, not `${other.shown}`")
 
-// Whether any package of the graph `ctx` holds sets `hold`, so that dnf's probe reads its locks.
-private anyHold(ctx: Context) -> bool =
-  ctx.graph.exists(g -> g.nodes.exists(n -> n.id.kind == "package" and n.field("hold").isDefined))
+// Whether dnf's probe reads its locks: when a package of the graph `ctx` holds sets `hold`, or is
+// installed from a file, which dnf4 installs past a lock that then names another version, and dnf5
+// refuses to.
+private readsLocks(ctx: Context) -> bool = ctx.graph.exists(g ->
+  g.nodes.exists(n -> n.id.kind == "package" and (n.field("hold").isDefined or namesFile(n))))
 
 // The package that gives dnf4 its `versionlock` command; dnf5 has the command itself.
 val versionlockPlugin: string = "python3-dnf-plugin-versionlock"
@@ -220,7 +222,8 @@ private declaredStates(node: Node, ctx: Context) -> Vector[(string, string)]
   packageNames(node, ctx).map(name ->
     val n = nodes.find(x -> x.id.kind == "package" and x.id.title == name).getOrElse(node)
     val state =
-      if not wantsPackage(n) then "absent"
+      // The repositories are asked nothing of a package installed from a file.
+      if not wantsPackage(n) or namesFile(n) then "absent"
       else
         declaredVersion(n) match
           Ok(Some("latest")) -> "latest"
@@ -527,6 +530,20 @@ private installLine(m: Manager, words: string, downgrade: bool, wait: long) -> s
     s"${managerCommand(m, "install", wait)} --no-recommends --auto-agree-with-licenses$old $words"
   Pkg -> s"${managerCommand(m, "install -y", wait)}${if downgrade then " -f" else ""} $words"
 
+// The line that installs the package file `word`; `downgrade` lets it replace a newer version. dnf is told
+// whether to check the signature of the file itself (which it does not unless configured to), and
+// zypper that an unsigned one will do; the repositories' packages are checked as ever.
+private fileInstallLine(
+    m: Manager,
+    word: string,
+    downgrade: bool,
+    signed: bool,
+    wait: long,
+) -> string = m match
+  Dnf -> installLine(m, s"--setopt=localpkg_gpgcheck=${if signed then 1 else 0} $word", false, wait)
+  Zypper if not signed -> installLine(m, s"--allow-unsigned-rpm $word", downgrade, wait)
+  _ -> installLine(m, word, downgrade, wait)
+
 // The line that upgrades the installed `words` to their newest version.
 private upgradeLine(m: Manager, words: string, wait: long) -> string = m match
   Apt | Pacman | Zypper | Pkg -> installLine(m, words, false, wait)
@@ -579,12 +596,14 @@ class PackageProvider(val root: string = ""): Provider
     val words = wordsOf(packageNames(node, ctx))?
     val text = m match
       Apt -> aptProbe(words, root)
-      Dnf -> dnfProbe(declaredStates(node, ctx), anyHold(ctx))
+      Dnf -> dnfProbe(declaredStates(node, ctx), readsLocks(ctx))
       Apk -> apkProbe(words, root)
       Pacman -> pacmanProbe(declaredStates(node, ctx), root)
       Zypper -> zypperProbe(declaredStates(node, ctx), root)
       Pkg -> pkgProbe(declaredStates(node, ctx))
-    Ok([Shell(text)])
+    packageFileOf(node, m, ctx)? match
+      Some(pf) -> Ok([Shell(text), packageFileProbe(node.id.title, pf, root, ctx)?])
+      None -> Ok([Shell(text)])
 
   // What the package needs, then whether it is held as declared: a hold to make or release is a
   // change of its own (`~ package nginx hold`), or joins the install or the version change
@@ -628,11 +647,16 @@ class PackageProvider(val root: string = ""): Provider
     ))
 
   private versionDelta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
-    if outputs.length != 1 then return Err("the probe gave no output")
+    val m = managerOf(ctx)?
+    val file = packageFileOf(node, m, ctx)?
+    if outputs.length != (if file.isDefined then 2 else 1)
+      return Err("the probe gave no output")
     val o = outputs(0)
     if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(o.stdout)
-    val m = managerOf(ctx)?
+    file match
+      Some(pf) -> return packageFileDelta(node, pf, m, p, outputs(1), ctx)
+      None -> ()
     val name = node.id.title
     val state = packageState(m, name, p)
     if not wantsPackage(node)
@@ -724,7 +748,7 @@ class PackageProvider(val root: string = ""): Provider
       found: Probed,
       ctx: Context,
   ) -> Vector[Lack] = (managerOf(ctx), declaredVersion(node)) match
-    (Ok(m), Ok(wanted)) if wantsPackage(node) ->
+    (Ok(m), Ok(wanted)) if wantsPackage(node) and not namesFile(node) ->
       val name = node.id.title
       unavailable(m, name, wanted, packageState(m, name, found), found) match
         Some(why) -> [repositoryLack(m, why)]
@@ -750,6 +774,9 @@ class PackageProvider(val root: string = ""): Provider
     val holds = Buffer[string]()
     val releases = Buffer[string]()
     val relocks = Buffer[string]()
+    val files = Buffer[Node]()
+    // The packages held before, whose hold a transaction may cost them if it fails.
+    val kept = Buffer[string]()
     var downgrade = false
     var changesHeld = false
     var limit = long.MaxValue
@@ -780,6 +807,13 @@ class PackageProvider(val root: string = ""): Provider
         if d.op == Remove and m != Apk and lifted then releases += name
       if d.op == Remove
         if not removes.contains(own) then removes += own
+      else if versionChange and namesFile(node)
+        files += node
+        // apt forgets the hold of a package it installs from a file.
+        if m == Apt and held and not holds.contains(name) and not releases.contains(name)
+          holds += name
+          kept += name
+        if refreshOf(node) < limit then limit = refreshOf(node)
       else if versionChange
         val state = packageState(m, name, d.current)
         val wanted = declaredVersion(node)?
@@ -796,7 +830,7 @@ class PackageProvider(val root: string = ""): Provider
           None -> installs += name
         if refreshOf(node) < limit then limit = refreshOf(node)
     val out = Buffer[Step]()
-    val installing = not installs.isEmpty or not upgrades.isEmpty
+    val installing = not installs.isEmpty or not upgrades.isEmpty or not files.isEmpty
     val stale = probe.map(p -> indexStale(p, limit)).getOrElse(false)
     // The engine gives the group its largest timeout.
     val wait = lockWait(timeout)
@@ -808,6 +842,8 @@ class PackageProvider(val root: string = ""): Provider
     // apk's world takes the last word given for a package, so its releases come after an install.
     if m != Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
     if not relocks.isEmpty then out += holdStep(m, false, relocks.toVector, wait)?
+    kept ++= relocks
+    val transactions = out.length
     val allowHeld = if m == Apt and changesHeld then " --allow-change-held-packages" else ""
     if not removes.isEmpty
       out += commandStep(m, removeLine(m, wordsOf(removes.toVector)?, wait) + allowHeld, wait, root)
@@ -820,10 +856,29 @@ class PackageProvider(val root: string = ""): Provider
       )
     if not upgrades.isEmpty
       out += commandStep(m, upgradeLine(m, wordsOf(upgrades.toVector)?, wait), wait, root)
+    // Each file in the order declared, in a transaction of its own: the files are uploaded one by one.
+    for node in files
+      packageFileOf(node, m, ctx)? match
+        Some(pf) ->
+          val line = (w: string) -> fileInstallLine(m, w, pf.exact.isDefined, pf.signed, wait)
+            + allowHeld
+          out += packageFileStep(node, pf, m, line, root, ctx)?
+        None -> ()
+    if not kept.isEmpty
+      val again = holdLine(m, true, wordsOf(kept.toVector)?, wait)
+      for i in transactions..<out.length
+        out(i) = holdingAgain(out(i), again)
     if m == Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
     if not relocks.isEmpty then out += holdStep(m, true, relocks.toVector, wait)?
     if not holds.isEmpty then out += holdStep(m, true, holds.toVector, wait)?
     Ok(out.toVector)
+
+  // The step `s` that runs `again`, which holds packages, where it fails: the steps after it, which would
+  // have held them, do not run then. The script stands in a subshell of its own, as it ends by `exit`
+  // and has its own trap.
+  private holdingAgain(s: Step, again: string) -> Step = s with {
+    script = s"set +e\n(\n${s.script}\n)\nr=$$?\n[ $$r = 0 ] || { $again; } >/dev/null 2>&1 </dev/null\nexit $$r\n",
+  }
 
   // The line that holds (`on`) or releases the packages `words`: apt's `apt-mark`, dnf's
   // `versionlock`, zypper's and pkg's locks, and to release on apk, the names added again without a
@@ -1070,13 +1125,14 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
       else None
     val body = StringWriter()
     var input = Array.empty[byte]()
-    body.write(s"set -e\numask 022\nd=$d\nn=$n\n")
+    body.write(s"set -e\numask 022\nd=$d\nn=$n\n$stageFunctions")
     body.write("mkdir -p \"$d/keyrings\" \"$d/sources.list.d\"\n")
     known match
       Some(e) -> body.write(s"e=$e\n")
       None ->
-        body.write("t=$(mktemp \"$d/keyrings/.fettle.XXXXXX\")\n")
-        body.write("trap 'rm -f \"$t\"' EXIT\n")
+        // Which of its two names the key takes is known once it is read; it replaces the one there is.
+        body.write("k=$d/keyrings/$n.asc\nif [ ! -f \"$k\" ]; then k=$d/keyrings/$n.gpg; fi\n")
+        body.write(stageLines("t", "\"$k\""))
         hostKeyPath(r.key) match
           Some(path) ->
             // A key on the host: copied and checked there.
@@ -1093,19 +1149,14 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
             input = fetchKey(r.key, r.keySha256)?
             body.write(takeInput("t"))
             body.write(if isArmoredKey(input) then "e=asc; o=gpg\n" else "e=gpg; o=asc\n")
-        body.write("chmod 0644 \"$t\"\n")
-        body.write("mv -f \"$t\" \"$d/keyrings/$n.$e\"\n")
-        body.write("trap - EXIT\n")
+        body.write(ownLines("t") + placeLines("t", "\"$d/keyrings/$n.$e\""))
         body.write("rm -f \"$d/keyrings/$n.$o\"\n")
     val lines = Buffer[string]()
     for l in aptSourcesLines(r, "@KEY@").filter(l -> not l.startsWith("Signed-By:"))
       lines += quote(l)?
-    body.write("s=$(mktemp \"$d/.fettle.XXXXXX\")\n")
-    body.write("trap 'rm -f \"$s\"' EXIT\n")
+    body.write(stageLines("s", "\"$d/sources.list.d/$n.sources\""))
     body.write(s"printf '%s\\n' ${lines.mkString(" ")} \"Signed-By: $$d/keyrings/$$n.$$e\" >\"$$s\"\n")
-    body.write("chmod 0644 \"$s\"\n")
-    body.write("mv -f \"$s\" \"$d/sources.list.d/$n.sources\"\n")
-    body.write("trap - EXIT\n")
+    body.write(ownLines("s") + placeLines("s", "\"$d/sources.list.d/$n.sources\""))
     Ok(Step(body.text, input, s"write $dir/sources.list.d/${node.id.title}.sources"))
 
 // --- rpmRepository ---------------------------------------------------------------------------------
@@ -1290,15 +1341,14 @@ class RpmRepositoryProvider(
     val r = rpmRepoOf(node)?
     val body = StringWriter()
     var input = Array.empty[byte]()
-    body.write(s"set -e\numask 022\nr=$rd\nk=$kd\nn=$n\n")
+    body.write(s"set -e\numask 022\nr=$rd\nk=$kd\nn=$n\n$stageFunctions")
     body.write("mkdir -p \"$r\"\n")
     r.keySha256 match
       Some(pin) ->
         body.write("mkdir -p \"$k\"\n")
         if delta.current.get("key") != Some(pin)
           val key = r.key.getOrElse("")
-          body.write("t=$(mktemp \"$k/.fettle.XXXXXX\")\n")
-          body.write("trap 'rm -f \"$t\"' EXIT\n")
+          body.write(stageLines("t", "\"$k/RPM-GPG-KEY-$n\""))
           hostKeyPath(key) match
             Some(path) ->
               // A key on the host: copied and checked there.
@@ -1318,18 +1368,13 @@ class RpmRepositoryProvider(
               if not isArmoredKey(input)
                 return Err(s"the key at $key is not ASCII-armored, as rpm imports a key")
               body.write(takeInput("t"))
-          body.write("chmod 0644 \"$t\"\n")
-          body.write("mv -f \"$t\" \"$k/RPM-GPG-KEY-$n\"\n")
-          body.write("trap - EXIT\n")
+          body.write(ownLines("t") + placeLines("t", "\"$k/RPM-GPG-KEY-$n\""))
         body.write("rpm --import \"$k/RPM-GPG-KEY-$n\"\n")
       None -> body.write("rm -f \"$k/RPM-GPG-KEY-$n\"\n")
     val lines = Buffer[string]()
     for l in rpmRepoLines(r, s"$keyDir/RPM-GPG-KEY-${r.name}")
       lines += quote(l)?
-    body.write("s=$(mktemp \"$r/.fettle.XXXXXX\")\n")
-    body.write("trap 'rm -f \"$s\"' EXIT\n")
+    body.write(stageLines("s", "\"$r/$n.repo\""))
     body.write(s"printf '%s\\n' ${lines.mkString(" ")} >\"$$s\"\n")
-    body.write("chmod 0644 \"$s\"\n")
-    body.write("mv -f \"$s\" \"$r/$n.repo\"\n")
-    body.write("trap - EXIT\n")
+    body.write(ownLines("s") + placeLines("s", "\"$r/$n.repo\""))
     Ok([Step(body.text, input, s"write $reposDir/${node.id.title}.repo")])

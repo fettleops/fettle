@@ -6,7 +6,7 @@ import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 
 import dev.avinlang.fettle.engine.{
   applyLock, applyLockAt, holderText, localPath, localState, lockHeldText, lockScript, lockWait,
-  locked, pendingRecord, pendingRecordAt, stateDir, stateDirAt, takeLock, waitingLine
+  locked, pendingRecord, pendingRecordAt, stateDir, stateDirAt, takeLock, underLock, waitingLine
 }
 
 import dev.avinlang.fettle.transport.{
@@ -306,3 +306,29 @@ testsOwnState()
   assertEq(applyCommand(["--local", "--yes", dir]), 0)
   assertEq(textAt(s"$d/lock").contains(", pid "), true)
   _ = fs.removeDirAll(dir)
+
+@test("a lock is told of as it is held and let go, across a connection made again")
+heldTold()
+  val t = Relocking([["fettle-lock: taken"], ["fettle-lock: taken"]])
+  val told = Buffer[bool]()
+  val l = locked(t, "/l", "me", 1.seconds, _ -> (), x -> told += x).ok.get
+  assertEq(l.renew(), Ok(()))
+  _ = l.close()
+  _ = l.close()
+  assertEq(told.toVector, [true, false, true, false])
+
+@test("a connection under a lock another of the run holds takes it over only once it is made again")
+heldUnder()
+  val t = Relocking([["fettle-lock: taken"]])
+  val told = Buffer[bool]()
+  val l = underLock(t, "/l", "me", 1.seconds, _ -> (), x -> told += x)
+  assertEq(l.run(":", Array.empty[byte]()).isOk, true)
+  assertEq((t.at, told.toVector), (0, []))
+  assertEq(l.renew(), Ok(()))
+  assertEq((t.at, told.toVector), (1, [true]))
+  _ = l.close()
+  assertEq(told.toVector, [true, false])
+  // One that is never made again leaves the other's lock alone.
+  val plain = Relocking([])
+  _ = underLock(plain, "/l", "me", 1.seconds, _ -> (), x -> told += x).close()
+  assertEq((plain.at, plain.closed, told.length), (0, 1, 2))

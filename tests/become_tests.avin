@@ -406,3 +406,36 @@ becomeCloses()
     inner.run("true", Array.empty[byte]()).map(r -> r.succeeded),
     Err(TransportError("local: the transport is closed", Broken)),
   )
+
+@test("sudo on a terminal: input that does not fit in the host's scratch directory is refused in the host's words, and nothing of it is left")
+scratchInputTooBig()
+  val fake = fakeSudo(true)
+  val made = fake.dir + "/made"
+  _ = fs.createDirAll(made)
+  // A `cat` that writes some of its input and then finds the disk full, and a `mktemp` whose
+  // directories can be counted.
+  _ = fs.writeText(
+    fake.dir + "/cat",
+    "#!/bin/sh\nhead -c 3\necho 'cat: write error: No space left on device' >&2\nexit 1\n",
+  )
+  _ = fs.writeText(
+    fake.dir + "/mktemp",
+    s"#!/bin/sh\nexec /usr/bin/mktemp -d '$made/fettle.XXXXXX'\n",
+  )
+  _ = LocalTransport().run(
+    s"chmod +x '${fake.dir}/cat' '${fake.dir}/mktemp'",
+    Array.empty[byte](),
+  )
+  val t = BecomeTransport(fake, Sudo, "root", Some((s, i) -> fake.onTerminal(s, i)))
+  t.run("echo ran", mebibyte()) match
+    Err(e) ->
+      assertEq(
+        (e.failure, e.reason),
+        (
+          BecomeRefused,
+          "become root: cannot keep the script's input in a scratch directory on the host: cat: write error: No space left on device",
+        ),
+      )
+    Ok(r) -> assertEq(r.out, "refused")
+  assertEq(LocalTransport().run(s"ls '$made'", Array.empty[byte]()).map(r -> r.out), Ok(""))
+  _ = fake.close()

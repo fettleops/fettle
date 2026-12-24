@@ -231,6 +231,25 @@ lineAfterNothingToMake()
   assertEq(fs.exists(f), false)
   _ = fs.removeDirAll(dir)
 
+@test("a line after a download of its file plans against the file still to be fetched")
+lineAfterDownload()
+  val dir = stubHost("line-after-download")
+  val f = s"$dir/made.conf"
+  val fields: List[(string, Value)] = [
+    ("url", StrV("https://example.com/made.conf")),
+    ("sha256", StrV("ab".repeat(32))),
+  ]
+  assertEq(
+    lineShown(dir, lineAfter(node("download", f, 1, fields), f)).lines.last,
+    " ~ lineInFile /T/made.conf \"x\" 1 line added (no such file yet)",
+  )
+  // A download of another file makes nothing there.
+  assertEq(
+    lineShown(dir, lineAfter(node("download", s"$dir/other.conf", 1, fields), f)).lines.last,
+    s" x lineInFile /T/made.conf \"x\" cannot be planned: ${noFile("/T/made.conf")}",
+  )
+  _ = fs.removeDirAll(dir)
+
 @test("what comes before a line counts through the resources between them")
 lineAfterTransitively()
   val dir = stubHost("line-after-through")

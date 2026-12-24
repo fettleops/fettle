@@ -261,8 +261,7 @@ private hostsWrite(user: string, sum: string, attrs: string) -> Result[string, s
   out.write("if [ -L \"$f\" ]; then echo \"fettle: $f is a symlink\" >&2; exit 1; fi\n")
   out.write("if [ -f \"$f\" ]; then c=$(cksum <\"$f\"); else c=; fi\n")
   out.write("if [ \"$c\" != \"$s\" ]; then echo 'knownHost: the file changed after it was read' >&2; exit 1; fi\n")
-  out.write("t=$(mktemp \"$d/.fettle.XXXXXX\")\n")
-  out.write("trap 'rm -f \"$t\"' EXIT\n")
+  out.write(stageFunctions + stageLines("t", "\"$f\""))
   out.write(takeInput("t"))
   if user.nonEmpty
     out.write("chown \"$n:$g\" \"$t\"\n")
@@ -271,8 +270,8 @@ private hostsWrite(user: string, sum: string, attrs: string) -> Result[string, s
     val words = attrs.split(' ').filter(w -> w.nonEmpty).toVector
     val (mode, own, grp) =
       if words.length == 3 then (words(0), words(1), words(2)) else ("644", "root", "root")
-    out.write(s"chown ${quote(own)?}:${quote(grp)?} \"$$t\"\n")
+    if hasName(own) and hasName(grp)
+      out.write(s"chown ${quote(own)?}:${quote(grp)?} \"$$t\"\n")
     out.write(s"chmod ${quote("0" + mode)?} \"$$t\"\n")
-  out.write("mv -f \"$t\" \"$f\"\n")
-  out.write("trap - EXIT\n")
+  out.write(placeLines("t", "\"$f\""))
   Ok(script(out.text))

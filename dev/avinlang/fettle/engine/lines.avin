@@ -132,9 +132,9 @@ private missingFileError(kind: string, path: string) -> string =
 private kindArticle(kind: string) -> string =
   if kind.headOption.exists(c -> "aeiou".exists(v -> v == c)) then "an" else "a"
 
-// The lack of the file `path`, which a resource applied before may make: a `file` of its path, or a
-// `package`, `command`, `archive` or a `gitCheckout` above the path, none of them declared absent
-// (decision 148).
+// The lack of the file `path`, which a resource applied before may make: one that puts a file at the
+// path itself (`putsFile`), or a `package`, `command`, `archive` or a `gitCheckout` above the path,
+// none of them declared absent (decision 148).
 private fileLack(path: string) -> Lack =
   Lack(s"there is no file `$path` on the host", n -> makes(n, path), n -> likelyMaker(n, path))
 
@@ -143,11 +143,20 @@ private makes(n: Node, path: string) -> bool =
   if removal(n) then false
   else
     n.id.kind match
-      "file" -> n.id.title == path
       "package" -> true
       "command" -> true
       "archive" -> true
       "gitCheckout" -> path.startsWith(n.id.title + "/")
+      _ -> putsFile(n, path)
+
+// Whether applying `n` puts a file at `path` itself: a `file`, a `download` or a `symlink` there, or a
+// `directory` above it copied from the project, none of them declared absent.
+putsFile(n: Node, path: string) -> bool =
+  if removal(n) then false
+  else
+    n.id.kind match
+      "file" | "download" | "symlink" -> n.id.title == path
+      "directory" -> n.field("source").isDefined and path.startsWith(n.id.title + "/")
       _ -> false
 
 // The command that reports `node`'s changes to `"$p"`: the file as the `lineInFile`s and
@@ -253,16 +262,14 @@ private writeStep(
   body.write(guard)
   // The owner, group and mode of the file, which the staged file is given: `uid:gid mode`.
   body.write("a=$(stat -c '%u:%g %a' \"$p\" 2>/dev/null || stat -f '%u:%g %Mp%Lp' \"$p\")\n")
-  body.write(s"t=$$(mktemp ${quote(parentOf(path) + "/.fettle.XXXXXX")?})\n")
-  body.write("trap 'rm -f \"$t\"' EXIT\n")
+  body.write(stageFunctions + stageLines("t", "\"$p\""))
   body.write(if writer == "cat" then takeInput("t") else writer + " >\"$t\"\n")
   if ctx.root then body.write("chown \"${a% *}\" \"$t\"\n")
   body.write("chmod \"${a#* }\" \"$t\"\n")
   validateLine(node)? match
-    Some(v) -> body.write(v + "\n")
+    Some(v) -> body.write(besideLines(v))
     None -> ()
-  body.write("mv -f \"$t\" \"$p\"\n")
-  body.write("trap - EXIT\n")
+  body.write(placeLines("t", "\"$p\""))
   Ok([Step(script(body.text), input, s"edit $p")])
 
 // One change the probe reported: the number of the line removed and its text, the number of the

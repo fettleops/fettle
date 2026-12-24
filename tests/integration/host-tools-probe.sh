@@ -6,6 +6,9 @@
 #   sh host-tools-probe.sh            reading forms and a scratch directory only
 #   sh host-tools-probe.sh --change   also makes and removes an account, a group, a crontab, a drop-in
 #                                     and a tmpfs mount: for a throwaway host only
+#   sh host-tools-probe.sh --forms    only the commands of fettle's own scripts, word for word and with
+#                                     nothing cut, on packages held, a reboot asked for, units in each
+#                                     state and sudo's refusals: for a throwaway container only
 #
 # Any POSIX sh, as root. Everything goes to standard output:  … --change >host-outputs/debian12.txt
 # Host names, addresses, MACs and UUIDs are replaced by neutral ones. It works under /var/tmp and
@@ -13,7 +16,8 @@
 
 LC_ALL=C; export LC_ALL
 PATH=$PATH:/usr/sbin:/sbin:/usr/local/sbin; export PATH
-change=; [ "${1-}" = --change ] && change=1
+change=; forms=; MAX=40; CUT=400
+case ${1-} in --change) change=1 ;; --forms) change=1; forms=1; MAX=100000; CUT=100000 ;; esac
 W=$(mktemp -d /var/tmp/fettle-probe.XXXXXX) || exit 1
 chmod 755 "$W"
 N=$$
@@ -29,8 +33,8 @@ result() { printf 'result: %s\n' "$1"; printf '%s: %s\n' "$2" "$1" >>"$W/summary
 block() { # <word> <file>
   n=$(wc -l <"$2" | tr -d ' ')
   if [ ! -s "$2" ]; then echo "$1: (empty)"; return; fi
-  echo "$1:"; head -n 40 "$2" | cut -c1-400 | awk '{ print "| " $0 }'
-  if [ "$n" -gt 40 ]; then echo "(… $n lines in all)"; fi
+  echo "$1:"; head -n "$MAX" "$2" | cut -c1-"$CUT" | awk '{ print "| " $0 }'
+  if [ "$n" -gt "$MAX" ]; then echo "(… $n lines in all)"; fi
   if [ -n "$(tail -c 1 "$2")" ]; then echo '(no line end at the end)'; fi
 }
 run() { # <name> <text>
@@ -258,6 +262,181 @@ rec mount.tmpfs mount 'mkdir -p mt; mount -t tmpfs -o size=64k tmpfs mt; echo $?
 if [ -n "$LIM" ]; then LIM='timeout -k 2 90'; fi
 rec package.install - "if command -v apt-get; then DEBIAN_FRONTEND=noninteractive apt-get install -y -q tree; dpkg-query -W -f '\${db:Status-Status}\\n' tree; apt-get remove -y -q tree; elif command -v dnf; then dnf -y -q install tree; echo \$?; dnf -y -q remove tree; elif command -v zypper; then zypper --non-interactive install tree; echo \$?; zypper --non-interactive remove tree; elif command -v pacman; then pacman -S --noconfirm --needed tree; echo \$?; pacman -R --noconfirm tree; elif command -v apk; then apk add tree; echo \$?; apk del tree; elif command -v pkg; then pkg install -y tree; echo \$?; pkg delete -y tree; fi 2>&1 | tail -n 25"
 fi
+}
+
+# What fettle's own scripts run, in their words. A name `x.<word>` is one call for each <word>.
+forms_packages() {
+section 'packages, as fettle asks'
+LIM='timeout -k 2 600'
+P='bash tree nosuchpackage'
+if have dpkg-query; then
+  apt-get update >/dev/null 2>&1
+  q="dpkg-query -W -f 'installed:\${Package}=\${db:Status-Status} \${Version}\\nwant:\${Package}=\${db:Status-Want}\\n' $P"
+  rec apt.query - "$q"
+  rec apt.policy - "apt-cache policy $P"
+  rec apt.upgrade - 'apt-get -s -o Debug::NoLocking=1 upgrade'
+  rec apt.dist-upgrade - 'apt-get -s -o Debug::NoLocking=1 dist-upgrade'
+  apt-mark hold bash >/dev/null 2>&1
+  rec apt.query-held - "$q"
+  apt-mark unhold bash >/dev/null 2>&1
+  # The hook of the system's own packages that asks for a reboot.
+  k=unattended-upgrades; case $(. /etc/os-release; echo "$ID") in ubuntu) k=update-notifier-common ;; esac
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $k >/dev/null 2>&1
+  h=/usr/share/update-notifier/notify-reboot-required; [ -x "$h" ] || h=/etc/kernel/postinst.d/unattended-upgrades
+  rec apt.reboot-hook - "DPKG_MAINTSCRIPT_PACKAGE=linux-base $h 6.1.0-1; ls -l /var/run/reboot-required | cut -c1-10"
+  rec apt.reboot-pkgs - 'cat /var/run/reboot-required.pkgs'
+  rm -f /var/run/reboot-required /var/run/reboot-required.pkgs
+elif have rpm; then
+  rec rpm.have - "rpm -qa --qf 'have %{NAME}.%{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n'"
+  for p in $P tar webserver http_daemon; do
+    rec rpm.provided.$p - "rpm -q --whatprovides --qf 'installed:$p=installed %{VERSION}-%{RELEASE}\\nprovider:$p=%{NAME}\\n' '$p'"
+    rec rpm.own.$p - "rpm -q --whatprovides --qf '%{NAME}\\n' '$p'"
+  done
+fi
+if have dnf; then
+  dnf -q makecache >/dev/null 2>&1
+  o="--qf 'package: %{name} %{version}-%{release}\\n%{provides}\\n'"
+  rec dnf.candidates - "dnf -q repoquery --whatprovides bash,tree,webserver,nosuchpackage --latest-limit 1 $o"
+  rec dnf.candidates-left - "dnf -q repoquery --whatprovides nosuchpackage --latest-limit 1 $o"
+  rec dnf.versions - "dnf -q repoquery --whatprovides tar $o"
+  rec dnf.upgrade-safe - 'dnf -q check-update --setopt=obsoletes=False'
+  rec dnf.upgrade-full - 'dnf -q check-update --setopt=obsoletes=True'
+  rec needs-restarting.r needs-restarting 'needs-restarting -r'
+  rec dnf.needs-restarting-help - 'dnf needs-restarting --help'
+  l="dnf -q -C '--disablerepo=*' versionlock list"
+  rec dnf.locks - "$l"
+  g=; if ! dnf -q -C '--disablerepo=*' versionlock list >/dev/null 2>&1; then g=python3-dnf-plugin-versionlock; dnf -y -q install $g >/dev/null 2>&1; fi
+  rec dnf.locks-none - "$l"
+  dnf -q versionlock add bash >/dev/null 2>&1
+  rec dnf.locks-held - "$l"
+  dnf -q versionlock delete bash >/dev/null 2>&1
+  if [ -n "$g" ]; then dnf -y -q remove $g >/dev/null 2>&1; fi
+elif have zypper; then
+  zypper --non-interactive refresh >/dev/null 2>&1
+  ZYPP_READONLY_HACK=1; export ZYPP_READONLY_HACK
+  rec zypper.info-asked - 'zypper --no-refresh --non-interactive info -t package bash tree http_daemon nosuchpackage'
+  for p in http_daemon nosuchpackage; do
+    rec zypper.providers.$p - "zypper --no-refresh --xmlout search -s --match-exact -t package --provides $p"
+  done
+  rec zypper.versions.tar - 'zypper --no-refresh --xmlout search -s --match-exact -t package tar'
+  rec zypper.updates - 'zypper --no-refresh --xmlout list-updates'
+  rec zypper.update-dry - 'zypper --no-refresh --non-interactive --xmlout update --no-allow-name-change --auto-agree-with-licenses --dry-run'
+  rec zypper.dup-dry - 'zypper --no-refresh --non-interactive --xmlout dist-upgrade --auto-agree-with-licenses --dry-run'
+  unset ZYPP_READONLY_HACK
+  zypper --non-interactive addlock bash 'libz*' >/dev/null 2>&1
+  zypper --non-interactive addlock 'tree > 1.0' >/dev/null 2>&1
+  zypper --non-interactive addlock -t pattern base >/dev/null 2>&1
+  rec zypper.locks-file - 'cat /etc/zypp/locks'
+  zypper --non-interactive removelock bash 'libz*' >/dev/null 2>&1
+  zypper --non-interactive removelock 'tree > 1.0' >/dev/null 2>&1
+  zypper --non-interactive removelock -t pattern base >/dev/null 2>&1
+elif have pacman; then
+  pacman -Sy --noconfirm >/dev/null 2>&1
+  rec pacman.repos - 'pacman-conf --repo-list'
+  for p in $P sh; do rec pacman.q.$p - "pacman -Q $p"; rec pacman.qu.$p - "pacman -Qu $p"; done
+  rec pacman.si - 'pacman -Si tree nosuchpackage'
+  for p in tree nosuchpackage; do
+    rec pacman.sg.$p - "pacman -Sg $p"
+    rec pacman.target.$p - "pacman -Sddp --noconfirm --print-format 'target %v' $p"
+  done
+  rec pacman.su - "pacman -Sup --noconfirm --print-format 'target %n %v %R'"
+  rec pacman.all - 'pacman -Q'
+  rec pacman.ignored-none - 'pacman-conf IgnorePkg'
+  cp -p /etc/pacman.conf "$W/pacman.conf"
+  awk '{ print } /^\[options\]/ { print "IgnorePkg = bash linux*" }' "$W/pacman.conf" >/etc/pacman.conf
+  rec pacman.ignored - 'pacman-conf IgnorePkg'
+  cat "$W/pacman.conf" >/etc/pacman.conf
+elif have apk; then
+  apk update >/dev/null 2>&1
+  rec apk.db - "awk 'BEGIN { RS = \"\"; ORS = \"\\n\\n\" } /(^|\\n)P:(bash|busybox|musl|sudo)\\n/' /lib/apk/db/installed"
+  rec apk.version-asked - "apk version -l '<' busybox tree nosuchpackage"
+  rec apk.policy-asked - 'apk policy busybox tree nosuchpackage'
+  rec apk.upgrade-available - 'apk upgrade --available --simulate'
+  rec apk.upgrade-asked - 'apk upgrade --simulate'
+  cp -p /etc/apk/world "$W/world"
+  apk add "busybox=$(awk '/^P:busybox$/ { p = 1 } p && /^V:/ { print substr($0, 3); exit }' /lib/apk/db/installed)" >/dev/null 2>&1
+  rec apk.world-pinned - 'cat /etc/apk/world'
+  cat "$W/world" >/etc/apk/world
+fi
+}
+
+unit() { # <label> <unit>
+  printf '%s load=%s enabled=%s active=%s reload=%s id=%s\n' "$1" "$(systemctl show -p LoadState --value "$2" 2>/dev/null)" "$(systemctl is-enabled "$2" 2>/dev/null)" "$(systemctl is-active "$2" 2>/dev/null)" "$(systemctl show -p NeedDaemonReload --value "$2" 2>/dev/null)" "$(systemctl show -p Id --value "$2" 2>/dev/null)"
+}
+units() {
+  # Where packages put their units, as one in /etc cannot be masked.
+  f=/usr/lib/systemd/system/$U.service
+  unit static systemd-journald
+  printf '[Service]\nExecStart=/bin/sleep 4110\n[Install]\nWantedBy=multi-user.target\n' >"$f"
+  systemctl daemon-reload; unit disabled $U
+  systemctl enable $U 2>/dev/null; unit enabled $U
+  systemctl start $U; unit running $U
+  echo '# changed' >>"$f"; unit changed $U
+  systemctl stop $U; systemctl daemon-reload; systemctl disable $U 2>/dev/null
+  systemctl enable --runtime $U 2>/dev/null; unit enabled-runtime $U; systemctl disable --runtime $U 2>/dev/null
+  systemctl mask --runtime $U 2>/dev/null; unit masked-runtime $U; systemctl unmask --runtime $U 2>/dev/null
+  systemctl mask $U 2>/dev/null; unit masked $U
+  systemctl unmask $U.service 2>/dev/null; rm -f "$f"; systemctl daemon-reload; unit gone $U
+}
+
+forms_system() {
+section 'services, accounts and files, as fettle asks'
+LIM='timeout -k 2 20'
+if have systemctl; then printf '\n### systemctl.units\n$ unit <state> <unit>\n'; units >"$W/.o"; block stdout "$W/.o"; fi
+if have rc-service; then
+  for s in crond sshd local nosuchunit; do
+    rec openrc.exists.$s - "rc-service --exists $s"
+    rec openrc.status.$s - "rc-service $s status"
+  done
+  rec openrc.default - 'rc-update show default'
+fi
+if have useradd; then useradd -m -s /bin/sh $U; groupadd ${U}g; groupadd ${U}e; usermod -a -G ${U}g $U
+else adduser -D -s /bin/sh $U; addgroup ${U}g; addgroup ${U}e; addgroup $U ${U}g; fi >/dev/null 2>&1
+rec account.passwd getent "getent passwd $U"
+rec account.group-joined getent "getent group ${U}g"
+rec account.group-empty getent "getent group ${U}e"
+rec account.primary - "id -gn $U"
+rec account.groups - "id -Gn $U"
+rec files.mounts - 'cat /proc/mounts'
+rec files.fstab - 'cat /etc/fstab'
+rec files.modules - 'head -n 5 /proc/modules'
+rec files.port-range - 'cat /proc/sys/net/ipv4/ip_local_port_range'
+rec files.selinux-config - 'cat /etc/selinux/config'
+rec files.locale - 'cat /etc/default/locale 2>/dev/null || cat /etc/locale.conf'
+rec files.supported - 'grep "^en_[CU]" /usr/share/i18n/SUPPORTED'
+rec locale.a locale 'locale -a'
+rec files.localtime - 'readlink /etc/localtime'
+rec semanage.local semanage "semanage fcontext -a -t httpd_sys_content_t '/srv/fettleprobe(/.*)?'; semanage fcontext -l -C; semanage fcontext -d '/srv/fettleprobe(/.*)?'"
+section "sudo's and doas's refusals"
+if have su; then
+  printf '%s:right-word\n' $U | chpasswd >/dev/null 2>&1
+  as() { rec "$1" - "su -s /bin/sh $U -c \"$2\""; }
+  r="-u root -- /bin/sh -c :"; s=/etc/sudoers.d/$U
+  if have sudo; then
+    as sudo.unlisted "sudo -n $r"
+    as sudo.unlisted-with-password "echo right-word | sudo -k -S -p '' $r"
+    printf '%s ALL=(ALL) ALL\n' $U >$s; chmod 440 $s
+    as sudo.needs-password "sudo -n $r"
+    as sudo.wrong-password "echo wrong-word | sudo -k -S -p '' $r"
+    as sudo.no-password "sudo -k -S -p '' $r"
+    as sudo.no-terminal "sudo -k $r"
+    as sudo.right-password "echo right-word | sudo -k -S -p '' $r"
+    printf '%s ALL=(root) NOPASSWD: /bin/true\n' $U >$s
+    as sudo.other-command "sudo -n $r"
+    as sudo.other-command-with-password "echo right-word | sudo -k -S -p '' $r"
+    printf 'Defaults:%s requiretty\n%s ALL=(ALL) NOPASSWD: ALL\n' $U $U >$s
+    as sudo.requiretty "sudo -n $r"
+    rm -f $s
+  fi
+  if have doas; then
+    if [ -e /etc/doas.conf ]; then cp -p /etc/doas.conf "$W/doas.conf"; fi
+    as doas.unlisted "doas -n $r"
+    printf 'permit %s\n' $U >>/etc/doas.conf; chmod 600 /etc/doas.conf
+    as doas.needs-password "doas -n $r"
+    if [ -e "$W/doas.conf" ]; then cat "$W/doas.conf" >/etc/doas.conf; else rm -f /etc/doas.conf; fi
+  fi
+fi
+if have groupdel; then groupdel ${U}g; groupdel ${U}e; else delgroup $U ${U}g; delgroup ${U}g; delgroup ${U}e; fi >/dev/null 2>&1
 }
 
 # Every one of this script's sleeps lasts 41<n> seconds, a number no other program uses.
@@ -491,13 +670,14 @@ hn=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || uname 
   # /proc/net/route's addresses are hexadecimal words.
   echo '/^| [a-z][a-z0-9]*	[0-9A-F]\{8\}	/s/	[0-9A-F]\{8\}	\([0-9A-F]\{8\}\)	/	0071CB00	0171CB00	/'
   echo "s/fettle-probe\\.[A-Za-z0-9]*/fettle-probe.XXXXXX/g"; } >"$W/neutral"
-{
+(
   if [ -r /etc/os-release ]; then n=$(. /etc/os-release; echo "$PRETTY_NAME"); else n=$(uname -sr); fi
   echo "# $n, $(uname -m), kernel $(uname -r), uid $uid${change:+, changing forms too}"
+  if [ -n "$forms" ]; then forms_packages; forms_system; exit; fi
   general
   if [ "$uid" = 0 ]; then hard 2>/dev/null; else say skip hard-jobs 'not root'; fi
   section summary; cat "$W/summary"
-} >"$W/out" 2>/dev/null </dev/null
+) >"$W/out" 2>/dev/null </dev/null
 killall_mine
 sed -f "$W/neutral" "$W/out"
 cleanup

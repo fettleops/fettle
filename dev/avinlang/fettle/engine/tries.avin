@@ -173,12 +173,18 @@ class TryRuns(
     graph.tries.zipWithIndex.filter((t, _) -> t.members.contains(i)).flatMap((_, k) ->
       barred.get(k).toVector).headOption
 
-  // The steps `begin(i)` would run: the `before` of every block around the resource at `i` that has
-  // not begun.
-  yetToRun(i: int) -> Vector[Node] = graph.tries.zipWithIndex.filter((t, k) ->
+  // The blocks around the resource at `i` that have yet to begin.
+  private yetToBegin(i: int) -> Vector[TryBlock] = graph.tries.zipWithIndex.filter((t, k) ->
     t.members.contains(i)
       and not begun.contains(k)
-      and not over.contains(k)).flatMap((t, _) -> t.before.nodes).toVector
+      and not over.contains(k)).map((t, _) -> t).toVector
+
+  // Whether a block around the resource at `i` has yet to begin.
+  waiting(i: int) -> bool = not yetToBegin(i).isEmpty
+
+  // The steps `begin(i)` would run: the `before` of every block around the resource at `i` that has
+  // not begun.
+  yetToRun(i: int) -> Vector[Node] = yetToBegin(i).flatMap(t -> t.before.nodes)
 
   // Begins every block around the resource at `i`, which is about to have something done to it, the
   // outermost first: `always` is recorded as owed, then `before` runs. Answers whether a `before` ran,
