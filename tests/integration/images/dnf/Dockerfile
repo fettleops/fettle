@@ -20,6 +20,7 @@ RUN dnf -y upgrade \
       /usr/lib/systemd/system/sockets.target.wants/*initctl* \
       /usr/lib/systemd/system/sysinit.target.wants/systemd-tmpfiles-setup* \
       /usr/lib/systemd/system/systemd-update-utmp* \
+ && systemctl unmask systemd-logind.service \
  && systemctl mask systemd-modules-load.service \
  && systemctl enable dbus.socket sshd \
  && { ! rpm -q dbus-broker || systemctl enable dbus-broker; }
