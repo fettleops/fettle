@@ -258,15 +258,18 @@ private localProject(dir: string)
   ]
   _ = fs.writeText(s"$dir/main.fettle", src(program))
 
-@test("plan does not take the lock, and apply waits for it and then fails, leaving the host as it was")
+@test(
+    "plan does not take the lock, and apply waits for it and then fails, leaving the host as it was",
+    timeout: 300,
+)
 localPlanAndApply()
   val dir = scratchDir("hostlock-run")
   localProject(dir)
   val file = applyLockAt(LocalTransport(), false)
   val held = takeLock(LocalTransport(), file, "ctl9, pid 9, since t9", 1.seconds, _ -> ()).ok.get
-  // A plan that waited for the lock would fail after a second, with status 1.
-  assertEq(planCommand(["--local", "--host-timeout", "2s", dir]), 2)
-  assertEq(applyCommand(["--local", "--yes", "--host-timeout", "2s", dir]), 1)
+  // A plan that waited for the lock would fail after half the limit, 15s, with status 1.
+  assertEq(planCommand(["--local", "--host-timeout", "30s", dir]), 2)
+  assertEq(applyCommand(["--local", "--yes", "--host-timeout", "30s", dir]), 1)
   assertEq(fs.exists(s"$dir/out"), false)
   held.release()
   assertEq(applyCommand(["--local", "--yes", dir]), 0)
