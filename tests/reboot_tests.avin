@@ -1,6 +1,7 @@
 module tests
 
 import avin.fs
+import avin.regex.{Regex}
 import avin.threads.{Mutex}
 import avin.time
 
@@ -73,6 +74,9 @@ private cameBack(dir: string, boot: string = "two")
   _ = fs.remove(s"$dir/root/var/run/reboot-required")
   _ = fs.remove(s"$dir/root/var/run/reboot-required.pkgs")
 
+// The word a probe's script marks its answers with, one of its own each time (`fettle` and a number).
+private val rememberedMarker = Regex("fettle[0-9]{6,}")
+
 // A connection to the stub host `dir` that can be made again: `onTry(n)` is what the `n`th try to make
 // it gives, changing the host first as it likes. The facts are Debian 12's. Where `remembers`, a
 // script run before is answered as it was then, without running it, so that a try takes no time: only
@@ -83,7 +87,7 @@ private class Restarting(
     val remembers: bool = false,
 ): Transport
   private val inner = StubTransport(dir)
-  private val answered = Buffer[(string, Ran)]()
+  private val answered = Buffer[(string, string, Ran)]()
   var tries = 0
 
   override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
@@ -94,14 +98,22 @@ private class Restarting(
         [].toArray(),
       )
     )
-    if remembers
-      for (s, ran) in answered
-        if s == script then return Ok(ran)
+    if not remembers then return inner.run(script, input)
+    // A probe's script differs from the one before only in its marker, which its output repeats.
+    val marker = rememberedMarker.findFirstIn(script).getOrElse("fettle")
+    val asked = script.replace(marker, "fettle")
+    for (s, was, r) in answered
+      if s == asked then return Ok(
+        Ran(r.ending, string.fromUtf8Lossy(r.stdout).replace(was, marker).utf8, r.stderr)
+      )
     val ran = inner.run(script, input)
     ran match
-      Ok(r) -> answered += ((script, r))
+      Ok(r) -> answered += ((asked, marker, r))
       Err(_) -> ()
     ran
+
+  // How many scripts have run on the host.
+  ran -> int = inner.scripts.length
 
   override close() -> Result[unit, TransportError] = Ok(())
 
@@ -590,8 +602,11 @@ neverLeft()
   asksForReboot(dir)
   // The last try is made as the time runs out and has a second, too little for a shell on a busy
   // machine; remembered answers need none.
-  val e = rebootEngine(Restarting(dir, _ -> Ok(()), remembers = true))
+  val t = Restarting(dir, _ -> Ok(()), remembers = true)
+  val e = rebootEngine(t)
   val a = e.apply(planOf(e, graphOf([reboot("if needed", [("timeout", DurationV(30000))])])))
+  // The tries ran nothing: fewer scripts ran than there were tries.
+  assert(t.ran < t.tries, s"${t.ran} scripts ran in ${t.tries} tries")
   assertEq(outcomesOf(a), "timed out")
   assertEq(
     failureAt(a, 0).reason,
