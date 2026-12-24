@@ -56,6 +56,19 @@ uploadLocally()
   assertEq(fs.readBytes(file).map(b -> b.toVector), Ok(allBytes().toVector))
   _ = fs.removeDirAll(dir)
 
+@test("a script that ends without reading its input: its exit code and what it printed, at once")
+unreadInputLocally()
+  val input = Array.fill(12582912, byte(120))
+  val failed = local("echo 'cat: write error: No space left on device' >&2; exit 3", input)
+  assertEq(
+    (failed.ending, failed.err),
+    (ExitCode(3), "cat: write error: No space left on device\n"),
+  )
+  assertEq(local("exit 0", input).ending, ExitCode(0))
+  assertEq(local("head -c 5 >/dev/null; echo done", input).out, "done\n")
+  val wordy = local("head -c 3000000 /dev/zero | tr '\\0' e >&2; exit 4", input)
+  assertEq((wordy.ending, wordy.stderr.length), (ExitCode(4), 3000000))
+
 @test("a large output comes back whole")
 largeLocally()
   val r = local("i=0; while [ $i -lt 4096 ]; do printf '%0255d\\n' $i; i=$((i + 1)); done")

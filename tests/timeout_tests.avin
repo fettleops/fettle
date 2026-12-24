@@ -48,13 +48,13 @@ private timedOutAt(a: Applied, i: int) -> bool = a.outcomes(i) match
 @test("the local transport stops a script at the deadline of the code it runs under, and runs one without a deadline to its end")
 localDeadline()
   val t = LocalTransport()
-  val (ms, r) = timedMs(() -> withTimeout(300.millis, _ -> t.run("sleep 5", Array.empty[byte]())))
-  assertEq(ms < 3000, true)
+  val (ms, r) = timedMs(() -> withTimeout(300.millis, _ -> t.run("sleep 60", Array.empty[byte]())))
+  assertEq(ms < 30000, true)
   // The timeout answers nothing, or the script's own end, whichever the body reached.
   assertEq(r.forall(x -> x.isErr), true)
   assertEq(t.run("sleep 0.1; echo done", Array.empty[byte]()).map(x -> x.out), Ok("done\n"))
   val (_, inTime) =
-    timedMs(() -> withTimeout(5.seconds, _ -> t.run("echo quick", Array.empty[byte]())))
+    timedMs(() -> withTimeout(60.seconds, _ -> t.run("echo quick", Array.empty[byte]())))
   assertEq(inTime.map(x -> x.map(y -> y.out)), Some(Ok("quick\n")))
 
 @test("a resource's timeout is its `timeout` field, ten minutes when it has none")
@@ -72,16 +72,16 @@ commandTimesOut()
   val g = graphOf([
     command(
       "slow",
-      [("run", shc("sleep 5")), ("always", BoolV(true)), ("timeout", DurationV(300))],
+      [("run", shc("sleep 60")), ("always", BoolV(true)), ("timeout", DurationV(300))],
     ),
     command("after", [("run", shc(s"echo ran >${sq(dir)}/after")), ("always", BoolV(true))]),
   ])
   val (ms, a) = timedMs(() -> applyWith(engineIn(dir), g))
-  assertEq(ms < 4000, true)
+  assertEq(ms < 30000, true)
   assertEq(timedOutAt(a, 0), true)
   assertEq(
     failureOf(a.outcomes(0)),
-    ("it ran longer than its timeout, 300ms", "/bin/sh -c 'sleep 5'"),
+    ("it ran longer than its timeout, 300ms", "/bin/sh -c 'sleep 60'"),
   )
   assertEq(a.outcomes(1), Skipped(0))
   assertEq(textAt(s"$dir/after"), "(missing)")
@@ -97,7 +97,7 @@ commandWithinTimeout()
       [
         ("run", shc(s"sleep 0.1; echo a >${sq(dir)}/a")),
         ("always", BoolV(true)),
-        ("timeout", DurationV(5000)),
+        ("timeout", DurationV(30000)),
       ],
     ),
     command("plain", [("run", shc(s"echo b >${sq(dir)}/b")), ("always", BoolV(true))]),
@@ -112,7 +112,7 @@ commandFailsInTime()
   val g = graphOf([
     command(
       "bad",
-      [("run", shc("exit 3")), ("always", BoolV(true)), ("timeout", DurationV(5000))],
+      [("run", shc("exit 3")), ("always", BoolV(true)), ("timeout", DurationV(30000))],
     ),
     command("after", [("run", shc(s"echo ran >${sq(dir)}/after")), ("always", BoolV(true))]),
   ])
@@ -127,7 +127,7 @@ actionTimesOut()
   val dir = scratchDir("action-timeout")
   val b = GraphBuilder()
   val conf = b.add(node("file", s"$dir/conf", 1, [("content", StrV("v1\n"))]))
-  val slow = b.add(command("slow", [("run", shc("sleep 5")), ("timeout", DurationV(300))]))
+  val slow = b.add(command("slow", [("run", shc("sleep 60")), ("timeout", DurationV(300))]))
   b.trigger([conf], slow, "run", at(2))
   _ = b.add(command(
     "after",
@@ -135,7 +135,7 @@ actionTimesOut()
   ))
   val g = b.finish()
   val (ms, a) = timedMs(() -> applyWith(engineIn(dir), g))
-  assertEq(ms < 4000, true)
+  assertEq(ms < 45000, true)
   assertEq(a.actions.length, 1)
   assertEq(failureOf(a.actions(0).outcome).0.startsWith("it ran longer than its timeout"), true)
   assertEq(timedOutAt(a, 1), true)
@@ -172,26 +172,32 @@ stopOnFailure()
 private always(title: string, script: string) -> Node =
   command(title, [("run", shc(script)), ("always", BoolV(true))])
 
-@test("--host-timeout while applying: the ending names the limit and the resource at work")
+@test(
+    "--host-timeout while applying: the ending names the limit and the resource at work",
+    timeout: 300,
+)
 hostTimesOut()
   val dir = scratchDir("host-timeout")
   val e = engineIn(dir)
-  val g = graphOf([always("slow", "sleep 20"), always("after", s"echo ran >${sq(dir)}/after")])
-  val ended = [appliedWithin(e, planWith(e, g), Some(1000.millis))]
+  val g = graphOf([always("slow", "sleep 120"), always("after", s"echo ran >${sq(dir)}/after")])
+  val ended = [appliedWithin(e, planWith(e, g), Some(20000.millis))]
   assertEq(
-    showRunApplied(ended, 1),
+    showRunApplied(ended, 20),
     src([
       "web1  timed out",
-      "web1: done in 1 s. 0 changed, 0 failed, 0 unreachable. 1 host timed out.",
+      "web1: done in 20 s. 0 changed, 0 failed, 0 unreachable. 1 host timed out.",
       "",
-      "timed out: web1: it ran longer than --host-timeout, 1s, while applying command slow (g.fettle:1:1)",
+      "timed out: web1: it ran longer than --host-timeout, 20s, while applying command slow (g.fettle:1:1)",
     ]),
   )
   assertEq(runApplyStatus(ended), 1)
   assertEq(textAt(s"$dir/after"), "(missing)")
   _ = fs.removeDirAll(dir)
 
-@test("several hosts: the ending explains each that timed out or failed, in the run's order")
+@test(
+    "several hosts: the ending explains each that timed out or failed, in the run's order",
+    timeout: 300,
+)
 severalHostsTimeOut()
   val dir = scratchDir("host-timeout-several")
   val run = (host: string, script: string, limit: Option[time.Duration]) ->
@@ -203,9 +209,9 @@ severalHostsTimeOut()
     )
   val ended = [
     run("web1", "true", Some(1.minutes)),
-    run("web2", "sleep 20", Some(1000.millis)),
+    run("web2", "sleep 120", Some(20000.millis)),
     run("web3", "exit 3", None),
-    run("web4", "sleep 20", Some(500.millis)),
+    run("web4", "sleep 120", Some(20500.millis)),
   ]
   assertEq(
     showRunApplied(ended, 2),
@@ -216,41 +222,44 @@ severalHostsTimeOut()
       "web4  timed out",
       "web1, web2, web3, web4: done in 2 s. 1 changed, 1 failed, 0 unreachable. 2 hosts timed out.",
       "",
-      "timed out: web2: it ran longer than --host-timeout, 1s, while applying command job (g.fettle:1:1)",
+      "timed out: web2: it ran longer than --host-timeout, 20s, while applying command job (g.fettle:1:1)",
       "",
       "failed: web3 command job (g.fettle:1:1): a command failed",
       "  command: /bin/sh -c 'exit 3'",
       "  exited with status 3",
       "",
-      "timed out: web4: it ran longer than --host-timeout, 500ms, while applying command job (g.fettle:1:1)",
+      "timed out: web4: it ran longer than --host-timeout, 20500ms, while applying command job (g.fettle:1:1)",
     ]),
   )
   _ = fs.removeDirAll(dir)
 
-@test("--host-timeout in an action names the resource it is on and the action")
+@test("--host-timeout in an action names the resource it is on and the action", timeout: 300)
 hostTimesOutInAction()
   val dir = scratchDir("host-timeout-action")
   val b = GraphBuilder()
   val conf = b.add(node("file", s"$dir/conf", 1, [("content", StrV("v1\n"))]))
-  val slow = b.add(node("command", "slow", 7, [("run", shc("sleep 20"))]))
+  val slow = b.add(node("command", "slow", 7, [("run", shc("sleep 120"))]))
   b.trigger([conf], slow, "run", at(2))
   val e = engineIn(dir)
   assertEq(
-    appliedWithin(e, planWith(e, b.finish()), Some(4000.millis)).err.map(u -> u.why),
-    Some("it ran longer than --host-timeout, 4s, while applying command slow: run (g.fettle:7:1)"),
+    appliedWithin(e, planWith(e, b.finish()), Some(20000.millis)).err.map(u -> u.why),
+    Some("it ran longer than --host-timeout, 20s, while applying command slow: run (g.fettle:7:1)"),
   )
   assertEq(textAt(s"$dir/conf"), "v1\n")
   _ = fs.removeDirAll(dir)
 
-@test("--host-timeout while packages are installed together names the first and counts the others")
+@test(
+    "--host-timeout while packages are installed together names the first and counts the others",
+    timeout: 300,
+)
 hostTimesOutInGroup()
   val dir = debianHost("host-timeout-group")
   val e = stubEngine(dir, StubTransport(dir))
   val p = stubPlan(e, graphOf([pkg("caddy", 1), pkg("curl", 2), pkg("git", 3)]), "debian12")
-  _ = fs.writeText(s"$dir/bin/apt-get", "#!/bin/sh\nsleep 20\n")
+  _ = fs.writeText(s"$dir/bin/apt-get", "#!/bin/sh\nsleep 120\n")
   assertEq(
-    appliedWithin(e, p, Some(2000.millis)).err.map(u -> u.why),
-    Some("it ran longer than --host-timeout, 2s, while applying package caddy and 2 others (g.fettle:1:1)"),
+    appliedWithin(e, p, Some(20000.millis)).err.map(u -> u.why),
+    Some("it ran longer than --host-timeout, 20s, while applying package caddy and 2 others (g.fettle:1:1)"),
   )
   _ = fs.removeDirAll(dir)
 

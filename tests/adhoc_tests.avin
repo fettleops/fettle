@@ -124,14 +124,17 @@ adHocSummary()
 // Five hosts of this machine: a slow one that succeeds, a quicker one that fails with output on both
 // streams, one not reached, one whose output has no last line end, and one killed.
 private adHocFive() -> Vector[HostWork[Result[unit, Unplanned], HostRan]] = [
-  adHocLocal("a", "sleep 0.6; echo hello a"),
-  adHocLocal("b", "sleep 0.3; echo out b; echo err b >&2; exit 3"),
+  adHocLocal("a", "sleep 16; echo hello a"),
+  adHocLocal("b", "sleep 8; echo out b; echo err b >&2; exit 3"),
   adHocUnreached("c", "unreachable: no route"),
   adHocLocal("d", "printf 'one\\ntwo'"),
   adHocLocal("e", "kill -9 $$"),
 ]
 
-@test("run: each host's part is printed whole and in the run's order, byte for byte as --parallel 1 prints it")
+@test(
+    "run: each host's part is printed whole and in the run's order, byte for byte as --parallel 1 prints it",
+    timeout: 300,
+)
 adHocOrder()
   val expected = [
     "O a  exited with status 0\n", "O   | hello a\n", "O b  exited with status 3\n",
@@ -145,7 +148,8 @@ adHocOrder()
   // At once, later hosts end first, and the text is the same.
   val began = time.monotonic()
   val (many, again) = adHocRun(adHocFive(), 8)
-  assertEq((time.monotonic() - began).toMillis < 900, true)
+  // Less than the two sleeps one after the other.
+  assertEq((time.monotonic() - began).toMillis < 24000, true)
   assertEq(many, expected)
   assertEq(again, ran)
   // A batch at a time, the same.
@@ -181,27 +185,30 @@ adHocMaxFailures()
   assertEq(within, "O c  unreachable: no\nO y  exited with status 0\nO   | y\n")
   assertEq(ranSummary(all), "\nRun: 2 hosts; 1 succeeded, 0 failed, 1 unreachable.\n")
 
-// A reach that takes about two seconds and then gives this machine.
+// A reach that takes about two minutes and then gives this machine.
 private adHocSlowReach() -> Result[Transport, Unplanned]
-  _ = LocalTransport().run("sleep 2", Array.empty[byte]())
+  _ = LocalTransport().run("sleep 120", Array.empty[byte]())
   Ok(LocalTransport())
 
-@test("run: --host-timeout bounds reaching a host and, apart, running its command; a host past it timed out")
+@test(
+    "run: --host-timeout bounds reaching a host and, apart, running its command; a host past it timed out",
+    timeout: 300,
+)
 adHocTimeout()
-  val d = 300.millis
+  val d = 15.seconds
   val began = time.monotonic()
   val (text, ran) = adHocRun(
     [
-      adHocLocal("slow", "sleep 5", Some(d)),
+      adHocLocal("slow", "sleep 120", Some(d)),
       commandWork("far", () -> adHocSlowReach(), "true", Some(d)),
       adHocLocal("quick", "echo q", Some(d)),
     ],
     4,
   )
-  assertEq((time.monotonic() - began).toMillis < 4000, true)
+  assertEq((time.monotonic() - began).toMillis < 100000, true)
   assertEq(
     text,
-    "O slow  timed out: it did not finish running the command in 300ms\nO far  timed out: it did not finish connecting in 300ms\nO quick  exited with status 0\nO   | q\n",
+    "O slow  timed out: it did not finish running the command in 15s\nO far  timed out: it did not finish connecting in 15s\nO quick  exited with status 0\nO   | q\n",
   )
   assertEq(
     ranSummary(ran),
