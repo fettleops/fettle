@@ -348,7 +348,7 @@ private stagedSteps(
   val (input, shown) =
     if fetch then fetchLines(spec, fetcher, path, body)? else (Array.empty[byte](), s"unpack $a")
   body.write(s"d=$$(mktemp -d ${quote(parentOf(spec.into) + "/.fettle.XXXXXX")?})\n")
-  body.write(if fetch then "trap 'rm -f \"$t\"; rm -rf \"$d\"' EXIT\n"
+  body.write(if fetch then "trap 'fettle_drop; rm -rf \"$d\"' EXIT\n"
     else "trap 'rm -rf \"$d\"' EXIT\n")
   body.write(unpackLines(spec.format, if fetch then "\"$t\"" else a, a))
   body.write(ownerLines(node, "-hR ", "\"$d\"")?)
@@ -379,8 +379,7 @@ private fetchLines(
     body: StringWriter,
 ) -> Result[(Array[byte], string), string]
   val a = quote(path)?
-  body.write(s"t=$$(mktemp ${quote(parentOf(path) + "/.fettle.XXXXXX")?})\n")
-  body.write("trap 'rm -f \"$t\"' EXIT\n")
+  body.write(stageFunctions + stageLines("t", a))
   val (input, origin, shown) = spec.origin match
     FromUrl(u) -> (Array.empty[byte](), quote(u)?, s"fetch ${quote(u)?} to $a")
     FromSource(file, bytes) -> (bytes, quote(file)?, s"upload ${quote(file)?} to $a")
@@ -403,7 +402,7 @@ private keepLines(node: Node, f: Found, a: string, ctx: Context) -> Result[strin
   val out = StringWriter()
   out.write(attributeLines(node, "\"$t\"", existing, 420, ctx.root)?)
   if f.kind == "link" then out.write(s"rm -f $a\n")
-  out.write(s"mv -f \"$$t\" $a\n")
+  out.write(s"mv -f \"$$t\" $a\nfettle_drop\n")
   Ok(out.text)
 
 // The line that gives `target` the owner and group `node` declares, with `flags` (`-hR ` for a

@@ -1,0 +1,298 @@
+module tests
+
+// What a replaced file keeps (decisions 432 and 433) on real hosts, whose `cp` is GNU's or busybox's:
+// each kind that replaces a file is applied to one with an owner, a mode, an access control list and an
+// extended attribute, on a container of the test's own. SELinux labels cannot be seen in a container.
+import avin.fs
+
+import dev.avinlang.fettle.engine.{Applied, Engine, builtinProvider, unseenNote}
+import dev.avinlang.fettle.graph.{BoolV, CommandV, Graph, ListV, ModeV, Node, StrV}
+import dev.avinlang.fettle.transport.{Transport}
+
+// A kind's replacing of `file`: what makes the old one, and the owner and mode the new one has, those of
+// the old one being `1234:1235 640`.
+private data Replacing(node: Node, file: string, old: string, ends: string)
+
+private val kept: string = "1234:1235 640"
+
+// The owner, mode, access control list (numeric, without the rights the mask takes) and attribute of
+// `file`.
+private seen(t: Transport, file: string) -> string =
+  outOf(
+    t,
+    s"stat -c '%u:%g %a' $file; getfacl -cnpE $file | grep 1236; getfattr --only-values -n user.fettle --absolute-names $file",
+  ).trim
+
+private val stagedLeft: string =
+  "find / -xdev \\( -name '.fettle.??????' -o -name '*.fettle-new' \\) 2>/dev/null"
+
+private val someKey: string = "AAAAC3NzaC1lZDI1NTE5AAAAIGJ5bGFwdG9wa2V5"
+
+private replacings(cron: bool, rpm: bool, locale: bool) -> Vector[Replacing]
+  val c = "/opt/it"
+  val rows = Buffer[Replacing]()
+  rows += Replacing(
+    resourceOf("file", s"$c/file", [("content", StrV("new\n"))]),
+    s"$c/file",
+    "old",
+    kept,
+  )
+  rows += Replacing(
+    resourceOf(
+      "file",
+      s"$c/set",
+      [
+        ("content", StrV("new\n")),
+        ("owner", StrV("root")),
+        ("group", StrV("root")),
+        ("mode", ModeV(0o600)),
+      ],
+    ),
+    s"$c/set",
+    "old",
+    "0:0 600",
+  )
+  rows += Replacing(
+    resourceOf("lineInFile", s"$c/line", [("line", StrV("k = 1"))]),
+    s"$c/line",
+    "old",
+    kept,
+  )
+  rows += Replacing(
+    resourceOf("blockInFile", s"$c/block", [("name", StrV("x")), ("block", StrV("k = 1"))]),
+    s"$c/block",
+    "old",
+    kept,
+  )
+  rows += Replacing(
+    resourceOf(
+      "replaceInFile",
+      s"$c/replace",
+      [("pattern", StrV("old")), ("replacement", StrV("new"))],
+    ),
+    s"$c/replace",
+    "old",
+    kept,
+  )
+  rows += Replacing(
+    resourceOf(
+      "iniSetting",
+      s"$c/ini",
+      [("section", StrV("a")), ("option", StrV("k")), ("value", StrV("1"))],
+    ),
+    s"$c/ini",
+    "[a]",
+    kept,
+  )
+  rows += Replacing(
+    resourceOf(
+      "download",
+      s"$c/download",
+      [
+        ("url", StrV("file:///opt/src")),
+        ("sha256", StrV("7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c")),
+      ],
+    ),
+    s"$c/download",
+    "old",
+    kept,
+  )
+  rows += Replacing(
+    resourceOf("knownHost", "example.com", [("key", StrV(s"ssh-ed25519 $someKey"))]),
+    "/etc/ssh/ssh_known_hosts",
+    "",
+    kept,
+  )
+  rows += Replacing(
+    resourceOf("authorizedKey", "ana", [("key", StrV(s"ssh-ed25519 $someKey"))]),
+    "~ana/.ssh/authorized_keys",
+    "",
+    "ana 600",
+  )
+  rows += Replacing(
+    resourceOf("user", "bea", [("authorizedKeys", ListV([StrV(s"ssh-ed25519 $someKey")]))]),
+    "~bea/.ssh/authorized_keys",
+    "",
+    "bea 600",
+  )
+  rows += Replacing(
+    resourceOf(
+      "mount",
+      "/mnt/it",
+      [("src", StrV("tmpfs")), ("fstype", StrV("tmpfs")), ("mounted", BoolV(false))],
+    ),
+    "/etc/fstab",
+    "# old",
+    kept,
+  )
+  rows += Replacing(
+    resourceOf("sysctl", "vm.swappiness", [("value", StrV("$swappiness"))]),
+    "/etc/sysctl.d/99-fettle-vm.swappiness.conf",
+    "old",
+    "0:0 644",
+  )
+  if cron
+    rows += Replacing(
+      resourceOf(
+        "cron",
+        "nightly",
+        [("schedule", StrV("@daily")), ("command", CommandV("true", [], None, false))],
+      ),
+      "/etc/cron.d/nightly",
+      "old",
+      "0:0 644",
+    )
+  if rpm
+    rows += Replacing(
+      resourceOf(
+        "rpmRepository",
+        "demo",
+        [("baseurl", StrV("file:///srv/repo")), ("gpgcheck", BoolV(false))],
+      ),
+      "/etc/yum.repos.d/demo.repo",
+      "old",
+      "0:0 644",
+    )
+  if locale
+    rows += Replacing(
+      resourceOf("locale", "C.UTF-8", [("default", BoolV(true))]),
+      "/etc/default/locale",
+      "LANG=C",
+      kept,
+    )
+  rows.toVector
+
+// `g` planned and applied over `t` as a root login does, which sets the owners it keeps.
+private asRootOn(t: Transport, g: Graph) -> Applied
+  val e = Engine(t, rootContext(), s"$stateBox/pending", k -> builtinProvider(k))
+  e.apply(boxPlan(e, t, g))
+
+private keptOn(
+    image: string,
+    prepare: string,
+    cron: bool = false,
+    rpm: bool = false,
+    locale: bool = false,
+)
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val (target, name) = restartableOf(image, kh, "keep") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val t = rootOn(target)
+  _ = outOf(t, s"mkdir -p $stateBox /opt/it; printf 'new\\n' >/opt/src")
+  if outOf(t, "command -v getfacl").isEmpty and outOf(t, "cp --version 2>/dev/null").isEmpty
+    // Without the tools to read them, the apply says once that it cannot tell what was there.
+    _ = outOf(t, "echo old >/opt/it/a; echo old >/opt/it/b")
+    val g = graphOf(["a", "b"].toVector.map(n ->
+      resourceOf("file", s"/opt/it/$n", [("content", StrV("new\n"))])))
+    assertEq(asRootOn(t, g).notes, [(0, unseenNote)])
+  assertEq(
+    outOf(
+      t,
+      s"{ $prepare; } >/dev/null 2>&1; command -v setfacl >/dev/null && command -v setfattr >/dev/null && echo ready",
+    ),
+    "ready\n",
+  )
+  _ = outOf(
+    t,
+    "for u in ana bea; do useradd -m $u || adduser -D $u; mkdir -p -m 700 /home/$u/.ssh; chown $u /home/$u/.ssh; done",
+  )
+  val swappiness = outOf(t, "cat /proc/sys/vm/swappiness").trim
+  // What a file made in a directory is given by it is not given to one that replaces another.
+  _ = outOf(t, "setfacl -d -m u:1300:r /opt/it")
+  for r in replacings(cron, rpm, locale)
+    val kind = r.node.id.kind
+    val node = if kind == "sysctl" then resourceOf(
+      kind,
+      r.node.id.title,
+      [("value", StrV(swappiness))],
+    ) else r.node
+    val file = r.file.replace("~", "/home/")
+    val made = outOf(
+      t,
+      s"f=$file; mkdir -p $${f%/*}; echo '${r.old}' >$$f && setfacl -b $$f && chown 1234:1235 $$f && chmod 640 $$f && setfacl -m u:1236:r $$f && setfattr -n user.fettle -v yes $$f && echo ok",
+    )
+    assertEq((image, kind, made), (image, kind, "ok\n"))
+    assertEq((image, kind, seen(t, file)), (image, kind, s"$kept\nuser:1236:r--\nyes"))
+    val before = outOf(t, s"cat $file")
+    val a = asRootOn(t, graphOf([node]))
+    if outcomesOf(a) == "failed"
+      fail(s"$image $kind: ${failedAs(a, 0).reason}: ${failedAs(a, 0).stderr.mkString("; ")}")
+    assertEq((image, kind, outcomesOf(a), a.notes.isEmpty), (image, kind, "changed", true))
+    assertEq((image, kind, outOf(t, s"cat $file") == before), (image, kind, false))
+    val ends = r.ends.split(' ').toVector
+    val owner =
+      if ends(0).contains(":") then ends(0)
+      else outOf(t, s"echo $$(id -u ${ends(0)}):$$(id -g ${ends(0)})").trim
+    assertEq((image, kind, seen(t, file)), (image, kind, s"$owner ${ends(1)}\nuser:1236:r--\nyes"))
+    assertEq((image, kind, outOf(t, s"getfacl -cnp $file | grep -c 1300").trim), (image, kind, "0"))
+    assertEq((image, kind, outOf(t, stagedLeft)), (image, kind, ""))
+  restOf(t, image)
+
+// The rest a replacing owes: a new file takes its directory's list, a changed program loses its
+// capabilities, a file without a list is given none, and a full disk or a list that cannot be carried
+// leaves the old file and nothing beside it.
+private restOf(t: Transport, image: string)
+  val write = (path: string, text: string) ->
+    outcomesOf(asRootOn(t, graphOf([resourceOf("file", path, [("content", StrV(text))])])))
+  assertEq((image, write("/opt/it/fresh", "new\n")), (image, "changed"))
+  assertEq(
+    (image, outOf(t, "stat -c %a /opt/it/fresh; getfacl -cnpE /opt/it/fresh | grep 1300")),
+    (image, "644\nuser:1300:r--\n"),
+  )
+  assertEq(
+    outOf(
+      t,
+      "cd /opt/it; echo old >tool; setfacl -b tool; chmod 755 tool; setfattr -n security.capability -v 0x0100000200040000000000000000000000000000 tool; getfattr -d -m capability tool | grep -c capability",
+    ),
+    "1\n",
+  )
+  assertEq((image, write("/opt/it/tool", "new\n")), (image, "changed"))
+  assertEq(
+    (
+      image,
+      outOf(
+        t,
+        "cd /opt/it; stat -c %a tool; getfattr -d -m capability tool; getfacl -cnp tool | grep -c 1300",
+      ),
+    ),
+    (image, "755\n0\n"),
+  )
+  if (outOf(t, "mkdir -p /opt/small && mount -t tmpfs -o size=64k tmpfs /opt/small && echo ok")
+      == "ok\n")
+    _ = outOf(t, "echo old >/opt/small/conf")
+    assertEq((image, write("/opt/small/conf", "x".repeat(200000))), (image, "failed"))
+    assertEq((image, write("/opt/small/other", "x".repeat(200000))), (image, "failed"))
+    assertEq((image, outOf(t, "cat /opt/small/conf; ls -A /opt/small")), (image, "old\nconf\n"))
+  else print(s"$image: no small disk could be mounted, so a full one is not tested\n")
+  if outOf(t, "cp --version 2>/dev/null").isEmpty
+    // A tool that fails stops the step before the file is touched.
+    _ = outOf(
+      t,
+      "p=$(command -v setfacl); mv $p $p.real; printf '#!/bin/sh\\necho setfacl: refused >&2; exit 1\\n' >$p; chmod 755 $p",
+    )
+    assertEq((image, write("/opt/it/file", "newer\n")), (image, "failed"))
+    assertEq((image, outOf(t, s"cat /opt/it/file; $stagedLeft")), (image, "new\n"))
+
+@test("ssh target: debian12 keeps the list and attributes of each file it replaces", timeout: 600)
+keptDebian() = keptOn(
+  "debian12",
+  "apt-get update; apt-get install -y acl attr cron curl",
+  cron = true,
+  locale = true,
+)
+
+@test("ssh target: alpine3 keeps the list and attributes of each file it replaces", timeout: 600)
+keptAlpine() = keptOn("alpine3", "apk add acl attr curl")
+
+@test("ssh target: rocky9 keeps the list and attributes of each file it replaces", timeout: 600)
+keptRocky() = keptOn("rocky9", "dnf install -y acl attr cronie", cron = true, rpm = true)
+
+@test("ssh target: leap16 keeps the list and attributes of each file it replaces", timeout: 600)
+keptLeap() = keptOn(
+  "leap16",
+  // The target's own repository holds only what the other tests install.
+  "zypper -n ar https://download.opensuse.org/distribution/leap/16.0/repo/oss/$(uname -m) oss; zypper -n --gpg-auto-import-keys install acl attr curl",
+)
