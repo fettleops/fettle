@@ -3,14 +3,16 @@
 # Fedora has none.
 #
 # The running target installs from a repository in the image and from nowhere else, the
-# distribution's repositories being disabled, so a test needs no network and no mirror can fail it.
+# distribution's repositories being disabled, so a test needs no network and no mirror can fail it. It
+# has no module metadata, which release 8 asks for nginx's packages, hence `module_hotfixes`. A server
+# has `find` and `xz` from its base system, which the container images leave out.
 ARG BASE
 FROM ${BASE} AS base
 
 ENV container=docker
 
 RUN dnf -y upgrade \
- && dnf -y install systemd dbus openssh-server sudo iproute hostname procps-ng \
+ && dnf -y install systemd dbus openssh-server sudo iproute hostname procps-ng findutils xz \
  && rm -f /usr/lib/systemd/system/multi-user.target.wants/* \
       /etc/systemd/system/*.wants/* \
       /usr/lib/systemd/system/local-fs.target.wants/* \
@@ -31,7 +33,7 @@ RUN sh /root/make-repo.sh /srv/fettle
 FROM base
 COPY --from=repo /srv/fettle /srv/fettle
 RUN sed -i 's/^enabled *= *1/enabled=0/' /etc/yum.repos.d/*.repo \
- && printf '[fettle-base]\nname=fettle base\nbaseurl=file:///srv/fettle/base\nenabled=1\ngpgcheck=0\n' \
+ && printf '[fettle-base]\nname=fettle base\nbaseurl=file:///srv/fettle/base\nenabled=1\ngpgcheck=0\nmodule_hotfixes=1\n' \
       > /etc/yum.repos.d/fettle-base.repo \
  && dnf clean all \
  && dnf makecache

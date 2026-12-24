@@ -3449,13 +3449,13 @@ gitCheckoutOn(alias: string)
     "set -e",
     s"rm -rf $gitDir",
     s"id $gitAccount >/dev/null 2>&1 || useradd -m -s /bin/sh $gitAccount 2>/dev/null || adduser -D -s /bin/sh $gitAccount",
-    "command -v git >/dev/null 2>&1 || { if command -v apk >/dev/null; then apk add -q git; else apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null; fi; }",
+    "command -v git >/dev/null 2>&1 || { if command -v apk >/dev/null; then apk add -q git; elif command -v dnf >/dev/null; then dnf -y -q install git >/dev/null; else apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null; fi; }",
     s"mkdir $gitDir",
     s"install -d -o $gitAccount $gitDir/src $gitDir/origin.git",
     asOwner(s"set -e; cd $gitDir; git init -q --bare origin.git; cd src; git init -q; "
       + s"for i in 1 2; do echo v$$i >f; git add f; $gitCfg commit -q -m c$$i; git rev-parse HEAD >>commits; done; "
       + "git push -q ../origin.git HEAD:refs/heads/main"),
-    "if command -v apk >/dev/null; then apk del -q git; else apt-get remove -y -q git >/dev/null; fi",
+    "if command -v apk >/dev/null; then apk del -q git; elif command -v dnf >/dev/null; then dnf -y -q remove git >/dev/null; else apt-get remove -y -q git >/dev/null; fi",
   ].mkString("\n")
   assertEq(root.run(setup, Array.empty[byte]()).map(r -> r.succeeded), Ok(true))
   val commits = outOf(root, s"cat $gitDir/src/commits").trim.split('\n')
@@ -3536,7 +3536,7 @@ freshCheckoutOn(alias: string)
   val setup = [
     "set -e",
     s"rm -rf $top",
-    "command -v git >/dev/null 2>&1 || { if command -v apk >/dev/null; then apk add -q git; else apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null; fi; }",
+    "command -v git >/dev/null 2>&1 || { if command -v apk >/dev/null; then apk add -q git; elif command -v dnf >/dev/null; then dnf -y -q install git >/dev/null; else apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null; fi; }",
     "mkdir -p /etc/skel",
     "[ -n \"$(ls -A /etc/skel)\" ] || echo x >/etc/skel/.profile",
     s"mkdir -p $top/src",

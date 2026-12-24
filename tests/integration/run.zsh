@@ -9,8 +9,8 @@
 # up are built, started, and removed when their tests end; one that was up is left as it is. Without a
 # filter each system's own tests run (`ssh target on <system>:`); a filter picks among them.
 #
-# FETTLE_SYSTEMS names the systems of the run: a test of another system says `not in this run`, passes
-# without running, and is counted below, so that it is not taken for a pass.
+# FETTLE_SYSTEMS names the systems of the run: a test of another system passes without running,
+# and is counted below, so that it is not taken for a pass.
 # FETTLE_SSH_CONFIG gives the tests a configuration of the run's own, as another run rewrites the
 # shared one. FETTLE_TEST_STATE gives the run a state directory of its own on each target (decision
 # 294), under root's and the login user's, so its pending records and apply locks are apart from other
@@ -54,7 +54,7 @@ tests() {
   $here/targets.zsh ssh-config >$config
   FETTLE_SYSTEMS=$2 FETTLE_SSH_CONFIG=$config FETTLE_TEST_STATE=$run_state FETTLE_INTEGRATION=required \
     avin test . "$1" 2>&1 | tee $output || result=1
-  local left=$(grep -c 'not in this run' $output || true)
+  local left=$(grep -E '^ +ok +ssh target on ' $output | grep -cvE "ssh target on (${2//,/|}):" || true)
   (( left == 0 )) || print -- "$left of these did not run: their systems are not in this run ($2)"
 }
 
