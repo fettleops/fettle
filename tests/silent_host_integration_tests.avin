@@ -254,6 +254,8 @@ silentHostCommand()
     assertEq((code, a.r.taken.load(), a.out(s"cat $d/ran")), (0, 2, "ran\n"))
     assert(took < Most, s"it took $took"))
 
+// The host lets the first upload go, as one that restarted has: one that waits for the rest of it, which
+// only a network that went away leaves, would have the step that reads it waited for (decision 352).
 @test("ssh target: a file cut off by a silent host in its upload arrives whole", timeout: 300)
 silentHostUpload()
   val d = named("/opt/fettle-silent-up")
@@ -261,6 +263,7 @@ silentHostUpload()
     val text = "0123456789abcde\n".repeat(1000000)
     _ = fs.writeText(s"${a.dir}/big", text)
     a.role([s"file \"$d/big\"", "  source = \"big\""])
+    a.r.endsAtHost.store(true)
     a.r.upLeft.store(4000000)
     val (code, took) = a.applied()
     assertEq((code, a.r.taken.load(), a.out(s"wc -c <$d/big").trim), (0, 2, s"${text.byteLength}"))

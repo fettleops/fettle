@@ -30,6 +30,9 @@ class Relay(val port: int, target: int)
   // Whether the end of a connection on the host's side is kept from the client, as by a host that
   // restarts at once.
   val hidesEnds = Atomic[bool](false)
+  // Whether the host sees the end of a connection that goes silent, as it is gone from a host that
+  // restarted; where not, the host waits for the client as the client does for it.
+  val endsAtHost = Atomic[bool](false)
   // The connections numbered below this have gone silent.
   private val quiet = Atomic[int](0)
   private val finished = Atomic[bool](false)
@@ -76,11 +79,13 @@ private carried(
     to: (Array[byte]) -> bool,
     up: bool,
     losesLogin: bool,
+    letGo: () -> unit,
 )
   var losing = false
   loop
     val bytes = from()
     if r.isSilent(n) or (bytes.isEmpty and not up and r.hidesEnds.load())
+      if r.endsAtHost.load() then letGo()
       heldOpen(r)
       return
     if bytes.isEmpty then return
@@ -108,6 +113,7 @@ private joined(r: Relay, n: int, near: TcpStream, losesLogin: bool)
         b -> farOut.write(b).isOk,
         true,
         losesLogin,
+        () -> _ = farOut.close(),
       )
       _ = nearIn.close()
       _ = farOut.close())
@@ -118,6 +124,7 @@ private joined(r: Relay, n: int, near: TcpStream, losesLogin: bool)
       b -> nearOut.write(b).isOk,
       false,
       losesLogin,
+      () -> (),
     )
     _ = farIn.close()
     _ = nearOut.close())
