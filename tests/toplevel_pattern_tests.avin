@@ -14,23 +14,25 @@ private val apartInventory: Vector[string] = [
 
 // A module `lib` of two files: one takes two values apart, one public pair and one private, and its
 // role reads them; the other file's role reads them too.
-private val libMain: string = src(
-  [
-    "module lib",
-    "",
-    "val (dbHost, dbPort) = (\"db.example.com\", 5432)",
-    "",
-    "private val (user, _) = (\"app\", 1)",
-    "",
-    "role site()",
-    "  file \"/etc/site\"",
-    "    content = \"$user@$dbHost:$dbPort\"",
-  ]
-)
+private val libMain: string = src([
+  "module lib",
+  "",
+  "val (dbHost, dbPort) = (\"db.example.com\", 5432)",
+  "",
+  "private val (user, _) = (\"app\", 1)",
+  "",
+  "role site()",
+  "  file \"/etc/site\"",
+  "    content = \"$user@$dbHost:$dbPort\"",
+])
 
-private val libOther: string = src(
-  ["module lib", "", "role other()", "  file \"/etc/other\"", "    content = \"$user $dbHost\""]
-)
+private val libOther: string = src([
+  "module lib",
+  "",
+  "role other()",
+  "  file \"/etc/other\"",
+  "    content = \"$user $dbHost\"",
+])
 
 // The graph of the project of `texts` for the host `web1` on Debian, or its errors.
 private graphOfTexts(texts: List[(string, string)]) -> string
@@ -75,40 +77,37 @@ readInFunctionAndVal()
   val decls = "val (a, b) = (\"x\", 2)\n\nval c = a + b.toString()\n\ntwice() -> string = c + c\n\n"
   assertEq(valueOf("twice()", decls), "x2x2")
 
-@test(
-  "each name a top-level `val` takes apart is seen from every file of its module, private ones too"
-)
+@test("each name a top-level `val` takes apart is seen from every file of its module, private ones too")
 seenFromAnotherFile()
-  val main = src(
-    ["import lib.{site, other}", "", "role r()", "  site()", "  other()"] ++ apartInventory
-  )
-  val g = graphOfTexts(
-    [("lib/lib.fettle", libMain), ("lib/other.fettle", libOther), ("main.fettle", main)]
-  )
+  val main =
+    src(["import lib.{site, other}", "", "role r()", "  site()", "  other()"] ++ apartInventory)
+  val g = graphOfTexts([
+    ("lib/lib.fettle", libMain),
+    ("lib/other.fettle", libOther),
+    ("main.fettle", main),
+  ])
   assertEq(g.contains("content = \"app@db.example.com:5432\""), true)
   assertEq(g.contains("content = \"app db.example.com\""), true)
 
 @test("a public name a top-level `val` takes apart is imported by another module")
 importedByAnotherModule()
-  val main = src(
-    [
+  val main = src([
       "import lib.{dbHost, dbPort}",
       "",
       "role r()",
       "  file \"/a\"",
       "    content = \"$dbHost:$dbPort\"",
-    ] ++ apartInventory
-  )
+    ]
+    ++ apartInventory)
   assertEq(
     graphOfTexts([("lib/lib.fettle", libMain), ("main.fettle", main)]),
     "1. file \"/a\"\n     content = \"db.example.com:5432\"\n",
   )
   // Only the names it imports: `dbPort` is not imported here.
-  val one = src(
-    [
+  val one = src([
       "import lib.{dbHost}", "", "role r()", "  file \"/a\"", "    content = \"$dbPort\""
-    ] ++ apartInventory
-  )
+    ]
+    ++ apartInventory)
   assertEq(
     projectDiags([("lib/lib.fettle", libMain), ("main.fettle", one)]).contains("E0201"),
     true,
@@ -116,13 +115,13 @@ importedByAnotherModule()
 
 @test("`private val (a, b)` makes every name private: importing one is E0232")
 privateNames()
-  val main = src(
-    ["import lib.{user}", "", "role r()", "  file \"/a\"", "    content = user"] ++ apartInventory
-  )
+  val main = src(["import lib.{user}", "", "role r()", "  file \"/a\"", "    content = user"]
+    ++ apartInventory)
   assertEq(
-    projectDiags([("lib/lib.fettle", libMain), ("main.fettle", main)]).startsWith(
-      "main.fettle:1:13 E0232 `user` is private to module `lib`"
-    ),
+    projectDiags([
+      ("lib/lib.fettle", libMain),
+      ("main.fettle", main),
+    ]).startsWith("main.fettle:1:13 E0232 `user` is private to module `lib`"),
     true,
   )
 
@@ -183,9 +182,7 @@ noShadowing()
   ]
   assertEq(errorsIn(lines).contains("E0246 `a` is already a value"), true)
 
-@test(
-  "an unread name a top-level `val` takes apart is not warned about, as an unread top-level `val` is not"
-)
+@test("an unread name a top-level `val` takes apart is not warned about, as an unread top-level `val` is not")
 unusedName()
   assertEq(diagsOf(["val (a, b) = (1, 2)", "", "val c = a"]), "")
   assertEq(diagsOf(["private val (a, b) = (1, 2)"]), "")

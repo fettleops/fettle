@@ -23,16 +23,14 @@ private outcome(main: string) -> string
   val p = projectOf([("main.fettle", main)])
   val checked = checkProject(p).filter(d -> not d.warning)
   if not checked.isEmpty
-    return checked.map(
-      d -> if d.help.isEmpty then s"${d.code} ${d.message}" else s"${d.code} ${d.message} | ${d.help}"
-    ).mkString("\n")
+    return checked.map(d ->
+      if d.help.isEmpty then s"${d.code} ${d.message}"
+      else s"${d.code} ${d.message} | ${d.help}").mkString("\n")
   val e = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates)
-  if not e.diagnostics.isEmpty then return e.diagnostics.map(
-    d -> s"eval ${d.code} ${d.message}"
-  ).mkString("\n")
-  val content = e.graph.nodes.find(n -> n.id.kind == "file").flatMap(
-    n -> n.fields.find((k, _) -> k == "content")
-  )
+  if not e.diagnostics.isEmpty
+    return e.diagnostics.map(d -> s"eval ${d.code} ${d.message}").mkString("\n")
+  val content = e.graph.nodes.find(n -> n.id.kind == "file").flatMap(n ->
+    n.fields.find((k, _) -> k == "content"))
   content match
     Some((_, StrV(t))) -> t
     _ -> "(no content)"
@@ -69,9 +67,7 @@ replaceAll()
 replaceEmpty()
   assertEq(valueOf("\"abc\".replace(\"\", \"-\")"), "abc")
 
-@test(
-  "`startsWith`, `endsWith` and a string's `contains` test literal text, the empty text always there"
-)
+@test("`startsWith`, `endsWith` and a string's `contains` test literal text, the empty text always there")
 stringTests()
   val yesNo = "then \"yes\" else \"no\""
   assertEq(valueOf(s"if \"nginx.conf\".startsWith(\"nginx\") $yesNo"), "yes")
@@ -197,9 +193,7 @@ orElseVars()
   assertEq(outcome(main), "web1")
   val set = "group web: V\n  host web1 at \"10.0.0.1\"\n    alias = \"www\"\n"
   assertEq(
-    outcome(
-      s"${decls}role r(name: string)\n  file \"/a\"\n    content = name\n\n${set}\napply web as h -> r(h.vars.alias.orElse(h.name))\n"
-    ),
+    outcome(s"${decls}role r(name: string)\n  file \"/a\"\n    content = name\n\n${set}\napply web as h -> r(h.vars.alias.orElse(h.name))\n"),
     "www",
   )
 
@@ -222,9 +216,7 @@ orElseRefused()
 
 val teams: string = "data P(name: string, team: string)\n\nval ps = [P(\"ana\", \"ops\"), P(\"bo\", \"dev\"), P(\"cy\", \"ops\")]\n\n"
 
-@test(
-  "`groupBy` makes a map from each key to its elements, keys in first-seen order, elements in theirs"
-)
+@test("`groupBy` makes a map from each key to its elements, keys in first-seen order, elements in theirs")
 groupByKey()
   val g = "(for (k, xs) in ps.groupBy(p -> p.team) yield k + \"=\" + xs.map(p -> p.name).mkString(\",\")).mkString(\" \")"
   assertEq(valueOf(g, teams), "ops=ana,cy dev=bo")
@@ -247,16 +239,12 @@ groupByRefused()
     "E0269 `groupBy`'s key is a map's key, a `string` or an `int`, not a `bool` | turn it into one, as `x -> x.port.toString()`",
   )
 
-@test(
-  "`sort` orders strings, ints, paths, modes, durations and sizes; `sortBy` orders by a key, stably"
-)
+@test("`sort` orders strings, ints, paths, modes, durations and sizes; `sortBy` orders by a key, stably")
 sorting()
   assertEq(valueOf("[\"b\", \"a\", \"c\"].sort().mkString(\",\")"), "a,b,c")
   assertEq(valueOf("[3, -1, 2].sort().map(x -> x.toString()).mkString(\",\")"), "-1,2,3")
   assertEq(
-    valueOf(
-      "[9223372036854775807, -9223372036854775807, 0].sort().map(x -> x.toString()).mkString(\",\")"
-    ),
+    valueOf("[9223372036854775807, -9223372036854775807, 0].sort().map(x -> x.toString()).mkString(\",\")"),
     "-9223372036854775807,0,9223372036854775807",
   )
   assertEq(valueOf("[1m, 30s].sort().map(x -> x.toString()).mkString(\",\")"), "30s,1m")
@@ -300,9 +288,7 @@ mapFunctions()
   assertEq(valueOf("m.length().toString()", m), "2")
   assertEq(valueOf("if m.contains(\"a\") && !m.contains(\"z\") then \"yes\" else \"no\"", m), "yes")
   assertEq(
-    valueOf(
-      "if [\"a\", \"b\"].contains(\"b\") && ![\"a\"].contains(\"c\") then \"yes\" else \"no\""
-    ),
+    valueOf("if [\"a\", \"b\"].contains(\"b\") && ![\"a\"].contains(\"c\") then \"yes\" else \"no\""),
     "yes",
   )
 
@@ -429,15 +415,11 @@ pathJoins()
   assertEq(valueOf("\"${pathJoin(\"/\")}\""), "/")
   assertEq(valueOf("\"${pathJoin(base, \"x\")}\"", "val base = \"/opt\"\n\n"), "/opt/x")
 
-@test(
-  "`pathJoin` with an absolute later part appends it, as Go's `path.Join` does, never replacing the base"
-)
+@test("`pathJoin` with an absolute later part appends it, as Go's `path.Join` does, never replacing the base")
 pathJoinAbsoluteLater()
   assertEq(valueOf("\"${pathJoin(\"/srv\", \"/etc/passwd\")}\""), "/srv/etc/passwd")
 
-@test(
-  "`pathJoin` makes a path: a relative literal first part is a check error, a computed one an evaluation error"
-)
+@test("`pathJoin` makes a path: a relative literal first part is a check error, a computed one an evaluation error")
 pathJoinRelative()
   assertEq(
     valueOf("\"${pathJoin(\"etc\", \"x\")}\""),
@@ -481,9 +463,7 @@ pathNames()
 
 // --- What the checker refuses ----------------------------------------------------------------
 
-@test(
-  "a built-in function given the wrong number of arguments, or one of the wrong type, is refused"
-)
+@test("a built-in function given the wrong number of arguments, or one of the wrong type, is refused")
 argumentsRefused()
   assertEq(
     valueOf("\"a\".split().mkString(\"\")"),

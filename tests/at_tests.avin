@@ -43,19 +43,17 @@ private order(lines: Vector[string]) -> Vector[string]
   showGraph(e.graph).lines.filter(l -> l.contains(". "))
 
 // The codes of the errors of checking `lines` over that inventory.
-private codes(lines: Vector[string]) -> Vector[string] = checkProject(
-  projectOf([("main.fettle", src(lines ++ fleetOfThree))])
-).filter(d -> not d.warning).map(d -> d.code).toVector
+private codes(lines: Vector[string]) -> Vector[string] = checkProject(projectOf([
+  ("main.fettle", src(lines ++ fleetOfThree)),
+])).filter(d -> not d.warning).map(d -> d.code).toVector
 
 @test("at: a block stands between what is declared before it and what is declared after it")
 atBarrier()
   assertEq(
-    order(
-      [
-        "role r()", "  file \"/etc/z\"", "    content = \"z\"", "  at lb1", "    file \"/etc/m\"",
-        "      content = host.name", "  file \"/etc/a\"", "    content = \"a\"",
-      ]
-    ),
+    order([
+      "role r()", "  file \"/etc/z\"", "    content = \"z\"", "  at lb1", "    file \"/etc/m\"",
+      "      content = host.name", "  file \"/etc/a\"", "    content = \"a\"",
+    ]),
     ["1. file \"/etc/z\"", "2. at \"lb1\"", "     1. file \"/etc/m\"", "3. file \"/etc/a\""],
   )
 
@@ -112,25 +110,21 @@ atInOnce()
 @test("at: two blocks at one target stay two")
 atTwice()
   assertEq(
-    order(
-      [
-        "role r()", "  at lb1", "    file \"/etc/out\"", "      content = \"m\"", "  at lb1",
-        "    file \"/etc/back\"", "      content = \"m\"",
-      ]
-    ),
+    order([
+      "role r()", "  at lb1", "    file \"/etc/out\"", "      content = \"m\"", "  at lb1",
+      "    file \"/etc/back\"", "      content = \"m\"",
+    ]),
     ["1. at \"lb1\"", "     1. file \"/etc/out\"", "2. at \"lb1\"", "     1. file \"/etc/back\""],
   )
 
 @test("at: a trigger names a resource of the declaring host, though the target has one alike")
 atTriggers()
-  val e = onWeb1(
-    [
-      "role r()", "  val app = package \"app\"", "  val moved = at lb1",
-      "    val app2 = package \"app\"", "    service \"app\"", "      running = true",
-      "      on app -> restart", "      on app2 -> reload", "  service \"web\"",
-      "    running = true", "    on moved -> restart",
-    ]
-  )
+  val e = onWeb1([
+    "role r()", "  val app = package \"app\"", "  val moved = at lb1",
+    "    val app2 = package \"app\"", "    service \"app\"", "      running = true",
+    "      on app -> restart", "      on app2 -> reload", "  service \"web\"", "    running = true",
+    "    on moved -> restart",
+  ])
   assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
   val call = actionLine(ResourceId("service", "app"), "restart")
   assertEq(
@@ -176,17 +170,15 @@ atName()
 
 @test("at: the formatter keeps a block, its alias and its name")
 atFormatted()
-  val text = src(
-    [
-      "role r(balancer: string)",
-      "  val out = at balancer as lb",
-      "    command \"out of ${lb.name}\"",
-      "      run = cmd\"true\"",
-      "  at \"lb1\"",
-      "    command \"x\"",
-      "      run = cmd\"true\"",
-    ]
-  )
+  val text = src([
+    "role r(balancer: string)",
+    "  val out = at balancer as lb",
+    "    command \"out of ${lb.name}\"",
+    "      run = cmd\"true\"",
+    "  at \"lb1\"",
+    "    command \"x\"",
+    "      run = cmd\"true\"",
+  ])
   assertEq(reformat(text), text)
 
 @test("at: a role called in a block is applied to its target, in a section of a try too")

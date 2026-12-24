@@ -26,9 +26,8 @@ recordProbe(record: string) -> string =
 // shell word `home` where the program names it, else the one the tools choose. The record is on the
 // disk before the account is, so a power cut does not lose it alone.
 recordLines(makes: bool, home: Option[string], busybox: bool) -> string
-  val place = home.getOrElse(
-    if busybox then "/home/\"$n\"" else "$(useradd -D | awk -F= '$1 == \"HOME\" { print $2 }')/\"$n\""
-  )
+  val place = home.getOrElse(if busybox then "/home/\"$n\""
+    else "$(useradd -D | awk -F= '$1 == \"HOME\" { print $2 }')/\"$n\"")
   val said =
     if makes
       s"h=$place\nif { [ -e \"$$h\" ] || [ -L \"$$h\" ]; } && [ \"$$(cat \"$$r\" 2>/dev/null)\" != \"home $$h\" ]; then h=; fi\n"
@@ -97,23 +96,30 @@ homeLines(busybox: bool, bare: bool, system: bool) -> string
     else "k=$(useradd -D | awk -F= '$1 == \"SKEL\" || $1 == \"USRSKEL\" { print $2 }')"
   val mode =
     if busybox then ["m=2755"]
-    else [
-      "defs() { cat /usr/etc/login.defs /etc/login.defs /etc/login.defs.d/*.defs 2>/dev/null | awk -v k=\"$1\" '$1 == k { v = $2 } END { print v }'; }",
-      "m=$(defs HOME_MODE)",
-      "if [ -z \"$m\" ]; then m=$(defs UMASK); m=$(printf '%o' $((0777 & ~0${m:-022}))); fi",
-    ]
+    else
+      [
+        "defs() { cat /usr/etc/login.defs /etc/login.defs /etc/login.defs.d/*.defs 2>/dev/null | awk -v k=\"$1\" '$1 == k { v = $2 } END { print v }'; }",
+        "m=$(defs HOME_MODE)",
+        "if [ -z \"$m\" ]; then m=$(defs UMASK); m=$(printf '%o' $((0777 & ~0${m:-022}))); fi",
+      ]
   val mailbox =
     if busybox or system then []
-    else [
-      "    s=$(defs MAIL_DIR)/$n",
-      "    if [ \"$(useradd -D | awk -F= '$1 == \"CREATE_MAIL_SPOOL\" { print $2 }')\" = yes ] && [ -d \"${s%/*}\" ] && [ ! -e \"$s\" ] && [ ! -L \"$s\" ]; then",
-      "      ( umask 077; set -C; : >\"$s\" )",
-      "      if chown \"$u:mail\" \"$s\" 2>/dev/null; then chmod 0660 \"$s\"; else chown \"$u:$g\" \"$s\"; fi",
-      "      if selinuxenabled 2>/dev/null; then restorecon \"$s\"; fi",
-      "    fi",
+    else
+      [
+        "    s=$(defs MAIL_DIR)/$n",
+        "    if [ \"$(useradd -D | awk -F= '$1 == \"CREATE_MAIL_SPOOL\" { print $2 }')\" = yes ] && [ -d \"${s%/*}\" ] && [ ! -e \"$s\" ] && [ ! -L \"$s\" ]; then",
+        "      ( umask 077; set -C; : >\"$s\" )",
+        "      if chown \"$u:mail\" \"$s\" 2>/dev/null; then chmod 0660 \"$s\"; else chown \"$u:$g\" \"$s\"; fi",
+        "      if selinuxenabled 2>/dev/null; then restorecon \"$s\"; fi",
+        "    fi",
+      ]
+  accountLines + ([
+      "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)",
+      "if [ \"$(cat \"$r\")\" = \"home $h\" ]; then",
+      skeleton,
     ]
-  accountLines + (
-    ["h=$(printf '%s\\n' \"$e\" | cut -d: -f6)", "if [ \"$(cat \"$r\")\" = \"home $h\" ]; then", skeleton]++ mode++ [
+    ++ mode
+    ++ [
       "  if [ ! -e \"$h\" ] && [ ! -L \"$h\" ]; then",
       "    ( umask 022; mkdir -p \"$(dirname \"$h\")\" )",
       "    ( umask 077; mkdir \"$h\" )",
@@ -142,8 +148,9 @@ homeLines(busybox: bool, bare: bool, system: bool) -> string
       "      rm -rf \"$s\"",
       "    done",
       "    if selinuxenabled 2>/dev/null; then restorecon -R \"$h\"; fi",
-    ]++ mailbox++ ["  fi", "fi", ""]
-  ).mkString("\n")
+    ]
+    ++ mailbox
+    ++ ["  fi", "fi", ""]).mkString("\n")
 
 // The script, run as the user, that copies into its home `$fettle_to` what it lacks of the skeleton
 // `$fettle_skel`, whose copy is `$fettle_from`, with its modes and times; a link into the skeleton leads

@@ -93,9 +93,8 @@ private project(dir: string, files: List[(string, string)]) -> string
 
 private read(file: string) -> string = fs.readText(file).getOrElse("<unread>")
 
-private loaded(dir: string, cache: string) -> Project = load(dir, cache).getOrElse(
-  Project("", [], [], [], [])
-)
+private loaded(dir: string, cache: string) -> Project =
+  load(dir, cache).getOrElse(Project("", [], [], [], []))
 
 // The errors of the project at `dir`, each `file:line code message`.
 private errorsOf(dir: string, cache: string) -> string = load(dir, cache) match
@@ -105,14 +104,8 @@ private errorsOf(dir: string, cache: string) -> string = load(dir, cache) match
 // The graph of `web1` of the project at `dir`, or its diagnostics.
 private graphOfProject(dir: string, cache: string) -> string
   val p = loaded(dir, cache)
-  val e = evaluate(
-    p.files,
-    "web1",
-    facts("debian12"),
-    x -> p.read(x),
-    p.templates,
-    packages = p.mounts,
-  )
+  val e =
+    evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates, packages = p.mounts)
   if not e.diagnostics.isEmpty then return e.diagnostics.map(d -> shown(d)).mkString("\n")
   showGraph(e.graph)
 
@@ -126,9 +119,8 @@ private pathsOf(p: Project) -> Vector[string] = p.files.map(f -> f.path).toVecto
 
 // The modules the file at `path` imports, as the project reads them.
 private importsOf(p: Project, path: string) -> string =
-  p.files.find(f -> f.path == path).map(
-    f -> f.imports.map(i -> i.moduleName).mkString(" ")
-  ).getOrElse("<none>")
+  p.files.find(f -> f.path == path).map(f ->
+    f.imports.map(i -> i.moduleName).mkString(" ")).getOrElse("<none>")
 
 // What the project at `dir` records in fettle.sum.
 private sumOf(dir: string) -> List[SumEntry] = sumIn(read(s"$dir/fettle.sum"))
@@ -150,9 +142,7 @@ versions()
   assertEq(Version(1, 0, 0).after(Version(1, 0, 0)), false)
   assertEq(Version(1, 2, 0).tag, "v1.2.0")
 
-@test(
-  "a package is named by its URL's last segment, and a URL without a scheme is fetched over HTTPS"
-)
+@test("a package is named by its URL's last segment, and a URL without a scheme is fetched over HTTPS")
 urlNames()
   assertEq(nameOfUrl("github.com/fettleops/ufw"), "ufw")
   assertEq(nameOfUrl("/srv/git/postgresql.git"), "postgresql")
@@ -185,11 +175,8 @@ manifestReads()
   val text = "# the project's packages\ndependencies {\n  ufw { git = \"github.com/o/ufw\", version = \"1.2.0\" } // firewall\n  pg: { git: \"github.com/o/postgresql\"\n    version = 2.0.1, name = \"pg\" }\n}\n"
   val m = parseManifest("fettle.hocon", text)
   assertEq(
-    m.map(
-      x -> x.deps.map(
-        d -> s"${d.label} ${d.git} ${d.version.shown} ${d.name.getOrElse("-")}"
-      ).mkString("; ")
-    ),
+    m.map(x -> x.deps.map(d ->
+      s"${d.label} ${d.git} ${d.version.shown} ${d.name.getOrElse("-")}").mkString("; ")),
     Ok("ufw github.com/o/ufw 1.2.0 -; pg github.com/o/postgresql 2.0.1 pg"),
   )
   assertEq(parseManifest("fettle.hocon", "").map(x -> x.deps.length), Ok(0))
@@ -199,9 +186,7 @@ manifestRefusals()
   val e = (text: string) -> parseManifest("fettle.hocon", text).map(_ -> "read")
   assertEq(
     e("hosts { name = \"x\" }\n"),
-    Err(
-      "fettle.hocon:1: `hosts` is not a setting of fettle.hocon, which holds `package` and `dependencies`"
-    ),
+    Err("fettle.hocon:1: `hosts` is not a setting of fettle.hocon, which holds `package` and `dependencies`"),
   )
   assertEq(
     e("dependencies {\n  ufw { git = \"a/ufw\" }\n}\n"),
@@ -209,9 +194,7 @@ manifestRefusals()
   )
   assertEq(
     e("dependencies {\n  ufw { version = \"1.0.0\" }\n}\n"),
-    Err(
-      "fettle.hocon:2: the dependency `ufw` needs its `git` URL, or the `path` of a package on this disk"
-    ),
+    Err("fettle.hocon:2: the dependency `ufw` needs its `git` URL, or the `path` of a package on this disk"),
   )
   assertEq(
     e("dependencies {\n  ufw { git = \"a/ufw\", version = \"1.0\" }\n}\n"),
@@ -222,30 +205,20 @@ manifestRefusals()
     Err("fettle.hocon:2: a dependency takes `git`, `version`, `path` and `name`, not `tag`"),
   )
   assertEq(
-    e(
-      "dependencies {\n  u { git = \"a/ufw\"\n    version = \"1.0.0\"\n    name = \"my-ufw\" }\n}\n"
-    ),
-    Err(
-      "fettle.hocon:4: `my-ufw` is no module name, which `name` is: letters, digits and `_`, not starting with a digit, and no reserved word"
-    ),
+    e("dependencies {\n  u { git = \"a/ufw\"\n    version = \"1.0.0\"\n    name = \"my-ufw\" }\n}\n"),
+    Err("fettle.hocon:4: `my-ufw` is no module name, which `name` is: letters, digits and `_`, not starting with a digit, and no reserved word"),
   )
   assertEq(
     e("dependencies {\n  u { git = \"a/ufw\", version = \"1.0.0\", name = \"role\" }\n}\n"),
-    Err(
-      "fettle.hocon:2: `role` is no module name, which `name` is: letters, digits and `_`, not starting with a digit, and no reserved word"
-    ),
+    Err("fettle.hocon:2: `role` is no module name, which `name` is: letters, digits and `_`, not starting with a digit, and no reserved word"),
   )
   assertEq(
-    e(
-      "dependencies {\n  a { git = \"x/ufw\", version = \"1.0.0\", name = \"fw\" }\n  b { git = \"y/ufw\", version = \"1.0.0\", name = \"fw\" }\n}\n"
-    ),
+    e("dependencies {\n  a { git = \"x/ufw\", version = \"1.0.0\", name = \"fw\" }\n  b { git = \"y/ufw\", version = \"1.0.0\", name = \"fw\" }\n}\n"),
     Err("fettle.hocon:3: `x/ufw` and `y/ufw` are both named `fw`; give one a `name` of its own"),
   )
   // A name no entry gives is the package's own to give, so these may differ.
   assertEq(
-    e(
-      "dependencies {\n  a { git = \"x/ufw\", version = \"1.0.0\" }\n  b { git = \"y/ufw\", version = \"1.0.0\" }\n}\n"
-    ),
+    e("dependencies {\n  a { git = \"x/ufw\", version = \"1.0.0\" }\n  b { git = \"y/ufw\", version = \"1.0.0\" }\n}\n"),
     Ok("read"),
   )
   assertEq(
@@ -257,9 +230,7 @@ manifestRefusals()
     Err("fettle.hocon:1: the dependency `u` is an object: `u { git = \"…\", version = \"…\" }`"),
   )
   assertEq(
-    e(
-      "dependencies {\n  a { git = \"x/ufw\", version = \"1.0.0\" }\n  b { git = \"x/ufw\", version = \"1.1.0\", name = \"u2\" }\n}\n"
-    ),
+    e("dependencies {\n  a { git = \"x/ufw\", version = \"1.0.0\" }\n  b { git = \"x/ufw\", version = \"1.1.0\", name = \"u2\" }\n}\n"),
     Err("fettle.hocon:3: `x/ufw` is a dependency twice, as `a` and as `b`"),
   )
   assertEq(
@@ -316,9 +287,7 @@ sums()
   assertEq(parseSum("fettle.sum", "\n\n").map(x -> x.length), Ok(0))
   assertEq(
     parseSum("fettle.sum", "a/ufw v1.2.0 c1\n").map(x -> x.length),
-    Err(
-      "fettle.sum:1: a line is a URL, a version, a commit and a hash, `github.com/owner/pkg v1.0.0 <commit> sha256:<hex>`"
-    ),
+    Err("fettle.sum:1: a line is a URL, a version, a commit and a hash, `github.com/owner/pkg v1.0.0 <commit> sha256:<hex>`"),
   )
   assertEq(parseSum("fettle.sum", "a/ufw 1.2.0 c1 sha256:1\n").isErr, true)
 
@@ -340,9 +309,7 @@ treeHashes()
 
 // --- get, update, vendor ----------------------------------------------------------------------
 
-@test(
-  "`fettle get <url>` adds the package at its newest tag, records it in fettle.sum, and the project imports it"
-)
+@test("`fettle get <url>` adds the package at its newest tag, records it in fettle.sum, and the project imports it")
 getNewest()
   val dir = base("pkg-get")
   val ufw = ufwRepo(dir)
@@ -370,9 +337,7 @@ getNewest()
   assertEq(errorsOf(root, cache), "")
   done(dir)
 
-@test(
-  "`fettle get <url>@<version>` sets the version, downgrading it, and keeps the manifest's comments"
-)
+@test("`fettle get <url>@<version>` sets the version, downgrading it, and keeps the manifest's comments")
 getVersion()
   val dir = base("pkg-get-version")
   val ufw = ufwRepo(dir)
@@ -413,9 +378,7 @@ getFailures()
   assertEq(vendorAnswer(["a", "--dir", root], cache).code, 2)
   done(dir)
 
-@test(
-  "`fettle update` moves each dependency to its newest tag; naming an unknown package is an error"
-)
+@test("`fettle update` moves each dependency to its newest tag; naming an unknown package is an error")
 updates()
   val dir = base("pkg-update")
   val ufw = ufwRepo(dir)
@@ -435,9 +398,8 @@ updates()
 
 // Packages `a` and `b` each needing `c`, at 1.1.0 and 1.2.0; `c` is tagged up to 1.3.0.
 private diamond(dir: string) -> (string, string, string)
-  val cVersions = ["1.0.0", "1.1.0", "1.2.0", "1.3.0"].map(
-    v -> (v, [("main.fettle", s"val cVersion = \"$v\"\n")])
-  )
+  val cVersions = ["1.0.0", "1.1.0", "1.2.0", "1.3.0"].map(v ->
+    (v, [("main.fettle", s"val cVersion = \"$v\"\n")]))
   val c = repo(dir, "c", cVersions)
   val needs = (name: string, cv: string) -> [
     ("main.fettle", s"import c.{cVersion}\n\nval ${name}Sees = cVersion\n"),
@@ -499,9 +461,7 @@ nameConflicts()
   assertEq(renamed.err.contains(s"`$c` is named `cc` by the project and `c` by `$a` v1.0.0"), true)
   done(dir)
 
-@test(
-  "`fettle vendor` copies the packages into vendor/, which loads use with no cache and no network"
-)
+@test("`fettle vendor` copies the packages into vendor/, which loads use with no cache and no network")
 vendoring()
   val dir = base("pkg-vendor")
   val ufw = ufwRepo(dir)
@@ -524,9 +484,7 @@ vendoring()
   _ = fs.appendText(s"$root/vendor/ufw/main.fettle", "role extra()\n  package \"x\"\n")
   val tampered = errorsOf(root, cache)
   assertEq(
-    tampered.startsWith(
-      s"load: the package `$ufw` v1.2.0 in $root/vendor/ufw does not match fettle.sum"
-    ),
+    tampered.startsWith(s"load: the package `$ufw` v1.2.0 in $root/vendor/ufw does not match fettle.sum"),
     true,
   )
   assertEq(tampered.contains("Run `fettle vendor` to copy it again"), true)
@@ -565,9 +523,7 @@ tamperedCache()
   _ = fs.writeText(s"$cached/rule.tmpl", "@params(port: int)\nallow everything\n")
   val e = errorsOf(root, cache)
   assertEq(
-    e.startsWith(
-      s"load: the package `$ufw` v1.2.0 in $cached does not match fettle.sum: its tree hashes to sha256:"
-    ),
+    e.startsWith(s"load: the package `$ufw` v1.2.0 in $cached does not match fettle.sum: its tree hashes to sha256:"),
     true,
   )
   assertEq(e.contains(s"and fettle.sum records $recorded"), true)
@@ -577,9 +533,7 @@ tamperedCache()
   assertEq(errorsOf(root, cache), "")
   done(dir)
 
-@test(
-  "a dependency fettle.sum does not record, or records too old, is an error saying to run `fettle get`"
-)
+@test("a dependency fettle.sum does not record, or records too old, is an error saying to run `fettle get`")
 missingSum()
   val dir = base("pkg-missing-sum")
   val ufw = ufwRepo(dir)
@@ -704,9 +658,7 @@ pathEscapes()
   )
   done(dir)
 
-@test(
-  "evaluating a package reads `local` and `source` inside it, and refuses a computed path that leaves it"
-)
+@test("evaluating a package reads `local` and `source` inside it, and refuses a computed path that leaves it")
 pathEscapesEvaluated()
   val dir = base("pkg-escape-eval")
   val main = "role use(dots: string)\n  file \"/f\"\n    content = local(\"files/ok.txt\")\n  file \"/g\"\n    source = \"files/ok.txt\"\n  file \"/h\"\n    content = local(\"${dots}/secret.txt\")\n"
@@ -747,9 +699,10 @@ pathEscapesEvaluated()
   )
   _ = fs.writeText(s"$root/files/secret.txt", "not the package's\n", createParents = true)
   assertEq(
-    graphOfProject(root, cache).contains(
-      "E0324 `local` in a package names `files/sub/../secret.txt`"
-    ),
+    graphOfProject(
+      root,
+      cache,
+    ).contains("E0324 `local` in a package names `files/sub/../secret.txt`"),
     true,
   )
   _ = fs.writeText(
@@ -762,9 +715,7 @@ pathEscapesEvaluated()
   assertEq(g.contains("content = \"the package's\\n\""), true)
   done(dir)
 
-@test(
-  "a link in a package that leads out of it is no file, and a `.fettle` link is refused at load"
-)
+@test("a link in a package that leads out of it is no file, and a `.fettle` link is refused at load")
 packageLinks()
   val dir = base("pkg-links")
   val work = s"$dir/work/lnk"
@@ -869,30 +820,21 @@ pathManifestReads()
     "dependencies {\n  ufw { path = \"../..\" }\n  lib { path = \"/srv/lib\", name = \"mylib\" }\n}\n",
   )
   assertEq(
-    m.map(
-      x -> x.deps.map(
-        d -> s"${d.label} ${d.path.getOrElse("-")} ${d.name.getOrElse("-")} [${d.git}]"
-      ).mkString("; ")
-    ),
+    m.map(x -> x.deps.map(d ->
+      s"${d.label} ${d.path.getOrElse("-")} ${d.name.getOrElse("-")} [${d.git}]").mkString("; ")),
     Ok("ufw ../.. - []; lib /srv/lib mylib []"),
   )
 
-@test(
-  "a `path` dependency with a `git` URL, a `version`, an empty path or a second time is refused"
-)
+@test("a `path` dependency with a `git` URL, a `version`, an empty path or a second time is refused")
 pathManifestRefusals()
   val e = (text: string) -> parseManifest("fettle.hocon", text).map(_ -> "read")
   assertEq(
     e("dependencies {\n  ufw { path = \"..\", git = \"a/ufw\" }\n}\n"),
-    Err(
-      "fettle.hocon:2: the dependency `ufw` has a `git` URL and a `path`; it is fetched by one or read from the other"
-    ),
+    Err("fettle.hocon:2: the dependency `ufw` has a `git` URL and a `path`; it is fetched by one or read from the other"),
   )
   assertEq(
     e("dependencies {\n  ufw { path = \"..\", version = \"1.0.0\" }\n}\n"),
-    Err(
-      "fettle.hocon:2: the dependency `ufw` has a `path` and a `version`; a version is a git tag's, and a `path` is the directory as it stands"
-    ),
+    Err("fettle.hocon:2: the dependency `ufw` has a `path` and a `version`; a version is a git tag's, and a `path` is the directory as it stands"),
   )
   assertEq(
     e("dependencies {\n  ufw { path = \"\" }\n}\n"),
@@ -903,16 +845,12 @@ pathManifestRefusals()
     Err("fettle.hocon:3: `../ufw` is a dependency twice, as `a` and as `b`"),
   )
   assertEq(
-    e(
-      "dependencies {\n  a { path = \"../a\", name = \"x\" }\n  b { git = \"y/b\", version = \"1.0.0\", name = \"x\" }\n}\n"
-    ),
+    e("dependencies {\n  a { path = \"../a\", name = \"x\" }\n  b { git = \"y/b\", version = \"1.0.0\", name = \"x\" }\n}\n"),
     Err("fettle.hocon:3: `../a` and `y/b` are both named `x`; give one a `name` of its own"),
   )
   // Two paths, and a path beside a git URL, are two dependencies.
   assertEq(
-    e(
-      "dependencies {\n  a { path = \"../a\" }\n  b { path = \"../b\" }\n  c { git = \"x/c\", version = \"1.0.0\" }\n}\n"
-    ),
+    e("dependencies {\n  a { path = \"../a\" }\n  b { path = \"../b\" }\n  c { git = \"x/c\", version = \"1.0.0\" }\n}\n"),
     Ok("read"),
   )
 
@@ -920,16 +858,15 @@ pathManifestRefusals()
 // an example project in `examples/web` that depends on it by `path`. Answers the bare repository and
 // the working tree.
 private exampleRepo(dir: string) -> (string, string)
-  val files = ufwFiles("0.1.0") ++ [
-    ("fettle.hocon", "package { name = \"ufw\" }\n"),
-    ("examples/web/fettle.hocon", "dependencies {\n  ufw { path = \"../..\" }\n}\n"),
-    ("examples/web/inventory.fettle", siteText),
-  ]
+  val files = ufwFiles("0.1.0")
+    ++ [
+      ("fettle.hocon", "package { name = \"ufw\" }\n"),
+      ("examples/web/fettle.hocon", "dependencies {\n  ufw { path = \"../..\" }\n}\n"),
+      ("examples/web/inventory.fettle", siteText),
+    ]
   (repo(dir, "ufw", [("0.1.0", files)]), s"$dir/work/ufw")
 
-@test(
-  "a package's example depends on it by `path`, and a project that fetches the package does not read the example"
-)
+@test("a package's example depends on it by `path`, and a project that fetches the package does not read the example")
 pathExample()
   val dir = base("pkg-path-example")
   val (ufw, work) = exampleRepo(dir)
@@ -981,9 +918,7 @@ pathExample()
   assertEq(errorsOf(root, cache), "")
   done(dir)
 
-@test(
-  "a package named by `path` brings its git dependencies, chosen with the project's and recorded in its fettle.sum"
-)
+@test("a package named by `path` brings its git dependencies, chosen with the project's and recorded in its fettle.sum")
 pathBringsGit()
   val dir = base("pkg-path-git")
   val (_, b, c) = diamond(dir)
@@ -1040,9 +975,7 @@ private getWith(root: string, cache: string, deps: string) -> (int, string)
     )
   (a.code, a.err)
 
-@test(
-  "a `path` that is missing, no directory, no package, or another package than its label is refused, naming its line"
-)
+@test("a `path` that is missing, no directory, no package, or another package than its label is refused, naming its line")
 pathRefusals()
   val dir = base("pkg-path-refused")
   val cache = s"$dir/cache"
@@ -1167,9 +1100,7 @@ pathCycles()
   assertEq(errorsOf(root, cache), "")
   done(dir)
 
-@test(
-  "a package fetched by git that names a `path` is refused, and so is one directory named by `git` and by `path`"
-)
+@test("a package fetched by git that names a `path` is refused, and so is one directory named by `git` and by `path`")
 pathInFetched()
   val dir = base("pkg-path-fetched")
   val cache = s"$dir/cache"

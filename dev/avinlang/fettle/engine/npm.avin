@@ -45,9 +45,8 @@ private val lockReport: string = [
 ].mkString("\n")
 
 // Whether `node` wants development dependencies (the default), as its record says it.
-private devWord(node: Node) -> string = if node.field("dev") == Some(
-  BoolV(false)
-) then "no" else "yes"
+private devWord(node: Node) -> string =
+  if node.field("dev") == Some(BoolV(false)) then "no" else "yes"
 
 // The probe of `node`: `login=`, `type=` (what is at the project's path), `owner=` (its `user:group`),
 // `lock=` and `hash=` (the lock file npm reads and its SHA-256), `other=` (another tool's lock file),
@@ -57,9 +56,7 @@ private modulesProbe(node: Node) -> Result[Command, string]
   val out = StringWriter()
   out.write(hashFunction)
   out.write(s"d=${quote(node.id.title)?}\n")
-  out.write(
-    "who() { stat -c '%U:%G' \"$1\" 2>/dev/null || stat -f '%Su:%Sg' \"$1\" 2>/dev/null; }\n"
-  )
+  out.write("who() { stat -c '%U:%G' \"$1\" 2>/dev/null || stat -f '%Su:%Sg' \"$1\" 2>/dev/null; }\n")
   out.write("printf 'login=%s\\n' \"$(id -un 2>/dev/null)\"\n")
   out.write("if [ -d \"$d\" ]; then echo type=dir; printf 'owner=%s\\n' \"$(who \"$d\")\"\n")
   out.write("elif [ -e \"$d\" ] || [ -L \"$d\" ]; then echo type=file\nelse echo type=absent; fi\n")
@@ -70,31 +67,20 @@ private modulesProbe(node: Node) -> Result[Command, string]
   if present(node)
     out.write("printf 'done=%s\\n' \"$(head -n 1 \"$m/.fettle\" 2>/dev/null)\"\n")
     out.write("l=\n")
-    out.write(
-      s"for f in ${lockFiles.mkString(" ")}; do if [ -z \"$$l\" ] && [ -f \"$$d/$$f\" ]; then l=$$f; fi; done\n"
-    )
-    out.write(
-      "if [ -n \"$l\" ]; then hash \"$d/$l\"; printf 'lock=%s\\nhash=%s\\n' \"$l\" \"$h\"; fi\n"
-    )
-    out.write(
-      "for f in yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do if [ -f \"$d/$f\" ]; then echo \"other=$f\"; break; fi; done\n"
-    )
+    out.write(s"for f in ${lockFiles.mkString(" ")}; do if [ -z \"$$l\" ] && [ -f \"$$d/$$f\" ]; then l=$$f; fi; done\n")
+    out.write("if [ -n \"$l\" ]; then hash \"$d/$l\"; printf 'lock=%s\\nhash=%s\\n' \"$l\" \"$h\"; fi\n")
+    out.write("for f in yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do if [ -f \"$d/$f\" ]; then echo \"other=$f\"; break; fi; done\n")
     out.write("if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then\n")
-    out.write(
-      "  echo npm=yes\n  n=$(node --version 2>/dev/null)\n  n=${n#v}\n  echo \"node=${n%%.*}\"\n"
-    )
-    out.write(
-      s"  if [ -n \"$$l\" ]; then node -e ${quote(lockReport)?} \"$$d\" \"$$l\" ${devWord(node)}; fi\n"
-    )
+    out.write("  echo npm=yes\n  n=$(node --version 2>/dev/null)\n  n=${n#v}\n  echo \"node=${n%%.*}\"\n")
+    out.write(s"  if [ -n \"$$l\" ]; then node -e ${quote(lockReport)?} \"$$d\" \"$$l\" ${devWord(node)}; fi\n")
     out.write("fi\n")
   out.write(":")
   Ok(Shell(out.text))
 
 // The value of `key` in fettle's record of a finished install (`lock=… dev=… node=…`).
 private recorded(record: string, key: string) -> string =
-  record.split(" ").find(w -> w.startsWith(key + "=")).map(
-    w -> w.slice(key.byteLength + 1, w.byteLength)
-  ).getOrElse("")
+  record.split(" ").find(w -> w.startsWith(key + "=")).map(w ->
+    w.slice(key.byteLength + 1, w.byteLength)).getOrElse("")
 
 // What a `nodeModules` still lacks to be installed: its directory, its lock file or npm, each of which
 // a resource before it may bring. The text is what the plan adds for one that is still to come.
@@ -111,9 +97,8 @@ private modulesMissing(node: Node, p: Probed, ctx: Context) -> Result[string, st
       leftToEarlier(node, ctx, dir, s"there is no directory `$d` on the host")?
     _ -> ()
   if p.value("lock").isEmpty
-    val hint = p.get("other").map(f -> s" (npm does not read its `$f`)").getOrElse(
-      ": `npm install` writes one, which is committed with the project"
-    )
+    val hint = p.get("other").map(f ->
+      s" (npm does not read its `$f`)").getOrElse(": `npm install` writes one, which is committed with the project")
     leftToEarlier(
       node,
       ctx,
@@ -142,9 +127,8 @@ class NodeModulesProvider(): Provider
     val p = probedOnce(outputs)?
     val d = node.id.title
     val modules = p.value("modules")
-    if modules == "link" then return Err(
-      s"$d/node_modules is a symlink, and `nodeModules` does not follow one"
-    )
+    if modules == "link"
+      return Err(s"$d/node_modules is a symlink, and `nodeModules` does not follow one")
     if not present(node)
       if modules == "absent" then return Ok(Delta(InSync, "", [], None, p))
       return Ok(Delta(Remove, "", [FieldChange("present", "true", "false")], None, p))
@@ -157,15 +141,13 @@ class NodeModulesProvider(): Provider
       words += s"from $lock"
       if dev == "no" then words += "without development dependencies"
       words ++= declaredAttributes(node)
-      return Ok(
-        Delta(
-          Create,
-          words.mkString(", ") + note,
-          [FieldChange("lock", "", p.value("hash"))],
-          None,
-          p,
-        )
-      )
+      return Ok(Delta(
+        Create,
+        words.mkString(", ") + note,
+        [FieldChange("lock", "", p.value("hash"))],
+        None,
+        p,
+      ))
     val record = p.value("done")
     val needs = needsOf(p)
     val words = Buffer[string]()
@@ -181,9 +163,8 @@ class NodeModulesProvider(): Provider
         words += s"$lock changed"
         changes += FieldChange("lock", recorded(record, "lock"), p.value("hash"))
       if recorded(record, "dev") != dev
-        words += (
-          if dev == "no" then "remove development dependencies" else "add development dependencies"
-        )
+        words += (if dev == "no" then "remove development dependencies"
+          else "add development dependencies")
         changes += FieldChange("dev", recorded(record, "dev"), dev)
       if p.value("node").nonEmpty and recorded(record, "node") != p.value("node")
         words += s"Node.js ${recorded(record, "node")} -> ${p.value("node")}"
@@ -197,9 +178,10 @@ class NodeModulesProvider(): Provider
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
     val p = delta.current
     val q = quote(node.id.title)?
-    if delta.op == Remove then return Ok(
-      [Step(script(s"rm -rf $q/node_modules\n"), Array.empty[byte](), s"rm -rf $q/node_modules")]
-    )
+    if delta.op == Remove
+      return Ok([
+        Step(script(s"rm -rf $q/node_modules\n"), Array.empty[byte](), s"rm -rf $q/node_modules"),
+      ])
     val user = installAs(node, p.value("owner").split(":")(0), p, ctx)?
     val owned = if p.value("modules") == "dir" then ownerChanges(node, p.value("held")) else []
     val body = StringWriter()
@@ -210,30 +192,24 @@ class NodeModulesProvider(): Provider
       val lines = StringWriter()
       lines.write(hashFunction)
       lines.write(s"cd $q\n")
-      lines.write(
-        "[ -w . ] || { echo \"fettle: $(id -un) cannot write to $(pwd), where npm installs\" >&2; exit 1; }\n"
-      )
+      lines.write("[ -w . ] || { echo \"fettle: $(id -un) cannot write to $(pwd), where npm installs\" >&2; exit 1; }\n")
       lines.write("rm -f node_modules/.fettle\n")
       lines.write(s"hash ${quote(p.value("lock"))?}\n")
       // npm 6 knows development dependencies by another option.
       if devWord(node) == "no"
-        lines.write(
-          "case $(npm --version) in [1-6].*) o=--only=production ;; *) o=--omit=dev ;; esac\n"
-        )
+        lines.write("case $(npm --version) in [1-6].*) o=--only=production ;; *) o=--omit=dev ;; esac\n")
       else lines.write("o=--include=dev\n")
       lines.write("npm ci \"$o\" --no-audit --no-fund --no-update-notifier --loglevel=error\n")
       lines.write("n=$(node --version)\nn=${n#v}\nmkdir -p node_modules\n")
       lines.write(s"echo \"lock=$$h dev=${devWord(node)} node=$${n%%.*}\" >node_modules/.fettle\n")
       body.write(asInstaller(user, lines.text)?)
-    Ok(
-      [
-        Step(
-          script(body.text),
-          Array.empty[byte](),
-          if installs then s"npm ci in $q" else s"give $q/node_modules its owner",
-        ),
-      ]
-    )
+    Ok([
+      Step(
+        script(body.text),
+        Array.empty[byte](),
+        if installs then s"npm ci in $q" else s"give $q/node_modules its owner",
+      ),
+    ])
 
 // --- npmPackage ------------------------------------------------------------------------------------
 
@@ -257,26 +233,20 @@ private npmMark(name: string) -> string = s".fettle-${name.replace("/", "+")}"
 private npmProbe(node: Node, name: string, latest: bool) -> Result[Command, string]
   val out = StringWriter()
   out.write(s"n=${quote(name)?}\nk=${quote(npmMark(name))?}\n")
-  out.write(
-    "if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then\n  echo npm=yes\n"
-  )
-  out.write(
-    "  (cd / || exit\n" + realHome + "  c=$(mktemp -d) || exit\n  trap 'rm -rf \"$c\"' EXIT\n"
-  )
+  out.write("if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then\n  echo npm=yes\n")
+  out.write("  (cd / || exit\n"
+    + realHome
+    + "  c=$(mktemp -d) || exit\n  trap 'rm -rf \"$c\"' EXIT\n")
   out.write("  npm_config_cache=$c npm_config_update_notifier=false npm_config_logs_max=0\n")
   out.write("  export npm_config_cache npm_config_update_notifier npm_config_logs_max\n")
   out.write("  r=$(npm root --global 2>/dev/null)\n  printf 'root=%s\\n' \"$r\"\n")
   out.write("  if [ -e \"$r/$n\" ] || [ -L \"$r/$n\" ]; then\n")
-  out.write(
-    "    v=$(node -p 'JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).version' \"$r/$n/package.json\" 2>/dev/null)\n"
-  )
+  out.write("    v=$(node -p 'JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).version' \"$r/$n/package.json\" 2>/dev/null)\n")
   out.write("    printf 'installed=%s\\n' \"${v:-?}\"\n  fi\n")
   out.write("  if [ -e \"$r/$k\" ]; then echo half=yes; fi\n")
   if latest
     out.write("  if v=$(npm view \"$n@latest\" version 2>&1); then printf 'newest=%s\\n' \"$v\"\n")
-    out.write(
-      "  else printf 'unread=%s\\n' \"$(printf '%s\\n' \"$v\" | sed -n -e 's/^npm ERR! *//' -e 's/^npm error *//' -e '/^code /d' -e '/./p' | head -n 1)\"; fi\n"
-    )
+    out.write("  else printf 'unread=%s\\n' \"$(printf '%s\\n' \"$v\" | sed -n -e 's/^npm ERR! *//' -e 's/^npm error *//' -e '/^code /d' -e '/./p' | head -n 1)\"; fi\n")
   out.write("  )\nfi\n:")
   Ok(Shell(out.text))
 
@@ -295,79 +265,72 @@ class NpmPackageProvider(): Provider
     val half = p.value("half") == "yes"
     if not present(node)
       if installed.isEmpty and not half then return Ok(Delta(InSync, "", [], None, p))
-      return Ok(
-        Delta(
-          Remove,
-          s"remove ${installed.getOrElse("a part")}",
-          [FieldChange("present", "true", "false")],
-          None,
-          p,
-        )
-      )
+      return Ok(Delta(
+        Remove,
+        s"remove ${installed.getOrElse("a part")}",
+        [FieldChange("present", "true", "false")],
+        None,
+        p,
+      ))
     val npm = p.value("npm") == "yes"
     if not npm then leftToEarlier(node, ctx, npmLack(), noNpmError)?
     val wanted = npmWanted(name, version, p, ctx)?
     val note = if npm then "" else " (npm is not installed yet)"
     installed match
-      None -> Ok(
-        Delta(
-          Create,
-          "install" + wanted.map(v -> s" $v").getOrElse("") + note,
-          [FieldChange("version", "", wanted.getOrElse("any"))],
-          None,
-          p,
-        )
-      )
+      None -> Ok(Delta(
+        Create,
+        "install" + wanted.map(v -> s" $v").getOrElse("") + note,
+        [FieldChange("version", "", wanted.getOrElse("any"))],
+        None,
+        p,
+      ))
       Some(v) ->
-        if wanted.exists(w -> w != v) then Ok(
-          Delta(Modify, s"$v -> ${wanted.get}", [FieldChange("version", v, wanted.get)], None, p)
-        )
-        else if half then Ok(
-          Delta(
+        if wanted.exists(w -> w != v)
+          Ok(Delta(
             Modify,
-            "finish an interrupted install",
-            [FieldChange("install", "interrupted", "done")],
+            s"$v -> ${wanted.get}",
+            [FieldChange("version", v, wanted.get)],
             None,
             p,
-          )
-        )
+          ))
+        else if half then Ok(Delta(
+          Modify,
+          "finish an interrupted install",
+          [FieldChange("install", "interrupted", "done")],
+          None,
+          p,
+        ))
         else Ok(Delta(InSync, "", [], None, p))
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
     val (name, version) = npmSpecOf(node)?
     val n = quote(name)?
     val mark = s"k=$$(npm root --global)/${quote(npmMark(name))?}\n"
-    if delta.op == Remove then return Ok(
-      [
+    if delta.op == Remove
+      return Ok([
         Step(
-          script(
-            asInstaller(
-              None,
-              mark + s"npm uninstall --global --loglevel=error $n\nrm -f \"$$k\"\n",
-            )?
-          ),
+          script(asInstaller(
+            None,
+            mark + s"npm uninstall --global --loglevel=error $n\nrm -f \"$$k\"\n",
+          )?),
           Array.empty[byte](),
           s"npm uninstall --global $n",
         ),
-      ]
-    )
+      ])
     val wanted = npmWanted(name, version, delta.current, ctx)?
     val word = quote(name + wanted.map(v -> s"@$v").getOrElse(""))?
-    Ok(
-      [
-        Step(
-          script(
-            asInstaller(
-              None,
-              mark + "mkdir -p \"${k%/*}\"\n: >\"$k\"\n"
-                + s"npm install --global --no-audit --no-fund --no-update-notifier --loglevel=error $word\nrm -f \"$$k\"\n",
-            )?
-          ),
-          Array.empty[byte](),
-          s"npm install --global $word",
-        ),
-      ]
-    )
+    Ok([
+      Step(
+        script(asInstaller(
+          None,
+          mark
+            + "mkdir -p \"${k%/*}\"\n: >\"$k\"\n"
+            + s"npm install --global --no-audit --no-fund --no-update-notifier --loglevel=error $word\nrm -f \"$$k\"\n",
+        )?),
+        Array.empty[byte](),
+        s"npm install --global $word",
+      ),
+    ])
 
 // The version `name` is to have, from what its probe `p` printed: the one declared, or for `latest`
 // the registry's newest when it was first read in this run, which is then kept. `None` is any
@@ -381,9 +344,8 @@ private npmWanted(
   if version != Some("latest") then return Ok(version)
   val key = s"npmPackage\n$name"
   if ctx.pinned(key).isDefined then return Ok(ctx.pinned(key))
-  if p.get("unread").isDefined then return Err(
-    s"the newest version of `$name` cannot be read: ${p.value("unread")}"
-  )
+  if p.get("unread").isDefined
+    return Err(s"the newest version of `$name` cannot be read: ${p.value("unread")}")
   if p.value("newest").isEmpty then return Ok(None)
   ctx.pin(key, p.value("newest"))
   Ok(Some(p.value("newest")))

@@ -31,13 +31,10 @@ fetchChecksumFile(url: string, total: Duration = sumsTotalTimeout) -> Result[str
     .withConnectTimeout(sumsConnectTimeout)
     .withTotalTimeout(total)
     .withoutDecoding()
-  val response = client.send(request).mapErr(
-    e -> s"the checksum file $url cannot be fetched: ${e.message}"
-  )?
+  val response =
+    client.send(request).mapErr(e -> s"the checksum file $url cannot be fetched: ${e.message}")?
   if response.status < 200 or response.status > 299
-    return Err(
-      s"the checksum file $url cannot be fetched: the server answered ${response.status} ${response.reason}"
-    )
+    return Err(s"the checksum file $url cannot be fetched: the server answered ${response.status} ${response.reason}")
   Ok(string.fromUtf8Lossy(response.body))
 
 // The name a download's `url` is listed under in a checksum file: the URL's last path segment,
@@ -51,9 +48,7 @@ checksumFileName(url: string) -> Result[string, string]
   val path = url.slice(0, end)
   val slash = path.lastIndexOf("/")
   val name = if slash >= 0 then path.slice(slash + 1, path.byteLength) else path
-  if name.isEmpty then Err(
-    s"the URL `$url` ends in no file name to look up in a checksum file"
-  )
+  if name.isEmpty then Err(s"the URL `$url` ends in no file name to look up in a checksum file")
   else Ok(name)
 
 // Whether `h` is a SHA-256 digest: 64 hexadecimal digits, in either case.
@@ -72,9 +67,8 @@ private baseName(p: string) -> string
 // skipped. A file holding only one bare hash is that hash, whatever the name. No line for `name`,
 // one whose hash is no SHA-256, or two lines giving it different hashes is an error.
 hashFromSums(text: string, name: string, url: string) -> Result[string, string]
-  val lines = text.split("\n").map(
-    l -> if l.endsWith("\r") then l.slice(0, l.byteLength - 1) else l
-  )
+  val lines =
+    text.split("\n").map(l -> if l.endsWith("\r") then l.slice(0, l.byteLength - 1) else l)
   val kept = lines.map(l -> l.trim).filter(l -> l.nonEmpty and not l.startsWith("#"))
   if kept.length == 1 and isDigest(kept(0)) then return Ok(kept(0).toLower)
   val found = Buffer[string]()
@@ -85,15 +79,12 @@ hashFromSums(text: string, name: string, url: string) -> Result[string, string]
     var listed = line.slice(sp + 1, line.byteLength).trim
     if listed.startsWith("*") then listed = listed.slice(1, listed.byteLength)
     if baseName(listed) != name then continue
-    if not isDigest(hash) then return Err(
-      s"the checksum file $url lists `$name` with `$hash`, which is not a SHA-256 digest"
-    )
+    if not isDigest(hash)
+      return Err(s"the checksum file $url lists `$name` with `$hash`, which is not a SHA-256 digest")
     val h = hash.toLower
     if not found.contains(h) then found += h
   if found.isEmpty then Err(s"the checksum file $url lists no `$name`")
-  else if found.length > 1 then Err(
-    s"the checksum file $url lists `$name` with ${found.length} different SHA-256s: ${found.mkString(", ")}"
-  )
+  else if found.length > 1 then Err(s"the checksum file $url lists `$name` with ${found.length} different SHA-256s: ${found.mkString(", ")}")
   else Ok(found(0))
 
 // The checksum files a run has fetched, by URL, shared by the run's hosts, each on a thread of its

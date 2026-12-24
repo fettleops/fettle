@@ -34,9 +34,12 @@ stateDir(root: bool, testState: Option[string] = process.env(testStateVariable))
 // Whether `n` names one directory and nothing else: letters, digits, `-`, `_` and `.`, not `.` or `..`.
 private plainName(n: string) -> bool =
   n.nonEmpty and n != "." and n != ".." and n.forall(c ->
-    (
-      c >= 'a' and c <= 'z'
-    ) or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.'
+    (c >= 'a' and c <= 'z')
+      or (c >= 'A' and c <= 'Z')
+      or (c >= '0' and c <= '9')
+      or c == '-'
+      or c == '_'
+      or c == '.'
   )
 
 // Where the pending record is kept on a host, in its state directory (`stateDir`).
@@ -198,9 +201,8 @@ private afterLeftover(t: Transport, file: string, wait: Duration) -> Result[unit
   val step = hostPath(stepFileBeside(file)).mapErr(e -> cannotLock(e))?
   val script = s"n=${wait.toSeconds}\n" + leftoverLines(step, ":", "exit 4") + "\n"
   val ran = t.run(script, Array.empty[byte]()).mapErr(e -> cannotLock(e.message))?
-  if ran.ending == ExitCode(4) then Err(
-    s"a step an earlier apply left at work on it was still running after ${durationText(wait.toMillis)}"
-  )
+  if ran.ending == ExitCode(4)
+    Err(s"a step an earlier apply left at work on it was still running after ${durationText(wait.toMillis)}")
   else Ok(())
 
 private cannotLock(why: string) -> string = s"its apply lock cannot be taken: $why"
@@ -234,15 +236,14 @@ private heldLock(t: Transport, file: string, holder: string, wait: Duration, onW
 
 // A path on this machine, a leading `~/` standing for the home directory.
 localPath(file: string) -> string =
-  if file.startsWith("~/") then process.env("HOME").getOrElse("") + file.slice(
-    1,
-    file.byteLength,
-  ) else file
+  if file.startsWith("~/")
+    process.env("HOME").getOrElse("") + file.slice(1, file.byteLength)
+  else
+    file
 
 // The first line of what `file` holds, empty where it cannot be read.
-private firstLine(file: string) -> string = fs.readText(file).map(
-  t -> t.split('\n').headOption.getOrElse("")
-).getOrElse("")
+private firstLine(file: string) -> string =
+  fs.readText(file).map(t -> t.split('\n').headOption.getOrElse("")).getOrElse("")
 
 private localLock(
     file: string,

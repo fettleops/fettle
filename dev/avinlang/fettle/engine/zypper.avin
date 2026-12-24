@@ -28,7 +28,8 @@ private val zypperFunctions: string = rpmInstalled
   + "/^Version +:/ && n != \"\" { print n, $3; n = \"\" }'\n"
   + "}\n"
   + "versions() {\n"
-  + "  zypper --no-refresh --xmlout search -s --match-exact -t package \"$@\" 2>/dev/null | awk '" + xmlAttribute
+  + "  zypper --no-refresh --xmlout search -s --match-exact -t package \"$@\" 2>/dev/null | awk '"
+    + xmlAttribute
   + "/^<solvable / && at(\"repository\") != \"(System Packages)\" { print at(\"name\"), at(\"edition\") }'\n"
   + "}\n"
 
@@ -93,7 +94,10 @@ val zypperDone: string = "  c=$?\n"
 // The zypper subcommand, with its options, that upgrades in `mode`: `update`, which without a change of
 // name leaves a package another one replaces, or `dist-upgrade`.
 zypperVerb(mode: UpgradeMode) -> string =
-  if mode == Full then "dist-upgrade --auto-agree-with-licenses" else "update --no-allow-name-change --auto-agree-with-licenses"
+  if mode == Full
+    "dist-upgrade --auto-agree-with-licenses"
+  else
+    "update --no-allow-name-change --auto-agree-with-licenses"
 
 // The awk program that reads the XML of a simulated upgrade, or of `list-updates`: each `solvable` under
 // `to-upgrade`, `to-downgrade`, `to-change-arch`, `to-change-vendor`, `to-reinstall`, `to-install` or
@@ -114,9 +118,10 @@ zypperUpgradeProbe(mode: UpgradeMode, root: string) -> string =
     + "if [ \"$(id -u)\" -eq 0 ]; then\n"
     + s"  s=$$(zypper --no-refresh --non-interactive --xmlout ${zypperVerb(mode)} --dry-run)\n"
     + "  c=$?\n"
-    + (
-      if mode == Full then "else echo 'zypper simulates a `dist-upgrade` for root only: set `become`' >&2; exit 1; fi\n" else "else s=$(zypper --no-refresh --xmlout list-updates); c=$?; fi\n"
-    )
+    + (if mode
+        == Full
+        then "else echo 'zypper simulates a `dist-upgrade` for root only: set `become`' >&2; exit 1; fi\n"
+      else "else s=$(zypper --no-refresh --xmlout list-updates); c=$?; fi\n")
     + "case $c in 0|102|103|106) ;; *) printf '%s\\n' \"$s\" | sed -n 's/^<message type=\"error\">//p' >&2; exit 1 ;; esac\n"
     + "printf '%s\\n' \"$s\" | awk '" + zypperSimulated + "'\n"
     + rebootNeedLines(Zypper, root)

@@ -8,32 +8,27 @@ import dev.avinlang.fettle.syntax.{parseSource}
 // where the second of the two is written, naming the first.
 
 // A module `roles` with one of each kind of declaration that can be imported.
-val namesLib = src(
-  [
-    "data Site(domain: string)", "", "role web()", "  package \"nginx\"", "", "val port = 443", "",
-    "twice(n: int) -> int = n * 2"
-  ]
-)
+val namesLib = src([
+  "data Site(domain: string)", "", "role web()", "  package \"nginx\"", "", "val port = 443", "",
+  "twice(n: int) -> int = n * 2"
+])
 
 // Every diagnostic of `main.fettle` holding `lines`, beside the module `roles`.
-besideRoles(lines: Vector[string]) -> string = projectDiags(
-  [("roles/lib.fettle", namesLib), ("main.fettle", src(lines))]
-)
+besideRoles(lines: Vector[string]) -> string =
+  projectDiags([("roles/lib.fettle", namesLib), ("main.fettle", src(lines))])
 
 // Every diagnostic of `main.fettle` holding `lines`, each with its help.
-helpsOf(lines: Vector[string]) -> string = checkProject(projectOf([("main.fettle", src(lines))])).map(
-  d -> s"${shown(d)} [${d.help}]"
-).mkString("\n")
+helpsOf(lines: Vector[string]) -> string = checkProject(projectOf([
+  ("main.fettle", src(lines)),
+])).map(d -> s"${shown(d)} [${d.help}]").mkString("\n")
 
 @test("a group named as an imported role is one error at the group, and the role is still applied")
 clashImportedRoleAndGroup()
   assertEq(
-    besideRoles(
-      [
-        "import roles.{web}", "", "data WebVars(domain: string)", "", "group web: WebVars",
-        "  host web1 at \"10.0.0.1\"", "    domain = \"a\"", "", "apply web as h -> web()"
-      ]
-    ),
+    besideRoles([
+      "import roles.{web}", "", "data WebVars(domain: string)", "", "group web: WebVars",
+      "  host web1 at \"10.0.0.1\"", "    domain = \"a\"", "", "apply web as h -> web()"
+    ]),
     "main.fettle:5:1 E0230 `web` is already an imported role (line 1)",
   )
 
@@ -44,21 +39,17 @@ clashHost()
     "main.fettle:2:3 E0230 `web` is already a group (line 1)",
   )
   assertEq(
-    diagsOf(
-      [
-        "role db()", "  package \"p\"", "", "group web", "  host db at \"10.0.0.1\"", "",
-        "apply db -> db()"
-      ]
-    ),
+    diagsOf([
+      "role db()", "  package \"p\"", "", "group web", "  host db at \"10.0.0.1\"", "",
+      "apply db -> db()"
+    ]),
     "main.fettle:5:3 E0230 `db` is already a role (line 1)",
   )
   assertEq(
-    diagsOf(
-      [
-        "group web", "  host db at \"10.0.0.1\"", "", "role db()", "  package \"p\"", "",
-        "apply db -> db()"
-      ]
-    ),
+    diagsOf([
+      "group web", "  host db at \"10.0.0.1\"", "", "role db()", "  package \"p\"", "",
+      "apply db -> db()"
+    ]),
     "main.fettle:4:1 E0230 `db` is already a host (line 2)",
   )
   assertEq(
@@ -69,12 +60,10 @@ clashHost()
 @test("a host in several groups is declared once")
 hostInSeveralGroups()
   assertEq(
-    diagsOf(
-      [
-        "group web", "  host a at \"10.0.0.1\"", "", "group db", "  host a at \"10.0.0.1\"", "",
-        "role r()", "  package \"p\"", "", "apply a -> r()"
-      ]
-    ),
+    diagsOf([
+      "group web", "  host a at \"10.0.0.1\"", "", "group db", "  host a at \"10.0.0.1\"", "",
+      "role r()", "  package \"p\"", "", "apply a -> r()"
+    ]),
     "",
   )
 
@@ -104,9 +93,10 @@ clashDeclarations()
 @test("a declaration made again in another file of the module names that file")
 clashAcrossFiles()
   assertEq(
-    projectDiags(
-      [("a.fettle", src(["val web = 1"])), ("b.fettle", src(["role web()", "  package \"p\""]))]
-    ),
+    projectDiags([
+      ("a.fettle", src(["val web = 1"])),
+      ("b.fettle", src(["role web()", "  package \"p\""])),
+    ]),
     "b.fettle:1:1 E0230 `web` is already a value (a.fettle:1)",
   )
 
@@ -117,9 +107,9 @@ clashImportAndLocal()
     "main.fettle:3:1 E0230 `Site` is already an imported type (line 1)",
   )
   assertEq(
-    besideRoles(
-      ["import roles.{web}", "", "role web()", "  package \"p\"", "", "apply all -> web()"]
-    ),
+    besideRoles([
+      "import roles.{web}", "", "role web()", "  package \"p\"", "", "apply all -> web()"
+    ]),
     "main.fettle:3:1 E0230 `web` is already an imported role (line 1)",
   )
   assertEq(
@@ -131,35 +121,31 @@ clashImportAndLocal()
     "main.fettle:3:1 E0230 `twice` is already an imported function (line 1)",
   )
   assertEq(
-    besideRoles(
-      ["import roles.{web}", "", "group g", "  host web at \"10.0.0.1\"", "", "apply web -> web()"]
-    ),
+    besideRoles([
+      "import roles.{web}", "", "group g", "  host web at \"10.0.0.1\"", "", "apply web -> web()"
+    ]),
     "main.fettle:4:3 E0230 `web` is already an imported role (line 1)",
   )
 
 @test("an import of a name another file of the module declares is an error at the import")
 clashImportAndOtherFile()
   assertEq(
-    projectDiags(
-      [
-        ("roles/lib.fettle", namesLib),
-        ("inventory.fettle", src(["group web", "  host a at \"10.0.0.1\""])),
-        ("main.fettle", src(["import roles.{web}", "", "apply web -> web()"])),
-      ]
-    ),
+    projectDiags([
+      ("roles/lib.fettle", namesLib),
+      ("inventory.fettle", src(["group web", "  host a at \"10.0.0.1\""])),
+      ("main.fettle", src(["import roles.{web}", "", "apply web -> web()"])),
+    ]),
     "main.fettle:1:15 E0230 `web` is already a group (inventory.fettle:1)",
   )
 
 @test("a name imported from two modules is an error at the second import, and stands for the first")
 clashTwoImports()
   assertEq(
-    projectDiags(
-      [
-        ("a/x.fettle", src(["role web()", "  package \"a\""])),
-        ("b/x.fettle", src(["role web(n: int)", "  package \"b${n}\""])),
-        ("main.fettle", src(["import a.{web}", "import b.{web}", "", "apply all -> web()"])),
-      ]
-    ),
+    projectDiags([
+      ("a/x.fettle", src(["role web()", "  package \"a\""])),
+      ("b/x.fettle", src(["role web(n: int)", "  package \"b${n}\""])),
+      ("main.fettle", src(["import a.{web}", "import b.{web}", "", "apply all -> web()"])),
+    ]),
     "main.fettle:2:11 E0230 `web` is already imported from module `a` (line 1)",
   )
   assertEq(
@@ -178,9 +164,9 @@ shadowByParameter()
     "main.fettle:3:3 E0246 `port` is already a value (line 1)",
   )
   assertEq(
-    besideRoles(
-      ["import roles.{web}", "", "role r(web: string)", "  package web", "", "apply all -> web()"]
-    ),
+    besideRoles([
+      "import roles.{web}", "", "role r(web: string)", "  package web", "", "apply all -> web()"
+    ]),
     "main.fettle:3:8 E0246 `web` is already an imported role (line 1)",
   )
   assertEq(
@@ -199,12 +185,10 @@ shadowByBinding()
     "main.fettle:2:7 E0246 `name` is already bound here (line 1)",
   )
   assertEq(
-    diagsOf(
-      [
-        "role r(flag: bool)", "  val a = \"x\"", "  if flag", "    val a = \"y\"", "    package a",
-        "  package a"
-      ]
-    ),
+    diagsOf([
+      "role r(flag: bool)", "  val a = \"x\"", "  if flag", "    val a = \"y\"", "    package a",
+      "  package a"
+    ]),
     "main.fettle:4:9 E0246 `a` is already bound here (line 2)",
   )
   assertEq(
@@ -212,51 +196,43 @@ shadowByBinding()
     "main.fettle:2:7 E0246 `p` is already bound here (line 1)",
   )
   assertEq(
-    diagsOf(
-      [
-        "role r(p: string, ps: [string])",
-        "  for q in ps.map(p -> p + \"x\")",
-        "    package \"${q}${p}\"",
-      ]
-    ),
+    diagsOf([
+      "role r(p: string, ps: [string])",
+      "  for q in ps.map(p -> p + \"x\")",
+      "    package \"${q}${p}\"",
+    ]),
     "main.fettle:2:19 E0246 `p` is already bound here (line 1)",
   )
   assertEq(
-    diagsOf(
-      [
-        "role r(v: string)", "  match host.distro", "    Debian(v) ->", "      package \"p${v}\"",
-        "    _ ->", "      package v"
-      ]
-    ),
+    diagsOf([
+      "role r(v: string)", "  match host.distro", "    Debian(v) ->", "      package \"p${v}\"",
+      "    _ ->", "      package v"
+    ]),
     "main.fettle:3:12 E0246 `v` is already bound here (line 1)",
   )
   assertEq(
-    diagsOf(
-      [
-        "group web",
-        "  host a at \"10.0.0.1\"",
-        "",
-        "role r(n: string)",
-        "  package n",
-        "",
-        "apply web as web -> r(web.name)",
-      ]
-    ),
+    diagsOf([
+      "group web",
+      "  host a at \"10.0.0.1\"",
+      "",
+      "role r(n: string)",
+      "  package n",
+      "",
+      "apply web as web -> r(web.name)",
+    ]),
     "main.fettle:7:1 E0246 `web` is already a group (line 1)",
   )
 
 @test("bindings in blocks side by side share no scope")
 siblingBindings()
   assertEq(
-    diagsOf(
-      [
-        "role r(ps: [string], qs: [string])",
-        "  for p in ps",
-        "    package p",
-        "  for p in qs",
-        "    package p",
-      ]
-    ),
+    diagsOf([
+      "role r(ps: [string], qs: [string])",
+      "  for p in ps",
+      "    package p",
+      "  for p in qs",
+      "    package p",
+    ]),
     "",
   )
 
@@ -271,39 +247,31 @@ neverSuggestsItself()
     "main.fettle:4:1 E0201 there is no group or host `web` []",
   )
 
-@test(
-  "a name written with `-` is one error saying what a name holds, and the lines after still read"
-)
+@test("a name written with `-` is one error saying what a name holds, and the lines after still read")
 hyphenatedName()
   assertEq(
     syntaxOf("group web\n  host web-dev at \"203.0.113.10\"\n"),
     "t.fettle:2:8 E0152 a name cannot contain `-`: `web-dev`",
   )
-  val one = parseSource(
-    "t.fettle",
-    "group web\n  host web-dev at \"203.0.113.10\"\n",
-  ).diagnostics(0)
+  val one =
+    parseSource("t.fettle", "group web\n  host web-dev at \"203.0.113.10\"\n").diagnostics(0)
   assertEq(one.help, "a name is letters, digits and `_`, beginning with a letter or `_`: `web_dev`")
   assertEq(
-    diagsOf(
-      [
-        "group web",
-        "  host web-dev at \"203.0.113.10\"",
-        "  host web-prod-2 at \"203.0.113.11\"",
-        "",
-        "role r()",
-        "  package \"p\"",
-        "",
-        "apply web-dev -> r()",
-        "apply web-prod-2 -> r()",
-      ]
-    ),
+    diagsOf([
+      "group web",
+      "  host web-dev at \"203.0.113.10\"",
+      "  host web-prod-2 at \"203.0.113.11\"",
+      "",
+      "role r()",
+      "  package \"p\"",
+      "",
+      "apply web-dev -> r()",
+      "apply web-prod-2 -> r()",
+    ]),
     "main.fettle:2:8 E0152 a name cannot contain `-`: `web-dev`\nmain.fettle:3:8 E0152 a name cannot contain `-`: `web-prod-2`",
   )
 
-@test(
-  "a name written with `-` is refused in every naming position, and where only a target has one"
-)
+@test("a name written with `-` is refused in every naming position, and where only a target has one")
 hyphenatedNamePositions()
   assertEq(
     syntaxOf("group web-servers\n"),
@@ -323,12 +291,10 @@ hyphenatedNamePositions()
     "t.fettle:1:9 E0152 a name cannot contain `-`: `web-1`",
   )
   assertEq(
-    diagsOf(
-      [
-        "group web", "  host a at \"10.0.0.1\"", "", "role r()", "  package \"p\"", "",
-        "apply web-1 -> r()"
-      ]
-    ),
+    diagsOf([
+      "group web", "  host a at \"10.0.0.1\"", "", "role r()", "  package \"p\"", "",
+      "apply web-1 -> r()"
+    ]),
     "main.fettle:7:7 E0152 a name cannot contain `-`: `web-1`\nmain.fettle:7:1 E0201 there is no group or host `web-1`",
   )
 
@@ -342,11 +308,9 @@ subtractionIsNoName()
 @test("a host line that does not parse is one error, and the group's other hosts still read")
 badHostLine()
   assertEq(
-    diagsOf(
-      [
-        "group web", "  host a \"10.0.0.1\"", "  host b at \"10.0.0.2\"", "", "role r()",
-        "  package \"p\"", "", "apply b -> r()"
-      ]
-    ),
+    diagsOf([
+      "group web", "  host a \"10.0.0.1\"", "  host b at \"10.0.0.2\"", "", "role r()",
+      "  package \"p\"", "", "apply b -> r()"
+    ]),
     "main.fettle:2:10 E0150 expected `at`, found a string",
   )

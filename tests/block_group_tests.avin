@@ -58,15 +58,13 @@ loopFires()
 @test("a loop's group: `after` waits for every member")
 loopAfter()
   assertEq(
-    links(
-      [
-        "role r()",
-        "  val confs = for n in [\"a\", \"b\"]",
-        "    file \"/srv/$n\"",
-        "  file \"/etc/z\"",
-        "    after confs",
-      ],
-    ),
+    links([
+      "role r()",
+      "  val confs = for n in [\"a\", \"b\"]",
+      "    file \"/srv/$n\"",
+      "  file \"/etc/z\"",
+      "    after confs",
+    ]),
     [
       "file /srv/a -> file /etc/z: `after` says so",
       "file /srv/b -> file /etc/z: `after` says so",
@@ -76,16 +74,14 @@ loopAfter()
 @test("a loop's group: a role call may come after it")
 loopAfterCall()
   assertEq(
-    links(
-      [
-        "role site()",
-        "  file \"/etc/z\"",
-        "role r()",
-        "  val confs = for n in [\"a\", \"b\"]",
-        "    file \"/srv/$n\"",
-        "  site() after confs",
-      ],
-    ),
+    links([
+      "role site()",
+      "  file \"/etc/z\"",
+      "role r()",
+      "  val confs = for n in [\"a\", \"b\"]",
+      "    file \"/srv/$n\"",
+      "  site() after confs",
+    ]),
     [
       "file /srv/a -> file /etc/z: `after` says so",
       "file /srv/b -> file /etc/z: `after` says so",
@@ -98,7 +94,8 @@ loopEmpty()
   val lines = [
     "role r()", "  val none_ = []", "  val confs = for n in none_", "    file \"/T/$n\"",
     "  file \"/T/z\"", "    after confs",
-  ] ++ noting("reload", "confs")
+  ]
+    ++ noting("reload", "confs")
   val a = applyLines(dir, lines)
   assertEq(a.failed, 0)
   assertEq(fs.exists(s"$dir/z"), true)
@@ -109,19 +106,17 @@ loopEmpty()
 @test("a loop's group: an inner loop's resources and an `if`'s are the outer loop's too")
 loopNested()
   assertEq(
-    links(
-      [
-        "role r()",
-        "  val all = for a in [\"x\", \"y\"]",
-        "    val inner = for b in [1, 2]",
-        "      if a == \"x\" || b == 2",
-        "        file \"/srv/$a$b\"",
-        "    service \"$a\"",
-        "      on inner -> restart",
-        "  service \"z\"",
-        "    on all -> restart",
-      ],
-    ),
+    links([
+      "role r()",
+      "  val all = for a in [\"x\", \"y\"]",
+      "    val inner = for b in [1, 2]",
+      "      if a == \"x\" || b == 2",
+      "        file \"/srv/$a$b\"",
+      "    service \"$a\"",
+      "      on inner -> restart",
+      "  service \"z\"",
+      "    on all -> restart",
+    ]),
     [
       "file /srv/x1, file /srv/x2 -> service x restart",
       "file /srv/y2 -> service y restart",
@@ -132,15 +127,13 @@ loopNested()
 @test("a loop's group holds a role's resources, a `once` block's and a `try`'s, each once")
 loopHolds()
   assertEq(
-    links(
-      [
-        "role site(n: string)", "  directory \"/srv\"", "  val own = for x in [\"a\"]",
-        "    file \"/srv/$n$x\"", "  service \"$n\"", "    on own -> restart", "role r()",
-        "  val all = for n in [\"p\"]", "    site(n)", "    once", "      file \"/etc/once\"",
-        "    try", "      file \"/etc/tried\"", "    always", "      file \"/etc/always\"",
-        "    directory \"/srv\"", "  service \"z\"", "    on all -> restart",
-      ],
-    ).filter(l -> l.contains("restart")),
+    links([
+      "role site(n: string)", "  directory \"/srv\"", "  val own = for x in [\"a\"]",
+      "    file \"/srv/$n$x\"", "  service \"$n\"", "    on own -> restart", "role r()",
+      "  val all = for n in [\"p\"]", "    site(n)", "    once", "      file \"/etc/once\"",
+      "    try", "      file \"/etc/tried\"", "    always", "      file \"/etc/always\"",
+      "    directory \"/srv\"", "  service \"z\"", "    on all -> restart",
+    ]).filter(l -> l.contains("restart")),
     [
       "file /srv/pa -> service p restart",
       "directory /srv, file /srv/pa, service p, file /etc/once, file /etc/tried -> service z restart",
@@ -149,34 +142,28 @@ loopHolds()
 
 @test("a loop's group: in each section of a `try`, for what the section holds itself")
 loopInSections()
-  val text = graphText(
-    [
-      "role r()", "  before", "    val b = for n in [1, 2]", "      file \"/b$n\"",
-      "    service \"b\"", "      on b -> restart", "  try", "    val t = for n in [1, 2]",
-      "      file \"/t$n\"", "    service \"t\"", "      on t -> restart", "  rescue",
-      "    val s = for n in [1, 2]", "      file \"/s$n\"", "    service \"s\"",
-      "      on s -> restart", "  always", "    val a = for n in [1, 2]", "      file \"/a$n\"",
-      "    service \"a\"", "      on a -> restart",
-    ],
-  )
+  val text = graphText([
+    "role r()", "  before", "    val b = for n in [1, 2]", "      file \"/b$n\"",
+    "    service \"b\"", "      on b -> restart", "  try", "    val t = for n in [1, 2]",
+    "      file \"/t$n\"", "    service \"t\"", "      on t -> restart", "  rescue",
+    "    val s = for n in [1, 2]", "      file \"/s$n\"", "    service \"s\"",
+    "      on s -> restart", "  always", "    val a = for n in [1, 2]", "      file \"/a$n\"",
+    "    service \"a\"", "      on a -> restart",
+  ])
   for w in ["b", "t", "s", "a"]
     assert(text.contains(s"file /${w}1, file /${w}2 -> service $w restart"))
 
 @test("a loop's group declared outside a section cannot be named in it (E0493)")
 loopOutsideSection()
   assertEq(
-    said(
-      [
-        "role r()", "  val confs = for n in [1, 2]", "    file \"/$n\"", "  try", "    file \"/t\"",
-        "  rescue", "    file \"/r\"", "      after confs",
-      ],
-    ).map(l -> l.split(" ").take(2).mkString(" ")),
+    said([
+      "role r()", "  val confs = for n in [1, 2]", "    file \"/$n\"", "  try", "    file \"/t\"",
+      "  rescue", "    file \"/r\"", "      after confs",
+    ]).map(l -> l.split(" ").take(2).mkString(" ")),
     ["main.fettle:8:13 E0493"],
   )
 
-@test(
-  "a loop's group: where a member fails, the action stays pending and what is after it is skipped"
-)
+@test("a loop's group: where a member fails, the action stays pending and what is after it is skipped")
 loopFails()
   val dir = scratchDir("loop-fails")
   val lines = [
@@ -187,7 +174,8 @@ loopFails()
     "      creates = \"/T/$n\"",
     "  file \"/T/z\"",
     "    after confs",
-  ] ++ noting("reload", "confs")
+  ]
+    ++ noting("reload", "confs")
   val a = applyLines(dir, lines)
   assertEq(a.failed, 1)
   assertEq(fs.exists(s"$dir/a"), true)
@@ -202,46 +190,38 @@ loopFails()
 @test("a block's group: `on` may name one bound later, also from inside the block's own role")
 groupLater()
   assertEq(
-    links(
-      [
-        "role r()",
-        "  service \"z\"",
-        "    on confs, extra -> restart",
-        "  val confs = for n in [1, 2]",
-        "    file \"/$n\"",
-        "  val extra = if host.name == \"web1\"",
-        "    file \"/x\"",
-      ],
-    ),
+    links([
+      "role r()",
+      "  service \"z\"",
+      "    on confs, extra -> restart",
+      "  val confs = for n in [1, 2]",
+      "    file \"/$n\"",
+      "  val extra = if host.name == \"web1\"",
+      "    file \"/x\"",
+    ]),
     ["file /1, file /2, file /x -> service z restart; runs after `file /x`"],
   )
 
 @test("a block's group: `after` names only one bound before it (E0201)")
 groupAfterLater()
   assertEq(
-    said(
-      [
-        "role r()", "  file \"/z\"", "    after confs", "  val confs = for n in [1, 2]",
-        "    file \"/$n\"",
-      ],
-    ),
+    said([
+      "role r()", "  file \"/z\"", "    after confs", "  val confs = for n in [1, 2]",
+      "    file \"/$n\"",
+    ]),
     ["main.fettle:3:11 E0201 there is no value `confs`"],
   )
 
 @test("a loop's group whose own resource is triggered by it is E0405")
 groupOnItself()
   assertEq(
-    graphText(
-      [
-        "role r()", "  val all = for n in [\"a\"]", "    service n", "      on all -> restart",
-      ],
-    ),
+    graphText([
+      "role r()", "  val all = for n in [\"a\"]", "    service n", "      on all -> restart",
+    ]),
     "main.fettle:4:7 E0405 `service a` triggers its own `restart`",
   )
 
-@test(
-  "a group's name: refused where it is bound already (E0246), and free to be the loop variable's too"
-)
+@test("a group's name: refused where it is bound already (E0246), and free to be the loop variable's too")
 groupShadows()
   for s in [
     ["  val n = for m in [1, 2]", "    file \"/$m\""],
@@ -251,12 +231,10 @@ groupShadows()
     assertEq(found.length, 1)
     assert(found.head.contains("E0246 `n` is already bound here (line 2)"))
   assertEq(
-    links(
-      [
-        "role r()", "  val n = for n in [1, 2]", "    file \"/$n\"", "  service \"z\"",
-        "    on n -> restart",
-      ],
-    ),
+    links([
+      "role r()", "  val n = for n in [1, 2]", "    file \"/$n\"", "  service \"z\"",
+      "    on n -> restart",
+    ]),
     ["file /1, file /2 -> service z restart"],
   )
 
@@ -281,32 +259,30 @@ ifGroup()
 @test("an `if` or a `match` that reads as a value is one still, a role call in it a group")
 ifValue()
   assertEq(
-    links(
-      [
-        "role a()",
-        "  file \"/a\"",
-        "role b()",
-        "  file \"/b\"",
-        "role r()",
-        "  val name = if host.name == \"web1\"",
-        "    val x = \"z\"",
-        "    x",
-        "  else",
-        "    \"y\"",
-        "  val other = match name",
-        "    \"z\" -> \"w\"",
-        "    _ -> name",
-        "  val part = if name == \"z\"",
-        "    a()",
-        "  else",
-        "    b()",
-        "  val alone = if name == \"z\"",
-        "    b()",
-        "  service \"$name$other\"",
-        "    on part -> restart",
-        "    on alone -> restart",
-      ],
-    ),
+    links([
+      "role a()",
+      "  file \"/a\"",
+      "role b()",
+      "  file \"/b\"",
+      "role r()",
+      "  val name = if host.name == \"web1\"",
+      "    val x = \"z\"",
+      "    x",
+      "  else",
+      "    \"y\"",
+      "  val other = match name",
+      "    \"z\" -> \"w\"",
+      "    _ -> name",
+      "  val part = if name == \"z\"",
+      "    a()",
+      "  else",
+      "    b()",
+      "  val alone = if name == \"z\"",
+      "    b()",
+      "  service \"$name$other\"",
+      "    on part -> restart",
+      "    on alone -> restart",
+    ]),
     [
       "file /a -> service zw restart", "file /b -> service zw restart",
     ],
@@ -340,59 +316,51 @@ matchGroup()
 
 @test("an `as` block's group, and a role called in a value inside one keeps its user")
 asGroup()
-  val text = graphText(
-    [
-      "role a()",
-      "  file \"/a\"",
-      "role r()",
-      "  val mine = as \"app\"",
-      "    file \"/b\"",
-      "    val part = if true then a() else a()",
-      "    service \"y\"",
-      "      on part -> restart",
-      "  service \"z\"",
-      "    on mine -> restart",
-    ],
-  )
+  val text = graphText([
+    "role a()",
+    "  file \"/a\"",
+    "role r()",
+    "  val mine = as \"app\"",
+    "    file \"/b\"",
+    "    val part = if true then a() else a()",
+    "    service \"y\"",
+    "      on part -> restart",
+    "  service \"z\"",
+    "    on mine -> restart",
+  ])
   assert(text.contains("file \"/a\" as \"app\""))
   assert(text.contains("file /b, file /a, service y -> service z restart"))
 
 @test("a name bound inside a block: `on` and `after` say to name the block (E0201)")
 endedNames()
-  help(lines: Vector[string]) -> Vector[string] = checkProject(
-    projectOf([("main.fettle", src(["role r()"] ++ lines))])
-  ).filter(d -> d.code == "E0201").map(d -> s"${d.message}; ${d.help}")
+  help(lines: Vector[string]) -> Vector[string] = checkProject(projectOf([
+    ("main.fettle", src(["role r()"] ++ lines)),
+  ])).filter(d -> d.code == "E0201").map(d -> s"${d.message}; ${d.help}")
   assertEq(
-    help(
-      [
-        "  for n in [1, 2]", "    if n == 1", "      val conf = file \"/$n\"", "        after conf",
-        "  service \"z\"", "    on conf -> restart",
-      ],
-    ),
+    help([
+      "  for n in [1, 2]", "    if n == 1", "      val conf = file \"/$n\"", "        after conf",
+      "  service \"z\"", "    on conf -> restart",
+    ]),
     [
       "there is no value `conf`; did you mean `none`?",
       "there is no value `conf`; `conf` is bound in the `for` on line 2 and ends with it: name the whole block, `val all = for …`, and write `on all`",
     ],
   )
   assertEq(
-    help(
-      [
-        "  val confs = for n in [1, 2]", "    val conf = file \"/$n\"", "  file \"/z\"",
-        "    after conf", "  service \"z\"", "    on confs -> restart",
-      ],
-    ),
+    help([
+      "  val confs = for n in [1, 2]", "    val conf = file \"/$n\"", "  file \"/z\"",
+      "    after conf", "  service \"z\"", "    on confs -> restart",
+    ]),
     [
       "there is no value `conf`; `conf` is bound in the `for` on line 2 and ends with it: write `after confs` for all that block declares",
     ],
   )
   // In a loop, a name an `if` beside it bound.
   assertEq(
-    help(
-      [
-        "  for n in [1, 2]", "    if n == 1", "      val conf = file \"/$n\"", "    file \"/z$n\"",
-        "      after conf",
-      ],
-    ),
+    help([
+      "  for n in [1, 2]", "    if n == 1", "      val conf = file \"/$n\"", "    file \"/z$n\"",
+      "      after conf",
+    ]),
     [
       "there is no value `conf`; `conf` is bound in the `if` on line 3 and ends with it: name the whole block, `val all = if …`, and write `after all`",
     ],
@@ -401,21 +369,19 @@ endedNames()
 @test("resources under a pattern that takes values apart are E0555, and `_` is no name")
 groupPattern()
   assertEq(
-    said(
-      [
-        "role a()",
-        "  file \"/a\"",
-        "role r()",
-        "  val (a1, b1) = for n in [1, 2]",
-        "    file \"/$n\"",
-        "  val (a2, b2) = file \"/x\"",
-        "  val (a3, b3) = once",
-        "    file \"/y\"",
-        "  val (a4, b4) = a() after a2",
-        "  val _ = for n in [3, 4]",
-        "    file \"/$n\"",
-      ],
-    ),
+    said([
+      "role a()",
+      "  file \"/a\"",
+      "role r()",
+      "  val (a1, b1) = for n in [1, 2]",
+      "    file \"/$n\"",
+      "  val (a2, b2) = file \"/x\"",
+      "  val (a3, b3) = once",
+      "    file \"/y\"",
+      "  val (a4, b4) = a() after a2",
+      "  val _ = for n in [3, 4]",
+      "    file \"/$n\"",
+    ]),
     [
       "main.fettle:4:7 E0555 a group of resources cannot be taken apart by a pattern",
       "main.fettle:6:7 E0555 a resource cannot be taken apart by a pattern",
@@ -427,12 +393,10 @@ groupPattern()
 @test("a group is no value: it has no fields and stands in no text")
 groupNoValue()
   assertEq(
-    said(
-      [
-        "role r()", "  val confs = for n in [1, 2]", "    file \"/$n\"", "  file \"/z\"",
-        "    content = confs.path",
-      ],
-    ).length,
+    said([
+      "role r()", "  val confs = for n in [1, 2]", "    file \"/$n\"", "  file \"/z\"",
+      "    content = confs.path",
+    ]).length,
     1,
   )
 
@@ -451,28 +415,25 @@ groupInResource()
     assertEq(said(["role r()", "  file \"/z\""] ++ s), [s"main.fettle:3:5 $refused"])
     // In the block of a resource of the program's own kind too.
     assertEq(
-      said(
-        [
+      said([
           "kind own(title: string)", "  probe = cmd\"true\"", "  ok = true",
           "  apply = cmd\"true\"", "  show = \"x\"", "role r()", "  own \"/z\"",
-        ] ++ s
-      ),
+        ]
+        ++ s),
       [s"main.fettle:8:5 $refused"],
     )
 
 @test("a `for` that yields is a value, and a `for` with neither `yield` nor a block says so")
 forValue()
   assertEq(
-    said(
-      [
-        "role r()",
-        "  val names = for n in [1, 2] if n > 1 yield \"/$n\"",
-        "  val confs = for n in names",
-        "    file n",
-        "  service \"z\"",
-        "    on confs -> restart",
-      ],
-    ),
+    said([
+      "role r()",
+      "  val names = for n in [1, 2] if n > 1 yield \"/$n\"",
+      "  val confs = for n in names",
+      "    file n",
+      "  service \"z\"",
+      "    on confs -> restart",
+    ]),
     [],
   )
   assertEq(
@@ -482,28 +443,26 @@ forValue()
 
 @test("fmt prints a named block as written")
 groupFmt()
-  val text = src(
-    [
-      "role r()",
-      "  val confs = for (k, v) in [(1, 2)]",
-      "    file \"/$k$v\"",
-      "",
-      "  val part = if a",
-      "    file \"/a\"",
-      "  else if b",
-      "    file \"/b\"",
-      "  else",
-      "    file \"/c\"",
-      "  val some = match x",
-      "    1 ->",
-      "      file \"/m\"",
-      "    _ ->",
-      "  /* As the app. */",
-      "  val mine = as \"app\"",
-      "    file \"/n\"",
-      "  val _ = for x in xs",
-      "    file x",
-      "  val (p, q) = file \"/x\"",
-    ],
-  )
+  val text = src([
+    "role r()",
+    "  val confs = for (k, v) in [(1, 2)]",
+    "    file \"/$k$v\"",
+    "",
+    "  val part = if a",
+    "    file \"/a\"",
+    "  else if b",
+    "    file \"/b\"",
+    "  else",
+    "    file \"/c\"",
+    "  val some = match x",
+    "    1 ->",
+    "      file \"/m\"",
+    "    _ ->",
+    "  /* As the app. */",
+    "  val mine = as \"app\"",
+    "    file \"/n\"",
+    "  val _ = for x in xs",
+    "    file x",
+    "  val (p, q) = file \"/x\"",
+  ])
   assertEq(reformat(text), text)

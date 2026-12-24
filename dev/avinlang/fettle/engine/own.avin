@@ -67,12 +67,14 @@ notInstalledNote(program: Option[string]) -> string = program match
 // docker to start)`, or `(waits for services docker and containerd to start)` (decision 296).
 waitsNote(services: Vector[string]) -> string =
   if services.length == 1 then s"(waits for service ${services(0)} to start)"
-  else s"(waits for services ${services.take(services.length - 1).mkString(", ")} and ${services.last} to start)"
+  else
+    s"(waits for services ${services.take(services.length - 1).mkString(", ")} and ${services.last} to start)"
 
 // Why a resource whose probe exited `code` (126 or 127) with `stderr` cannot go on; the error output
 // of a probe given a secret is withheld, as an `apply`'s is.
 private unrunnable(code: int, stderr: string, secret: Option[string]) -> string =
-  if secret.isDefined then s"its probe could not be run (status $code): (not shown: the probe reads a secret)"
+  if secret.isDefined
+    s"its probe could not be run (status $code): (not shown: the probe reads a secret)"
   else s"its probe could not be run (status $code): ${stderr.trim}"
 
 // `text` with each occurrence of `secret`, the text of the secret a probe was given, as `(secret)`: a
@@ -83,21 +85,18 @@ withheld(text: string, secret: Option[string]) -> string = secret match
 
 class OwnKindProvider(val kinds: OwnKinds): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    if node.user.nonEmpty and not ctx.root then return Err(
-      s"running as `${node.user}` needs a root login"
-    )
+    if node.user.nonEmpty and not ctx.root
+      return Err(s"running as `${node.user}` needs a root login")
     val c = kinds.probe(node)?
     val line = commandLine(c, node.user)?
     c match
       CommandV(_, _, None, _) -> Ok([Shell(line)])
       CommandV(_, _, Some(StrV(t)), _) -> Ok([Shell(s"printf '%s' ${quote(t)?} | $line")])
       // A secret is read from the probe script's own input, never written into its text (decision 269).
-      CommandV(_, _, Some(SecretV(source, parts)), _) -> Ok(
-        [Fed(line, ctx.secretOf(SecretV(source, parts))?)]
-      )
-      CommandV(_, _, Some(other), _) -> Err(
-        s"a command's standard input is a string, not `${other.shown}`"
-      )
+      CommandV(_, _, Some(SecretV(source, parts)), _) ->
+        Ok([Fed(line, ctx.secretOf(SecretV(source, parts))?)])
+      CommandV(_, _, Some(other), _) ->
+        Err(s"a command's standard input is a string, not `${other.shown}`")
       other -> Err(s"its `probe` is `${other.shown}`, not a command")
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
@@ -163,16 +162,14 @@ class OwnKindProvider(val kinds: OwnKinds): Provider
 
   // An action the kind declares runs its command as one step, whatever the probe found.
   override action(node: Node, action: string, ctx: Context) -> Result[Vector[Step], string]
-    if node.user.nonEmpty and not ctx.root then return Err(
-      s"running as `${node.user}` needs a root login"
-    )
+    if node.user.nonEmpty and not ctx.root
+      return Err(s"running as `${node.user}` needs a root login")
     commandStep(kinds.action(node, action)?, node, ctx)
 
   // The text of the secret `node`'s kind's probe takes on its standard input, if it takes one.
   private probeSecret(node: Node, ctx: Context) -> Option[string] = kinds.probe(node) match
-    Ok(
-      CommandV(_, _, Some(SecretV(source, parts)), _)
-    ) -> ctx.secretOf(SecretV(source, parts)).toOption
+    Ok(CommandV(_, _, Some(SecretV(source, parts)), _)) ->
+      ctx.secretOf(SecretV(source, parts)).toOption
     _ -> None
 
   // The step that runs `c`, the command of `apply` or of an action, as `node`'s user.

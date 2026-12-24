@@ -17,9 +17,7 @@ private val systems: Vector[string] = [
 ]
 
 // The recorded output of the facts script `tests/fixtures/facts/<name>.txt`, parsed, as JSON.
-recorded(name: string) -> string = fs.readText(
-  s"tests/fixtures/facts/$name.txt"
-).mapErr(e -> e.message).flatMap(t -> parseFacts(t)) match
+recorded(name: string) -> string = fs.readText(s"tests/fixtures/facts/$name.txt").mapErr(e -> e.message).flatMap(t -> parseFacts(t)) match
   Ok(f) -> factsJson(f)
   Err(e) -> s"error: $e"
 
@@ -37,9 +35,8 @@ debianWith(changed: Vector[string], dropped: Vector[string] = []) -> Vector[stri
     "os-release.VERSION_ID=\"12\""
   ]
   val keyOf = (l: string) -> l.slice(0, l.indexOf('='))
-  base.filter(
-    l -> not dropped.contains(keyOf(l)) and not changed.exists(c -> keyOf(c) == keyOf(l))
-  ) ++ changed
+  base.filter(l ->
+    not dropped.contains(keyOf(l)) and not changed.exists(c -> keyOf(c) == keyOf(l))) ++ changed
 
 @test("recorded facts of each supported system parse into typed facts")
 recordedFacts()
@@ -57,30 +54,29 @@ jsonRoundTrip()
   for name in systems
     val f = parseFacts(fs.readText(s"tests/fixtures/facts/$name.txt").getOrElse("")).ok.get
     assertEq(readFacts(factsJson(f)), Ok(f))
-  val odd = Facts(
-    "Linux", "Other", "nixos", "Amd64", "Systemd", 1, 0, "hôte \"日本\" \\ \n", "", false
-  )
+  val odd =
+    Facts("Linux", "Other", "nixos", "Amd64", "Systemd", 1, 0, "hôte \"日本\" \\ \n", "", false)
   assertEq(readFacts(factsJson(odd)), Ok(odd))
 
 @test("other distributions are `Other` with their id")
 otherDistros()
   assertEq(
-    factsOf(
-      debianWith(["os-release.ID=nixos", "os-release.VERSION_ID=\"24.05\""])
-    ).contains("\"distro\": \"Other\", \"version\": \"nixos\""),
+    factsOf(debianWith([
+      "os-release.ID=nixos",
+      "os-release.VERSION_ID=\"24.05\"",
+    ])).contains("\"distro\": \"Other\", \"version\": \"nixos\""),
     true,
   )
   assertEq(
-    factsOf(
-      debianWith(["os-release.ID=\"linuxmint\""])
-    ).contains("\"version\": \"linuxmint\""),
+    factsOf(debianWith(["os-release.ID=\"linuxmint\""])).contains("\"version\": \"linuxmint\""),
     true,
   )
   assertEq(factsOf(debianWith(["os-release.ID=Debian"])).contains("\"distro\": \"Debian\""), true)
   assertEq(
-    factsOf(
-      debianWith(["kernel=FreeBSD", "machine=amd64"], ["os-release.ID", "os-release.VERSION_ID"])
-    ).contains("\"os\": \"FreeBsd\", \"distro\": \"Other\", \"version\": \"freebsd\""),
+    factsOf(debianWith(
+      ["kernel=FreeBSD", "machine=amd64"],
+      ["os-release.ID", "os-release.VERSION_ID"],
+    )).contains("\"os\": \"FreeBsd\", \"distro\": \"Other\", \"version\": \"freebsd\""),
     true,
   )
 
@@ -92,20 +88,16 @@ suseAndArch()
     ("sles", "15.7"),
     ("sles_sap", "15.7"),
   ]
-    assert(
-      factsOf(
-        debianWith([s"os-release.ID=\"$id\"", s"os-release.VERSION_ID=\"$version\""])
-      ).contains(s"\"distro\": \"Suse\", \"version\": \"$version\"")
-    )
-  assert(
-    factsOf(debianWith(["os-release.ID=archarm"], ["os-release.VERSION_ID"])).contains(
-      "\"distro\": \"Arch\", \"version\": \"\""
-    )
-  )
+    assert(factsOf(debianWith([
+      s"os-release.ID=\"$id\"",
+      s"os-release.VERSION_ID=\"$version\"",
+    ])).contains(s"\"distro\": \"Suse\", \"version\": \"$version\""))
+  assert(factsOf(debianWith(
+    ["os-release.ID=archarm"],
+    ["os-release.VERSION_ID"],
+  )).contains("\"distro\": \"Arch\", \"version\": \"\""))
   // A read-only system updated as a whole, which `zypper install` cannot change, is not one of them.
-  assert(
-    factsOf(debianWith(["os-release.ID=opensuse-microos"])).contains("\"distro\": \"Other\"")
-  )
+  assert(factsOf(debianWith(["os-release.ID=opensuse-microos"])).contains("\"distro\": \"Other\""))
 
 @test("os-release values are unquoted as the format says")
 osReleaseQuoting()
@@ -114,9 +106,9 @@ osReleaseQuoting()
     true,
   )
   assertEq(
-    factsOf(
-      debianWith(["os-release.ID=\"a\\\"b\\\\c\\$d\\`e\\qf\""])
-    ).contains("\"version\": \"a\\\"b\\\\c$d`e\\\\qf\""),
+    factsOf(debianWith([
+      "os-release.ID=\"a\\\"b\\\\c\\$d\\`e\\qf\"",
+    ])).contains("\"version\": \"a\\\"b\\\\c$d`e\\\\qf\""),
     true,
   )
   assertEq(
@@ -184,12 +176,10 @@ brokenFacts()
     "error: the Fedora version `rawhide` is not a whole number",
   )
   assertEq(
-    factsOf(
-      [
-        "kernel=Darwin", "machine=arm64", "hostname=h", "user=u", "uid=0", "cpus=1", "memory=1",
-        "init=launchd"
-      ]
-    ),
+    factsOf([
+      "kernel=Darwin", "machine=arm64", "hostname=h", "user=u", "uid=0", "cpus=1", "memory=1",
+      "init=launchd"
+    ]),
     "error: the facts have no `macos` version",
   )
 
@@ -227,15 +217,13 @@ showingFacts()
   val a = parseFacts(fs.readText("tests/fixtures/facts/arch.txt").getOrElse("")).ok.get
   assertEq(showFacts(a).split('\n')(1), "distro           Arch")
   assertEq(
-    showFacts(
-      Facts("Linux", "Other", "nixos", "Amd64", "Systemd", 1, 1, "h", "u", false)
-    ).split('\n')(1),
+    showFacts(Facts(
+      "Linux", "Other", "nixos", "Amd64", "Systemd", 1, 1, "h", "u", false
+    )).split('\n')(1),
     "distro           Other(nixos)",
   )
 
-@test(
-  "a recording without a `packages=` line holds no packages fact, one with an empty line holds none installed"
-)
+@test("a recording without a `packages=` line holds no packages fact, one with an empty line holds none installed")
 packagesRecorded()
   val text = fs.readText("tests/fixtures/facts/debian12.txt").getOrElse("")
   val old = parseFacts(text).ok.get
@@ -264,9 +252,7 @@ gatheringLocally()
   assertEq(f.kernel.nonEmpty, true)
   assertEq(f.missing.isEmpty, true)
   assertEq(
-    f.interfaces.find(i -> i.name == "lo0").flatMap(i -> i.ipv4.headOption).map(
-      a -> s"${a.ip}/${a.prefix}"
-    ),
+    f.interfaces.find(i -> i.name == "lo0").flatMap(i -> i.ipv4.headOption).map(a -> s"${a.ip}/${a.prefix}"),
     Some("127.0.0.1/8"),
   )
   val root = f.mounts.find(m -> m.path == "/").get
@@ -291,9 +277,7 @@ factsCommand()
   assertEq(factsJson(f) + "\n", text)
   assertEq(factsText(["--local"]).getOrElse("").startsWith("os               Darwin\n"), true)
 
-@test(
-  "fettle facts refuses a missing host, two hosts, a host with --local and arguments it does not know"
-)
+@test("fettle facts refuses a missing host, two hosts, a host with --local and arguments it does not know")
 factsCommandErrors()
   assertEq(failure([]), "2 fettle: facts needs a host, or --local")
   assertEq(failure(["--json"]), "2 fettle: facts needs a host, or --local")
@@ -311,9 +295,11 @@ factsCommandUnreachable()
   val port = l.port()
   _ = l.close()
   assertEq(
-    failure(
-      [s"nobody@127.0.0.1:$port", "--ssh-config", "/dev/null"]
-    ).startsWith(s"1 fettle: ssh nobody@127.0.0.1:$port: cannot connect"),
+    failure([
+      s"nobody@127.0.0.1:$port",
+      "--ssh-config",
+      "/dev/null",
+    ]).startsWith(s"1 fettle: ssh nobody@127.0.0.1:$port: cannot connect"),
     true,
   )
   assertEq(failure(["nobody@h:0"]), "1 fettle: `nobody@h:0`: `0` is not a TCP port")

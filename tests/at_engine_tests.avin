@@ -42,16 +42,14 @@ private class Here(
       change: bool,
       faulted: Option[string],
       lent: Vector[Pending],
-  ) -> Result[Engine, TransportError] = Ok(
-    Engine(
-      LocalTransport(),
-      testContext(),
-      s"$dir/state-$target/pending-for/$host",
-      k -> builtinProvider(k),
-      faulted = faulted,
-      lent = lent,
-    )
-  )
+  ) -> Result[Engine, TransportError] = Ok(Engine(
+    LocalTransport(),
+    testContext(),
+    s"$dir/state-$target/pending-for/$host",
+    k -> builtinProvider(k),
+    faulted = faulted,
+    lent = lent,
+  ))
 
 private data AtRun(plans: Vector[HostPlan], applied: Vector[HostApplied])
 
@@ -65,9 +63,11 @@ private atRun(
     down: Vector[string] = [],
     apply: bool = true,
 ) -> AtRun
-  val inventory = ["", "group lb"] ++ ["lb1", "lb2"].filter(h -> not hosts.contains(h)).map(
-    h -> s"  host $h at \"203.0.113.10\""
-  ) ++ ["group web"] ++ hosts.map(h -> s"  host $h at \"203.0.113.11\"") ++ ["", "apply web -> r()"]
+  val inventory = ["", "group lb"]
+    ++ ["lb1", "lb2"].filter(h -> not hosts.contains(h)).map(h -> s"  host $h at \"203.0.113.10\"")
+    ++ ["group web"]
+    ++ hosts.map(h -> s"  host $h at \"203.0.113.11\"")
+    ++ ["", "apply web -> r()"]
   val p = projectOf([("main.fettle", src(lines.map(l -> l.replace("/T", dir)) ++ inventory))])
   assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
   val (board, turns) = (OnceBoard(), Turns())
@@ -104,9 +104,8 @@ private atHost(
       place = place,
       others = Some(Here(dir, name, place, turns, down)),
     )
-    engine.draft(name, facts("debian12"), e.graph).map(d -> (engine, d)).mapErr(
-      why -> Unplanned(name, NotPlanned, why)
-    )
+    engine.draft(name, facts("debian12"), e.graph).map(d -> (engine, d)).mapErr(why ->
+      Unplanned(name, NotPlanned, why))
   hostStages(name, None, board, place, draft, () ->
     turns.giveAll(place)
     _ = t.close())
@@ -133,9 +132,14 @@ private stepAt(indent: string, name: string) -> Vector[string] = [
 @test("at apply: a block runs at its place in the order, both hosts are named, a replan is clean")
 atOrder()
   val dir = scratchDir("at-order")
-  val lines = ["role r()"] ++ stepAt("  ", "one") ++ ["  at lb1"] ++ stepAt("    ", "two") ++ stepAt(
-    "  ", "three",
-  )
+  val lines = ["role r()"]
+    ++ stepAt("  ", "one")
+    ++ ["  at lb1"]
+    ++ stepAt("    ", "two")
+    ++ stepAt(
+      "  ",
+      "three",
+    )
   val r = atRun(dir, ["web1"], lines)
   assertEq(logAt(dir), ["one web1", "two web1", "three web1"])
   assertEq(planAt(r, 0, dir).map(l -> l.trim).exists(l -> l == "at lb1"), true)
@@ -158,7 +162,11 @@ atNoDeadlock()
     val each = [
       "role r()",
       "  val other = if host.name == \"web1\" then \"web2\" else \"web1\"",
-    ] ++ stepAt("  ", "own") ++ ["  at other"] ++ stepAt("    ", "there") ++ stepAt("  ", "after")
+    ]
+      ++ stepAt("  ", "own")
+      ++ ["  at other"]
+      ++ stepAt("    ", "there")
+      ++ stepAt("  ", "after")
     val r = atRun(dir, ["web1", "web2"], each, parallel)
     assertEq(r.applied.forall(h -> h.exists(x -> x.exists(a -> a.changed == 3))), true)
     _ = fs.removeDirAll(dir)
@@ -217,9 +225,12 @@ atSincePlanned()
 @test("at apply: a target not reached leaves its host unplanned, and other hosts go on")
 atUnreached()
   val dir = scratchDir("at-down")
-  val lines = ["role r()", "  if host.name == \"web1\"", "    at lb1"] ++ stepAt("      ", "two") ++ stepAt(
-    "  ", "own",
-  )
+  val lines = ["role r()", "  if host.name == \"web1\"", "    at lb1"]
+    ++ stepAt("      ", "two")
+    ++ stepAt(
+      "  ",
+      "own",
+    )
   val r = atRun(dir, ["web1", "web2"], lines, down = ["lb1"])
   assertEq(planAt(r, 0, dir)(0).contains("cannot be planned: unreachable: no route to host"), true)
   assertEq(r.applied(0).isEmpty, true)
@@ -232,7 +243,8 @@ atFails()
   val lines = [
     "role r()", "  at lb1", "    command \"break\"", "      run = sh\"exit 3\"",
     "      always = true",
-  ] ++ stepAt("  ", "after")
+  ]
+    ++ stepAt("  ", "after")
   val r = atRun(dir, ["web1"], lines)
   val a = r.applied(0).get.toOption.get
   assertEq((a.failed, a.skipped, logAt(dir)), (1, 1, []))
@@ -263,9 +275,7 @@ private rollingAt(health: string) -> Vector[string] = [
   "        run = sh\"echo tell >> /T/log\"",
 ]
 
-@test(
-  "at apply: blocks in before, try and rescue: drained, back after the check, left out if it fails"
-)
+@test("at apply: blocks in before, try and rescue: drained, back after the check, left out if it fails")
 atRecovery()
   val dir = scratchDir("at-roll")
   _ = atRun(dir, ["web1"], rollingAt("true"))
@@ -287,7 +297,8 @@ atBeginsTry()
     "        run = sh\"echo first >> /T/log\"",
     "  try",
     "    at lb1",
-  ] ++ stepAt("      ", "second")
+  ]
+    ++ stepAt("      ", "second")
   _ = atRun(dir, ["web1"], lines)
   assertEq(logAt(dir), ["first", "second web1"])
   _ = fs.removeDirAll(dir)

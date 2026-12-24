@@ -81,24 +81,19 @@ private class Pair(val web: Box, val lb: Box, val dir: string, val kh: string)
     _ = fs.writeText(s"$dir/main.fettle", lines.mkString("\n"))
 
   // `fettle plan` or `fettle apply --yes` of `words`: its exit status and what it printed.
-  plans(words: Vector[string] = ["web1"]) -> (int, string) = printedBy(
-    dir,
-    () -> planCommand(words ++ reaching),
-  )
+  plans(words: Vector[string] = ["web1"]) -> (int, string) =
+    printedBy(dir, () -> planCommand(words ++ reaching))
 
-  applies(words: Vector[string] = ["web1"]) -> (int, string) = printedBy(
-    dir,
-    () -> applyCommand(words ++ reaching ++ ["--yes"]),
-  )
+  applies(words: Vector[string] = ["web1"]) -> (int, string) =
+    printedBy(dir, () -> applyCommand(words ++ reaching ++ ["--yes"]))
 
   private reaching -> Vector[string] = [
     "--dir", dir, "--ssh-config", "/dev/null", "--known-hosts", kh, "--accept-new"
   ]
 
   // The lines of the log a program keeps on `b`, as one line, and the log gone.
-  log(b: Box) -> string = b.out(
-    "cat /opt/at/log 2>/dev/null; rm -f /opt/at/log"
-  ).lines.mkString(" ")
+  log(b: Box) -> string =
+    b.out("cat /opt/at/log 2>/dev/null; rm -f /opt/at/log").lines.mkString(" ")
 
   done()
     web.done()
@@ -217,9 +212,7 @@ atKeepsApart()
     // Its own account became root, and no password was refused there.
     assertEq(b.out("cat /opt/at/who"), "root\nfettlepw")
     // The lines of that account's own calls: the log has this test's searches of it too.
-    val calls = (what: string) -> b.out(
-      s"grep -c '^[A-Za-z]* *[0-9]* [0-9:]* : fettlepw : .*$what' /var/log/sudo-at"
-    )
+    val calls = (what: string) -> b.out(s"grep -c '^[A-Za-z]* *[0-9]* [0-9:]* : fettlepw : .*$what' /var/log/sudo-at")
     assertEq(calls("USER=root") != "0", true)
     assertEq(calls("incorrect password"), "0")
     // One that is refused would have been there.
@@ -288,15 +281,11 @@ atOwnLock()
 // The load balancer of the tests: a file for each server that is in rotation. `check` is the health
 // check, run on web1.
 private rollingLines(check: string) -> Vector[string] = ["before", "  at lb1"].toVector
-  ++ deeper(
-    deeper(
-      [
-        "command \"take ${host.name} out\"",
-        "  run = sh\"echo out >>/opt/at/log; rm /opt/at/in-${host.name}\"",
-        "  onlyIf = sh\"test -e /opt/at/in-${host.name}\"",
-      ].toVector
-    )
-  )
+  ++ deeper(deeper([
+    "command \"take ${host.name} out\"",
+    "  run = sh\"echo out >>/opt/at/log; rm /opt/at/in-${host.name}\"",
+    "  onlyIf = sh\"test -e /opt/at/in-${host.name}\"",
+  ].toVector))
   ++ ["try", "  val app = file \"/opt/at/app\"", "    content = \"v2\\n\""]
   ++ [
     "  command \"restart the app\"",
@@ -305,18 +294,15 @@ private rollingLines(check: string) -> Vector[string] = ["before", "  at lb1"].t
   ]
   ++ ["  command \"check the app\"", s"    run = sh\"$check\"", "    on app -> run"]
   ++ ["  at lb1"]
-  ++ deeper(
-    deeper(
-      [
-        "command \"put ${host.name} back\"",
-        "  run = sh\"echo back >>/opt/at/log; touch /opt/at/in-${host.name}\"",
-        "  unless = sh\"test -e /opt/at/in-${host.name}\"",
-      ].toVector
-    )
-  )
-  ++ ["rescue", "  at lb1"] ++ deeper(
-    deeper(notes("told"))
-  ) ++ ["always"] ++ deeper(notes("cleaned"))
+  ++ deeper(deeper([
+    "command \"put ${host.name} back\"",
+    "  run = sh\"echo back >>/opt/at/log; touch /opt/at/in-${host.name}\"",
+    "  unless = sh\"test -e /opt/at/in-${host.name}\"",
+  ].toVector))
+  ++ [
+    "rescue",
+    "  at lb1",
+  ] ++ deeper(deeper(notes("told"))) ++ ["always"] ++ deeper(notes("cleaned"))
 
 @test("ssh target: at: a server is drained, changed and put back, at any --parallel", timeout: 600)
 atDrain()
@@ -361,22 +347,23 @@ atEachOther()
     None -> return
   defer p.done()
   // An order kept on this machine, and a migration at web1 for the whole run.
-  val body = notes("own") ++ [
-    "val other = if host.name == \"web1\" then \"lb1\" else \"web1\"",
-    "at other",
-    "  command \"visit\"",
-    "    run = sh\"mkdir /opt/at/busy && sleep 1 && rmdir /opt/at/busy && echo from-${host.name} >>/opt/at/log\"",
-    "    always = true",
-    "once",
-    "  at web1",
-    "    command \"migrate\"",
-    "      run = sh\"echo migrate-for-${host.name} >>/opt/at/log\"",
-    "      always = true",
-    "at localhost",
-    "  command \"tell\"",
-    s"    run = sh\"echo $${host.name} >>${p.dir}/told\"",
-    "    always = true",
-  ]
+  val body = notes("own")
+    ++ [
+      "val other = if host.name == \"web1\" then \"lb1\" else \"web1\"",
+      "at other",
+      "  command \"visit\"",
+      "    run = sh\"mkdir /opt/at/busy && sleep 1 && rmdir /opt/at/busy && echo from-${host.name} >>/opt/at/log\"",
+      "    always = true",
+      "once",
+      "  at web1",
+      "    command \"migrate\"",
+      "      run = sh\"echo migrate-for-${host.name} >>/opt/at/log\"",
+      "      always = true",
+      "at localhost",
+      "  command \"tell\"",
+      s"    run = sh\"echo $${host.name} >>${p.dir}/told\"",
+      "    always = true",
+    ]
   for parallel in [["--parallel", "1"], Vector.empty[string]()]
     p.program(body)
     // lb1 runs the same role.
@@ -436,11 +423,12 @@ atAway()
   assertEq(p.log(p.web), "after")
 
   // It stays away: the block fails, what comes after it is skipped; the rescue is web1's own.
-  p.program(
-    docks("") ++ ["try", "  at lb1"] ++ deeper(
-      deeper(notes("back"))
-    ) ++ ["rescue"] ++ deeper(notes("undo"))++ notes("after")
-  )
+  p.program(docks("")
+    ++ ["try", "  at lb1"]
+    ++ deeper(deeper(notes("back")))
+    ++ ["rescue"]
+    ++ deeper(notes("undo"))
+    ++ notes("after"))
   val (gone, why) = p.applies()
   println(why)
   assertEq(gone, 1, why)
@@ -477,18 +465,16 @@ atCutOff()
   assertEq(p.lb.out(sleeping), "0")
 
   // A step of its own timeout: `rescue` is at the same target, whose lock the run holds or not.
-  val own = ["try", "  at lb1"].toVector ++ deeper(
-    deeper(
-      [
-        "command \"hang\"",
-        "  run = sh\"(sleep 4177; true)\"",
-        "  always = true",
-        "  timeout = 3s",
-      ]
-    )
-  ) ++ ["rescue", "  at lb1"] ++ deeper(
-    deeper(notes("undo", s"$sleeping >>/opt/at/log || true"))
-  ) ++ notes("after")
+  val own = ["try", "  at lb1"].toVector
+    ++ deeper(deeper([
+      "command \"hang\"",
+      "  run = sh\"(sleep 4177; true)\"",
+      "  always = true",
+      "  timeout = 3s",
+    ]))
+    ++ ["rescue", "  at lb1"]
+    ++ deeper(deeper(notes("undo", s"$sleeping >>/opt/at/log || true")))
+    ++ notes("after")
   p.program(own.map(l -> l.replace("\\0", "\\\\0")), notes("own"))
   for words in [["web1"], ["all", "--parallel", "1"]]
     val began = time.monotonic()
@@ -518,7 +504,9 @@ atReboots()
       "    on conf -> restart",
       "    delay = 1s",
       "    timeout = 90s",
-    ].toVector ++ deeper(notes("up")) ++ notes("after"),
+    ].toVector
+      ++ deeper(notes("up"))
+      ++ notes("after"),
     notes("own"),
   )
   val before = (p.web.out(started), p.lb.out(started))

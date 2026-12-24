@@ -19,16 +19,14 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // `/etc/passwd`.
 accountName(name: string) -> Result[string, string]
   val body = if name.endsWith("$") then name.slice(0, name.byteLength - 1) else name
-  val chars = body.forall(
-    c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '.' or c == '-'
-  )
+  val chars = body.forall(c ->
+    'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '.' or c == '-')
   val first = chars
     and body.nonEmpty
     and body.slice(0, 1).forall(c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or c == '_')
   if first and name.byteLength <= 32 then Ok(name)
-  else Err(
-    s"`$name` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32"
-  )
+  else
+    Err(s"`$name` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32")
 
 // The lines of a probe that print `tools=shadow` when the host has the shadow utilities,
 // `tools=busybox` when it has busybox instead, and `tools=none` otherwise. `/usr/sbin` and `/sbin`
@@ -53,9 +51,8 @@ hashLines(source: string) -> string =
     + "h=${h%% *}\n"
 
 // The command printing the octal mode, owner and group of the shell word `p`.
-private statLine(
-    p: string
-) -> string = s"stat -c '%a %U %G' $p 2>/dev/null || stat -f '%Lp %Su %Sg' $p"
+private statLine(p: string) -> string =
+  s"stat -c '%a %U %G' $p 2>/dev/null || stat -f '%Lp %Su %Sg' $p"
 
 // `line` split at every `:`, empty fields kept.
 private colonFields(line: string) -> Vector[string]
@@ -163,18 +160,14 @@ class GroupProvider(): Provider
       Some(g) -> gid match
         Some(wanted) if wanted != g.gid ->
           if accountToolsOf(p)? == "busybox"
-            return Err(
-              "busybox cannot change a group's gid; install the `shadow` package for `groupmod`"
-            )
-          Ok(
-            Delta(
-              Modify,
-              s"gid ${g.gid} -> $wanted",
-              [FieldChange("gid", s"${g.gid}", s"$wanted")],
-              None,
-              p,
-            )
-          )
+            return Err("busybox cannot change a group's gid; install the `shadow` package for `groupmod`")
+          Ok(Delta(
+            Modify,
+            s"gid ${g.gid} -> $wanted",
+            [FieldChange("gid", s"${g.gid}", s"$wanted")],
+            None,
+            p,
+          ))
         _ -> Ok(Delta(InSync, "", [], None, p))
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
@@ -227,15 +220,11 @@ private userProbe(
   if keys
     out.write("h=$(printf '%s\\n' \"$e\" | cut -d: -f6)\n")
     out.write("if [ -L \"$h/.ssh\" ]; then echo ssh=link\nelse\n")
-    out.write(
-      s"if [ -d \"$$h/.ssh\" ]; then printf 'ssh=%s\\n' \"$$(${statLine("\"$h/.ssh\"")})\"\n"
-    )
+    out.write(s"if [ -d \"$$h/.ssh\" ]; then printf 'ssh=%s\\n' \"$$(${statLine("\"$h/.ssh\"")})\"\n")
     out.write("elif [ -e \"$h/.ssh\" ]; then echo ssh=other\nelse echo ssh=absent; fi\n")
     out.write("k=\"$h/.ssh/authorized_keys\"\n")
     out.write("if [ -L \"$k\" ]; then echo keys=link\n")
-    out.write(
-      s"elif [ -f \"$$k\" ]; then printf 'keys=%s\\n' \"$$(${statLine("\"$k\"")})\"; echo --; cat \"$$k\"\n"
-    )
+    out.write(s"elif [ -f \"$$k\" ]; then printf 'keys=%s\\n' \"$$(${statLine("\"$k\"")})\"; echo --; cat \"$$k\"\n")
     out.write("elif [ -e \"$k\" ]; then echo keys=other\nelse echo keys=absent; fi\nfi")
   Ok(Shell(out.text.trim))
 
@@ -258,22 +247,17 @@ private foundUser(p: Probed) -> Result[Option[FoundUser], string]
   val line = p.value("passwd")
   if line.isEmpty then return Ok(None)
   val entry = passwdEntry(line)?
-  val keys = p.rest.getOrElse("").lines.map(
-    l -> l.stripSuffix("\r").trim
-  ).filter(l -> l.nonEmpty).distinct
-  Ok(
-    Some(
-      FoundUser(
-        entry,
-        p.value("primary"),
-        p.value("groups").split(' ').filter(g -> g.nonEmpty).toVector,
-        p.value("password"),
-        p.value("ssh"),
-        p.value("keys"),
-        keys,
-      )
-    )
-  )
+  val keys =
+    p.rest.getOrElse("").lines.map(l -> l.stripSuffix("\r").trim).filter(l -> l.nonEmpty).distinct
+  Ok(Some(FoundUser(
+    entry,
+    p.value("primary"),
+    p.value("groups").split(' ').filter(g -> g.nonEmpty).toVector,
+    p.value("password"),
+    p.value("ssh"),
+    p.value("keys"),
+    keys,
+  )))
 
 // A user as its resource declares it; `None` is a field left unmanaged.
 private data WantedUser(
@@ -300,9 +284,8 @@ private wantedUser(node: Node, ctx: Context, reveal: bool) -> Result[WantedUser,
   val keys = strings(node, "authorizedKeys")?.map(ks -> ks.map(k -> k.trim).distinct)
   for k in keys.getOrElse([])
     if k.isEmpty then return Err("an authorized key is empty")
-    if k.exists(
-      c -> c == '\n' or c == '\r' or int(c) == 0
-    ) then return Err("an authorized key is one line")
+    if k.exists(c -> c == '\n' or c == '\r' or int(c) == 0)
+      return Err("an authorized key is one line")
   val (password, secret) = node.field("password") match
     None -> (None, false)
     Some(StrV(t)) -> (Some(t), false)
@@ -314,19 +297,17 @@ private wantedUser(node: Node, ctx: Context, reveal: bool) -> Result[WantedUser,
   password match
     Some(h) if reveal -> _ = passwordHash(h)?
     _ -> ()
-  Ok(
-    WantedUser(
-      number(node, "uid")?,
-      group,
-      groups,
-      text(node, "shell"),
-      text(node, "home"),
-      isTrue(node, "system"),
-      keys,
-      password,
-      secret,
-    )
-  )
+  Ok(WantedUser(
+    number(node, "uid")?,
+    group,
+    groups,
+    text(node, "shell"),
+    text(node, "home"),
+    isTrue(node, "system"),
+    keys,
+    password,
+    secret,
+  ))
 
 // `hash` checked as what `chpasswd -e` takes: a crypt(3) hash (`$6$…`, `$y$…`) or a locked or
 // disabled entry (`!…`, `*`), on one line, holding no `:`.
@@ -334,9 +315,7 @@ private passwordHash(hash: string) -> Result[string, string]
   if hash.exists(c -> c == ':' or c == '\n' or c == '\r' or int(c) == 0)
     return Err("`password` holds a `:` or a line end, which no password hash does")
   if not (hash.startsWith("$") or hash.startsWith("!") or hash.startsWith("*"))
-    return Err(
-      "`password` is a crypt(3) hash (`$y$…`, `$6$…`, made with `mkpasswd`), not a password"
-    )
+    return Err("`password` is a crypt(3) hash (`$y$…`, `$6$…`, made with `mkpasswd`), not a password")
   Ok(hash)
 
 // The SHA-256 of `text` in hexadecimal.
@@ -361,16 +340,14 @@ class UserProvider(): Provider
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     val on = present(node)
-    Ok(
-      [
-        userProbe(
-          node.id.title,
-          accountRecord(accountName(node.id.title)?, ctx)?,
-          on and node.field("authorizedKeys").isDefined,
-          on and node.field("password").isDefined,
-        )?,
-      ]
-    )
+    Ok([
+      userProbe(
+        node.id.title,
+        accountRecord(accountName(node.id.title)?, ctx)?,
+        on and node.field("authorizedKeys").isDefined,
+        on and node.field("password").isDefined,
+      )?,
+    ])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val p = accountProbed(outputs)?
@@ -422,30 +399,25 @@ class UserProvider(): Provider
       _ -> ()
     w.password match
       Some(hash) ->
-        if u.password == "unreadable" then return Err(
-          "`/etc/shadow` cannot be read, so the password cannot be compared"
-        )
+        if u.password == "unreadable"
+          return Err("`/etc/shadow` cannot be read, so the password cannot be compared")
         if sha256Hex(hash) != u.password
           changes += FieldChange("password", "(secret)", "(secret)")
           words += if w.secretPassword then "password: (secret) changed" else "password changed"
       None -> ()
     w.keys match
       Some(ks) ->
-        if u.ssh == "link" then return Err(
-          s"`${u.entry.home}/.ssh` is a symlink, which fettle does not write through"
-        )
+        if u.ssh == "link"
+          return Err(s"`${u.entry.home}/.ssh` is a symlink, which fettle does not write through")
         if u.ssh == "other" then return Err(s"`${u.entry.home}/.ssh` is not a directory")
-        if u.keysFile == "other" then return Err(
-          s"`${u.entry.home}/.ssh/authorized_keys` is not a file"
-        )
+        if u.keysFile == "other"
+          return Err(s"`${u.entry.home}/.ssh/authorized_keys` is not a file")
         val added = ks.filter(k -> not u.keys.contains(k))
         val removed = u.keys.filter(k -> not ks.contains(k))
         val wantsFile = not ks.isEmpty or u.keysFile != "absent"
         val owner = u.entry.name
         val attrsWrong = wantsFile
-          and (
-            not ownedAs(u.ssh, "700", owner) or not ownedAs(u.keysFile, "600", owner)
-          )
+          and (not ownedAs(u.ssh, "700", owner) or not ownedAs(u.keysFile, "600", owner))
         if not added.isEmpty or not removed.isEmpty
           changes += FieldChange("authorizedKeys", keyCount(u.keys.length), keyCount(ks.length))
           val counts = Buffer[string]()
@@ -462,9 +434,7 @@ class UserProvider(): Provider
     if accountToolsOf(p)? == "busybox"
       for c in changes
         if c.field == "uid" or c.field == "group" or c.field == "shell" or c.field == "home"
-          return Err(
-            s"busybox cannot change a user's `${c.field}`; install the `shadow` package for `usermod`"
-          )
+          return Err(s"busybox cannot change a user's `${c.field}`; install the `shadow` package for `usermod`")
     Ok(Delta(Modify, words.mkString(", "), changes.toVector, None, p))
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
@@ -506,26 +476,16 @@ class UserProvider(): Provider
       if cut
         val bare = homeIsCheckout(node, ctx)
         val again = w with {uid = Some(w.uid.getOrElse(found.get.entry.uid))}
-        val create = if busybox then busyboxCreate(
-          n,
-          again,
-          bare,
-        )? else shadowCreate(n, again, bare)?
+        val create =
+          if busybox then busyboxCreate(n, again, bare)? else shadowCreate(n, again, bare)?
         val body = s"n=$n\nr=${accountRecord(name, ctx)?}\n"
           + finishLines(create, busybox, bare, w.system)
         out += Step(script(body), Array.empty[byte](), s"finish the interrupted account $n")
       val primary = found.map(u -> u.primary).getOrElse("")
-      val body = if busybox then busyboxGroups(n, w, found)? else shadowModify(
-        n,
-        w,
-        delta,
-        primary,
-      )?
-      if body.nonEmpty then out += Step(
-        script(body),
-        Array.empty[byte](),
-        body.trim.replace("\n", "; "),
-      )
+      val body =
+        if busybox then busyboxGroups(n, w, found)? else shadowModify(n, w, delta, primary)?
+      if body.nonEmpty
+        out += Step(script(body), Array.empty[byte](), body.trim.replace("\n", "; "))
     w.password match
       Some(hash) if changed("password") -> out += Step(
         script("chpasswd -e\n"),
@@ -549,9 +509,8 @@ private created(w: WantedUser) -> string
   val words = Buffer[string]()
   w.uid.foreach(u -> words += s"uid $u")
   w.group.foreach(g -> words += s"group $g")
-  w.groups.foreach(
-    gs -> if not gs.isEmpty then words += s"groups ${listed(others(gs, w.group.getOrElse("")))}"
-  )
+  w.groups.foreach(gs ->
+    if not gs.isEmpty then words += s"groups ${listed(others(gs, w.group.getOrElse("")))}")
   w.shell.foreach(s -> words += s"shell $s")
   w.home.foreach(h -> words += s"home $h")
   if w.system then words += "system"
@@ -561,17 +520,13 @@ private created(w: WantedUser) -> string
 
 // Whether a new user gets a home directory: every user but a system user that declares neither a
 // home nor keys.
-private makesHome(w: WantedUser) -> bool = not w.system or w.home.isDefined or w.keys.exists(
-  ks -> not ks.isEmpty
-)
+private makesHome(w: WantedUser) -> bool =
+  not w.system or w.home.isDefined or w.keys.exists(ks -> not ks.isEmpty)
 
 // Whether the program checks a repository out at the home of the user `node`. That home is made
 // empty, without the files of `/etc/skel`, as a checkout is never made over files (decision 259).
-private homeIsCheckout(node: Node, ctx: Context) -> bool = ctx.graph.exists(
-  g -> g.nodes.exists(
-    n -> n.id.kind == "gitCheckout" and not removal(n) and n.id.title == homeOf(node)
-  )
-)
+private homeIsCheckout(node: Node, ctx: Context) -> bool = ctx.graph.exists(g ->
+  g.nodes.exists(n -> n.id.kind == "gitCheckout" and not removal(n) and n.id.title == homeOf(node)))
 
 // `useradd` for a new user, `n` its name as a shell word, its home left empty when `bare`.
 private shadowCreate(n: string, w: WantedUser, bare: bool) -> Result[string, string]
@@ -635,10 +590,8 @@ private shadowModify(
   words += "usermod"
   if changed("uid") then words ++= ["-u", s"${w.uid.get}"]
   if changed("group") then words ++= ["-g", quote(w.group.get)?]
-  if changed("groups") then words ++= [
-    "-G",
-    quote(others(w.groups.get, w.group.getOrElse(primary)).mkString(","))?,
-  ]
+  if changed("groups")
+    words ++= ["-G", quote(others(w.groups.get, w.group.getOrElse(primary)).mkString(","))?]
   if changed("shell") then words ++= ["-s", quote(w.shell.get)?]
   if changed("home") then words ++= ["-d", quote(w.home.get)?]
   if words.length == 1 then return Ok("")
@@ -662,22 +615,19 @@ private busyboxGroups(n: string, w: WantedUser, found: Option[FoundUser]) -> Res
 // The script writing standard input as the `authorized_keys` of the user `n`: `~/.ssh` made if
 // missing, owned by the user and its primary group, mode 0700, and the file staged beside its place,
 // mode 0600, then moved over it. A `~/.ssh` that is a symlink is refused rather than written through.
-private keysScript(n: string) -> string = script(
-  s"n=$n\n" + entryLines(
-    "passwd"
-  )
-    + "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)\n"
-    + "g=$(id -gn \"$n\")\n"
-    + "if [ -z \"$h\" ] || [ ! -d \"$h\" ]; then echo \"fettle: the home directory of $n does not exist\" >&2; exit 1; fi\n"
-    + "if [ -L \"$h/.ssh\" ]; then echo \"fettle: $h/.ssh is a symlink\" >&2; exit 1; fi\n"
-    + "if [ ! -d \"$h/.ssh\" ]; then mkdir \"$h/.ssh\"; fi\n"
-    + "chown -h \"$n:$g\" \"$h/.ssh\"\n"
-    + "chmod 0700 \"$h/.ssh\"\n"
-    + "t=$(mktemp \"$h/.ssh/.fettle.XXXXXX\")\n"
-    + "trap 'rm -f \"$t\"' EXIT\n"
-    + takeInput("t")
-    + "chown \"$n:$g\" \"$t\"\n"
-    + "chmod 0600 \"$t\"\n"
-    + "mv -f \"$t\" \"$h/.ssh/authorized_keys\"\n"
-    + "trap - EXIT\n"
-)
+private keysScript(n: string) -> string = script(s"n=$n\n"
+  + entryLines("passwd")
+  + "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)\n"
+  + "g=$(id -gn \"$n\")\n"
+  + "if [ -z \"$h\" ] || [ ! -d \"$h\" ]; then echo \"fettle: the home directory of $n does not exist\" >&2; exit 1; fi\n"
+  + "if [ -L \"$h/.ssh\" ]; then echo \"fettle: $h/.ssh is a symlink\" >&2; exit 1; fi\n"
+  + "if [ ! -d \"$h/.ssh\" ]; then mkdir \"$h/.ssh\"; fi\n"
+  + "chown -h \"$n:$g\" \"$h/.ssh\"\n"
+  + "chmod 0700 \"$h/.ssh\"\n"
+  + "t=$(mktemp \"$h/.ssh/.fettle.XXXXXX\")\n"
+  + "trap 'rm -f \"$t\"' EXIT\n"
+  + takeInput("t")
+  + "chown \"$n:$g\" \"$t\"\n"
+  + "chmod 0600 \"$t\"\n"
+  + "mv -f \"$t\" \"$h/.ssh/authorized_keys\"\n"
+  + "trap - EXIT\n")

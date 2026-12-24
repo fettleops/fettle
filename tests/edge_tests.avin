@@ -14,14 +14,14 @@ edgeIndentation()
     "main.fettle:2:1 E0101 indentation uses a tab",
   )
 
-@test(
-  "interpolation: `$$` is a dollar, before a digit or a brace too; nested strings and any scalar"
-)
+@test("interpolation: `$$` is a dollar, before a digit or a brace too; nested strings and any scalar")
 edgeInterpolation()
   assertEq(
-    graphText(
-      ["role r()", "  file \"/a\"", "    content = \"$$5 $${x} ${\"in${1 + 2}\"} ${0o640} ${30s}\""]
-    ),
+    graphText([
+      "role r()",
+      "  file \"/a\"",
+      "    content = \"$$5 $${x} ${\"in${1 + 2}\"} ${0o640} ${30s}\"",
+    ]),
     "1. file \"/a\"\n     content = \"$5 ${x} in3 0o640 30s\"\n",
   )
   assertEq(
@@ -70,36 +70,32 @@ triggerOnUndeclared()
   )
 
 // A module `roles` whose declarations name its own types, used from the root module.
-val rolesLib: string = src(
-  [
-    "module roles",
-    "",
-    "data Person(name: string)",
-    "",
-    "data Team(lead: Person, members: [Person])",
-    "",
-    "lead(t: Team) -> Person = t.lead",
-    "",
-    "role people(members: [Person])",
-    "  for p in members",
-    "    user p.name",
-  ]
-)
+val rolesLib: string = src([
+  "module roles",
+  "",
+  "data Person(name: string)",
+  "",
+  "data Team(lead: Person, members: [Person])",
+  "",
+  "lead(t: Team) -> Person = t.lead",
+  "",
+  "role people(members: [Person])",
+  "  for p in members",
+  "    user p.name",
+])
 
 @test("a declaration of one module reached from another resolves its types where it is written")
 crossModuleScopes()
   val team = src(["import roles.{Person}", "", "val team = [Person(\"ana\")]"])
-  val main = src(
-    [
-      "import roles.{Person, Team, lead, people}",
-      "",
-      "group all1",
-      "  host h at \"10.0.0.1\"",
-      "",
-      "apply all -> people(team)",
-      "apply all -> people([lead(Team(Person(\"bo\"), team))])",
-    ]
-  )
+  val main = src([
+    "import roles.{Person, Team, lead, people}",
+    "",
+    "group all1",
+    "  host h at \"10.0.0.1\"",
+    "",
+    "apply all -> people(team)",
+    "apply all -> people([lead(Team(Person(\"bo\"), team))])",
+  ])
   // `main.fettle` is checked before `team.fettle`, and reaches `team` first.
   assertEq(
     projectDiags([("roles/lib.fettle", rolesLib), ("main.fettle", main), ("team.fettle", team)]),
@@ -120,32 +116,27 @@ crossModuleScopes()
 @test("a secret reaches a command only on standard input")
 secretIntoCommand()
   assertEq(
-    errorsIn(
-      ["role r(k: secret)", "  command \"c\"", "    run = sh\"login ${k}\"", "    always = true"]
-    ),
+    errorsIn([
+      "role r(k: secret)", "  command \"c\"", "    run = sh\"login ${k}\"", "    always = true"
+    ]),
     "main.fettle:3:22 E0209 a secret cannot be in a command's argument list",
   )
   assertEq(
-    errorsIn(
-      [
-        "role r(k: secret)",
-        "  command \"c\"",
-        "    run = sh\"login\".stdin(secret.concat(\"pw=\", k))",
-        "    always = true",
-      ]
-    ),
+    errorsIn([
+      "role r(k: secret)",
+      "  command \"c\"",
+      "    run = sh\"login\".stdin(secret.concat(\"pw=\", k))",
+      "    always = true",
+    ]),
     "",
   )
 
 // The graph of a role whose one command runs `sh"…"` written as `run`, after `vals`.
-shGraph(vals: Vector[string], run: string) -> string = graphText(
-  ["role r()"] ++ vals ++ ["  command \"c\"", s"    run = $run", "    always = true"]
-)
+shGraph(vals: Vector[string], run: string) -> string =
+  graphText(["role r()"] ++ vals ++ ["  command \"c\"", s"    run = $run", "    always = true"])
 
 // The graph `shGraph` gives when the command's shell text is `text`, as the graph quotes it.
-shExpected(
-    text: string
-) -> string = s"1. command \"c\"\n     run = sh(\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\")\n     always = true\n"
+shExpected(text: string) -> string = s"1. command \"c\"\n     run = sh(\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\")\n     always = true\n"
 
 @test("each interpolation of sh\"…\" is quoted as one word; its literal text stays shell")
 shInterpolationQuoted()
@@ -207,60 +198,54 @@ shInterpolationQuoteTracking()
 shInterpolationInSingleQuotes()
   val refusal = "main.fettle:3:22 E0244 an interpolation cannot stand inside single quotes in shell text, where no escaping is possible"
   assertEq(
-    errorsIn(
-      ["role r(x: string)", "  command \"c\"", "    run = sh\"echo '${x}'\"", "    always = true"]
-    ),
+    errorsIn([
+      "role r(x: string)", "  command \"c\"", "    run = sh\"echo '${x}'\"", "    always = true"
+    ]),
     refusal,
   )
   assertEq(
-    errorsIn(
-      ["role r(x: string)", "  command \"c\"", "    run = sh\"echo 'a ${x}'\"", "    always = true"]
-    ),
+    errorsIn([
+      "role r(x: string)", "  command \"c\"", "    run = sh\"echo 'a ${x}'\"", "    always = true"
+    ]),
     refusal.replace("3:22", "3:24"),
   )
   assertEq(
-    errorsIn(
-      ["role r(x: string)", "  command \"c\"", "    run = sh\"echo '$x'\"", "    always = true"]
-    ),
+    errorsIn([
+      "role r(x: string)", "  command \"c\"", "    run = sh\"echo '$x'\"", "    always = true"
+    ]),
     refusal.replace("3:22", "3:21"),
   )
   assertEq(
-    errorsIn(
-      ["role r(x: string)", "  command \"c\"", "    run = sh\"echo '$$HOME'\"", "    always = true"]
-    ),
+    errorsIn([
+      "role r(x: string)", "  command \"c\"", "    run = sh\"echo '$$HOME'\"", "    always = true"
+    ]),
     "",
   )
   assertEq(
-    errorsIn(
-      [
-        "role r(x: string)",
-        "  command \"c\"",
-        "    run = sh\"echo \\\"'${x}'\\\"\"",
-        "    always = true",
-      ]
-    ),
+    errorsIn([
+      "role r(x: string)",
+      "  command \"c\"",
+      "    run = sh\"echo \\\"'${x}'\\\"\"",
+      "    always = true",
+    ]),
     "",
   )
   assertEq(
-    errorsIn(
-      [
-        "role r(x: string)",
-        "  command \"c\"",
-        "    run = sh\"echo '' ${x} 'a'\"",
-        "    always = true",
-      ]
-    ),
+    errorsIn([
+      "role r(x: string)",
+      "  command \"c\"",
+      "    run = sh\"echo '' ${x} 'a'\"",
+      "    always = true",
+    ]),
     "",
   )
   assertEq(
-    errorsIn(
-      [
-        "role r(x: string)",
-        "  command \"c\"",
-        "    run = sh\"echo '\\\\' ${x}\"",
-        "    always = true",
-      ]
-    ),
+    errorsIn([
+      "role r(x: string)",
+      "  command \"c\"",
+      "    run = sh\"echo '\\\\' ${x}\"",
+      "    always = true",
+    ]),
     "",
   )
 
@@ -268,20 +253,18 @@ shInterpolationInSingleQuotes()
 shInterpolationAfterBackslash()
   val refusal = "main.fettle:3:23 E0244 an interpolation cannot follow a backslash in shell text, where the backslash would escape its quoting"
   assertEq(
-    errorsIn(
-      ["role r(x: string)", "  command \"c\"", "    run = sh\"echo \\\\${x}\"", "    always = true"]
-    ),
+    errorsIn([
+      "role r(x: string)", "  command \"c\"", "    run = sh\"echo \\\\${x}\"", "    always = true"
+    ]),
     refusal,
   )
   assertEq(
-    errorsIn(
-      [
-        "role r(x: string)",
-        "  command \"c\"",
-        "    run = sh\"echo \\\"a\\\\${x}\\\"\"",
-        "    always = true",
-      ]
-    ),
+    errorsIn([
+      "role r(x: string)",
+      "  command \"c\"",
+      "    run = sh\"echo \\\"a\\\\${x}\\\"\"",
+      "    always = true",
+    ]),
     refusal.replace("3:23", "3:26"),
   )
 

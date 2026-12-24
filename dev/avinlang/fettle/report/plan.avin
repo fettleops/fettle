@@ -34,11 +34,10 @@ hostHeading(host: string, f: Facts) -> string =
 // A resource as a plan names it: its kind and title, the title quoted when it is empty or holds a
 // control character, which would otherwise break the line, and a `lineInFile`'s line after it,
 // quoted and cut short. It is as it will be printed (`visible`), so a column padded after it is straight.
-resourceLabel(id: ResourceId) -> string = visible(
-  if id.title.isEmpty or id.title.exists(
-    c -> int(c) < 32 or int(c) == 127
-  ) then ResourceId(id.kind, quote(id.title), id.key, id.label).shown else id.shown
-)
+resourceLabel(id: ResourceId) -> string = visible(if id.title.isEmpty
+    or id.title.exists(c -> int(c) < 32 or int(c) == 127)
+    then ResourceId(id.kind, quote(id.title), id.key, id.label).shown
+  else id.shown)
 
 // One line of a plan: the mark, the resource, and its description from column `labelWidth`.
 planLine(mark: string, id: ResourceId, description: string) -> string
@@ -68,11 +67,11 @@ diffHunks(before: string, after: string) -> Vector[string] =
 // What an action line says: the action and why it runs; for one that may run (decision 260), the
 // resources that may change that would start it.
 private actionText(p: Plan, a: PlannedAction) -> string
-  if a.may then return s"${a.action} if ${a.sources.map(s -> resourceLabel(p.graph.nodes(s).id)).mkString(" or ")} changes"
+  if a.may
+    return s"${a.action} if ${a.sources.map(s -> resourceLabel(p.graph.nodes(s).id)).mkString(" or ")} changes"
   val why = Buffer[string]()
-  if not a.sources.isEmpty then why += a.sources.map(
-    s -> resourceLabel(p.graph.nodes(s).id)
-  ).mkString(", ")
+  if not a.sources.isEmpty
+    why += a.sources.map(s -> resourceLabel(p.graph.nodes(s).id)).mkString(", ")
   if a.pending then why += "pending from an earlier run"
   s"${a.action} (${why.mkString("; ")})"
 
@@ -96,11 +95,8 @@ private asideLine(p: Plan, a: Aside) -> string = a match
       Ok(d) -> if d.summary.isEmpty then wouldDo(d.op) else s"${wouldDo(d.op)} (${d.summary})"
       Err(x) -> s"cannot be planned: $x"
     planLine("?", e.node.id, s"needed, but not selected: $why")
-  Held(x) -> planLine(
-    "?",
-    p.graph.nodes(x.target).id,
-    s"${actionText(p, x)}: skipped, so it stays pending",
-  )
+  Held(x) ->
+    planLine("?", p.graph.nodes(x.target).id, s"${actionText(p, x)}: skipped, so it stays pending")
   Kept(x) -> planLine(
     "?",
     x.id,
@@ -160,42 +156,36 @@ private planBody(p: Plan) -> (string, string)
           out.write(s"      $h\n")
         lines += 1
       Ok(_) if e.may ->
-        out.write(
-          planLine(
-            "*",
-            e.node.id,
-            withHost(e, s"${mayWord(e.node.id)}: ${e.follows.map(f -> f.why).mkString("; ")}"),
-          )
-        )
+        out.write(planLine(
+          "*",
+          e.node.id,
+          withHost(e, s"${mayWord(e.node.id)}: ${e.follows.map(f -> f.why).mkString("; ")}"),
+        ))
         lines += 1
       _ -> ()
     for a in p.actions
       if a.after == i
         val id = p.graph.nodes(a.target).id
-        out.write(
-          planLine(
-            ">",
-            id,
-            withHost(
-              p.entries(a.target),
-              actionText(p, a) + (if id.kind == "reboot" then ": the host will reboot" else ""),
-            ),
-          )
-        )
+        out.write(planLine(
+          ">",
+          id,
+          withHost(
+            p.entries(a.target),
+            actionText(p, a) + (if id.kind == "reboot" then ": the host will reboot" else ""),
+          ),
+        ))
         lines += 1
     for a in p.mayActions
       if a.after == i
         val id = p.graph.nodes(a.target).id
-        out.write(
-          planLine(
-            "*",
-            id,
-            withHost(
-              p.entries(a.target),
-              actionText(p, a) + (if id.kind == "reboot" then ": the host may reboot" else ""),
-            ),
-          )
-        )
+        out.write(planLine(
+          "*",
+          id,
+          withHost(
+            p.entries(a.target),
+            actionText(p, a) + (if id.kind == "reboot" then ": the host may reboot" else ""),
+          ),
+        ))
         lines += 1
     out.write(afterLines(p, i))
     i += 1
@@ -208,9 +198,8 @@ private planBody(p: Plan) -> (string, string)
     rest.write(asideLine(p, a))
   for e in p.entries
     if e.selected and not e.elsewhere
-      e.delta.toOption.flatMap(d -> exposedSecret(e.node, d.current)).foreach(
-        why -> rest.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n")
-      )
+      e.delta.toOption.flatMap(d -> exposedSecret(e.node, d.current)).foreach(why ->
+        rest.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n"))
   rest.write(leftLines(p))
   (done, rest.text)
 
@@ -259,9 +248,7 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   val unplanned = troubled(hosts, NotPlanned)
   val late = troubled(hosts, TimedOut)
   val out = StringWriter()
-  out.write(
-    s"\nPlan: ${counted(hosts.length, "host")}; $creates to create, $changes to change, $removes to remove, ${counted(actions, "action")}."
-  )
+  out.write(s"\nPlan: ${counted(hosts.length, "host")}; $creates to create, $changes to change, $removes to remove, ${counted(actions, "action")}.")
   val waits = plans.map(p -> p.count(Wait)).sum
   if waits > 0 then out.write(s" ${counted(waits, "condition")} to wait for.")
   // What may change or run by what is applied before it (decision 260), counted apart from the rest.
@@ -286,9 +273,8 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   out.text
 
 // The plan text of a run: every host's part, in the order given, and the summary line.
-showRunPlan(hosts: Vector[Result[Plan, Unplanned]]) -> string = hosts.map(h -> showHost(h)).mkString("") + planSummary(
-  hosts
-)
+showRunPlan(hosts: Vector[Result[Plan, Unplanned]]) -> string =
+  hosts.map(h -> showHost(h)).mkString("") + planSummary(hosts)
 
 // `plans` as the hosts of a run that all have one.
 private allPlanned(plans: Vector[Plan]) -> Vector[Result[Plan, Unplanned]] = plans.map(p -> Ok(p))
@@ -325,16 +311,16 @@ retryLine(host: string, r: Retry) -> string
   val what = if r.action.nonEmpty then s"${resourceLabel(r.node.id)}: ${r.action}" else resourceLabel(r.node.id)
   val again = if r.delay == 0 then "again now" else s"again in ${durationText(r.delay)}"
   if r.attempts == 0
-    if r.failure.lost then return s"$host  retry   $what: ${r.failure.reason}; checking what it did\n"
+    if r.failure.lost
+      return s"$host  retry   $what: ${r.failure.reason}; checking what it did\n"
     val passing = r.failure.passing.map(p -> p.why).getOrElse(r.failure.reason)
     return s"$host  retry   $what: $passing; $again\n"
   val why = if r.failure.ending.nonEmpty then s"${r.failure.reason}, ${r.failure.ending}" else r.failure.reason
   s"$host  retry   $what: try ${r.attempt} of ${r.attempts} failed ($why); again in ${durationText(r.delay)}\n"
 
 // The progress line of a connection to `host` that was lost and has been made again (decision 351).
-reconnectedLine(
-    host: string
-) -> string = s"$host  retry   the connection was lost; connected again\n"
+reconnectedLine(host: string) -> string =
+  s"$host  retry   the connection was lost; connected again\n"
 
 // The progress line of a restart of `host` for `node`, a `reboot`, as it begins: `web1  reboot  reboot
 // if needed: waiting up to 10m for the host to come back` (decision 255).
@@ -400,11 +386,10 @@ progress(a: Applied) -> (int, int)
       met += key
       done += 1
     else
-      val stand = planned.find(
-        p -> p.0 == r.target
+      val stand = planned.find(p ->
+        p.0 == r.target
           and not met.contains(p)
-          and not a.actions.exists(x -> x.target == p.0 and x.action == p.1)
-      )
+          and not a.actions.exists(x -> x.target == p.0 and x.action == p.1))
       stand match
         Some(p) ->
           met += p
@@ -415,9 +400,9 @@ progress(a: Applied) -> (int, int)
         None -> ()
   // An action that may run and did not, as nothing that would start it changed, was got to.
   for x in a.plan.mayActions
-    if not met.contains((x.target, x.action)) and x.sources.forall(
-      s -> a.outcomes(s) == Unchanged or a.outcomes(s) == Elsewhere(false)
-    ) then done += 1
+    if (not met.contains((x.target, x.action))
+        and x.sources.forall(s -> a.outcomes(s) == Unchanged or a.outcomes(s) == Elsewhere(false)))
+      done += 1
   // The steps of the sections that ran, each counted as it is in an apply of its own.
   for s in a.sections
     s.result.toOption.foreach(x ->
@@ -449,32 +434,26 @@ private unapplied(a: Applied) -> string
     o match
       Failed(_) if inner.exists(b -> b.result.failed > 0) -> ()
       Failed(f) ->
-        out.write(
-          failureText(
-            s"${outcomeWord(o)}: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
-            f,
-          )
-        )
+        out.write(failureText(
+          s"${outcomeWord(o)}: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
+          f,
+        ))
       Tolerated(f) ->
-        out.write(
-          failureText(
-            s"${outcomeWord(o)}, as `mayFail` allows: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
-            f,
-          )
-        )
+        out.write(failureText(
+          s"${outcomeWord(o)}, as `mayFail` allows: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
+          f,
+        ))
       NotTried(why) ->
-        val more = if node.id.kind == "purge" then ", and may still need what the purge removes" else ""
+        val more =
+          if node.id.kind == "purge" then ", and may still need what the purge removes" else ""
         out.write(s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: $why$more\n")
       Skipped(k) ->
         // A purge waits for every other resource, so its line says why this one matters to it.
-        val why = if node.id.kind == "purge" then ", and may still need what the purge removes" else ""
-        out.write(
-          s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: `${resourceLabel(a.plan.graph.nodes(k).id)}` did not apply$why\n"
-        )
+        val why =
+          if node.id.kind == "purge" then ", and may still need what the purge removes" else ""
+        out.write(s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: `${resourceLabel(a.plan.graph.nodes(k).id)}` did not apply$why\n")
       NotDone(host) ->
-        out.write(
-          s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: it is done once a run, on $host, which did not do it\n"
-        )
+        out.write(s"\nskipped: ${a.plan.host} ${resourceLabel(node.id)}: it is done once a run, on $host, which did not do it\n")
       _ -> ()
     i += 1
   for r in a.actions
@@ -482,34 +461,27 @@ private unapplied(a: Applied) -> string
       Skipped(k) ->
         val on = resourceLabel(a.plan.graph.nodes(r.target).id)
         val source = resourceLabel(a.plan.graph.nodes(k).id)
-        out.write(
-          s"\nskipped: ${a.plan.host} $on: ${r.action}: `$source` did not apply; it stays pending\n"
-        )
+        out.write(s"\nskipped: ${a.plan.host} $on: ${r.action}: `$source` did not apply; it stays pending\n")
       Tolerated(f) ->
         val node = a.plan.graph.nodes(r.target)
-        out.write(
-          failureText(
-            s"${outcomeWord(r.outcome)}, as `mayFail` allows: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
-            f,
-          )
-        )
+        out.write(failureText(
+          s"${outcomeWord(r.outcome)}, as `mayFail` allows: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
+          f,
+        ))
       NotTried(why) ->
         val on = resourceLabel(a.plan.graph.nodes(r.target).id)
         out.write(s"\nskipped: ${a.plan.host} $on: ${r.action}: $why; it stays pending\n")
       _ -> ()
-  out.write(
-    sectionsEnding(
-      a.plan.host,
-      a.sections,
-      s -> s.result.toOption.map(x -> unapplied(x)).getOrElse(""),
-    )
-  )
+  out.write(sectionsEnding(
+    a.plan.host,
+    a.sections,
+    s -> s.result.toOption.map(x -> unapplied(x)).getOrElse(""),
+  ))
   out.text
 
 // Where a resource is declared: `site.fettle:12:3`.
-private declaredAt(
-    n: Node
-) -> string = s"${n.span.file}:${n.span.start.line}:${n.span.start.column}"
+private declaredAt(n: Node) -> string =
+  s"${n.span.file}:${n.span.start.line}:${n.span.start.column}"
 
 // Why a host whose apply ran past `--host-timeout`, `limit` milliseconds, was cut off: the limit, what
 // it was at work on (`Engine.atWork`), and that it was waiting for the host to restart where
@@ -556,9 +528,7 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
   val refused = troubled(hosts, NotPlanned)
   val late = troubled(hosts, TimedOut)
   val notRun = troubled(hosts, NotRun)
-  out.write(
-    s"${hosts.map(h -> nameOf(h)).mkString(", ")}: done in $seconds s. $changed changed, $failed failed, $unreachable unreachable."
-  )
+  out.write(s"${hosts.map(h -> nameOf(h)).mkString(", ")}: done in $seconds s. $changed changed, $failed failed, $unreachable unreachable.")
   val allowed = results.map(a -> a.allowed).sum
   if allowed > 0 then out.write(s" ${counted(allowed, "failure")} allowed by `mayFail`.")
   if refused > 0 then out.write(s" ${counted(refused, "host")} not applied.")
@@ -568,9 +538,8 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
   for h in hosts
     h match
       Ok(a) -> out.write(unapplied(a))
-      Err(u) if u.trouble == TimedOut -> out.write(
-        s"\n${troubleWord(TimedOut)}: ${u.host}: ${u.why}\n"
-      )
+      Err(u) if u.trouble == TimedOut ->
+        out.write(s"\n${troubleWord(TimedOut)}: ${u.host}: ${u.why}\n")
       Err(_) -> ()
   for a in results.flatMap(x -> [x] ++ x.blocks.map(b -> b.result))
     for (k, n) in a.notes

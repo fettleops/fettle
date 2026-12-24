@@ -209,9 +209,7 @@ class Lexer(val file: string, val text: string)
     // Every operator begins with one of these, each a byte long, so what follows is a character.
     if not "|&=!<>+-*/%".contains(s"${peek()}") then return false
     val two = s"${peek()}${peekAt(1)}"
-    val k = if continuingOperators.contains(two) then 2 else if continuingOperators.contains(
-      s"${peek()}"
-    ) then 1 else 0
+    val k = if continuingOperators.contains(two) then 2 else if continuingOperators.contains(s"${peek()}") then 1 else 0
     if k == 0 then return false
     val after = peekAt(k)
     after == ' ' or after == '\n' or after == '\r' or after == '\u{0}'
@@ -445,9 +443,8 @@ class Lexer(val file: string, val text: string)
   // Whether the text `blanks` bytes on is `@` and a directive word not followed by a name character.
   private isDirectiveAt(blanks: int) -> bool
     if peekAt(blanks) != '@' then return false
-    directiveWords.exists(
-      w -> text.startsWith(w, at + blanks + 1) and not isNameChar(peekAt(blanks + 1 + w.byteLength))
-    )
+    directiveWords.exists(w ->
+      text.startsWith(w, at + blanks + 1) and not isNameChar(peekAt(blanks + 1 + w.byteLength)))
 
   private emitNewline()
     if tokens.length == 0 then return
@@ -604,9 +601,10 @@ class Lexer(val file: string, val text: string)
       while not atEnd and (('0' <= peek() <= '9') or peek() == '_' or peek().isLetter)
         val d = peek()
         if '0' <= d <= '7'
-          if value > (maxLong - 7) / 8 then tooLarge = true else value = value * 8 + long(
-            int(d) - int('0')
-          )
+          if value > (maxLong - 7) / 8
+            tooLarge = true
+          else
+            value = value * 8 + long(int(d) - int('0'))
           digits += 1
         else if d != '_'
           advance()
@@ -672,13 +670,14 @@ class Lexer(val file: string, val text: string)
         out += IntLit(value, here)
       return
     val here = spanFrom(start)
-    if tooLarge then error(
-      "E0109",
-      "this number is too large",
-      here,
-      "does not fit 64 bits",
-      s"the largest int is $maxLong",
-    )
+    if tooLarge
+      error(
+        "E0109",
+        "this number is too large",
+        here,
+        "does not fit 64 bits",
+        s"the largest int is $maxLong",
+      )
     out += IntLit(value, here)
 
   // --- Strings ------------------------------------------------------------------------------
@@ -814,11 +813,7 @@ class Lexer(val file: string, val text: string)
         var digits = 0
         while not atEnd and peek() != '}' and peek() != '"' and peek() != '\n'
           val h = peek()
-          val d = if '0' <= h <= '9' then int(h) - int(
-            '0'
-          ) else if 'a' <= h <= 'f' then int(h) - int(
-            'a'
-          ) + 10 else if 'A' <= h <= 'F' then int(h) - int('A') + 10 else -1
+          val d = if '0' <= h <= '9' then int(h) - int('0') else if 'a' <= h <= 'f' then int(h) - int('a') + 10 else if 'A' <= h <= 'F' then int(h) - int('A') + 10 else -1
           if d < 0 or digits >= 6
             code = -1
           else if code >= 0

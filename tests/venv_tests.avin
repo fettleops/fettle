@@ -47,11 +47,11 @@ private venvNeeds(fields: List[(string, Value)], probe: string) -> string =
 
 // The probe of a working environment of the account `app`, then `more`.
 private venvReady(more: string) -> string =
-  "login=root\ntype=venv\nowner=app:app\nabove=app\nfile=yes\ntool=3.11\nensure=yes\nmade=3.11.2\n" + "python=3.11\npip=yes\n" + more
+  "login=root\ntype=venv\nowner=app:app\nabove=app\nfile=yes\ntool=3.11\nensure=yes\nmade=3.11.2\n"
+    + "python=3.11\npip=yes\n"
+    + more
 
-@test(
-  "a venv's title is a path; none of its fields is required and `python` is python3 unless said; it has no action"
-)
+@test("a venv's title is a path; none of its fields is required and `python` is python3 unless said; it has no action")
 venvSchema()
   val k = kindNamed("venv").get
   assertEq(k.title == PathT, true)
@@ -149,9 +149,7 @@ pythonChecked()
       s"main.fettle:3:14 E0552 `python` is the command or the absolute path of a Python (`python3.12`), and `$p` is neither",
     )
 
-@test(
-  "computed packages and a computed python are checked when the host is planned, in the same words"
-)
+@test("computed packages and a computed python are checked when the host is planned, in the same words")
 venvComputed()
   assertEq(
     venvNeeds([packagesOf(["a=1"])], venvReady("")),
@@ -166,9 +164,7 @@ venvComputed()
     "error: `python` is the command or the absolute path of a Python (`python3.12`), and `a b` is neither",
   )
 
-@test(
-  "a venv to be made shows its Python, what goes into it and its owner, many packages cut short"
-)
+@test("a venv to be made shows its Python, what goes into it and its owner, many packages cut short")
 venvCreated()
   val absent = "login=root\ntype=absent\nabove=root\nfile=yes\ntool=3.11\nensure=yes\n"
   assertEq(venvNeeds([], absent), "+ Python 3.11")
@@ -193,9 +189,7 @@ venvCreated()
     "~ Python 3.11",
   )
 
-@test(
-  "a venv with all it declares is in sync; what it lacks is shown as old and new versions, at most five"
-)
+@test("a venv with all it declares is in sync; what it lacks is shown as old and new versions, at most five")
 venvChanged()
   assertEq(venvNeeds([packagesOf(["a"])], venvReady("state=done\n")), "=")
   // An environment another tool made has no record, and needs none for its packages.
@@ -220,9 +214,7 @@ venvChanged()
     "~ install a, install b, install c, install d, install e and 2 more",
   )
 
-@test(
-  "a requirements file is installed once, and again when it changes; an install cut short is finished"
-)
+@test("a requirements file is installed once, and again when it changes; an install cut short is finished")
 venvRecord()
   val req = ("requirements", PathV("/srv/app/requirements.txt"))
   assertEq(venvNeeds([req], venvReady("state=done abc\nhash=abc\n")), "=")
@@ -242,9 +234,7 @@ venvRecord()
     "~ flask 2.0 -> 3.0, requirements.txt changed",
   )
 
-@test(
-  "a venv is made anew when it was not finished, its Python is gone or another, or the program names another"
-)
+@test("a venv is made anew when it was not finished, its Python is gone or another, or the program names another")
 venvRebuilt()
   val there = "login=root\ntype=venv\nowner=app:app\nabove=app\ntool=3.13\nensure=yes\n"
   assertEq(venvNeeds([], there + "made=3.13.1\nstate=making\n"), "~ rebuild: it was not finished")
@@ -266,9 +256,7 @@ venvRebuilt()
     "error: the Python of /srv/app/venv is 3.6, and a `venv` needs 3.8 or later: name a newer one with `python`",
   )
 
-@test(
-  "a changed owner or group is the only change; what is not a virtual environment is left alone"
-)
+@test("a changed owner or group is the only change; what is not a virtual environment is left alone")
 venvOwnerAndPaths()
   assertEq(
     venvNeeds([("owner", StrV("app")), ("group", StrV("app"))], venvReady("state=done\n")),
@@ -381,32 +369,28 @@ venvNoRequirements()
     "error: `/srv/app/base.txt` cannot be read by the account that installs from it",
   )
 
-@test(
-  "a venv comes after its directory, checkout, requirements file, owner, group and Python's package"
-)
+@test("a venv comes after its directory, checkout, requirements file, owner, group and Python's package")
 venvOrdering()
-  val g = graphText(
-    [
-      "role r()",
-      "  venv \"/srv/app/venv\"",
-      "    requirements = \"/etc/app/requirements.txt\"",
-      "    python = \"python3.12\"",
-      "    owner = \"app\"",
-      "    group = \"web\"",
-      "  lineInFile \"/etc/app/requirements.txt\"",
-      "    line = \"gunicorn\"",
-      "  file \"/etc/app/requirements.txt\"",
-      "    owner = \"app\"",
-      "  directory \"/etc/app\"",
-      "  gitCheckout \"/srv/app\"",
-      "    repo = \"https://example.com/app.git\"",
-      "    branch = \"main\"",
-      "  directory \"/srv\"",
-      "  package \"python3.12-venv\"",
-      "  user \"app\"",
-      "  group \"web\"",
-    ]
-  )
+  val g = graphText([
+    "role r()",
+    "  venv \"/srv/app/venv\"",
+    "    requirements = \"/etc/app/requirements.txt\"",
+    "    python = \"python3.12\"",
+    "    owner = \"app\"",
+    "    group = \"web\"",
+    "  lineInFile \"/etc/app/requirements.txt\"",
+    "    line = \"gunicorn\"",
+    "  file \"/etc/app/requirements.txt\"",
+    "    owner = \"app\"",
+    "  directory \"/etc/app\"",
+    "  gitCheckout \"/srv/app\"",
+    "    repo = \"https://example.com/app.git\"",
+    "    branch = \"main\"",
+    "  directory \"/srv\"",
+    "  package \"python3.12-venv\"",
+    "  user \"app\"",
+    "  group \"web\"",
+  ])
   val v = g.indexOf(". venv \"/srv/app/venv\"")
   assert(v >= 0)
   for before in [
@@ -425,21 +409,17 @@ venvOrdering()
 
 @test("a service restarts on a change of a venv")
 venvTriggers()
-  val g = graphText(
-    [
-      "role r()",
-      "  val env = venv \"/srv/app/venv\"",
-      "    packages = [\"gunicorn==23.0.0\"]",
-      "  service \"app\"",
-      "    running = true",
-      "    on env -> restart",
-    ]
-  )
+  val g = graphText([
+    "role r()",
+    "  val env = venv \"/srv/app/venv\"",
+    "    packages = [\"gunicorn==23.0.0\"]",
+    "  service \"app\"",
+    "    running = true",
+    "    on env -> restart",
+  ])
   assert(g.contains("venv /srv/app/venv -> service app restart"), g)
 
-@test(
-  "a root login installs as the owner, and without one as the account the directory belongs to; goldens"
-)
+@test("a root login installs as the owner, and without one as the account the directory belongs to; goldens")
 venvAsOwner()
   val p = VenvProvider()
   val fields = [
@@ -456,11 +436,8 @@ venvAsOwner()
   assert(not scripts(absent).contains("su -s"))
   assert(scripts(venvReady("state=done\nneed=- a *\n")).contains("su -s /bin/sh app -c"))
   // Only the owner changes: pip does not run.
-  val handed = stepsText(
-    p,
-    owned,
-    deltaOf(p, owned, [printed(venvReady("state=done abc\nhash=abc\n"))]),
-  )
+  val handed =
+    stepsText(p, owned, deltaOf(p, owned, [printed(venvReady("state=done abc\nhash=abc\n"))]))
   assert(handed.contains("chgrp -hR web"))
   assert(not handed.contains("pip install"))
 
@@ -488,9 +465,7 @@ wheelsIn(dir: string)
 
 // The version of the module `name` in the environment `v`, or `none`.
 private versionIn(v: string, name: string) -> string =
-  shOut(
-    s"${sq(v)}/bin/python -c 'import $name; print($name.version)' 2>/dev/null || echo none"
-  ).trim
+  shOut(s"${sq(v)}/bin/python -c 'import $name; print($name.version)' 2>/dev/null || echo none").trim
 
 @test(
     "environments are made, changed, finished, rebuilt and removed with this machine's Python",
@@ -512,11 +487,9 @@ venvLife()
   val applied = (g: Graph) -> outcomesOf(applyWith(engine(), g))
   val listing = (ps: Vector[string]) -> graphOf([venv(v, [packagesOf(ps)])])
 
-  assert(
-    shown(graphOf([venv(s"$dir/gone/venv", [])])).contains(
-      "its directory /T/gone does not exist on the host"
-    )
-  )
+  assert(shown(graphOf([
+    venv(s"$dir/gone/venv", []),
+  ])).contains("its directory /T/gone does not exist on the host"))
 
   // Made, then nothing to do; `1.0.0` is `1.0`, and a name is the same however it is spelled.
   assertEq(applied(listing(["fettle-a==1.0"])), "changed")

@@ -88,9 +88,7 @@ keyOnTitle()
     "main.fettle:1:8 E0333 `name` is the title of `k`, which identifies its resources already",
   )
 
-@test(
-  "one title with two values of a `key` parameter is two resources; one value twice that differs is E0218"
-)
+@test("one title with two values of a `key` parameter is two resources; one value twice that differs is E0218")
 keyedDuplicatesInRole()
   val two = [
     "role r()", "  ext \"pgcrypto\"", "    db = \"app\"", "  ext \"pgcrypto\"", "    db = \"main\""
@@ -120,7 +118,8 @@ keyedDuplicatesInRole()
 keyDefault()
   val k = [
     "kind ext(name: string, key db: string = \"main\", schema: string = \"public\")",
-  ] ++ extKind.slice(1, 5)
+  ]
+    ++ extKind.slice(1, 5)
   assertEq(
     kindErrors(
       k,
@@ -136,9 +135,7 @@ keyDefault()
     "",
   )
 
-@test(
-  "a `key` value the checker cannot read is compared once evaluated: the graph's E0401 names it"
-)
+@test("a `key` value the checker cannot read is compared once evaluated: the graph's E0401 names it")
 keyedDuplicatesInGraph()
   val role = [
     "role r()", "  val d = \"app\"", "  ext \"pgcrypto\"", "    db = d", "  ext \"pgcrypto\"",
@@ -154,9 +151,7 @@ keyedDuplicatesInGraph()
   ]
   assertEq(evalErrors(extKind ++ apart), "")
 
-@test(
-  "a resource with `key` parameters is named by them: quoted where needed, cut when long, kept whole in its key"
-)
+@test("a resource with `key` parameters is named by them: quoted where needed, cut when long, kept whole in its key")
 keyedNames()
   assertEq(ownKeyResource("k", "t", []), ResourceId("k", "t"))
   assertEq(ownKeyResource("k", "t", []).shown, "k t")
@@ -177,23 +172,21 @@ keyedNames()
 
 @test("an `int` and a `path` key are named by their values, the path made normal")
 keyedIntAndPath()
-  val e = kindProgram(
-    [
-      "kind site(name: string, key port: int, key root: path)",
-      "  probe = cmd(\"true\")",
-      "  ok = true",
-      "  apply = cmd(\"true\")",
-      "  show = name",
-      "",
-      "role r()",
-      "  site \"web\"",
-      "    port = 8080",
-      "    root = \"/srv//web/\"",
-      "  site \"web\"",
-      "    port = 8081",
-      "    root = \"/srv/web\"",
-    ]
-  )
+  val e = kindProgram([
+    "kind site(name: string, key port: int, key root: path)",
+    "  probe = cmd(\"true\")",
+    "  ok = true",
+    "  apply = cmd(\"true\")",
+    "  show = name",
+    "",
+    "role r()",
+    "  site \"web\"",
+    "    port = 8080",
+    "    root = \"/srv//web/\"",
+    "  site \"web\"",
+    "    port = 8081",
+    "    root = \"/srv/web\"",
+  ])
   assertEq(
     e.graph.nodes.map(n -> n.id.shown).mkString("; "),
     "site web port=8080 root=/srv/web; site web port=8081 root=/srv/web",
@@ -202,16 +195,15 @@ keyedIntAndPath()
 @test("a plan names each keyed resource; applying makes each, and a replan is clean")
 keyedPlanAndApply()
   val dir = kindHost("kind-key")
-  val e = kindProgram(
-    extKind ++ [
+  val e = kindProgram(extKind
+    ++ [
       "",
       "role r()",
       "  ext \"pgcrypto\"",
       "    db = \"app\"",
       "  ext \"pgcrypto\"",
       "    db = \"main\"",
-    ]
-  )
+    ])
   val text = planText(kindPlan(dir, e), dir)
   assertEq(text.contains(" ~ ext pgcrypto db=app create extension pgcrypto in app\n"), true)
   assertEq(text.contains(" ~ ext pgcrypto db=main create extension pgcrypto in main\n"), true)
@@ -220,12 +212,10 @@ keyedPlanAndApply()
   assertEq(kindPlan(dir, e).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "`on` and `after` name a keyed resource by the `val` bound to it, which is that resource alone"
-)
+@test("`on` and `after` name a keyed resource by the `val` bound to it, which is that resource alone")
 keyedReferences()
-  val e = kindProgram(
-    extKind ++ [
+  val e = kindProgram(extKind
+    ++ [
       "",
       "role r()",
       "  val app = ext \"pgcrypto\"",
@@ -237,27 +227,23 @@ keyedReferences()
       "  file \"/etc/marker\"",
       "    content = \"x\"",
       "    after app",
-    ]
-  )
+    ])
   val g = showGraph(e.graph)
   assertEq(g.contains("  ext pgcrypto db=app -> service postgresql restart\n"), true)
   assertEq(g.contains("  ext pgcrypto db=app -> file /etc/marker: `after` says so\n"), true)
   assertEq(g.contains("ext pgcrypto db=main ->"), false)
 
-@test(
-  "`--only` names a keyed resource by its kind and title, all of that title, or by its whole name"
-)
+@test("`--only` names a keyed resource by its kind and title, all of that title, or by its whole name")
 keyedSelection()
-  val e = kindProgram(
-    extKind ++ [
+  val e = kindProgram(extKind
+    ++ [
       "",
       "role r()",
       "  ext \"pgcrypto\"",
       "    db = \"app\"",
       "  ext \"pgcrypto\"",
       "    db = \"main\"",
-    ]
-  )
+    ])
   assertEq(chosenBy(e, ResourceT("ext", "pgcrypto")), "ext pgcrypto db=app; ext pgcrypto db=main")
   assertEq(chosenBy(e, ResourceT("ext", "pgcrypto db=main")), "ext pgcrypto db=main")
 
@@ -265,9 +251,7 @@ keyedSelection()
 chosenBy(e: Evaluated, term: Term) -> string =
   e.graph.nodes.filter(n -> term.namesResource(n)).map(n -> n.id.shown).mkString("; ")
 
-@test(
-  "a pending action of a keyed resource is recorded with its key and read back as that resource"
-)
+@test("a pending action of a keyed resource is recorded with its key and read back as that resource")
 keyedPending()
   val p = Pending(ownKeyResource("appUser", "app", [("db", "main")]), "rotate")
   assertEq(p.line, "[\"appUser\",\"app\",\"rotate\",\"db=main\"]")

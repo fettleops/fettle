@@ -61,9 +61,8 @@ data Follow(source: ResourceId, why: string)
 private val contentless: Vector[string] = ["owner", "group", "mode", "fileMode"]
 
 // Whether the kind edits part of a file, every change of it rewriting the file.
-private edits(
-    kind: string
-) -> bool = kind == "lineInFile" or kind == "blockInFile" or kind == "replaceInFile" or kind == "iniSetting"
+private edits(kind: string) -> bool =
+  kind == "lineInFile" or kind == "blockInFile" or kind == "replaceInFile" or kind == "iniSetting"
 
 // The paths `node` writes when it is changed: its own path, and an archive's `into`; a
 // `nodeModules`'s `node_modules`. A kind whose writes are not known (a `command`, a `package`) writes
@@ -91,9 +90,10 @@ private effectOf(e: Entry) -> Option[Effect]
     Create -> Some(Appears)
     Remove -> Some(Vanishes)
     Modify ->
-      if not d.changes.isEmpty and d.changes.forall(
-        c -> contentless.contains(c.field)
-      ) then Some(Regraded) else Some(Rewritten)
+      if not d.changes.isEmpty and d.changes.forall(c -> contentless.contains(c.field))
+        Some(Regraded)
+      else
+        Some(Rewritten)
     _ -> None
 
 // The paths `node` reads whose change may change it, by what its probe `found` printed.
@@ -102,9 +102,8 @@ private readsOf(node: Node, found: Probed) -> Vector[Read]
   node.id.kind match
     "venv" ->
       val out = Buffer[Read]()
-      for r in pathField(node, "requirements").toVector ++ found.entries.filter(
-        (k, _) -> k == "read"
-      ).map((_, v) -> v)
+      for r in pathField(node, "requirements").toVector ++ found.entries.filter((k, _) -> k
+          == "read").map((_, v) -> v)
         if not out.exists(x -> x.path == r) then out += Read(r, Hashed)
       out.toVector
     "nodeModules" ->
@@ -139,9 +138,8 @@ private soleGuard(node: Node) -> bool =
 // planned against the file as the edits of it before it leave it, so those are no cause.
 private bears(reader: Node, r: Read, writer: Node, w: string, effect: Effect) -> Option[bool]
   if r.how == Tree and writer.id.kind != "archive" then return None
-  if edits(
-    reader.id.kind
-  ) and edits(writer.id.kind) and writer.id.title == reader.id.title then return None
+  if edits(reader.id.kind) and edits(writer.id.kind) and writer.id.title == reader.id.title
+    return None
   val same = r.path == w
   val under = r.how == Tree or r.how == Looked(true)
   if not same and not below(r.path, w) and not (under and below(w, r.path)) then return None
@@ -160,8 +158,10 @@ private bears(reader: Node, r: Read, writer: Node, w: string, effect: Effect) ->
 private followText(r: Read, w: string, writer: ResourceId, effect: Effect) -> string
   val by = s"`${writer.shown}`"
   val verb = if effect == Unsure then "may change" else "changes"
-  if r.how == Exists and effect != Unsure and r.path == w then return s"$by removes its `creates` ${r.path} first"
-  if r.how == Absent and effect != Unsure and r.path == w then return s"$by makes its `removes` ${r.path} first"
+  if r.how == Exists and effect != Unsure and r.path == w
+    return s"$by removes its `creates` ${r.path} first"
+  if r.how == Absent and effect != Unsure and r.path == w
+    return s"$by makes its `removes` ${r.path} first"
   if r.path == w then s"${r.says} ${r.path}, which $by $verb first"
   else if below(r.path, w) then s"${r.says} ${r.path}, in $by, which $verb first"
   else if r.guard.nonEmpty then s"${r.says} ${r.path}, where $by $verb first"
@@ -182,11 +182,10 @@ private runsAt(g: Graph, out: Buffer[Entry], i: int, begun: Buffer[int]) -> Vect
   val works = out(i).changing or out(i).may
   begin(t -> works and t.members.contains(i))
   effectOf(out(i)).foreach(x -> run += (out(i).node, x))
-  val acted = g.triggers.filter(
-    t -> g.runsAfter(t) == i
+  val acted = g.triggers.filter(t ->
+    g.runsAfter(t) == i
       and not out(t.target).letBe
-      and t.sources.exists(s -> s <= i and (out(s).fires or out(s).mayFire))
-  ).map(t -> t.target)
+      and t.sources.exists(s -> s <= i and (out(s).fires or out(s).mayFire))).map(t -> t.target)
   begin(t -> acted.exists(k -> t.members.contains(k)))
   for (t, k) in g.tries.zipWithIndex.reverse
     if begun.contains(k) and t.endsAfter(g) == i then run ++= t.always.nodes.map(n -> (n, Unsure))

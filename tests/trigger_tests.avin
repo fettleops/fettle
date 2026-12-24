@@ -86,9 +86,7 @@ twoTriggersOnce()
   assertEq(textAt(log), "reload run\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a failed action stays pending on the host and runs on the next apply, though nothing changed"
-)
+@test("a failed action stays pending on the host and runs on the next apply, though nothing changed")
 pendingSurvives()
   val dir = scratchDir("pending")
   val log = s"$dir/log"
@@ -96,17 +94,14 @@ pendingSurvives()
   _ = fs.writeText(flag, "")
   val providers = withLogging(log, flag)
   val g = triggered(s"$dir/conf", "v1\n")
-  val first = engineIn(dir, providers = providers).apply(
-    planWith(engineIn(dir, providers = providers), g)
-  )
+  val first =
+    engineIn(dir, providers = providers).apply(planWith(engineIn(dir, providers = providers), g))
   assertEq(outcomesOf(first), "changed failed")
   assertEq(textAt(s"$dir/conf"), "v1\n")
   assertEq(readPending(textAt(pendingIn(dir))), [Pending(ResourceId("command", "reload"), "run")])
   val shown = squeeze(showApplied([first], 1))
   assertEq(
-    shown.contains(
-      "failed: web1 command reload (g.fettle:2:1): the action `run` failed\n command: log reload run\n exited with status 3\n | flagged\n"
-    ),
+    shown.contains("failed: web1 command reload (g.fettle:2:1): the action `run` failed\n command: log reload run\n exited with status 3\n | flagged\n"),
     true,
   )
   val second = planWith(engineIn(dir, providers = providers), g)
@@ -124,28 +119,23 @@ pendingSurvives()
   assertEq(planWith(engineIn(dir, providers = providers), g).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "the pending record is written before the triggering change, so a change that fails part way still triggers"
-)
+@test("the pending record is written before the triggering change, so a change that fails part way still triggers")
 pendingBeforeChange()
   val dir = scratchDir("pending-before")
   val log = s"$dir/log"
   val providers = withLogging(log, s"$dir/flag")
   val b = GraphBuilder()
-  val c = b.add(
-    node(
-      "file",
-      s"$dir/conf",
-      1,
-      [("content", StrV("bad")), ("validate", CommandV("false", [StrV("%s")], None, false))],
-    )
-  )
+  val c = b.add(node(
+    "file",
+    s"$dir/conf",
+    1,
+    [("content", StrV("bad")), ("validate", CommandV("false", [StrV("%s")], None, false))],
+  ))
   val r = b.add(node("command", "reload", 2))
   b.trigger([c], r, "run", at(2))
   val g = b.finish()
-  val first = engineIn(dir, providers = providers).apply(
-    planWith(engineIn(dir, providers = providers), g)
-  )
+  val first =
+    engineIn(dir, providers = providers).apply(planWith(engineIn(dir, providers = providers), g))
   // The command itself is as declared; the action its failed source triggers is skipped.
   assertEq(outcomesOf(first), "failed ok")
   assertEq(first.actions.map(x -> s"${x.action} ${outcomeWord(x.outcome)}"), ["run skipped"])
@@ -164,14 +154,10 @@ pendingBeforeChange()
   assertEq(fs.exists(pendingIn(dir)), false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a pending action of a resource the program does not declare stays recorded, neither run nor shown"
-)
+@test("a pending action of a resource the program does not declare stays recorded, neither run nor shown")
 pendingOfAnotherProgram()
   val dir = scratchDir("pending-other")
-  _ = shOut(
-    s"mkdir -p ${sq(dir)}/state && printf '%s\\n' '[\"service\",\"gone\",\"reload\"]' 'not json' '[\"command\",\"reload\",\"run\"]' >${sq(pendingIn(dir))}"
-  )
+  _ = shOut(s"mkdir -p ${sq(dir)}/state && printf '%s\\n' '[\"service\",\"gone\",\"reload\"]' 'not json' '[\"command\",\"reload\",\"run\"]' >${sq(pendingIn(dir))}")
   val log = s"$dir/log"
   val providers = withLogging(log, s"$dir/flag")
   val g = triggered(s"$dir/conf", "x")
@@ -205,20 +191,16 @@ pendingLines()
 
 // The graph of one file at `f` holding the secret `text`, with `more` fields.
 secretFile(f: string, text: string, more: List[(string, Value)] = []) -> Graph =
-  graphOf(
-    [
-      node(
-        "file",
-        f,
-        1,
-        ("content", SecretV("literal", [StrV(text)])) :: ("mode", ModeV(0o600)) :: more,
-      ),
-    ]
-  )
+  graphOf([
+    node(
+      "file",
+      f,
+      1,
+      ("content", SecretV("literal", [StrV(text)])) :: ("mode", ModeV(0o600)) :: more,
+    ),
+  ])
 
-@test(
-  "a secret's content never appears in the plan, the output or a script, and travels on standard input"
-)
+@test("a secret's content never appears in the plan, the output or a script, and travels on standard input")
 secretsStayHidden()
   val dir = scratchDir("secret")
   val f = s"$dir/key"
@@ -278,9 +260,8 @@ revealing()
     reveal(SecretV("ssh-agent x", [])),
     Err("the secret from `ssh-agent x` cannot be read by this version of fettle"),
   )
-  val g = graphOf(
-    [node("file", s"$dir/k", 1, [("content", SecretV("env FETTLE_NO_SUCH_VARIABLE", []))])]
-  )
+  val g =
+    graphOf([node("file", s"$dir/k", 1, [("content", SecretV("env FETTLE_NO_SUCH_VARIABLE", []))])])
   assertEq(
     planText(planWith(engineIn(dir), g), dir).lines(1),
     " x file /T/k cannot be planned: the secret from the environment variable `FETTLE_NO_SUCH_VARIABLE` is not set",

@@ -20,9 +20,9 @@ private programOf(e: string) -> string =
   s"role r()\n  file \"/a\"\n    content = $e\n\ngroup web\n  host web1 at \"203.0.113.10\"\n\napply web -> r()\n"
 
 // The checker's errors for `e`, one a line.
-private checked(e: string) -> string = checkProject(projectOf([("main.fettle", programOf(e))])).filter(
-  d -> not d.warning
-).map(d -> s"${d.code} ${d.message}").mkString("\n")
+private checked(e: string) -> string = checkProject(projectOf([
+  ("main.fettle", programOf(e)),
+])).filter(d -> not d.warning).map(d -> s"${d.code} ${d.message}").mkString("\n")
 
 // What `e` gives with the facts `f` offline, or the errors of checking and evaluating it.
 private readOn(f: Facts, e: string) -> string
@@ -31,9 +31,8 @@ private readOn(f: Facts, e: string) -> string
   readContent(evaluate(projectOf([("main.fettle", programOf(e))]).files, "web1", f))
 
 private readContent(r: Evaluated) -> string
-  if not r.diagnostics.isEmpty then return r.diagnostics.map(
-    d -> s"eval ${d.code} ${d.message}"
-  ).mkString("\n")
+  if not r.diagnostics.isEmpty
+    return r.diagnostics.map(d -> s"eval ${d.code} ${d.message}").mkString("\n")
   r.graph.nodes.head.field("content") match
     Some(StrV(t)) -> t
     _ -> "(no content)"
@@ -106,9 +105,7 @@ fileFields()
 
 @test("a missing file does not exist and has no fields; a dangling link exists as a link")
 fileMissingAndDangling()
-  val f = readsIn(
-    [FileRead("/gone", "missing"), FileRead("/l", "dangling", Some("/nowhere"))]
-  )
+  val f = readsIn([FileRead("/gone", "missing"), FileRead("/l", "dangling", Some("/nowhere"))])
   assertEq(readOn(f, "if host.file(\"/gone\").exists then \"y\" else \"n\""), "n")
   assertEq(readOn(f, "host.file(\"/gone\").owner.orElse(\"none\")"), "none")
   assertEq(
@@ -123,12 +120,10 @@ fileMissingAndDangling()
 
 @test("a directory is `isDir`, and a path the login may not look at stops the host's plan (E0421)")
 fileDirAndDenied()
-  val f = readsIn(
-    [
-      FileRead("/srv", "dir", None, Some("0755"), Some("root"), Some("root"), Some(4096)),
-      FileRead("/root/x", "denied"),
-    ]
-  )
+  val f = readsIn([
+    FileRead("/srv", "dir", None, Some("0755"), Some("root"), Some("root"), Some(4096)),
+    FileRead("/root/x", "denied"),
+  ])
   assertEq(readOn(f, "if host.file(\"/srv\").isDir then \"d\" else \"-\""), "d")
   assertEq(
     readOn(f, "if host.file(\"/root/x\").exists then \"y\" else \"n\""),
@@ -220,9 +215,7 @@ fileReadOddPath()
 
 // --- batching -------------------------------------------------------------------------------------
 
-@test(
-  "a run reads every path of a round in one call, and a path built from a read takes a round more"
-)
+@test("a run reads every path of a round in one call, and a path built from a read takes a round more")
 fileBatched()
   val dir = scratchDir("hostfile-batch")
   _ = fs.writeText(s"$dir/a", "x")
@@ -231,7 +224,8 @@ fileBatched()
   val a = s"host.file(\"$dir/a\")"
   val b = s"host.file(\"$dir/b\")"
   val next = s"host.file(\"$dir/next\")"
-  val e = s"\"$${$a.isFile} $${$b.isFile} $${$a.isFile} $${if $a.exists then $next.exists else false}\""
+  val e =
+    s"\"$${$a.isFile} $${$b.isFile} $${$a.isFile} $${if $a.exists then $next.exists else false}\""
   assertEq(checked(e), "")
   val files = projectOf([("main.fettle", programOf(e))]).files
   val t = ReadCounting()
@@ -258,9 +252,8 @@ fileNoCall()
     x -> x.unread,
   )
   assertEq(t.runs, 0)
-  val read = projectOf(
-    [("main.fettle", programOf("host.file(\"/etc/app.conf\").owner.orElse(\"\")"))]
-  ).files
+  val read =
+    projectOf([("main.fettle", programOf("host.file(\"/etc/app.conf\").owner.orElse(\"\")"))]).files
   val (_, r) = withReads(
     t,
     readsIn([conf]),
@@ -272,14 +265,12 @@ fileNoCall()
 
 @test("in a run a path not read yet is no error: it is read, and the program evaluated again")
 fileUnreadOnline()
-  val files = projectOf(
-    [
-      (
-        "main.fettle",
-        programOf("if host.file(\"/nonexistent-fettle\").exists then \"y\" else \"n\""),
-      ),
-    ]
-  ).files
+  val files = projectOf([
+    (
+      "main.fettle",
+      programOf("if host.file(\"/nonexistent-fettle\").exists then \"y\" else \"n\""),
+    ),
+  ]).files
   val first = evaluate(files, "web1", facts("debian12"), offline = false)
   assertEq(first.diagnostics.isEmpty, true)
   assertEq(first.unread.mkString(","), "/nonexistent-fettle")
