@@ -28,6 +28,8 @@ cat "$fettle_d/o" "$fettle_d/e"
 if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
 elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
 else echo tools=none; fi
+r=/var/lib/fettle/user-ana
+if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
 if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
 else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
@@ -110,6 +112,8 @@ printf '%s begin\n' MARKER
 if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
 elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
 else echo tools=none; fi
+r=/var/lib/fettle/user-ana
+if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
 if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
 else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
@@ -152,7 +156,19 @@ fettle_since() (
 ( umask 077; echo $$ "$(fettle_since $$)" $(($(date +%s) + LEFT)) >"$fettle_step" ) 2>/dev/null || :
 mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
-useradd -G admins -s /bin/bash -m ana
+n=ana
+r=/var/lib/fettle/user-ana
+h=$(useradd -D | awk -F= '$1 == "HOME" { print $2 }')/"$n"
+if { [ -e "$h" ] || [ -L "$h" ]; } && [ "$(cat "$r" 2>/dev/null)" != "home $h" ]; then h=; fi
+( umask 077; mkdir -p "${r%/*}"; echo "home${h:+ $h}" >"$r.new" )
+sync "$r.new" 2>/dev/null || sync
+mv -f "$r.new" "$r"
+useradd -G admins -s /bin/bash -m ana || {
+  c=$?
+  if ! awk -F: -v n="$n" '$1 == n { f = 1 } END { exit !f }' /etc/passwd; then rm -f "$r"; fi
+  exit $c
+}
+rm -f "$r"
 
 ## input
 ## end
@@ -208,6 +224,8 @@ printf '%s begin\n' MARKER
 if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
 elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
 else echo tools=none; fi
+r=/var/lib/fettle/user-ana
+if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
 if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
 else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
