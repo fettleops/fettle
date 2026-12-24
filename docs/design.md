@@ -6196,3 +6196,15 @@ stays out too, its `rescue` having run.
     left. (e) **The user copies the files, not root**, from a copy of the skeleton it may read, so a
     link in the home cannot lead root to write elsewhere. (f) **Not made good**: the subordinate ids
     (`/etc/subuid`), where the kill falls between the last two files the tool writes, before the home.
+
+421. **Each behaviour is tested on every system it exists on, from one table** (2026-12-24). Review with
+    the user. `tests/integration/systems.tsv` holds what differs between the systems, and
+    `tests/matrix_support.avin` one function for each behaviour; the `@test` for each pair is written
+    from the two. `tests/integration/COVERAGE.md` is read back from the tests, and a test fails where it
+    is out of date, a kind has no line, or a line names no test. AlmaLinux 8, 9 and 10 run a smaller
+    set: they are rebuilt from the same sources as Rocky Linux, so what can differ is their release
+    file, repositories and keys, which the facts, package, service and account tests read.
+
+422. **Systems beyond the shared ones run two at a time, for their tests only** (2026-12-24). Review with
+    the user. The targets' virtual machine has 4 GiB and is shared, so `run.zsh --on` starts what is not
+    up and removes it after. A test of a system the run does not have is counted as not run.
