@@ -115,6 +115,15 @@ private inputUnread(target: SshTarget, size: int)
       (who, ran("head -c 500000 /dev/zero | tr '\\0' e >&2; exit 4")),
       (who, Ok((ExitCode(4), 500000))),
     )
+    // More than the connection's window both ways: the script writes first and reads after.
+    assertEq(
+      (
+        who,
+        ran("head -c 3000000 /dev/zero | tr '\\0' e >&2; [ \"$(wc -c)\" -eq "
+          + s"${input.length} ] && exit 5"),
+      ),
+      (who, Ok((ExitCode(5), 3000000))),
+    )
     // The connection goes on.
     assertEq((who, outOf(over, "wc -c", mebibyte()).trim), (who, "1048576"))
   _ = t.close()
@@ -138,18 +147,15 @@ fullDiskDebian() = fullDiskOn("debian12", 1, 3)
 )
 fullDiskAlpine() = fullDiskOn("alpine3", 1, 3)
 
-// TODO: un-ignore when the ssh package's `Exec.stdin` ends once the server has closed the channel.
 @test(
     "ssh target: what is far bigger than the disk of debian12 fails as fast as what is a little bigger",
     timeout: 300,
-    ignore: "avin-lang/ssh 0.0.6: Exec.stdin waits for ever once the command has ended with the window full",
 )
 farBiggerDebian() = fullDiskOn("debian12", 12, 12)
 
 @test(
     "ssh target: what is far bigger than the disk of alpine3 fails as fast as what is a little bigger",
     timeout: 300,
-    ignore: "avin-lang/ssh 0.0.6: Exec.stdin waits for ever once the command has ended with the window full",
 )
 farBiggerAlpine() = fullDiskOn("alpine3", 12, 12)
 
