@@ -51,7 +51,8 @@ data SshPlan(
   user: string,
   // The private keys tried, in order: the target's, then the configuration's (or `ssh`'s defaults).
   keys: Vector[string],
-  // The keys the target named itself, a missing one of which is an error rather than passed over.
+  // The keys the target named itself, one of which that is missing or cannot be used is the error
+  // reported.
   named: Vector[string],
   // Whether the SSH agent is asked first (not where `IdentitiesOnly yes`).
   useAgent: bool,
@@ -182,13 +183,18 @@ private openSession(
   plan.proxyJump match
     Some(jump) ->
       val through = jumpConfig(plan, jump, config).mapErr(e -> sshFailure(e, plan.where, true))?
-      through.connect(jumpAlias, options).mapErr(e -> sshFailure(e, plan.where, true))
+      through.connect(jumpAlias, options).mapErr(e -> sshFailure(throughJump(e), plan.where, true))
     None ->
       val session = ssh.Session.connect(plan.hostName, plan.port, options).mapErr(
         e -> sshFailure(e, plan.where, true)
       )?
       if not login then return Ok(session)
-      logIn(session, plan, target) match
+      logIn(
+        SessionLogin(session),
+        plan,
+        target,
+        process.env("SSH_AUTH_SOCK").isDefined,
+      ) match
         Ok(_) -> Ok(session)
         Err(e) ->
           _ = session.close()
@@ -232,44 +238,112 @@ private configWord(w: string) -> string = if w.exists(
   c -> c == ' ' or c == '\t'
 ) then s"\"$w\"" else w
 
-// Logs in to `session` as `plan.user`: the SSH agent first (where `SSH_AUTH_SOCK` is set and the
-// configuration does not say `IdentitiesOnly`), then each key of the plan, one under a passphrase
-// tried again with the target's `passphrase`, then the target's password. The failure answered is
-// the last one met.
-private logIn(session: ssh.Session, plan: SshPlan, target: SshTarget) -> Result[unit, ssh.SshError]
+// What a login asks of a session, each answered by the server or by the file it needs.
+trait Login
+  // Whether the session can still be asked.
+  isOpen -> bool
+  // Logs in as `user` with a key the SSH agent holds.
+  agent(user: string) -> Result[unit, ssh.SshError]
+  // Logs in as `user` with the private key in `file`, opened with `passphrase` where it is given.
+  key(user: string, file: string, passphrase: Option[string]) -> Result[unit, ssh.SshError]
+  // Logs in as `user` with `password`.
+  password(user: string, password: string) -> Result[unit, ssh.SshError]
+
+// The logins of an SSH session.
+private class SessionLogin(private val session: ssh.Session): Login
+  override isOpen -> bool = session.isOpen
+  override agent(user: string) -> Result[unit, ssh.SshError] = session.authAgent(user)
+  override key(
+      user: string,
+      file: string,
+      passphrase: Option[string],
+  ) -> Result[unit, ssh.SshError] = session.authKey(user, file, passphrase)
+  override password(user: string, password: string) -> Result[unit, ssh.SshError] =
+    session.authPassword(user, password)
+
+// Logs in as `plan.user`: the SSH agent first (where `hasAgent` and the configuration does not say
+// `IdentitiesOnly`), then each key of the plan, one that cannot be used without a passphrase tried
+// again with the target's `passphrase`, then the target's password. The failure answered is the last
+// one met, except that the first key the target names itself that cannot be used (missing, not
+// readable, not opened) is answered before any other: it is the likeliest reason for a refusal.
+logIn(
+    login: Login,
+    plan: SshPlan,
+    target: SshTarget,
+    hasAgent: bool,
+) -> Result[unit, ssh.SshError]
   var last: Option[ssh.SshError] = None
-  if plan.useAgent and process.env("SSH_AUTH_SOCK").isDefined
-    session.authAgent(plan.user) match
+  var unusable: Option[ssh.SshError] = None
+  if plan.useAgent and hasAgent
+    login.agent(plan.user) match
       Ok(_) -> return Ok(())
       Err(e) -> last = Some(e)
-  // A key the target names that is not there is the likeliest reason for a refusal, so it is the one
-  // reported, whatever failed after it.
-  var missing: Option[ssh.SshError] = None
   for k in plan.keys
-    if not session.isOpen then break
-    if not fs.exists(k)
-      if plan.named.contains(k) and missing.isEmpty then missing = Some(
-        ssh.KeyFile(k, "there is no such file")
-      )
-      continue
-    session.authKey(plan.user, k) match
+    if not login.isOpen then break
+    val named = plan.named.contains(k)
+    if not named and not fs.exists(k) then continue
+    logInWithKey(login, plan.user, k, target.passphrase) match
       Ok(_) -> return Ok(())
-      Err(ssh.KeyFile(p, reason)) ->
-        last = Some(ssh.KeyFile(p, reason))
-        target.passphrase(k) match
-          Some(pp) ->
-            session.authKey(plan.user, k, Some(pp)) match
-              Ok(_) -> return Ok(())
-              Err(e) -> last = Some(e)
-          None -> ()
-      Err(e) -> last = Some(e)
+      Err(e) ->
+        last = Some(e)
+        if named and unusable.isEmpty and e is ssh.KeyFile(_, _) then unusable = Some(e)
   target.password match
-    Some(pw) if session.isOpen ->
-      session.authPassword(plan.user, pw) match
+    Some(pw) if login.isOpen ->
+      login.password(plan.user, pw) match
         Ok(_) -> return Ok(())
         Err(e) -> last = Some(e)
     _ -> ()
-  Err(missing.orElse(last).getOrElse(ssh.AuthFailed("publickey", [])))
+  Err(unusable.orElse(last).getOrElse(ssh.AuthFailed("publickey", [])))
+
+// Logs in as `user` with the private key in `file`: as it is, then, where the file can be read but the
+// key not used, with the passphrase `ask` gives for it.
+private logInWithKey(
+    login: Login,
+    user: string,
+    file: string,
+    ask: (string) -> Option[string],
+) -> Result[unit, ssh.SshError]
+  if not fs.exists(file) then return Err(ssh.KeyFile(file, "there is no such file"))
+  login.key(user, file, None) match
+    Err(ssh.KeyFile(_, _)) -> ()
+    answered -> return answered
+  unreadable(file) match
+    Some(e) -> return Err(e)
+    None -> ()
+  val given = ask(file)
+  if given.exists(p -> p.nonEmpty)
+    login.key(user, file, given) match
+      Err(ssh.KeyFile(_, _)) -> ()
+      answered -> return answered
+  Err(ssh.KeyFile(file, whyNotOpened(given)))
+
+// Why the key in `file` cannot be used where the file itself cannot be read, or `None` where it can.
+private unreadable(file: string) -> Option[ssh.SshError] =
+  localfile.readBytes(file).err.map(e -> ssh.KeyFile(file, e.message))
+
+// Why a key whose file can be read was not opened with the passphrase `given`, which is never in the
+// answer, and what to do. libssh2 has one error for a key that needs another passphrase and a file
+// that holds no key, so the answer names both.
+whyNotOpened(given: Option[string]) -> string = given match
+  None ->
+    s"it needs a passphrase and none was given, or it is not a private key; $openIt"
+  Some("") ->
+    s"it needs a passphrase and the one given is empty, or it is not a private key; $openIt"
+  Some(_) ->
+    "the passphrase given is wrong, or the file is not a private key; give the right one in `FETTLE_SSH_PASSPHRASE`, or load the key into your SSH agent"
+
+private val openIt = "set `FETTLE_SSH_PASSPHRASE`, or load the key into your SSH agent"
+
+// `e`, from a login made by the SSH configuration through a jump host, which gives no key a
+// passphrase: a key that was not opened says so.
+throughJump(e: ssh.SshError) -> ssh.SshError = e match
+  ssh.KeyFile(file, _) -> unreadable(file).getOrElse(
+    ssh.KeyFile(
+      file,
+      "it needs a passphrase, which a login through a `ProxyJump` cannot give, or it is not a private key; load the key into your SSH agent",
+    )
+  )
+  _ -> e
 
 // A transport to the host `target` names: connected, its host key checked, logged in, `config`
 // filling in what the target leaves out.

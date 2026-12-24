@@ -107,6 +107,10 @@ data Stmt
   // point of the declaring host's order (decision 340). `alias` (`at lb1 as lb`) names that host in
   // the block, and `val name =` binds the block as a group; each is empty where not written.
   AtS(target: Expr, alias: string, body: List[Stmt], name: string, span: Span)
+  // `val name =` and a `for`, `if`, `match` or `as` block: the resources the block declares, bound as
+  // a group (decision 400). Any other statement stands here only with a pattern that is no name,
+  // which the checker refuses.
+  GroupS(pattern: Pattern, of: Stmt, span: Span)
   OnS(sources: List[Expr], action: string, span: Span)
   AfterS(refs: List[Expr], span: Span)
   FieldS(name: string, value: Expr, span: Span)
@@ -333,6 +337,7 @@ impl Stmt
     AsS(_, _, x) -> x
     OnceS(_, _, x) -> x
     AtS(_, _, _, _, x) -> x
+    GroupS(_, _, x) -> x
     OnS(_, _, x) -> x
     AfterS(_, x) -> x
     FieldS(_, _, x) -> x
@@ -376,6 +381,13 @@ impl Expr
 resultOf(e: Expr) -> Expr = e match
   ValE(_, _, _, body, _) -> resultOf(body)
   _ -> e
+
+// The expressions whose values `e` may come to: `resultOf(e)`, or those of each branch of an `if` and
+// each arm of a `match`.
+resultsOf(e: Expr) -> List[Expr] = resultOf(e) match
+  IfE(_, t, f, _) -> resultsOf(t) ++ resultsOf(f)
+  MatchE(_, arms, _) -> arms.flatMap(a -> resultsOf(a.body))
+  x -> [x]
 
 // The expressions `e` is made of, one level down, in the order written.
 subExprs(e: Expr) -> List[Expr] = e match

@@ -1023,6 +1023,7 @@ object Grammar: TokenParsers[Token]
     CallS(c, after, n, x) -> CallS(c, after, n, v.extent.through(x))
     OnceS(b, n, x) -> OnceS(b, n, v.extent.through(x))
     AtS(t, a, b, n, x) -> AtS(t, a, b, n, v.extent.through(x))
+    GroupS(p, of, x) -> GroupS(p, of, v.extent.through(x))
     ValS(p, t, e, x) -> ValS(p, t, e, v.extent.through(x))
     other -> other)
 
@@ -1034,12 +1035,22 @@ object Grammar: TokenParsers[Token]
       match ((p, t), e) -> ValS(p, Some(t), e, e.extent)
     )
 
-  // `pattern = value`, after a `val`: a value, a resource, a role call, or a `once` or `at` block.
-  lazy val untypedVal: P[Stmt] = pattern ~ (sym("=") ~> (valOnce | atStmt | valResource | valBlock | valValue)) ^^ (match (p, rhs) ->
-    val bound = p match
-      BindP(n, _) -> n
-      _ -> ""
+  // `pattern = value`, after a `val`: a value, a resource, a role call, or a block whose resources it
+  // names. A resource, a call written with `after` or a block under a pattern that takes values apart
+  // is kept with its pattern, for the checker to refuse.
+  lazy val untypedVal: P[Stmt] = pattern ~ (
+    sym("=") ~> (atStmt | valResource | valOnce | valGroup | valBlock | valValue)
+  ) ^^ (match (p, rhs) ->
+    val (bound, whole) = p match
+      BindP(n, _) -> (n, true)
+      WildP(_) -> ("", true)
+      _ -> ("", false)
     rhs match
+      GroupS(_, of, s) -> GroupS(p, of, s)
+      ResourceS(_, _, s) if not whole -> GroupS(p, rhs, s)
+      CallS(_, _, _, s) if not whole -> GroupS(p, rhs, s)
+      OnceS(_, _, s) if not whole -> GroupS(p, rhs, s)
+      AtS(_, _, _, _, s) if not whole -> GroupS(p, rhs, s)
       ResourceS(r, _, s) -> ResourceS(r, bound, s)
       CallS(c, after, _, s) -> CallS(c, after, bound, s)
       OnceS(b, _, s) -> OnceS(b, bound, s)
@@ -1059,6 +1070,36 @@ object Grammar: TokenParsers[Token]
     e -> ValS(WildP(e.extent), None, e, e.extent)
   )
     | newline ~> indent ~> valValue <~ dedent
+
+  // A `for`, `if`, `match` or `as` block as a `val`'s value: the group of the resources it declares.
+  // An `if` or a `match` that reads as a value is one (`valValue`), and one that reads as neither is
+  // taken for what its first line begins, so its mistake is reported as that.
+  lazy val valGroup: P[Stmt] = (
+    guard(kw("as")) ~> asStmt
+      | guard(kw("for") ~ pattern ~ kw("in") ~ expr ~ newline ~ indent ~ declares) ~> forStmt
+      | guard(kw("if") ~ expr ~ newline ~ indent ~ declares) ~> notFollowedBy(valValue) ~> ifStmt
+      | guard(kw("match") ~ expr ~ newline ~ indent ~ declaringArm)
+        ~> notFollowedBy(valValue)
+        ~> matchStmt
+  )
+    ^^ (s -> GroupS(WildP(s.extent), s, s.extent))
+
+  // The beginning of a statement a block of resources may open with.
+  lazy val declares: P[unit] = (
+    kw("val") | kw("for") | kw("if") | kw("match") | kw("as") | kw("assert")
+  ) ^^^ ()
+    | kindName ~ token("a title", t -> isTitleStart(t)) ^^^ ()
+    | nameTok ~ sym("(") ^^^ ()
+    | nameTok ~ newline ~ indent ^^^ ()
+
+  // The arms of a `match` as far as the first that is not a `fail` on its own line: one with a block
+  // of resources, or with nothing, under it.
+  lazy val declaringArm: P[unit] = rep(pattern ~ sym("->") ~ failArm)
+    ~ pattern
+    ~ sym("->")
+    ~ newline
+    ~ (indent ~ (declares | kw("fail") ^^^ ()) ^^^ () | notFollowedBy(indent))
+    ^^^ ()
 
   lazy val ifStmt: P[Stmt] = kw("if") ~! (expr ~ (newline ~> block) ~ opt(kw("else") ~! (ifStmt ^^ (s -> List(s)) | newline ~> block))) ^^ (match (i, ((c, t), e)) ->
     val elseS: List[Stmt] = e match

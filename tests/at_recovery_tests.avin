@@ -133,7 +133,7 @@ private aloneRun(
   val a = engine.apply(plan)
   AloneRun(plan, a, heard.mkString("").replace(dir, "/T"), clock.pauses.length, others.shared)
 
-private logIn(dir: string) -> string = fs.readText(s"$dir/log").getOrElse("").lines.mkString(" ")
+private loggedIn(dir: string) -> string = fs.readText(s"$dir/log").getOrElse("").lines.mkString(" ")
 
 private pendingAt(dir: string, file: string) -> string =
   fs.readText(s"$dir/$file").getOrElse("").trim
@@ -160,7 +160,7 @@ atLostAndBack()
       ["at lb1"].toVector ++ confFile("  ") ++ logs("", "after"),
       (_, _) -> Ok(Cuts(["/conf"], ran)),
     )
-    assertEq((textAt(s"$dir/conf"), logIn(dir)), ("new", "after"))
+    assertEq((textAt(s"$dir/conf"), loggedIn(dir)), ("new", "after"))
     assertEq((r.applied.changed, r.applied.failed), (2, 0))
     assertEq((r.applied.reconnected, r.applied.retried), (1, 1))
     assert(
@@ -202,7 +202,7 @@ atLostForGood()
     ),
   )
   // The rescue is web1's own, so it runs; the target's part of `always` stays owed.
-  assertEq(logIn(dir), "undo")
+  assertEq(loggedIn(dir), "undo")
   assertEq((r.applied.severed, r.applied.failed), (false, 2))
   assert(pendingAt(dir, "state-web1/pending").contains("\"always\""))
   val text = showRunApplied([Ok(r.applied)], 0)
@@ -213,7 +213,7 @@ atLostForGood()
   assertEq(r.pauses, 12)
   assertEq(r.turns.lost("lb1"), true)
   _ = aloneRun(dir, around(confFile("    ")))
-  assertEq((textAt(s"$dir/conf"), logIn(dir)), ("new", "undo off next"))
+  assertEq((textAt(s"$dir/conf"), loggedIn(dir)), ("new", "undo off next"))
   assertEq(pendingAt(dir, "state-web1/pending"), "")
   _ = fs.removeDirAll(dir)
 
@@ -228,7 +228,7 @@ atAwayAtTurn()
       TransportError("unreachable: refused", Unreachable)
     ) else Ok(LocalTransport()),
   )
-  assertEq((logIn(dir), r.pauses, r.applied.reconnected), ("back", 2, 1))
+  assertEq((loggedIn(dir), r.pauses, r.applied.reconnected), ("back", 2, 1))
   assert(r.heard.contains("web1 at lb1  retry   the connection was lost; connected again"), r.heard)
   assertEq(r.turns.lost("lb1"), false)
   _ = fs.removeDirAll(dir)
@@ -238,7 +238,7 @@ atAwayAtTurn()
     body ++ ["at lb1"] ++ logs("  ", "more"),
     (_, _) -> Err(TransportError("its host key is not trusted: changed", HostKeyRefused)),
   )
-  assertEq((logIn(no), q.pauses, q.applied.failed, q.applied.skipped), ("", 0, 1, 1))
+  assertEq((loggedIn(no), q.pauses, q.applied.failed, q.applied.skipped), ("", 0, 1, 1))
   _ = fs.removeDirAll(no)
 
 @test("at: once a target stayed away for all the tries, the blocks after it try once")
@@ -254,7 +254,7 @@ atAwayOnce()
       TransportError("unreachable: no route to host", Unreachable)
     ) else Ok(LocalTransport()),
   )
-  assertEq((r.pauses, logIn(dir)), (6, "c"))
+  assertEq((r.pauses, loggedIn(dir)), (6, "c"))
   _ = fs.removeDirAll(dir)
 
 @test(
@@ -264,7 +264,7 @@ atHung()
   val dir = scratchDir("at-hung")
   val hung = logs("    ", "hang", "sleep 30") ++ ["      timeout = 1s"]
   val r = aloneRun(dir, around(hung))
-  assertEq(logIn(dir), "hang undo off")
+  assertEq(loggedIn(dir), "hang undo off")
   assertEq(r.applied.failed, 1)
   val text = showRunApplied([Ok(r.applied)], 0)
   assert(
@@ -443,13 +443,13 @@ atPart()
   ]
     val dir = scratchDir("at-part")
     val r = aloneRun(dir, body, part = part)
-    assertEq((ran, logIn(dir), r.applied.failed), (ran, ran, 0))
+    assertEq((ran, loggedIn(dir), r.applied.failed), (ran, ran, 0))
     // An action the change called for at lb1 and the part leaves out is owed, and the whole pays it.
     val owes = fs.exists(s"$dir/app") and not ran.contains("three")
     assertEq((ran, pendingAt(dir, "state-web1/pending").contains("three")), (ran, owes))
     if owes
       _ = aloneRun(dir, body)
-      assertEq(logIn(dir), "own own one two three")
+      assertEq(loggedIn(dir), "own own one two three")
       assertEq(pendingAt(dir, "state-web1/pending"), "")
     _ = fs.removeDirAll(dir)
 

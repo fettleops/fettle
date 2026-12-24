@@ -1,0 +1,255 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.graph.{BoolV, Node, PathV, StrV, Value}
+import dev.avinlang.fettle.report.{showPlan}
+import dev.avinlang.fettle.transport.{SshTarget, Transport}
+
+// Integration tests of accounts whose making is killed midway (decisions 412 and 413), on containers
+// of their own: the next plan says so, the next apply makes the account what the host's own tools
+// make of an uninterrupted one, and nothing someone did to it in between is lost.
+
+// Prints everything the tools gave the account `$n`, but its name and numbers: each file of its home
+// with its mode, size, kind and whether it is the account's, its shadow entry but the password's
+// kind, its group, how many ranges of subordinate ids it has, and its mailbox.
+private val describe: string = [
+  "e=$(grep \"^$n:\" /etc/passwd) || { echo no account; exit 0; }",
+  "u=$(echo \"$e\" | cut -d: -f3); g=$(echo \"$e\" | cut -d: -f4); h=$(echo \"$e\" | cut -d: -f6)",
+  "echo \"$e\" | cut -d: -f2,5,7",
+  "if [ -d \"$h\" ]; then ( cd \"$h\"; find . | sort | while read -r f; do",
+  "  o=other; if [ \"$(stat -c %u:%g \"$f\")\" = \"$u:$g\" ]; then o=own; fi",
+  "  if [ -L \"$f\" ]; then echo \"$f $o -> $(readlink \"$f\" | awk -v h=\"$h\" 'index($0, h) == 1 { $0 = \"HOME\" substr($0, length(h) + 1) } { print }')\"",
+  "  elif [ -d \"$f\" ]; then echo \"$f $o $(stat -c %a \"$f\")\"",
+  "  else echo \"$f $o $(stat -c '%a %s %Y' \"$f\") $(cksum <\"$f\")\"; fi",
+  "done ); else echo no home; fi",
+  "grep \"^$n:\" /etc/shadow | cut -d: -f2,4-",
+  "grep -c \"^$n:[^:]*:$g:\" /etc/group",
+  "grep -c \"^$n:\" /etc/subuid 2>/dev/null || :",
+  "if [ -e \"/var/mail/$n\" ]; then stat -c '%a %G %s' \"/var/mail/$n\"; else echo no mailbox; fi",
+  "ls -A /tmp | grep '^fettle\\.' || echo nothing left in /tmp",
+].mkString("\n")
+
+// busybox's `adduser` gives the skeleton's files the time they were copied at, so where the host has no
+// `useradd` their times are left out.
+private described(t: Transport, name: string) -> string
+  val times = if outOf(t, "command -v useradd").isEmpty then "" else " %Y"
+  outOf(t, s"n=$name\n" + describe.replace(" %Y", times))
+
+// Whether the host keeps a record of `name` being made: `record` or `none`.
+private recordOf(t: Transport, name: string) -> string =
+  outOf(t, s"if [ -e $stateBox/user-$name ]; then echo record; else echo none; fi").trim
+
+private who(name: string, fields: List[(string, Value)] = []) -> Node =
+  resourceOf("user", name, fields)
+
+// `node` applied over `target`, `cut` put before `at` in its step, and the run killed there.
+private cutAt(target: SshTarget, node: Node, at: string, cut: string)
+  val killer = Killer(rootOn(target), at, cut)
+  assertEq(
+    (node.id.title, outcomesOf(appliedOn(killer, graphOf([node])))),
+    (node.id.title, "failed"),
+  )
+  assertEq((node.id.title, killer.fired), (node.id.title, true))
+
+// The plan's words for `nodes`, one line each.
+private wordsFor(t: Transport, nodes: Vector[Node]) -> string
+  val g = graphOf(nodes)
+  showPlan([boxPlan(engineOn(t), t, g)]).lines.filter(
+    l -> l.contains(" user ")
+  ).map(l -> squeeze(l).trim).mkString("\n")
+
+// `nodes` applied under the lock, each `ending`, after which nothing is left to do and no record.
+private finished(target: SshTarget, nodes: Vector[Node], ending: string = "changed")
+  val l = lockedBy(rootOn(target), "rerun")
+  val g = graphOf(nodes)
+  val a = appliedOn(l, g)
+  assert(outcomesOf(a) == ending, s"${nodes.map(n -> n.id.title).mkString(", ")}: ${a.outcomes}")
+  assertEq(boxPlan(engineOn(l), l, g).hasWork, false)
+  for n in nodes
+    assertEq((n.id.title, recordOf(l, n.id.title)), (n.id.title, "none"))
+  _ = l.close()
+
+// A password hash that every `chpasswd` takes.
+private val quickHash: string =
+  "$6$saltsalt$fCrh8nUGWG1kaWS0cBxg4tHqtdI/.vguU6L92utUDE2uuLboegIJMic.sfv7QYLSrG3dfTzYL584/rt2BJn400"
+
+private val die: string = "kill -9 $$; exit 1\n"
+
+// Everything on a container of `image`, with busybox's tools where `busybox`.
+private killedAccountsOn(image: string, busybox: bool = false)
+  val (dir, kh) = scratchKnownHosts()
+  val (target, name) = restartableOf(image, kh, if busybox then "bbacct" else "acct") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val t = rootOn(target)
+  if busybox
+    assertEq(
+      outOf(t, "apk del shadow >/dev/null 2>&1; command -v useradd || echo gone").trim,
+      "gone",
+    )
+  // A skeleton with a directory in a directory, a link into itself, a file only root may read, and
+  // one that takes a while to copy.
+  _ = outOf(
+    t,
+    s"mkdir -p $stateBox /opt/it /etc/skel/.config/app && cd /etc/skel && echo conf >.config/app/conf && chmod 0750 .config && " + "ln -sf /etc/skel/.config .link && echo secret >.private && chmod 0600 .private && echo '# rc of the skeleton' >.myrc && head -c 150000000 /dev/zero >.zz",
+  )
+  // `make` makes the account, without a home; `at` is where the step's own command stands.
+  val make = (n: string) -> if busybox then s"adduser -D -H $n\n" else s"useradd -M $n\n"
+  val at = if busybox then "adduser -D" else "useradd -m"
+  val finish = "~ user NAME finish an interrupted account"
+  val whole = (n: string) -> described(t, n)
+  _ = outOf(t, if busybox then "adduser -D twin" else "useradd -m twin")
+  val twin = whole("twin")
+  assert(twin.contains("./.config/app/conf own"), twin)
+
+  // The home was never made.
+  cutAt(target, who("nohome"), at, make("nohome") + die)
+  assert(whole("nohome").contains("no home"), whole("nohome"))
+  assertEq(wordsFor(t, [who("nohome")]), finish.replace("NAME", "nohome"))
+  finished(target, [who("nohome")])
+  assertEq(whole("nohome"), twin)
+
+  // The tool itself is killed while it copies the skeleton.
+  val tool = if busybox then "adduser" else "useradd"
+  cutAt(
+    target,
+    who("half"),
+    at,
+    s"( until [ -s /home/half/.zz ]; do :; done; for p in /proc/[0-9]*; do read -r x <$$p/comm || continue; if [ \"$$x\" = $tool ]; then kill -9 $${p#/proc/}; fi; done; kill -9 $$$$ ) 2>/dev/null &\n",
+  )
+  assertEq(outOf(t, "[ $(stat -c %s /home/half/.zz) -lt 150000000 ] && echo short").trim, "short")
+  assertEq(wordsFor(t, [who("half")]), finish.replace("NAME", "half"))
+  // What finishes it is killed in its turn.
+  cutAt(target, who("half"), "fettle_skel=", die)
+  finished(target, [who("half")])
+  assertEq(whole("half"), twin)
+
+  // The account is in /etc/passwd alone, or without its group.
+  val without = (n: string, db: string) ->
+    s"grep -v '^$n:' /etc/$db >/tmp/db; cat /tmp/db >/etc/$db; rm /tmp/db\n"
+  cutAt(
+    target,
+    who("torn"),
+    at,
+    make("torn") + without("torn", "shadow") + without("torn", "group") + die,
+  )
+  assertEq(wordsFor(t, [who("torn")]), finish.replace("NAME", "torn"))
+  val uid = outOf(t, "id -u torn")
+  finished(target, [who("torn")])
+  assertEq((whole("torn"), outOf(t, "id -u torn")), (twin, uid))
+  cutAt(target, who("alone"), at, make("alone") + without("alone", "group") + die)
+  finished(target, [who("alone")])
+  assertEq(whole("alone"), twin)
+
+  // Killed before the account is made, with its home made or not: it is still to be made.
+  cutAt(target, who("early"), at, die)
+  assertEq((wordsFor(t, [who("early")]), recordOf(t, "early")), ("+ user early", "record"))
+  _ = outOf(t, "mkdir -m 0700 /home/early")
+  finished(target, [who("early")])
+  assertEq(whole("early"), twin)
+
+  // Removed by hand after it was cut off.
+  cutAt(target, who("handgone"), at, make("handgone") + die)
+  _ = outOf(t, if busybox then "deluser handgone" else "userdel handgone")
+  assertEq(wordsFor(t, [who("handgone")]), "+ user handgone")
+  finished(target, [who("handgone")])
+  assertEq(whole("handgone"), twin)
+
+  // Finished by hand: nothing done to it is undone, and only what the skeleton has more is added.
+  cutAt(target, who("byhand"), at, make("byhand") + die)
+  _ = outOf(
+    t,
+    "mkdir -m 0711 /home/byhand && cd /home/byhand && echo mine >.myrc && echo note >note && ln -s /etc/hostname .private && chown -h byhand: . .myrc note .private && echo 'byhand:" + quickHash
+      + "' | chpasswd -e",
+  )
+  val state = "cd /home/byhand; stat -c %a .; cat .myrc note; readlink .private; grep ^byhand: /etc/shadow; id byhand; stat -c %U /etc/hostname"
+  val before = outOf(t, state)
+  assert(before.contains("mine\nnote\n/etc/hostname\nbyhand:" + quickHash), before)
+  finished(target, [who("byhand")])
+  assertEq(outOf(t, state), before)
+  assertEq(outOf(t, "cat /home/byhand/.config/app/conf"), "conf\n")
+
+  // A home left as root's own by hand, as for a chroot, stays so.
+  cutAt(target, who("jailed"), at, make("jailed") + die)
+  _ = outOf(t, "mkdir -m 0755 /home/jailed /home/jailed/upload")
+  finished(target, [who("jailed")])
+  assertEq(
+    outOf(t, "cd /home/jailed; stat -c '%U %a' . upload; ls -A"),
+    "root 755\nroot 755\nupload\n",
+  )
+
+  // Declared absent.
+  cutAt(target, who("unwanted"), at, make("unwanted") + die)
+  finished(target, [who("unwanted", [("present", BoolV(false))])])
+  assert(whole("unwanted").contains("no account"), whole("unwanted"))
+
+  // A user without a home.
+  val system: List[(string, Value)] = [("system", BoolV(true))]
+  cutAt(
+    target,
+    who("daemonic", system),
+    if busybox then "adduser -D" else "useradd -r",
+    (if busybox then "adduser -D -S -H daemonic\n" else "useradd -r -M daemonic\n") + die,
+  )
+  finished(target, [who("daemonic", system)])
+  assert(whole("daemonic").contains("no home"), whole("daemonic"))
+
+  // Two users, one with all that is set after the account is made.
+  _ = outOf(t, if busybox then "addgroup staffers" else "groupadd staffers")
+  val rich: List[(string, Value)] = [
+    ("groups", strs(["staffers"])),
+    ("authorizedKeys", strs([laptopKey])),
+    ("password", StrV(quickHash)),
+  ]
+  cutAt(target, who("one", rich), if busybox then "adduser -D" else "useradd -G", make("one") + die)
+  cutAt(target, who("two"), at, make("two") + die)
+  val both = [who("one", rich), who("two")]
+  assertEq(
+    wordsFor(t, both),
+    finish.replace("NAME", "one")
+      + ", groups +staffers, password changed, authorizedKeys +1\n"
+      + finish.replace("NAME", "two"),
+  )
+  finished(target, both, "changed changed")
+  assertEq(
+    outOf(t, "id -Gn one; stat -c '%U %a' /home/one/.ssh/authorized_keys; cat /home/one/.myrc"),
+    "one staffers\none 600\n# rc of the skeleton\n",
+  )
+  assertEq(whole("two"), twin)
+
+  // The tool fails halfway: a file stands where the home's directory is to be.
+  _ = outOf(t, "echo file >/opt/blocked")
+  val blocked = who("blocked", [("home", PathV("/opt/blocked/home"))])
+  assertEq(outcomesOf(appliedOn(rootOn(target), graphOf([blocked]))), "failed")
+  _ = outOf(t, "rm /opt/blocked")
+  assertEq(boxPlan(engineOn(t), t, graphOf([blocked])).hasWork, true)
+  finished(target, [blocked])
+  assertEq(whole("blocked"), twin)
+  _ = t.close()
+  _ = fs.removeDirAll(dir)
+
+@test("ssh target: accounts whose making is killed on debian12 are finished whole", timeout: 600)
+unfinishedDebian() = killedAccountsOn("debian12")
+
+@test(
+    "ssh target: accounts whose making is killed on alpine3 with shadow are finished whole",
+    timeout: 600,
+)
+unfinishedAlpineShadow() = killedAccountsOn("alpine3")
+
+@test(
+    "ssh target: accounts whose making is killed on alpine3 with busybox are finished whole",
+    timeout: 600,
+)
+unfinishedAlpine() = killedAccountsOn("alpine3", true)
+
+@test("ssh target: accounts whose making is killed on rocky9 are finished whole", timeout: 600)
+unfinishedRocky() = killedAccountsOn("rocky9")
+
+@test("ssh target: accounts whose making is killed on arch are finished whole", timeout: 600)
+unfinishedArch() = killedAccountsOn("arch")
+
+@test("ssh target: accounts whose making is killed on leap16 are finished whole", timeout: 600)
+unfinishedLeap() = killedAccountsOn("leap16")

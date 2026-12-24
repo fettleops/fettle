@@ -106,7 +106,8 @@ runs(op: Op) -> bool = op match
 // are made in that it leaves to resources applied before it (`parentCheck`). One that the run leaves
 // as it is (`standing`) needs nothing done; its `delta` still says what is out of date about it when
 // a selected resource comes after it, and is `InSync` when none does, as it was not `probed`.
-// `follows` are the resources applied before it that change what it reads (decision 260): with them,
+// `follows` are the resources and the steps of sections applied before it that change what it reads
+// (decisions 260 and 411): with them,
 // one found in sync may change, and one that needs a change needs it for them. A resource of a `once`
 // block has the `claim` of the host of the run that does it (decision 343), which is another host than
 // the plan's where `elsewhere`: then it needs nothing done here, and its `delta` is `InSync`. An `at`
@@ -690,6 +691,7 @@ class Engine(
     seen = above.map(e -> e.seen).getOrElse(
       others.map(o -> o.turns.seen(host)).getOrElse((0, 0))
     )
+    ctx.stateAt = stateDirOf(pendingFile)
     setReach(graph)
     val standings = graph.nodes.map(n -> selection.standing(n))
     ctx.left.clear()
@@ -771,6 +773,7 @@ class Engine(
       outputs(dirsAt),
     )?
     val resources = declaredIn(graph)
+    val owed = readOwed(outputs(0).stdout)
     val entries = Buffer[Entry]()
     ctx.toApply.clear()
     ctx.starting.clear()
@@ -781,7 +784,17 @@ class Engine(
       if looked(i) and isBlock(node)
         // Its plan waits for what the resources before it fire there (`planOf`).
         entries += Entry(node, Ok(Delta(InSync, "", [], None, Probed([], None))), [], standings(i))
-        if standings(i) == Selected then blocks += (i, blockDraft(node, false, selection, None, []))
+        if standings(i) == Selected
+          val there = blockDraft(node, false, selection, None, [])
+          // One with something to do begins the `try` it is in, as any resource does.
+          val called = graph.triggers.exists(
+            t -> t.target == i and t.sources.exists(s -> ctx.toApply.contains(graph.nodes(s).id))
+          )
+          val works = there match
+            Ok((_, d)) -> d.entries.exists(e -> e.selected and e.outOfDate)
+            Err(_) -> true
+          if called or works then ctx.toApply += node.id
+          blocks += (i, there)
         i += 1
         continue
       if not looked(i)
@@ -794,6 +807,8 @@ class Engine(
         )
         i += 1
         continue
+      ctx.ahead.clear()
+      ctx.ahead ++= stepsAhead(graph, i, m -> ctx.toApply.contains(graph.nodes(m).id), owed)
       // A resource its guards leave alone is as declared: nothing changes it or runs its actions. One
       // whose guard waits for its program to be installed is planned as a change, and its guards run
       // again at its turn (decision 229).
@@ -841,6 +856,7 @@ class Engine(
           if startsService(node, d) then ctx.starting += node.id
         _ -> ctx.toApply += node.id
       i += 1
+    ctx.ahead.clear()
     Ok(
       Draft(
         host,
@@ -851,7 +867,7 @@ class Engine(
         entries.toVector,
         recorded,
         now,
-        readOwed(outputs(0).stdout),
+        owed,
         blocks.toVector,
       )
     )
@@ -962,7 +978,7 @@ class Engine(
         None -> e
     )
     // What reads a path a resource before it changes may change too, or does (decision 260).
-    val planned = follow(withBlocks(d, entries))
+    val planned = follow(withBlocks(d, entries), graph)
     // A pending action of a resource the program does not declare stays in the record and is neither
     // run nor shown: another program may apply to this host too and owe it (decision 247). One of a
     // declared resource whose kind no longer offers the action is dropped.
@@ -1753,14 +1769,15 @@ class Engine(
         _ = e.transport.close()
         o.turns.give(target, o.who)
       val p = e.planOf(d)
-      if p.errors > 0
+      // What a `before` yet to run may bring there is waited for (decision 411).
+      if p.errors > 0 and not tries.waiting(i)
         leave()
         val (what, why) = p.entries.flatMap(x -> x.delta match
           Err(w) -> [(x.node.id.shown, w)]
           Ok(_) -> []
         )(0)
         return Some(Failed(Failure(s"`$what` at $target cannot be planned: $why", "", "", [])))
-      if not p.hasWork and p.mayActions.isEmpty
+      if p.errors == 0 and not p.hasWork and p.mayActions.isEmpty
         leave()
         // What it owes a resource the run leaves alone stays owed.
         val kept = lent.filter(l -> p.entries.exists(x -> x.node.id == l.id and not x.selected))
@@ -2382,10 +2399,21 @@ class Engine(
     // Guards that waited for their program are run again first, and decide (decision 229); the
     // resource they let be is then probed, as the plan did not.
     val deferred = plan.entries(i).guarded is GuardsDeferred(_)
+    // What the `before` of a block yet to begin may supply is waited for here too (decision 411): the
+    // resource then has something to do, which begins the block, and is asked again.
+    ctx.ahead.clear()
+    ctx.ahead ++= tries.yetToRun(i)
     if deferred
-      val verdict = resourceGuards(node).flatMap(gs -> runProbes(gs)).flatMap(
-        os -> guardVerdict(node, os, ctx, true)
+      val ask = () -> resourceGuards(node).flatMap(gs -> runProbes(gs)).flatMap(
+        os -> guardVerdict(node, os, ctx)
       )
+      var verdict = ask()
+      if verdict.exists(v -> v is GuardsDeferred(_))
+        val begun = tries.begin(i)
+        ctx.ahead.clear()
+        begun match
+          Err(why) -> return NotTried(why)
+          Ok(_) -> verdict = ask()
       verdict match
         Err(e) -> return Failed(Failure(e, "", "", []))
         Ok(GuardedOff) ->
@@ -2407,7 +2435,9 @@ class Engine(
       note(i, node, provider, found)
       return Unchanged
     // What a `before` did may have changed what the resource needs (decision 360).
-    val delta = tries.begin(i) match
+    val begun = tries.begin(i)
+    ctx.ahead.clear()
+    val delta = begun match
       Err(why) -> return NotTried(why)
       Ok(false) -> found
       Ok(true) -> probeAt(plan, provider, i) match

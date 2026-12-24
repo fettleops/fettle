@@ -1,6 +1,6 @@
 module dev.avinlang.fettle.engine
 
-import dev.avinlang.fettle.graph.{Node, ResourceId, below, pathField}
+import dev.avinlang.fettle.graph.{Graph, Node, ResourceId, TryBlock, below, pathField}
 
 // What a plan says of a resource that is as declared when the host is planned but reads a path that a
 // resource applied before it changes (decision 260): a `venv` whose requirements file is in a
@@ -18,32 +18,44 @@ import dev.avinlang.fettle.graph.{Node, ResourceId, below, pathField}
 // Only what can matter counts: an earlier resource whose change is only an owner, a group or a mode
 // changes no content, and a path made or rewritten cannot change a `creates` that is there already.
 // What a `command` or a `package` writes is not known, so neither counts as changing a path.
+//
+// A `command` whose `unless` or `onlyIf` keeps it from running follows what writes a path the guard
+// looks at (`askedBy`, decision 398): the guard, asked again at its turn, may answer otherwise. It
+// follows nothing while another of its guards keeps it from running and looks at nothing that changes.
+//
+// The steps of a `before` or an `always` that the plan runs ahead of a resource count too (decision
+// 411): each may change what it writes, as no section is probed until it runs.
 
 // How a resource reads a path: one whose content it records a hash of (`Hashed`), so a change of it
 // changes the resource; one that must exist for it to be in sync (`Exists`, a `creates`) or must not
 // (`Absent`, a `removes`); one whose content it edits or compares (`Compared`); a tree whose every
-// entry it looks at (`Tree`).
+// entry it looks at (`Tree`); one a guard's command looks at, with what is under it where `under`
+// (`Looked`).
 private data ReadHow
   Hashed
   Exists
   Absent
   Compared
   Tree
+  Looked(under: bool)
 
-// A path a resource reads, and how.
-private data Read(path: string, how: ReadHow)
+// A path a resource reads, how, a plan's words for its reading it, and the guard that does, if one
+// does.
+private data Read(path: string, how: ReadHow, says: string = "it reads", guard: string = "")
 
 // What an earlier resource's change does to the paths it writes: makes them, removes them, rewrites
-// their content, or may do any of these, as it may change itself (`Unsure`).
+// their content, sets only who owns them and their mode (`Regraded`), or may do any of these, as it
+// may change itself or waits for its turn to be judged (`Unsure`).
 private data Effect
   Appears
   Vanishes
   Rewritten
+  Regraded
   Unsure
 
-// A resource applied before another that changes what it reads: the earlier one's index, and the
-// plan's words for why the later one changes or may.
-data Follow(source: int, why: string)
+// A resource applied before another that changes what it reads, itself or as a step of a `try` block's
+// section, and the plan's words for why the later one changes or may.
+data Follow(source: ResourceId, why: string)
 
 // The fields whose change alters no content: who owns a path and its mode.
 private val contentless: Vector[string] = ["owner", "group", "mode", "fileMode"]
@@ -56,7 +68,7 @@ private edits(
 // The paths `node` writes when it is changed: its own path, and an archive's `into`; a
 // `nodeModules`'s `node_modules`. A kind whose writes are not known (a `command`, a `package`) writes
 // none here.
-private writesOf(node: Node) -> Vector[string]
+writesOf(node: Node) -> Vector[string]
   val t = node.id.title
   node.id.kind match
     "file" | "symlink" | "download" | "directory" | "purge" | "gitCheckout" | "venv" -> [t]
@@ -70,6 +82,7 @@ private writesOf(node: Node) -> Vector[string]
 private effectOf(e: Entry) -> Option[Effect]
   if e.may then return Some(Unsure)
   if not e.changing then return None
+  if e.guarded is GuardsDeferred(_) then return Some(Unsure)
   val d = e.delta match
     Ok(x) -> x
     Err(_) -> return None
@@ -80,7 +93,7 @@ private effectOf(e: Entry) -> Option[Effect]
     Modify ->
       if not d.changes.isEmpty and d.changes.forall(
         c -> contentless.contains(c.field)
-      ) then None else Some(Rewritten)
+      ) then Some(Regraded) else Some(Rewritten)
     _ -> None
 
 // The paths `node` reads whose change may change it, by what its probe `found` printed.
@@ -102,9 +115,14 @@ private readsOf(node: Node, found: Probed) -> Vector[Read]
       out += Read(s"$t/package.json", Compared)
       if lock != "npm-shrinkwrap.json" then out += Read(s"$t/npm-shrinkwrap.json", Compared)
       out.toVector
-    "command" -> pathField(node, "creates").map(p -> Read(p, Exists)).toVector ++ pathField(node, "removes").map(
-      p -> Read(p, Absent)
-    ).toVector
+    "command" ->
+      val out = Buffer[Read]()
+      pathField(node, "creates").foreach(p -> out += Read(p, Exists, guard = "creates"))
+      pathField(node, "removes").foreach(p -> out += Read(p, Absent, guard = "removes"))
+      for g in ["unless", "onlyIf"]
+        for a in askedBy(node, g)
+          out += Read(a.path, Looked(a.under), a.says, g)
+      out.toVector
     "archive" -> pathField(node, "creates").map(p -> Read(p, Exists)).toVector
     "recurse" -> [Read(t, Tree)]
     k if edits(k) -> [Read(t, Compared)]
@@ -125,7 +143,9 @@ private bears(reader: Node, r: Read, writer: Node, w: string, effect: Effect) ->
     reader.id.kind
   ) and edits(writer.id.kind) and writer.id.title == reader.id.title then return None
   val same = r.path == w
-  if not same and not below(r.path, w) and not (r.how == Tree and below(w, r.path)) then return None
+  val under = r.how == Tree or r.how == Looked(true)
+  if not same and not below(r.path, w) and not (under and below(w, r.path)) then return None
+  if effect == Regraded then return (if same and r.how is Looked(_) then Some(false) else None)
   if effect == Unsure then return Some(false)
   (r.how, same, effect) match
     (Hashed, true, Rewritten) -> Some(true)
@@ -142,49 +162,81 @@ private followText(r: Read, w: string, writer: ResourceId, effect: Effect) -> st
   val verb = if effect == Unsure then "may change" else "changes"
   if r.how == Exists and effect != Unsure and r.path == w then return s"$by removes its `creates` ${r.path} first"
   if r.how == Absent and effect != Unsure and r.path == w then return s"$by makes its `removes` ${r.path} first"
-  if r.path == w then s"it reads ${r.path}, which $by $verb first"
-  else if below(r.path, w) then s"it reads ${r.path}, in $by, which $verb first"
+  if r.path == w then s"${r.says} ${r.path}, which $by $verb first"
+  else if below(r.path, w) then s"${r.says} ${r.path}, in $by, which $verb first"
+  else if r.guard.nonEmpty then s"${r.says} ${r.path}, where $by $verb first"
   else s"$by, in ${r.path}, $verb first"
 
-// The entries of a plan with what each that the probe found in sync reads from a resource changed
-// before it: one that changes for certain gets the operation it needs and the words why; one that
-// may keeps its `InSync` and gets the resources it follows. A resource that follows one that may
-// change may change too. One its own guards leave alone (decision 303) follows none.
-follow(entries: Vector[Entry]) -> Vector[Entry]
+// What the entries `out`, those of a plan up to the one at `i`, set to run there, in the order it runs,
+// each with what it may do to the paths it writes: the `before` of a block of `g` that begins there,
+// the resource itself, the `before` of one that an action run there begins, and the `always` of one
+// that ends there (decision 411). A section's steps are not probed, so they may do anything.
+// `begun` holds the blocks begun so far, by their index.
+private runsAt(g: Graph, out: Buffer[Entry], i: int, begun: Buffer[int]) -> Vector[(Node, Effect)]
+  val run = Buffer[(Node, Effect)]()
+  val begin = (which: (TryBlock) -> bool) ->
+    for (t, k) in g.tries.zipWithIndex
+      if not begun.contains(k) and which(t)
+        begun += k
+        run ++= t.before.nodes.map(n -> (n, Unsure))
+  val works = out(i).changing or out(i).may
+  begin(t -> works and t.members.contains(i))
+  effectOf(out(i)).foreach(x -> run += (out(i).node, x))
+  val acted = g.triggers.filter(
+    t -> g.runsAfter(t) == i
+      and not out(t.target).letBe
+      and t.sources.exists(s -> s <= i and (out(s).fires or out(s).mayFire))
+  ).map(t -> t.target)
+  begin(t -> acted.exists(k -> t.members.contains(k)))
+  for (t, k) in g.tries.zipWithIndex.reverse
+    if begun.contains(k) and t.endsAfter(g) == i then run ++= t.always.nodes.map(n -> (n, Unsure))
+  run.toVector
+
+// The entries of a plan of `g` with what each that the probe found in sync reads from a resource
+// changed before it, or from a step of a `try` block's section that runs before it: one that changes
+// for certain gets the operation it needs and the words why; one that may keeps its `InSync` and gets
+// what it follows. A resource that follows one that may change may change too. One its own guards
+// leave alone (decision 303) follows none.
+follow(entries: Vector[Entry], g: Graph = Graph([], [], [])) -> Vector[Entry]
   val out = Buffer[Entry]()
-  for (e, i) in entries.zipWithIndex
-    val d = e.delta match
-      Ok(x) if e.selected and x.inSync and e.probed and not e.guardedOff -> x
-      _ ->
-        out += e
-        continue
-    val reads = readsOf(e.node, d.current)
-    if reads.isEmpty
-      out += e
-      continue
-    val certain = Buffer[Follow]()
-    val maybe = Buffer[Follow]()
-    for j in 0..<i
-      val effect = effectOf(out(j)) match
-        Some(x) -> x
-        None -> continue
-      val writer = out(j).node
-      for w in writesOf(writer)
-        for r in reads
-          bears(e.node, r, writer, w, effect) match
-            Some(true) -> if not certain.exists(f -> f.source == j) then certain += Follow(
-              j,
-              followText(r, w, writer.id, effect),
-            )
-            Some(false) -> if not maybe.exists(f -> f.source == j) then maybe += Follow(
-              j,
-              followText(r, w, writer.id, effect),
-            )
-            None -> ()
-    if not certain.isEmpty
-      val op = if e.node.id.kind == "command" then Run(false) else Modify
-      val why = certain.map(f -> f.why).mkString("; ")
-      out += e with {delta = Ok(Delta(op, why, [], None, d.current)), follows = certain.toVector}
-    else if not maybe.isEmpty then out += e with {follows = maybe.toVector}
-    else out += e
+  val run = Buffer[(Node, Effect)]()
+  val begun = Buffer[int]()
+  for e in entries
+    out += followed(e, run)
+    run ++= runsAt(g, out, out.length - 1, begun)
   out.toVector
+
+// The entry `e` with what it follows of `run`, what the plan runs before it.
+private followed(e: Entry, run: Buffer[(Node, Effect)]) -> Entry
+  val d = e.delta match
+    Ok(x) if e.selected and x.inSync and e.probed and not e.guardedOff -> x
+    _ -> return e
+  val reads = readsOf(e.node, d.current)
+  if reads.isEmpty then return e
+  val certain = Buffer[Follow]()
+  val maybe = Buffer[Follow]()
+  val borne = Buffer[string]()
+  for (writer, effect) in run
+    // A writer is named once, by the first path it bears on, though a section may write again what
+    // another resource of that name writes.
+    for w in writesOf(writer)
+      for r in reads
+        val how = bears(e.node, r, writer, w, effect)
+        if how.isDefined then borne += r.guard
+        val into = how match
+          Some(true) -> certain
+          Some(false) -> maybe
+          None -> continue
+        if not into.exists(f -> f.source == writer.id)
+          into += Follow(writer.id, followText(r, w, writer.id, effect))
+  // A command runs only when none of its guards keeps it from running, so one that nothing before it
+  // bears on settles the matter.
+  val settled = e.node.id.kind == "command"
+    and d.current.entries.exists((k, v) -> k == "held" and not borne.contains(v))
+  if settled then e
+  else if not certain.isEmpty
+    val op = if e.node.id.kind == "command" then Run(false) else Modify
+    val why = certain.map(f -> f.why).mkString("; ")
+    e with {delta = Ok(Delta(op, why, [], None, d.current)), follows = certain.toVector}
+  else if not maybe.isEmpty then e with {follows = maybe.toVector}
+  else e

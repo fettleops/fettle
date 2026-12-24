@@ -1,0 +1,206 @@
+module tests
+
+// Which login is tried and which failure is answered, over a login that stands in for a server: what
+// each key file needs is said by the test, in the words libssh2 has for it.
+import avin.fs
+import avin.threads.{Mutex}
+
+import dev.avinlang.fettle.transport.{
+  Login, LoginRefused, SshTarget, logIn, planFor, sshFailure, throughJump, whyNotOpened
+}
+
+import dev.avinlang.ssh
+
+// libssh2's one error for a key not opened, whatever the reason.
+private val notOpened =
+  "Unable to extract public key from private key file: Wrong passphrase or invalid/unrecognized private key file format"
+
+// A login whose server takes the keys at `accepted`, where the keys at `locked` need the passphrase
+// `right`, those at `broken` hold no key, and the agent answers `agentHolds`. `tried` is what was
+// asked of it, a passphrase said only as given.
+private class StubLogin(
+    accepted: Vector[string] = [],
+    locked: Vector[string] = [],
+    broken: Vector[string] = [],
+    agentHolds: bool = false,
+): Login
+  val tried = Buffer[string]()
+
+  override isOpen -> bool = true
+
+  override agent(user: string) -> Result[unit, ssh.SshError]
+    tried += "agent"
+    if agentHolds then Ok(()) else Err(ssh.Agent("no key of the agent was accepted"))
+
+  override key(
+      user: string,
+      file: string,
+      passphrase: Option[string],
+  ) -> Result[unit, ssh.SshError]
+    val name = file.split('/').last
+    tried += (if passphrase.isDefined then s"$name with a passphrase" else name)
+    if broken.contains(name) or locked.contains(name) and passphrase != Some("right")
+      return Err(ssh.KeyFile(file, notOpened))
+    if accepted.contains(name) then Ok(()) else Err(ssh.AuthFailed("publickey", ["publickey"]))
+
+  override password(user: string, password: string) -> Result[unit, ssh.SshError]
+    tried += "password"
+    Err(ssh.AuthFailed("password", ["publickey"]))
+
+// What logging in to `login` answers with the keys `named` by the target and `others` by the SSH
+// configuration, all of them files of a scratch directory but `missing`, and what was asked for a
+// passphrase, `given` its answer. The directory is `DIR` in the answer.
+private loginOutcome(
+    login: StubLogin,
+    named: Vector[string],
+    given: Option[string],
+    others: Vector[string] = [],
+    hasAgent: bool = false,
+    password: Option[string] = None,
+) -> (string, Vector[string])
+  val dir = fs.createTempDir("fettle-login").getOrElse("")
+  for k in named ++ others
+    if k != "missing" then _ = fs.writeText(s"$dir/$k", "a key")
+  // One identity file always, one that is not there, so that this machine's own keys are not tried.
+  val files = (others ++ ["absent"]).map(k -> s"  IdentityFile $dir/$k\n").mkString("")
+  val asked = Mutex(Buffer[string]())
+  val target = SshTarget(
+    "web1",
+    user = Some("deploy"),
+    keys = named.map(k -> s"$dir/$k"),
+    password = password,
+    passphrase = k ->
+      asked.with(b -> b += k.drop(dir.charCount + 1))
+      given,
+  )
+  val plan = planFor(target, sshConfig(s"Host web1\n$files")).ok.get
+  val said = logIn(login, plan, target, hasAgent) match
+    Ok(_) -> "logged in"
+    Err(e) -> e.message.replace(dir, "DIR")
+  _ = fs.removeDirAll(dir)
+  (said, asked.with(b -> b.toVector))
+
+private val noneGiven =
+  "it needs a passphrase and none was given, or it is not a private key; set `FETTLE_SSH_PASSPHRASE`, or load the key into your SSH agent"
+
+private val emptyGiven =
+  "it needs a passphrase and the one given is empty, or it is not a private key; set `FETTLE_SSH_PASSPHRASE`, or load the key into your SSH agent"
+
+private val wrongGiven =
+  "the passphrase given is wrong, or the file is not a private key; give the right one in `FETTLE_SSH_PASSPHRASE`, or load the key into your SSH agent"
+
+private keyRefused(key: string, why: string) -> string =
+  s"cannot use the private key DIR/$key: $why"
+
+@test("a key's passphrase that is missing, empty or wrong is said to be, and never shown")
+passphraseReasons()
+  val locked = () -> StubLogin(accepted = ["k"], locked = ["k"])
+  assertEq(loginOutcome(locked(), ["k"], None), (keyRefused("k", noneGiven), ["k"]))
+  assertEq(loginOutcome(locked(), ["k"], Some("")), (keyRefused("k", emptyGiven), ["k"]))
+  assertEq(loginOutcome(locked(), ["k"], Some("hunter2")), (keyRefused("k", wrongGiven), ["k"]))
+  assertEq(loginOutcome(locked(), ["k"], Some("right")), ("logged in", ["k"]))
+  assertEq(whyNotOpened(Some("hunter2")).contains("hunter2"), false)
+  // An empty passphrase opens nothing, so the key is not tried with it.
+  val once = locked()
+  _ = loginOutcome(once, ["k"], Some(""))
+  assertEq(once.tried.toVector, ["k"])
+
+@test("a key that opens but the server refuses is a refusal, not a passphrase's fault")
+openedAndRefused()
+  val refused = "the server refused publickey authentication (it offers: publickey)"
+  assertEq(loginOutcome(StubLogin(locked = ["k"]), ["k"], Some("right")), (refused, ["k"]))
+  // A key under no passphrase is used as it is, and nobody is asked, whatever the passphrase is.
+  assertEq(loginOutcome(StubLogin(accepted = ["k"]), ["k"], Some("wrong")), ("logged in", []))
+  assertEq(loginOutcome(StubLogin(), ["k"], Some("wrong")), (refused, []))
+
+@test("a file that is no private key is one of the two reasons named, with a passphrase or without")
+brokenKey()
+  assertEq(loginOutcome(StubLogin(broken = ["k"]), ["k"], None).0, keyRefused("k", noneGiven))
+  assertEq(
+    loginOutcome(StubLogin(broken = ["k"]), ["k"], Some("right")).0,
+    keyRefused("k", wrongGiven),
+  )
+
+@test("a key file that cannot be read says so, and nobody is asked for its passphrase")
+unreadableKey()
+  val dir = fs.createTempDir("fettle-login").getOrElse("")
+  val target = SshTarget("web1", user = Some("deploy"), keys = [dir], passphrase = _ ->
+    assertEq("asked", "not asked")
+    None
+  )
+  val plan = planFor(target, sshConfig(s"Host web1\n  IdentityFile $dir/absent\n")).ok.get
+  val name = dir.split('/').last
+  logIn(StubLogin(broken = [name]), plan, target, false) match
+    Err(ssh.KeyFile(file, why)) ->
+      assertEq(file, dir)
+      assertEq(why.contains("passphrase"), false)
+    other -> assertEq(other.isOk, false)
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "of several keys, one that fails stops none after it, and the inventory's is the one reported"
+)
+severalKeys()
+  val refused = "the server refused publickey authentication (it offers: publickey)"
+  // The key after it logs in.
+  assertEq(
+    loginOutcome(StubLogin(accepted = ["good"], locked = ["k"]), ["k", "good"], Some("no")).0,
+    "logged in",
+  )
+  // One refused by the server after it, the inventory's or the configuration's, does not hide it.
+  assertEq(
+    loginOutcome(StubLogin(locked = ["k"]), ["k", "other"], Some("no")).0,
+    keyRefused("k", wrongGiven),
+  )
+  assertEq(
+    loginOutcome(StubLogin(locked = ["k"]), ["k"], Some("no"), others = ["other"]).0,
+    keyRefused("k", wrongGiven),
+  )
+  // Nor does another that is not opened, or a password refused.
+  assertEq(
+    loginOutcome(StubLogin(locked = ["k", "l"]), ["k"], None, others = ["l"]),
+    (keyRefused("k", noneGiven), ["k", "l"]),
+  )
+  assertEq(
+    loginOutcome(StubLogin(locked = ["k"]), ["k"], None, password = Some("pw")).0,
+    keyRefused("k", noneGiven),
+  )
+  // The first of the inventory's is the one reported, a missing one too.
+  assertEq(
+    loginOutcome(StubLogin(locked = ["k"]), ["missing", "k"], None).0,
+    keyRefused("missing", "there is no such file"),
+  )
+  // The configuration's keys are reported only as the last failure met.
+  assertEq(
+    loginOutcome(StubLogin(locked = ["l"]), [], None, others = ["l"]).0,
+    keyRefused("l", noneGiven),
+  )
+  assertEq(loginOutcome(StubLogin(locked = ["l"]), [], None, others = ["l", "m"]).0, refused)
+
+@test("a key the agent holds is used from it: no file is tried and no passphrase asked for")
+agentFirst()
+  val holds = StubLogin(locked = ["k"], agentHolds = true)
+  assertEq(loginOutcome(holds, ["k"], Some("wrong"), hasAgent = true), ("logged in", []))
+  assertEq(holds.tried.toVector, ["agent"])
+  // An agent without it leaves the file, whose failure is the one reported.
+  val lacks = StubLogin(locked = ["k"])
+  assertEq(
+    loginOutcome(lacks, ["k"], Some("no"), hasAgent = true),
+    (keyRefused("k", wrongGiven), ["k"]),
+  )
+  assertEq(lacks.tried.toVector, ["agent", "k", "k with a passphrase"])
+
+@test("through a jump host a key that is not opened says a passphrase cannot be given there")
+jumpKeys()
+  val dir = fs.createTempDir("fettle-login").getOrElse("")
+  _ = fs.writeText(s"$dir/k", "a key")
+  val e = sshFailure(throughJump(ssh.KeyFile(s"$dir/k", notOpened)), "deploy@web1:22", true)
+  assertEq(e.failure, LoginRefused)
+  assertEq(
+    e.reason,
+    s"ssh deploy@web1:22: cannot use the private key $dir/k: it needs a passphrase, which a login through a `ProxyJump` cannot give, or it is not a private key; load the key into your SSH agent",
+  )
+  _ = fs.removeDirAll(dir)
+  // Any other failure is left as it is.
+  val other = ssh.AuthFailed("publickey", ["publickey"])
+  assertEq(throughJump(other).message, other.message)

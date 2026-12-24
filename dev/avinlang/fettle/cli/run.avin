@@ -13,7 +13,6 @@ import dev.avinlang.fettle.engine.{
 
 import dev.avinlang.fettle.eval.{evaluate}
 import dev.avinlang.fettle.facts.{Facts, gather, readRounds, withReads}
-import dev.avinlang.fettle.localfile.{sourceBytes}
 import dev.avinlang.fettle.project.{Project, checkProject, under}
 import dev.avinlang.fettle.graph.{durationText}
 
@@ -412,9 +411,10 @@ transportTo(t: Target, config: Option[ssh.SshConfig], become: bool = true) -> Re
 // What the engine of a host reads sources, secrets and downloads by.
 contextOf(p: Project, vaults: Vaults, root: bool, checksums: Checksums) -> Context = Context(
   root,
-  file -> sourceBytes(file),
+  x -> p.bytes(x),
   v -> reveal(v, (file, secret) -> vaults.secret(file, secret), x -> under(p.root, x)),
   checksums,
+  listTree = x -> p.tree(x),
 )
 
 // A host's engine and what its plan is made from: its facts gathered, the program evaluated for it, and
@@ -454,8 +454,10 @@ private drafted(
       p.templates,
       x -> vaults.known(x),
       login = login,
+      listTree = x -> p.tree(x),
       packages = p.mounts,
       offline = false,
+      lack = (x, tree) -> p.lack(x, tree),
       targets = targets,
       here = t.thisMachine,
     ),

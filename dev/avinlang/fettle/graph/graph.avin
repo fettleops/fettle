@@ -235,7 +235,10 @@ showGraph(g: Graph) -> string
   if not g.triggers.isEmpty
     out.write("triggers:\n")
     for t in g.triggers
-      val sources = t.sources.map(s -> g.nodes(s).id.shown).mkString(", ")
+      // A group may hold nothing on this host, so that nothing here calls for the action.
+      val sources =
+        if t.sources.isEmpty then "nothing"
+        else t.sources.map(s -> g.nodes(s).id.shown).mkString(", ")
       val last = g.runsAfter(t)
       val after = if last == t.target then "" else s"; runs after `${g.nodes(last).id.shown}`"
       out.write(s"  $sources -> ${g.nodes(t.target).id.shown} ${actionShown(t.action)}$after\n")
@@ -406,7 +409,7 @@ class GraphBuilder
         "name the resources whose change calls for the action, not the one it runs on",
       )
       return
-    triggers += TriggerEdge(sources, target, action, span)
+    triggers += TriggerEdge(sources.distinct, target, action, span)
 
   // Every declared `directory` with a `source`, copied: each entry of the local tree `list` finds a
   // `directory` or a `file` of its own, made by that directory (decisions 163 to 165), unless a

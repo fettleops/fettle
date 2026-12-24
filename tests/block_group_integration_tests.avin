@@ -1,0 +1,52 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+import dev.avinlang.fettle.transport.{BecomeTransport, Sudo}
+
+// A loop's group (decision 400) on the shared debian12 target: a command its members trigger runs once
+// for all of them, again when one of them has drifted, and not when none has.
+
+@test(
+    "ssh target: a loop's group on debian12 runs its action once, again when one member drifts, else not",
+    timeout: 300,
+)
+loopGroupApplies()
+  val t = onTarget("fettle-debian12") match
+    Some(x) -> x
+    None -> return
+  val root = BecomeTransport(t, Sudo)
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val top = named("/opt/fettle-loop")
+  _ = outOf(root, s"rm -rf $top")
+  writeProject(
+    dir,
+    direct("fettle-debian12", kh).get,
+    "Sudo",
+    [
+      s"directory \"$top\"",
+      "val confs = for name in [\"api\", \"web\", \"admin\"]",
+      s"  file \"$top/$$name.conf\"",
+      "    content = \"name $name\\n\"",
+      "command \"check\"",
+      s"  run = sh\"cat $top/*.conf | wc -l >> $top/log\"",
+      "  on confs -> run",
+      s"file \"$top/done\"",
+      "  after confs",
+    ],
+  )
+  val args = boxArgs(dir, kh)
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(outOf(root, s"cat $top/log"), "3\n")
+  assertEq(planCommand(args), 0)
+  _ = outOf(root, s"echo drift > $top/web.conf")
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(outOf(root, s"cat $top/web.conf $top/log"), "name web\n3\n3\n")
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(outOf(root, s"cat $top/log"), "3\n3\n")
+  _ = outOf(root, s"rm -rf $top")
+  _ = t.close()

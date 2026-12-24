@@ -28,19 +28,34 @@ couldNotRun(code: int) -> bool = code == 126 or code == 127
 
 // The program a command that could not be run lacked: the one the shell names on standard error
 // (`sh: 1: ufw: not found`, `bash: line 1: ufw: command not found`), else the program of a `cmd(…)`
-// `c`, else none.
+// `c`, else the path the shell names as missing or not executable (`bash: line 1: /srv/app/check: No
+// such file or directory`, `sh: 1: /srv/app/check: Permission denied`), else none.
 missingProgram(stderr: string, c: Option[Value]) -> Option[string]
+  namedBefore(stderr, [": command not found", ": not found"]).orElse(c match
+    Some(CommandV(p, _, _, false)) -> Some(p)
+    _ ->
+      namedBefore(
+        stderr,
+        [
+          ": cannot execute: No such file or directory",
+          ": No such file or directory",
+          ": Permission denied",
+        ],
+      ).filter(p -> p.contains("/"))
+  )
+
+// The name a line of `stderr` gives before one of `tails`, the first there is: `sh: 1: ufw: not found`
+// gives `ufw`.
+private namedBefore(stderr: string, tails: Vector[string]) -> Option[string]
   for l in stderr.lines
     val t = l.trim
-    for tail in [": command not found", ": not found"]
+    for tail in tails
       if t.endsWith(tail)
         val head = t.slice(0, t.byteLength - tail.byteLength)
         val colon = head.lastIndexOf(": ")
         val name = if colon < 0 then head else head.slice(colon + 2, head.byteLength)
         if name.nonEmpty then return Some(name.trim)
-  c match
-    Some(CommandV(p, _, _, false)) -> Some(p)
-    _ -> None
+  None
 
 // How a plan notes a probe deferred until the program it runs is installed: `(ufw is not installed
 // yet)`, naming the program when it can be named (decision 229).
@@ -99,8 +114,10 @@ class OwnKindProvider(val kinds: OwnKinds): Provider
     if waits.nonEmpty then return Ok(Delta(Modify, waitsNote(waits), [], None, current))
     if couldNotRun(o.code)
       // A program an earlier resource may still install defers the probe to the apply (decision 229).
-      val program = missingProgram(o.stderr, kinds.probe(node).toOption)
-      leftToEarlier(node, ctx, programLack(program, o.code), unrunnable(o.code, o.stderr, secret))?
+      val probe = kinds.probe(node).toOption
+      val program = missingProgram(o.stderr, probe)
+      val lack = programLack(program, o.code, guardPrograms(node, probe, program))
+      leftToEarlier(node, ctx, lack, unrunnable(o.code, o.stderr, secret))?
       return Ok(Delta(Modify, notInstalledNote(program), [], None, current))
     val j = kinds.judge(node, o.stdout, o.stderr, o.code).mapErr(e -> withheld(e, secret))?
     Ok(j.verdict match
