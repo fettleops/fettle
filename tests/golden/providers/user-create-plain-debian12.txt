@@ -1,0 +1,17 @@
+## useradd -m ana
+set -e
+n=ana
+r=/var/lib/fettle/user-ana
+h=$(useradd -D | awk -F= '$1 == "HOME" { print $2 }')/"$n"
+if { [ -e "$h" ] || [ -L "$h" ]; } && [ "$(cat "$r" 2>/dev/null)" != "home $h" ]; then h=; fi
+( umask 077; mkdir -p "${r%/*}"; echo "home${h:+ $h}" >"$r.new" )
+sync "$r.new" 2>/dev/null || sync
+mv -f "$r.new" "$r"
+useradd -m ana || {
+  c=$?
+  if ! awk -F: -v n="$n" '$1 == n { f = 1 } END { exit !f }' /etc/passwd; then rm -f "$r"; fi
+  exit $c
+}
+rm -f "$r"
+## input
+## end

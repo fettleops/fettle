@@ -5720,7 +5720,8 @@ stays out too, its `rescue` having run.
     words of curl, wget, apt, dnf, apk, git, pip or npm: the network, or a status 408, 429, 500,
     502, 503 or 504, tried again after 2, 8 and 30 seconds; a lock another program holds, every 5 to
     15 seconds until half the resource's `timeout` (the managers' own wait, 235); an interrupted
-    dpkg, once, after `dpkg --configure -a`. A pacman that was killed leaves its `db.lck`, which
+    dpkg, once, after `dpkg --configure -a` and, where that fails for a package dpkg was killed
+    while unpacking (`reinstreq`), `apt-get install --reinstall` of it. A pacman that was killed leaves its `db.lck`, which
     stops every later one: the step that ran it removes the lock, or the next to take the apply lock
     does (352), only where the step found no lock before it and no process has the file open.
     Everything else fails at once, a 404 and an unknown package among them. A name that does not
@@ -6126,3 +6127,46 @@ stays out too, its `rescue` having run.
     change or an action. Where nothing does, `before` does not run and the answer stands. A step's
     change is always `may change first`. An action left pending by an earlier run is not foreseen here,
     though it begins a block too.
+
+412. **The making of an account is recorded, and one cut off is finished** (2026-12-23). Review with
+    the user. `useradd` and `adduser` write the account first and make its home after, so one killed
+    in between, or stopped by a full disk, left an account that the next plan took for made, with no
+    home or half of one. (a) **The record**: `user-<name>` beside the pending record, root's and 0600,
+    is on the disk before the tool starts and is removed when the account is whole. It holds one line,
+    `home <path>` where the step is to make the home, which it is not where something stands at that
+    path already, or `home`; never a password or a key. Where the tool fails without having made the
+    account, the record goes at once; where it fails after, it stays, as after a kill. busybox's
+    `adduser` succeeds also where it could not make the home or copy a file, so there the home is
+    looked over after it, as in 413 (c), and the step fails where it cannot be made whole. (b) **The
+    plan**: the user's probe, in the same round trip as before, prints the record, and the plan says
+    `~ user ana finish an interrupted account`, with whatever else differs after it. The plan of a
+    host without a record is what it was. (c) **Only the tool's own work is covered.** The groups of
+    busybox's `addgroup`, the password and the authorized keys come after it and are compared field by
+    field, so a cut among them always showed. A `group` is one line written at once and needs no
+    record. (d) **A record that outlived its account**: declared present, the account is made as new,
+    and a home the cut-off step had begun is filled; declared absent, there is nothing to do, or the
+    record goes with the account. One finished by hand is still shown once, as fettle cannot tell that
+    all of it was, and the apply removes the record. (e) **Another person's run** waits for the apply
+    lock before it plans, so it never takes an account being made for one cut off. A bare `fettle
+    plan` takes no lock and can show it in that moment, as it can a checkout (353). (f) FreeBSD has
+    neither tool, and fettle makes no accounts there yet.
+
+413. **Finishing an account adds to it and takes nothing away** (2026-12-23). Review with the user.
+    (a) **The account**: the tools write `/etc/passwd`, `/etc/shadow` and `/etc/group` in that order,
+    then the home. An account with no shadow entry has never been one to log in with, so it alone is
+    removed and made again, by the host's own tools and with the uid it had. A primary group that is
+    missing is made by `groupadd` with the gid the account has. (b) **Any other is not removed and
+    made again**, though the tools would then do it all: the record may be months old, and by then the
+    account may have a password, groups, a crontab or processes that somebody gave it. (c) **The
+    home** is made as the tools make it, which none of them does for an account that exists: `useradd
+    -D` says where the skeleton is and whether there is a mailbox, `login.defs` gives the mode
+    (`HOME_MODE`, else `UMASK`), busybox's is 2755, and `restorecon` gives the SELinux labels.
+    pam's `mkhomedir_helper` was not used: on Rocky 9 it makes the home 0755 where `login.defs` says
+    0700, and it leaves a home that exists as it is. (d) **What is in the home stays.** A skeleton file that
+    is missing is copied; one that is there is copied again only where it is shorter than the
+    skeleton's and holds exactly its beginning, as a copy cut short does, so nothing is lost by it. A
+    home that is still root's becomes the user's only where all in it is the skeleton's; one that
+    somebody gave to root, for a chroot, is left. A home of another path than the recorded one is
+    left. (e) **The user copies the files, not root**, from a copy of the skeleton it may read, so a
+    link in the home cannot lead root to write elsewhere. (f) **Not made good**: the subordinate ids
+    (`/etc/subuid`), where the kill falls between the last two files the tool writes, before the home.
