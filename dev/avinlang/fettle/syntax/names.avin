@@ -106,9 +106,11 @@ class ProgramTypes(files: List[SourceFile], scopes: Scopes, builtin: List[DataDe
   // The program-wide name of the type `n` names in the file `path`: its module's, an imported one or
   // the language's own.
   resolve(n: string, path: string) -> Option[string] =
-    scopes.resolve(n, path, q -> named.contains(q)).flatMap(q -> named.get(q)).orElse(
-      builtin.find(d -> d.name == n).map(d -> d.name)
-    )
+    scopes.resolve(
+      n,
+      path,
+      q -> named.contains(q),
+    ).flatMap(q -> named.get(q)).orElse(builtin.find(d -> d.name == n).map(d -> d.name))
 
   // The variant `n` of the type whose program-wide name is `id`.
   variantOf(id: string, n: string) -> Option[Variant] =
@@ -119,15 +121,13 @@ class ProgramTypes(files: List[SourceFile], scopes: Scopes, builtin: List[DataDe
   // of any type of the program. A private type's variants are seen only inside its module.
   variants(n: string, path: string) -> VariantsFound
     val every = owners.get(n).map(b -> b.toVector).getOrElse([])
-    val within = (ms: Vector[string]) -> every.filter(
-      (id, _) -> places.get(id).exists(q -> ms.exists(m -> qualified(m, get(id).get.name) == q))
-    )
+    val within = (ms: Vector[string]) -> every.filter((id, _) ->
+      places.get(id).exists(q -> ms.exists(m -> qualified(m, get(id).get.name) == q)))
     val own = within(scopes.modulesAt(path))
     if own.nonEmpty then return VariantsFound(own, true)
     val all = every.filter((id, _) -> not get(id).exists(d -> d.isPrivate))
-    val imported = all.filter(
-      (id, _) -> places.get(id).exists(q -> scopes.importsAt(get(id).get.name, path).contains(q))
-    )
+    val imported = all.filter((id, _) ->
+      places.get(id).exists(q -> scopes.importsAt(get(id).get.name, path).contains(q)))
     val language = all.filter((id, _) -> not places.contains(id))
     VariantsFound(
       if imported.nonEmpty then imported else if language.nonEmpty then language else all,

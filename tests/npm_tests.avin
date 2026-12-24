@@ -35,9 +35,7 @@ private project(more: string) -> string =
 
 private val installed: string = "modules=dir\nheld=app:app\ndone=lock=abc dev=yes node=20\n"
 
-@test(
-  "a nodeModules is titled by a project's directory, an npmPackage by a name; neither has an action"
-)
+@test("a nodeModules is titled by a project's directory, an npmPackage by a name; neither has an action")
 npmSchemas()
   val m = kindNamed("nodeModules").get
   assertEq(m.title == PathT, true)
@@ -103,11 +101,9 @@ npmNameAdvice()
 
 @test("E0554 advises the version meant, or how to find one; what it advises is accepted")
 npmVersionAdvice()
-  val helps = (name: string, v: string) -> checkProject(
-    projectOf(
-      [("main.fettle", src(["role r()", s"  npmPackage \"$name\"", s"    version = \"$v\""]))]
-    )
-  ).filter(d -> d.code == "E0554").map(d -> d.help).mkString("\n")
+  val helps = (name: string, v: string) -> checkProject(projectOf([
+    ("main.fettle", src(["role r()", s"  npmPackage \"$name\"", s"    version = \"$v\""])),
+  ])).filter(d -> d.code == "E0554").map(d -> d.help).mkString("\n")
   for (given, meant) in [
     ("v5.4.2", "5.4.2"),
     ("V5.4.2", "5.4.2"),
@@ -136,18 +132,18 @@ npmVersionAdvice()
   assertEq(helps("pm2", "`id`"), s"write one version in full, or $rest")
   assertEq(helps("PM2", "5"), s"write one version in full, or $rest")
   assertEq(errorsIn(["role r()", "  npmPackage \"pm2\""]), "")
-  val computed = checkProject(
-    projectOf(
-      [("main.fettle", src(["role r(n: string)", "  npmPackage \"$n\"", "    version = \"5\""]))]
-    )
-  )
+  val computed = checkProject(projectOf([
+    ("main.fettle", src(["role r(n: string)", "  npmPackage \"$n\"", "    version = \"5\""])),
+  ]))
   assertEq(computed.map(d -> d.help).mkString("\n"), s"write one version in full, or $rest")
 
 @test("an npmPackage's version written out must be one exact version or latest (E0554)")
 npmVersions()
-  val errors = (v: string) -> errorsIn(
-    ["role r()", "  npmPackage \"pm2\"", s"    version = \"$v\""]
-  )
+  val errors = (v: string) -> errorsIn([
+    "role r()",
+    "  npmPackage \"pm2\"",
+    s"    version = \"$v\"",
+  ])
   for v in ["5.4.2", "latest", "5.0.0-beta.1", "0.0.0", "10.20.30-rc-1.x--y.0"]
     assertEq((v, npmVersionError(v)), (v, None))
     assertEq(errors(v), "")
@@ -245,9 +241,7 @@ npmProbeAsks()
   ]
     assertEq(probeText(p, global("pm2", fields.toList)).contains("npm view"), asks)
 
-@test(
-  "a project's dependencies are installed once, and again when its lock file, dev or Node.js changes"
-)
+@test("a project's dependencies are installed once, and again when its lock file, dev or Node.js changes")
 modulesPlans()
   assertEq(modulesNeeds([], project("modules=absent\n")), "+ from package-lock.json")
   assertEq(
@@ -263,9 +257,8 @@ modulesPlans()
   assertEq(
     modulesNeeds(
       [],
-      project(
-        installed.replace("lock=abc", "lock=old") + "need=4.0.0 express 5.0.0\nneed=- pg 8.1.0\n"
-      ),
+      project(installed.replace("lock=abc", "lock=old")
+        + "need=4.0.0 express 5.0.0\nneed=- pg 8.1.0\n"),
     ),
     "~ express 4.0.0 -> 5.0.0, install pg 8.1.0, package-lock.json changed",
   )
@@ -316,20 +309,16 @@ modulesRefused()
     "error: /srv/app/node_modules is a symlink, and `nodeModules` does not follow one",
   )
   assertEq(
-    planned(
-      deltaOf(
-        NodeModulesProvider(),
-        modules("/srv/app"),
-        [printed(project("modules=absent\n").replace("login=root", "login=ed"))],
-        testContext(),
-      )
-    ),
+    planned(deltaOf(
+      NodeModulesProvider(),
+      modules("/srv/app"),
+      [printed(project("modules=absent\n").replace("login=root", "login=ed"))],
+      testContext(),
+    )),
     "+ from package-lock.json",
   )
 
-@test(
-  "without npm, what it installs plans only after a package still to apply; a checkout brings the lock file"
-)
+@test("without npm, what it installs plans only after a package still to apply; a checkout brings the lock file")
 npmMissing()
   val noNpm =
     "error: the host has no `npm`: declare `package \"npm\"` (what npm installs comes after it), or the package that brings it with Node.js"
@@ -373,29 +362,25 @@ npmMissing()
     ctx.toApply += other.id
     assertEq(planned(deltaOf(p, n, [printed(probe)], ctx)), deferred)
 
-@test(
-  "node_modules come after the project's checkout, its files, its owner and npm; a service restarts on them"
-)
+@test("node_modules come after the project's checkout, its files, its owner and npm; a service restarts on them")
 npmOrdering()
-  val g = graphText(
-    [
-      "role r()",
-      "  val deps = nodeModules \"/srv/app\"",
-      "    owner = \"app\"",
-      "  npmPackage \"pm2\"",
-      "  file \"/srv/app/.npmrc\"",
-      "    content = \"\"",
-      "  gitCheckout \"/srv/app\"",
-      "    repo = \"https://example.com/app.git\"",
-      "    branch = \"main\"",
-      "  package \"npm\"",
-      "  package \"nodejs22\"",
-      "  user \"app\"",
-      "  service \"app\"",
-      "    running = true",
-      "    on deps -> restart",
-    ]
-  )
+  val g = graphText([
+    "role r()",
+    "  val deps = nodeModules \"/srv/app\"",
+    "    owner = \"app\"",
+    "  npmPackage \"pm2\"",
+    "  file \"/srv/app/.npmrc\"",
+    "    content = \"\"",
+    "  gitCheckout \"/srv/app\"",
+    "    repo = \"https://example.com/app.git\"",
+    "    branch = \"main\"",
+    "  package \"npm\"",
+    "  package \"nodejs22\"",
+    "  user \"app\"",
+    "  service \"app\"",
+    "    running = true",
+    "    on deps -> restart",
+  ])
   val m = g.indexOf(". nodeModules \"/srv/app\"")
   assert(m >= 0)
   for before in [
@@ -420,13 +405,11 @@ npmScripts()
   )
   // Without an `owner` it is the account the project belongs to.
   val bare = modules("/srv/app")
-  assert(
-    stepsText(
-      p,
-      bare,
-      deltaOf(p, bare, [printed(project("modules=absent\n"))]),
-    ).contains("su -s /bin/sh app -c")
-  )
+  assert(stepsText(
+    p,
+    bare,
+    deltaOf(p, bare, [printed(project("modules=absent\n"))]),
+  ).contains("su -s /bin/sh app -c"))
   // Only the owner changes: npm does not run.
   val web = modules("/srv/app", [("owner", StrV("web"))])
   val handed = stepsText(p, web, deltaOf(p, web, [printed(project(installed))]))
@@ -443,9 +426,7 @@ private npmProject(dir: string)
   for v in ["1.0.0", "2.0.0"]
     put(dir, s"src/$v/package.json", s"{\"name\": \"fettle-n\", \"version\": \"$v\"}\n")
   put(dir, "app/package.json", projectJson("1.0.0"))
-  _ = shOut(
-    s"cd ${sq(dir)}/src && for v in 1.0.0 2.0.0; do mv $$v package && tar -czf fettle-n-$$v.tgz package && rm -r package; done"
-  )
+  _ = shOut(s"cd ${sq(dir)}/src && for v in 1.0.0 2.0.0; do mv $$v package && tar -czf fettle-n-$$v.tgz package && rm -r package; done")
   lockIn(dir)
 
 // The project file of `app`, depending on `version` of `fettle-n`.
@@ -454,9 +435,7 @@ private projectJson(version: string) -> string =
 
 // Writes the lock file of `app`.
 private lockIn(dir: string) =
-  _ = shOut(
-    s"cd ${sq(dir)}/app && npm install --package-lock-only --offline --no-audit --no-fund >/dev/null 2>&1"
-  )
+  _ = shOut(s"cd ${sq(dir)}/app && npm install --package-lock-only --offline --no-audit --no-fund >/dev/null 2>&1")
 
 @test(
     "a project's dependencies are installed, changed, found unfinished and removed with this machine's npm",
@@ -473,9 +452,7 @@ modulesLife()
   val shown = () ->
     val all = planText(planWith(engineIn(dir), g), dir).lines
     all.slice(1, all.length - 2).mkString("\n")
-  val there = () -> shOut(
-    s"node -p 'require(${"\""}$app/node_modules/fettle-n/package.json${"\""}).version' 2>/dev/null"
-  ).trim
+  val there = () -> shOut(s"node -p 'require(${"\""}$app/node_modules/fettle-n/package.json${"\""}).version' 2>/dev/null").trim
   assertEq(shown(), " + nodeModules /T/app from package-lock.json")
   assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed")
   assertEq(there(), "1.0.0")

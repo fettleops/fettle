@@ -13,9 +13,10 @@ import avin.process.{Command, Failed, Io}
 
 // The cache of the platform: `~/Library/Caches/fettle/pkg` on macOS, `$XDG_CACHE_HOME/fettle/pkg`
 // (or `~/.cache/fettle/pkg`) elsewhere, and under the temporary directory where there is no home.
-defaultCache() -> string = process.cacheDir().map(d -> fs.join(d, "fettle/pkg")).getOrElse(
-  fs.join(process.tempRoot(), "fettle/pkg")
-)
+defaultCache() -> string = process.cacheDir().map(d -> fs.join(d, "fettle/pkg")).getOrElse(fs.join(
+  process.tempRoot(),
+  "fettle/pkg",
+))
 
 // The URL `git` is given for a package's URL: a path, a `file:`, `ssh:` or `https:` URL and an
 // `scp`-style `user@host:path` as written, anything else (`github.com/owner/name`) over HTTPS.
@@ -28,9 +29,8 @@ gitUrl(url: string) -> string =
 cacheKey(url: string, commit: string) -> string
   val scheme = url.indexOf("://")
   val bare = if scheme >= 0 then url.slice(scheme + 3, url.byteLength) else url
-  val parts = bare.replace(":", "/").split("/").filter(
-    p -> not p.isEmpty and p != "." and p != ".."
-  )
+  val parts =
+    bare.replace(":", "/").split("/").filter(p -> not p.isEmpty and p != "." and p != "..")
   s"${parts.mkString("/")}@$commit"
 
 // Runs `git` with `cmd`'s arguments, answering its standard output, or `what` failed with git's
@@ -43,9 +43,8 @@ private git(cmd: Command, what: string) -> Result[string, string]
   _ = fs.removeDirAll(dir)
   result match
     Ok(out) -> Ok(out)
-    Err(Failed(_, _)) -> Err(
-      if stderr.isEmpty then s"$what: git failed" else s"$what: git: $stderr"
-    )
+    Err(Failed(_, _)) ->
+      Err(if stderr.isEmpty then s"$what: git failed" else s"$what: git: $stderr")
     Err(Io(e)) -> Err(s"$what: could not run git: ${e.message}")
 
 // The versions `url` is tagged with (`v1.2.0`), oldest first; tags that are no version are passed
@@ -136,9 +135,7 @@ private fetchInto(
   val commit = git(Command("git", "-C", src, "rev-parse", "HEAD"), what)?.trim
   expected match
     Some(c) if c != commit ->
-      return Err(
-        s"$what: the tag ${v.tag} names commit $commit, but fettle.sum records $c; the tag was moved after it was recorded"
-      )
+      return Err(s"$what: the tag ${v.tag} names commit $commit, but fettle.sum records $c; the tag was moved after it was recorded")
     _ -> ()
   fs.removeDirAll(s"$src/.git").mapErr(e -> s"$what: ${e.message}")?
   Ok(commit)

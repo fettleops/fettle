@@ -97,9 +97,7 @@ pollHost(name: string) -> string
 
 // --- retries ---------------------------------------------------------------------------------------
 
-@test(
-  "a resource's `retries` is 0 and its `delay` 5s unless given; a waitFor's delay is 1s, its timeout 5m"
-)
+@test("a resource's `retries` is 0 and its `delay` 5s unless given; a waitFor's delay is 1s, its timeout 5m")
 retryDefaults()
   val c = command("c", [("run", shc("true"))])
   assertEq(retriesOf(c), Ok(0))
@@ -118,9 +116,7 @@ retryDefaults()
 retrySucceeds()
   val dir = pollHost("retry-ok")
   val once = s"$dir/once"
-  val run = shc(
-    s"echo try >>${sq(dir)}/runs; if [ -e ${sq(once)} ]; then exit 0; fi; touch ${sq(once)}; echo busy >&2; exit 3"
-  )
+  val run = shc(s"echo try >>${sq(dir)}/runs; if [ -e ${sq(once)} ]; then exit 0; fi; touch ${sq(once)}; echo busy >&2; exit 3")
   val g = graphOf([command("c", [("run", run), ("always", BoolV(true)), ("retries", IntV(2))])])
   val clock = FakeClock()
   val heard = Buffer[string]()
@@ -135,22 +131,16 @@ retrySucceeds()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a command still failing after its retries fails with the last try's error and the count of tries"
-)
+@test("a command still failing after its retries fails with the last try's error and the count of tries")
 retriesExhausted()
   val dir = pollHost("retry-out")
-  val run = shc(
-    s"echo try >>${sq(dir)}/runs; echo \"boom $$(wc -l <${sq(dir)}/runs | tr -d ' ')\" >&2; exit 4"
-  )
-  val g = graphOf(
-    [
-      command(
-        "c",
-        [("run", run), ("always", BoolV(true)), ("retries", IntV(2)), ("delay", DurationV(2000))],
-      ),
-    ]
-  )
+  val run = shc(s"echo try >>${sq(dir)}/runs; echo \"boom $$(wc -l <${sq(dir)}/runs | tr -d ' ')\" >&2; exit 4")
+  val g = graphOf([
+    command(
+      "c",
+      [("run", run), ("always", BoolV(true)), ("retries", IntV(2)), ("delay", DurationV(2000))],
+    ),
+  ])
   val clock = FakeClock()
   val heard = Buffer[string]()
   val a = pollApply(dir, g, clock, heard)
@@ -210,9 +200,7 @@ retryFile()
   assertEq(clock.pauses.toVector, [5000])
   assertEq(heard.length, 1)
   assertEq(
-    heard(0).startsWith(
-      "web1  retry   file /T/d/f: try 1 of 2 failed (a command failed, exited with status"
-    ),
+    heard(0).startsWith("web1  retry   file /T/d/f: try 1 of 2 failed (a command failed, exited with status"),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -220,19 +208,17 @@ retryFile()
 @test("a try that runs past its timeout is not tried again")
 timeoutNotRetried()
   val dir = pollHost("retry-late")
-  val g = graphOf(
-    [
-      command(
-        "c",
-        [
-          ("run", shc("sleep 5")),
-          ("always", BoolV(true)),
-          ("retries", IntV(2)),
-          ("timeout", DurationV(300)),
-        ],
-      ),
-    ]
-  )
+  val g = graphOf([
+    command(
+      "c",
+      [
+        ("run", shc("sleep 5")),
+        ("always", BoolV(true)),
+        ("retries", IntV(2)),
+        ("timeout", DurationV(300)),
+      ],
+    ),
+  ])
   val clock = FakeClock()
   val heard = Buffer[string]()
   val a = pollApply(dir, g, clock, heard)
@@ -289,9 +275,8 @@ retryActionExhausted()
 @test("a computed negative `retries` makes its resource unplannable")
 negativeRetriesPlanned()
   val dir = pollHost("retry-negative")
-  val g = graphOf(
-    [command("c", [("run", shc("true")), ("always", BoolV(true)), ("retries", IntV(-2))])]
-  )
+  val g =
+    graphOf([command("c", [("run", shc("true")), ("always", BoolV(true)), ("retries", IntV(-2))])])
   assertEq(
     bodyOf(planText(stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12"), dir)),
     " x command c cannot be planned: `retries` is how many times a failed change is tried again, 0 or more, and this is -2",
@@ -301,9 +286,8 @@ negativeRetriesPlanned()
 @test("the plan says nothing of retries")
 retriesNotPlanned()
   val dir = pollHost("retry-plan")
-  val g = graphOf(
-    [command("c", [("run", shc("true")), ("always", BoolV(true)), ("retries", IntV(5))])]
-  )
+  val g =
+    graphOf([command("c", [("run", shc("true")), ("always", BoolV(true)), ("retries", IntV(5))])])
   assertEq(
     bodyOf(planText(stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12"), dir)),
     " ! command c runs every time",
@@ -339,9 +323,12 @@ retriesChecked()
   )
   for name in ["delay", "retries"]
     assertEq(
-      errorsIn([s"kind k(name: string, $name: string)", "  probe = cmd(\"true\")", "  ok = true", "  apply = cmd(\"true\")"]).contains(
-        s"E0280 a kind's parameter cannot be named `$name`, which names a field every resource has"
-      ),
+      errorsIn([
+        s"kind k(name: string, $name: string)",
+        "  probe = cmd(\"true\")",
+        "  ok = true",
+        "  apply = cmd(\"true\")",
+      ]).contains(s"E0280 a kind's parameter cannot be named `$name`, which names a field every resource has"),
       true,
     )
 
@@ -386,9 +373,7 @@ waitPlans()
   assertEq(p.hasWork, true)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a waitFor that comes to hold after some probes is waited for, every `delay`, and changes nothing"
-)
+@test("a waitFor that comes to hold after some probes is waited for, every `delay`, and changes nothing")
 waitBecomesTrue()
   val dir = pollHost("wait-polls")
   val path = s"$dir/ready"
@@ -412,31 +397,24 @@ waitBecomesTrue()
   assertEq(showApplied([a], 1).lines(1), "web1: done in 1 s. 0 changed, 0 failed, 0 unreachable.")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a waitFor's `delay` sets how often it probes, the last pause cut to what is left of its timeout"
-)
+@test("a waitFor's `delay` sets how often it probes, the last pause cut to what is left of its timeout")
 waitDelay()
   val dir = pollHost("wait-delay")
-  val g = graphOf(
-    [waitFor(s"$dir/never", [("delay", DurationV(2000)), ("timeout", DurationV(5000))])]
-  )
+  val g =
+    graphOf([waitFor(s"$dir/never", [("delay", DurationV(2000)), ("timeout", DurationV(5000))])])
   val clock = FakeClock()
   val a = pollApply(dir, g, clock, Buffer[string]())
   assertEq(clock.pauses.toVector, [2000, 2000, 1000])
   assertEq(outcomesOf(a), "failed")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a waitFor that never holds fails once its timeout passes, saying what it last saw, and stops the host"
-)
+@test("a waitFor that never holds fails once its timeout passes, saying what it last saw, and stops the host")
 waitTimesOut()
   val dir = pollHost("wait-out")
-  val g = graphOf(
-    [
-      waitFor(s"$dir/never", [("timeout", DurationV(5000))]),
-      command("after", [("run", shc(s"touch ${sq(dir)}/ran")), ("always", BoolV(true))]),
-    ]
-  )
+  val g = graphOf([
+    waitFor(s"$dir/never", [("timeout", DurationV(5000))]),
+    command("after", [("run", shc(s"touch ${sq(dir)}/ran")), ("always", BoolV(true))]),
+  ])
   val clock = FakeClock()
   val a = pollApply(dir, g, clock, Buffer[string]())
   assertEq(outcomesOf(a), "failed skipped")
@@ -445,9 +423,7 @@ waitTimesOut()
   assertEq(fs.exists(s"$dir/ran"), false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a waitFor behind a service still to start plans a wait, and holds once the service has started"
-)
+@test("a waitFor behind a service still to start plans a wait, and holds once the service has started")
 waitBehindService()
   val dir = pollHost("wait-service")
   put(dir, "units/app.service.load", "loaded")
@@ -490,9 +466,9 @@ waitPort()
   assertEq(outcomesOf(pollApply(dir, g, clock, Buffer[string]())), "waited")
   assertEq(textAt(s"$dir/ports").lines.last, "127.0.0.1 5432")
   _ = shOut(s"rm -f ${sq(dir)}/open/5432")
-  val other = graphOf(
-    [waitFor("port 6379", [("address", StrV("cache.internal")), ("timeout", DurationV(1000))])]
-  )
+  val other = graphOf([
+    waitFor("port 6379", [("address", StrV("cache.internal")), ("timeout", DurationV(1000))]),
+  ])
   val a = pollApply(dir, other, FakeClock(), Buffer[string]())
   assertEq(
     reasonAt(a, 0, dir),
@@ -550,9 +526,7 @@ waitStatusList()
   assertEq(held(graphOf([waitFor(url, [("status", ListV([IntV(204)]))])])), true)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "`insecure` fetches an https URL without verifying its certificate, with curl -k or wget --no-check-certificate"
-)
+@test("`insecure` fetches an https URL without verifying its certificate, with curl -k or wget --no-check-certificate")
 waitInsecure()
   val dir = pollHost("wait-insecure")
   put(dir, "http/status", "200")
@@ -573,9 +547,7 @@ waitInsecure()
   val plain = probeText(WaitForProvider(), waitFor(url))
   assertEq(plain.contains(" -k ") or plain.contains("--no-check-certificate"), false)
 
-@test(
-  "a URL's tool that a resource before it failed to install fails the wait, naming curl and wget and the cause"
-)
+@test("a URL's tool that a resource before it failed to install fails the wait, naming curl and wget and the cause")
 waitToolFailed()
   val url = waitFor("http://localhost:8000/")
   val pkg = resourceOf("package", "curl")
@@ -586,9 +558,7 @@ waitToolFailed()
     Err("the host has neither `curl` nor `wget` to fetch a URL with, and `package curl` failed"),
   )
 
-@test(
-  "a waitFor with nothing to test it with cannot be planned, unless something before it may install it"
-)
+@test("a waitFor with nothing to test it with cannot be planned, unless something before it may install it")
 waitNoTool()
   val url = waitFor("http://localhost:8000/")
   val port = waitFor("port 80")
@@ -614,21 +584,19 @@ waitNoTool()
 @test("a waitFor's fields are checked again when the host is planned")
 waitFieldsPlanned()
   val dir = pollHost("wait-fields")
-  val g = graphOf(
-    [
-      waitFor("port 22", [("status", IntV(200))]),
-      waitFor("http://h/", [("status", IntV(700))]),
-      waitFor("/x", [("contains", StrV(""))]),
-      waitFor("port 23", [("address", StrV("a b"))]),
-      waitFor("port 99999"),
-      waitFor("db:5432"),
-      waitFor("/y", [("retries", IntV(1))]),
-      waitFor("http://h/a", [("status", ListV([]))]),
-      waitFor("http://h/b", [("status", ListV([IntV(200), IntV(99)]))]),
-      waitFor("http://h/c", [("insecure", BoolV(true))]),
-      waitFor("port 24", [("insecure", BoolV(true))]),
-    ]
-  )
+  val g = graphOf([
+    waitFor("port 22", [("status", IntV(200))]),
+    waitFor("http://h/", [("status", IntV(700))]),
+    waitFor("/x", [("contains", StrV(""))]),
+    waitFor("port 23", [("address", StrV("a b"))]),
+    waitFor("port 99999"),
+    waitFor("db:5432"),
+    waitFor("/y", [("retries", IntV(1))]),
+    waitFor("http://h/a", [("status", ListV([]))]),
+    waitFor("http://h/b", [("status", ListV([IntV(200), IntV(99)]))]),
+    waitFor("http://h/c", [("insecure", BoolV(true))]),
+    waitFor("port 24", [("insecure", BoolV(true))]),
+  ])
   assertEq(
     bodyOf(planText(stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12"), dir)),
     [
@@ -671,7 +639,8 @@ waitChecked()
   val lines = (
       title: string,
       fields: Vector[string],
-  ) -> ["role r()", s"  waitFor $title"] ++ fields.map(f -> s"    $f")
+  ) -> ["role r()", s"  waitFor $title"]
+    ++ fields.map(f -> s"    $f")
   assertEq(
     errorsIn(lines("\"port 5432\"", ["address = \"db.internal\"", "timeout = 1m", "delay = 2s"])),
     "",
@@ -750,9 +719,10 @@ waitChecked()
     "main.fettle:3:15 E0298 `address` is a host name or an IP address, and `a b` is not one",
   )
   assertEq(
-    errorsIn(
-      lines("\"port 80\"", ["present = false"])
-    ).contains("E0202 `waitFor` has no field `present`"),
+    errorsIn(lines(
+      "\"port 80\"",
+      ["present = false"],
+    )).contains("E0202 `waitFor` has no field `present`"),
     true,
   )
   // A computed title or field is checked when the host is planned.

@@ -52,9 +52,12 @@ private before(node: Node, ctx: Context) -> Vector[Node] = ctx.graph match
 // to apply, and the steps of `try` blocks' sections that run ahead of it (decision 411). While a plan
 // is applied only the `before` of a block about to begin is still to come: each resource before the
 // one at hand has had its turn.
-private suppliers(node: Node, ctx: Context, lack: Lack) -> Vector[Node] = (
-  before(node, ctx).filter(n -> ctx.toApply.contains(n.id)) ++ ctx.ahead
-).filter(n -> lack.by(n))
+private suppliers(
+    node: Node,
+    ctx: Context,
+    lack: Lack,
+) -> Vector[Node] = (before(node, ctx).filter(n -> ctx.toApply.contains(n.id))
+  ++ ctx.ahead).filter(n -> lack.by(n))
 
 // Whether something still to run before `node` may supply `lack`.
 stillToCome(node: Node, ctx: Context, lack: Lack) -> bool = suppliers(node, ctx, lack).nonEmpty
@@ -74,9 +77,10 @@ lackCause(node: Node, ctx: Context, lack: Lack) -> Option[string]
 // Leaves what `node` lacks to what is still to run before it. With none, the error says which
 // supplier failed, was skipped or was left out in this run, or `otherwise`.
 leftToEarlier(node: Node, ctx: Context, lack: Lack, otherwise: string) -> Result[unit, string] =
-  if stillToCome(node, ctx, lack) then Ok(()) else Err(
-    lackCause(node, ctx, lack).getOrElse(otherwise)
-  )
+  if stillToCome(node, ctx, lack)
+    Ok(())
+  else
+    Err(lackCause(node, ctx, lack).getOrElse(otherwise))
 
 // Those of `services` that a `service` before `node` starts in the plan being made, in the order
 // named: what `node`'s probe needs running and cannot find until then (decision 296). None while a
@@ -115,5 +119,8 @@ blockedAmong(ids: Vector[ResourceId], ctx: Context) -> Option[string]
   val who = namedTogether(named)
   val were = if named.length == 1 then "was" else "were"
   val ended =
-    if failed.nonEmpty then "failed" else if skipped.nonEmpty then s"$were skipped" else s"$were left out of this run"
+    if failed.nonEmpty
+      "failed"
+    else
+      if skipped.nonEmpty then s"$were skipped" else s"$were left out of this run"
   Some(s"$who $ended")

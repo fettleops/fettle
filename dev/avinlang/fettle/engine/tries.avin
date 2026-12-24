@@ -73,9 +73,8 @@ tryPlans(p: Plan) -> Vector[TryPlan]
       working.isEmpty
         and maybe.isEmpty
         and not p.delegates(t)
-        and t.members.exists(
-          m -> p.entries(m).elsewhere and p.entries(m).claim.exists(c -> c.works)
-        ),
+        and t.members.exists(m -> p.entries(m).elsewhere
+          and p.entries(m).claim.exists(c -> c.works)),
     )
   ).toVector
 
@@ -163,21 +162,23 @@ class TryRuns(
 
   // What failed in the sections run so far, if something did; with `allowed`, a failure that `mayFail`
   // lets a section's resource have counts too.
-  fault(allowed: bool) -> Option[string] = runs.find(
-    r -> r.broke or allowed and r.result.exists(a -> a.allowed > 0)
-  ).map(r -> s"something in the `${r.word}` of the ${r.block.shown} failed")
+  fault(allowed: bool) -> Option[string] = runs.find(r ->
+    r.broke
+      or allowed
+        and r.result.exists(a -> a.allowed > 0)).map(r ->
+          s"something in the `${r.word}` of the ${r.block.shown} failed")
 
   // Why the resource at `i` is not tried, when a `before` around it failed.
   barring(i: int) -> Option[string] =
-    graph.tries.zipWithIndex.filter((t, _) -> t.members.contains(i)).flatMap(
-      (_, k) -> barred.get(k).toVector
-    ).headOption
+    graph.tries.zipWithIndex.filter((t, _) -> t.members.contains(i)).flatMap((_, k) ->
+      barred.get(k).toVector).headOption
 
   // The steps `begin(i)` would run: the `before` of every block around the resource at `i` that has
   // not begun.
-  yetToRun(i: int) -> Vector[Node] = graph.tries.zipWithIndex.filter(
-    (t, k) -> t.members.contains(i) and not begun.contains(k) and not over.contains(k)
-  ).flatMap((t, _) -> t.before.nodes).toVector
+  yetToRun(i: int) -> Vector[Node] = graph.tries.zipWithIndex.filter((t, k) ->
+    t.members.contains(i)
+      and not begun.contains(k)
+      and not over.contains(k)).flatMap((t, _) -> t.before.nodes).toVector
 
   // Begins every block around the resource at `i`, which is about to have something done to it, the
   // outermost first: `always` is recorded as owed, then `before` runs. Answers whether a `before` ran,

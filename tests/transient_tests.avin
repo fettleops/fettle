@@ -77,9 +77,7 @@ private failedAs(a: Applied, i: int) -> Failure = a.outcomes(i) match
 private confAt(dir: string) -> Node =
   resourceOf("file", s"$dir/a.conf", [("content", StrV("hello\n"))])
 
-@test(
-  "a file whose step finished before the connection was lost is found as declared, not written again"
-)
+@test("a file whose step finished before the connection was lost is found as declared, not written again")
 lostAfter()
   val dir = pollHost("lost-after")
   val t = Lossy(dir, "mv -f \"$t\"", true)
@@ -91,7 +89,8 @@ lostAfter()
   assertEq((t.renewed, a.retried, a.reconnected), (1, 1, 1))
   assertEq(
     heard.mkString(""),
-    "web1  retry   the connection was lost; connected again\n" + "web1  retry   file /T/a.conf: the connection was lost while it ran; checking what it did\n",
+    "web1  retry   the connection was lost; connected again\n"
+      + "web1  retry   file /T/a.conf: the connection was lost while it ran; checking what it did\n",
   )
   assertEq(showApplied([a], 1).contains("changed 1, retried 1, reconnected 1"), true)
   _ = fs.removeDirAll(dir)
@@ -190,14 +189,10 @@ passingWords()
     "useradd: cannot lock /etc/passwd; try again later.",
   ]
     assertEq((s, passingOf(s).exists(p -> p.lock)), (s, true))
-  val cut = passingOf(
-    "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem."
-  )
+  val cut = passingOf("E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.")
   assertEq(cut.exists(p -> p.repair.contains("--configure -a")), true)
   // Killed while it unpacked a package, which configuring alone does not put right.
-  val half = passingOf(
-    "dpkg: error processing package nginx-common (--configure):\n package is in a very bad inconsistent state; you should\n reinstall it before attempting configuration"
-  )
+  val half = passingOf("dpkg: error processing package nginx-common (--configure):\n package is in a very bad inconsistent state; you should\n reinstall it before attempting configuration")
   assertEq(half.exists(p -> p.repair.contains("--configure -a || ")), true)
   assertEq(half.exists(p -> p.repair.contains("apt-get install -y --reinstall")), true)
 
@@ -215,9 +210,7 @@ permanentWords()
   ]
     assertEq((s, whyOf(s)), (s, "-"))
 
-@test(
-  "the pauses: three for the network, a lock until half the timeout, none for a command or beside `retries`"
-)
+@test("the pauses: three for the network, a lock until half the timeout, none for a command or beside `retries`")
 pausesGiven()
   val node = (kind: string) -> resourceOf(kind, "x")
   val net = Failure("a command failed", "", "", [], passing = Some(Passing("the network failed")))
@@ -252,18 +245,16 @@ private downloadHost(name: string, fails: int) -> (string, Graph)
   val dir = pollHost(name)
   _ = fs.writeText(s"$dir/bin/curl", passingCurl)
   _ = fs.writeText(s"$dir/fails", s"$fails\n")
-  val g = graphOf(
-    [
-      resourceOf(
-        "download",
-        s"$dir/app",
-        [
-          ("url", StrV("https://app.example.com/app")),
-          ("sha256", StrV("98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4")),
-        ],
-      ),
-    ]
-  )
+  val g = graphOf([
+    resourceOf(
+      "download",
+      s"$dir/app",
+      [
+        ("url", StrV("https://app.example.com/app")),
+        ("sha256", StrV("98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4")),
+      ],
+    ),
+  ])
   (dir, g)
 
 @test("a download the server answers 503 is fetched again after 2s and 8s, and says so")
@@ -277,14 +268,13 @@ downloadPasses()
   assertEq(clock.pauses.toVector, [2000, 8000])
   assertEq(
     heard.mkString(""),
-    "web1  retry   download /T/app: the server answered 503; again in 2s\n" + "web1  retry   download /T/app: the server answered 503; again in 8s\n",
+    "web1  retry   download /T/app: the server answered 503; again in 2s\n"
+      + "web1  retry   download /T/app: the server answered 503; again in 8s\n",
   )
   assertEq(a.retried, 2)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a download still answered 503 fails after four tries with the server's error; a 404 after one"
-)
+@test("a download still answered 503 fails after four tries with the server's error; a 404 after one")
 downloadGivesUp()
   val (dir, g) = downloadHost("pass-out", 99)
   val a = lossyApply(dir, g, StubTransport(dir), FakeClock(), Buffer[string]())
@@ -300,26 +290,20 @@ downloadGivesUp()
 
 // --- what an interrupted step leaves ---------------------------------------------------------------
 
-@test(
-  "a step names its process and scratch files, and what a killed one left is removed once it ended"
-)
+@test("a step names its process and scratch files, and what a killed one left is removed once it ended")
 leftovers()
   val dir = pollHost("leftovers")
   val f = sq(s"$dir/step")
   // Killed with its staged file made, beside a file that only looks like one.
-  _ = shOut(
-    stepPrologue(f, true, 0)
-      + s"t=$$(mktemp ${sq(dir)}/.fettle.XXXXXX)\nd=$$(mktemp -d ${sq(dir)}/.fettle.XXXXXX)\n"
-      + s"mktemp ${sq(dir)}/mine.XXXXXX\nkill -9 $$$$\n"
-  )
+  _ = shOut(stepPrologue(f, true, 0)
+    + s"t=$$(mktemp ${sq(dir)}/.fettle.XXXXXX)\nd=$$(mktemp -d ${sq(dir)}/.fettle.XXXXXX)\n"
+    + s"mktemp ${sq(dir)}/mine.XXXXXX\nkill -9 $$$$\n")
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c '^.fettle'").trim, "2")
   _ = shOut("n=5\n" + leftoverLines(f, "echo busy", "exit 4"))
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c -e '^.fettle' -e '^step'").trim, "0")
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c '^mine'").trim, "1")
   // One still at work is waited for, until the time is up.
-  _ = shOut(
-    s"( exec sh -c ${sq(stepPrologue(f, true, 0) + "sleep 3")} ) >/dev/null 2>&1 &\nsleep 1"
-  )
+  _ = shOut(s"( exec sh -c ${sq(stepPrologue(f, true, 0) + "sleep 3")} ) >/dev/null 2>&1 &\nsleep 1")
   assertEq(shOut("n=0\n" + leftoverLines(f, "echo busy", "echo held; exit 4")), "busy\nheld\n")
   assertEq(
     shOut("n=9\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
@@ -331,31 +315,30 @@ leftovers()
 private asleep(seconds: string) -> int =
   shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
 
-@test(
-  "a step past its time is ended with all it started: at once by its own run, else after the wait"
-)
+@test("a step past its time is ended with all it started: at once by its own run, else after the wait")
 leftoverPastItsTime()
   val dir = pollHost("leftover-late")
   val f = sq(s"$dir/step")
-  val begin = (left: long, seconds: string) -> _ = shOut(
-    s"( exec sh -c ${sq(stepPrologue(f, true, 0, Some(left)) + s"sleep $seconds & sh -c 'sleep $seconds; :'; wait")} ) >/dev/null 2>&1 &\nsleep 1"
-  )
+  val begin = (
+      left: long,
+      seconds: string,
+  ) -> _ = shOut(s"( exec sh -c ${sq(stepPrologue(f, true, 0, Some(left)) + s"sleep $seconds & sh -c 'sleep $seconds; :'; wait")} ) >/dev/null 2>&1 &\nsleep 1")
   // This run's own, given up: nobody waits.
   begin(1, "4301")
   assertEq(asleep("4301"), 2)
   assertEq(
-    shOut(
-      "sleep 1; n=60\nmine=1\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"
-    ),
+    shOut("sleep 1; n=60\nmine=1\n"
+      + leftoverLines(f, "echo busy", "echo held; exit 4")
+      + "\necho on"),
     "on\n",
   )
   assertEq(asleep("4301"), 0)
   // Another run's is waited for first.
   begin(1, "4302")
   assertEq(
-    shOut(
-      "sleep 1; n=1\nmine=\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"
-    ),
+    shOut("sleep 1; n=1\nmine=\n"
+      + leftoverLines(f, "echo busy", "echo held; exit 4")
+      + "\necho on"),
     "busy\non\n",
   )
   assertEq(asleep("4302"), 0)
@@ -369,9 +352,7 @@ leftoverPastItsTime()
   _ = shOut("pkill -f '^sleep 4303$'")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a connection made again without the lock is given up at once: the lock was waited for already"
-)
+@test("a connection made again without the lock is given up at once: the lock was waited for already")
 lockNotHadAgain()
   val dir = pollHost("lock-refused")
   val t = Lossy(dir, "mv -f \"$t\"", false, [LockRefused])
@@ -382,9 +363,7 @@ lockNotHadAgain()
 @test("input cut short is refused before the staged file is moved into place")
 shortInput()
   val dir = pollHost("short-input")
-  val step = (
-      n: int
-  ) -> s"set -e\nfettle_input=$n\nt=${sq(dir)}/new\nprintf abc | {\n${takeInput("t")}echo moved\n}\n"
+  val step = (n: int) -> s"set -e\nfettle_input=$n\nt=${sq(dir)}/new\nprintf abc | {\n${takeInput("t")}echo moved\n}\n"
   assertEq(shOut(step(3)), "moved\n")
   assertEq(shOut(step(4)), "")
   _ = fs.removeDirAll(dir)

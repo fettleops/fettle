@@ -64,12 +64,8 @@ private stepsOn(host: Facts, nodes: Vector[Node], text: string) -> string
     Ok(s) -> shownOf(s)
     Err(e) -> s"error: $e"
 
-private upgradeOf(mode: string, fields: List[(string, Value)] = []) -> Node = node(
-  "upgrade",
-  mode,
-  9,
-  fields,
-)
+private upgradeOf(mode: string, fields: List[(string, Value)] = []) -> Node =
+  node("upgrade", mode, 9, fields)
 
 // A directory of programs, each a name and the body of its `sh` script, which logs how it was run.
 private programs(name: string, bodies: Vector[(string, string)]) -> string
@@ -86,14 +82,14 @@ private programs(name: string, bodies: Vector[(string, string)]) -> string
 
 // What `script` prints with the programs of `dir` first on `PATH`, blank lines left out.
 private ran(dir: string, script: string) -> string =
-  outOf(LocalTransport(), s"PATH=${sq(dir)}/bin:$$PATH\nexport PATH\n$script").lines.filter(
-    l -> l.nonEmpty
-  ).mkString("\n")
+  outOf(
+    LocalTransport(),
+    s"PATH=${sq(dir)}/bin:$$PATH\nexport PATH\n$script",
+  ).lines.filter(l -> l.nonEmpty).mkString("\n")
 
 // Everything but `index-age=`, whose number is the time that has passed.
-private ageless(text: string) -> string = text.lines.filter(
-  l -> not l.startsWith("index-age=")
-).mkString("\n")
+private ageless(text: string) -> string =
+  text.lines.filter(l -> not l.startsWith("index-age=")).mkString("\n")
 
 private latest() -> List[(string, Value)] = [("version", StrV("latest"))]
 
@@ -144,9 +140,7 @@ private pacmanDir(name: string, holds: string = "") -> string
   put(dir, "root/var/lib/pacman/sync/core.db", "x")
   dir
 
-@test(
-  "pacman's probe: installed, provided, missing, pinned and latest packages, a group, and what is held"
-)
+@test("pacman's probe: installed, provided, missing, pinned and latest packages, a group, and what is held")
 pacmanProbed()
   val dir = pacmanDir("pacman-probe", "demo\nba*\n")
   val out = ran(
@@ -199,9 +193,7 @@ private val archProbe: string = "index-age=864000\n"
 
 private val archOnlyUpgrade: string = "; only an `upgrade \"full\"` refreshes pacman's index: declare one before this if the package is new"
 
-@test(
-  "pacman: a package is installed from the index as it stands, however old, and what it cannot do is an error"
-)
+@test("pacman: a package is installed from the index as it stands, however old, and what it cannot do is an error")
 pacmanNeeds()
   assertEq(need(archHost, [pkg("nginx", 1)], archProbe), "+ install 1.30.9-1")
   assertEq(need(archHost, [pkg("nginx", 1, pinned("1.30.9"))], archProbe), "+ install 1.30.9")
@@ -273,11 +265,7 @@ pacmanSteps()
   val s = PackageProvider("/r").together([(ctx.graph.get.nodes(0), d)], ctx).ok.get
   assertEq(shownOf(s), "pacman -S --needed --noconfirm demo")
   // pacman does not wait for its lock, so the step does.
-  assert(
-    s(0).script.contains(
-      "while [ -e /r/var/lib/pacman/db.lck ] && [ \"$i\" -lt 300 ]; do sleep 1;"
-    )
-  )
+  assert(s(0).script.contains("while [ -e /r/var/lib/pacman/db.lck ] && [ \"$i\" -lt 300 ]; do sleep 1;"))
   // A hold by a pattern covers other packages, so it is not fettle's to release.
   assertEq(
     need(archHost, [pkg("linux", 1, held(false))], archProbe),
@@ -299,9 +287,7 @@ pacmanSteps()
     "error: `demo` is held by the pattern `de*` of `IgnorePkg` in pacman's configuration, which may hold other packages: release it there",
   )
 
-@test(
-  "a hold is written to pacman.conf's [options] and taken out of its IgnorePkg lines, nothing else"
-)
+@test("a hold is written to pacman.conf's [options] and taken out of its IgnorePkg lines, nothing else")
 pacmanHolds()
   val dir = pacmanDir("pacman-hold")
   val conf = "# IgnorePkg = x\n[options]\nHoldPkg = pacman\nIgnorePkg = one two\n IgnorePkg=vim\n[core]\nServer = x\n"
@@ -408,15 +394,14 @@ private zypperDir(name: string, uid: int = 0) -> string
   _ = fs.createDirAll(s"$dir/root/var/cache/zypp/raw")
   dir
 
-@test(
-  "zypper's probe: installed, provided, missing, pinned and latest packages, and its locks, taking no lock"
-)
+@test("zypper's probe: installed, provided, missing, pinned and latest packages, and its locks, taking no lock")
 zypperProbed()
   val dir = zypperDir("zypper-probe")
   put(
     dir,
     "root/etc/zypp/locks",
-    "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: ngin*\n\n" + "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: tree\nversion: > 2\n\n"
+    "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: ngin*\n\n"
+      + "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: tree\nversion: > 2\n\n"
       + "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: demo\n",
   )
   val out = ran(
@@ -515,10 +500,11 @@ zypperSteps()
     s"$zypper removelock demo\n$zypper remove demo",
   )
   // A lock by a pattern stops the change, and is not fettle's to lift.
-  for n in [pkg("demo", 1, declaredAbsent), pkg("demo", 1, latest())] do assertEq(
-    need(suseHost, [n], suseProbe.replace("held:demo=demo", "held:demo=dem*")),
-    "error: `demo` is held by the pattern `dem*` of a zypper lock, which may hold other packages: release it there",
-  )
+  for n in [pkg("demo", 1, declaredAbsent), pkg("demo", 1, latest())]
+    assertEq(
+      need(suseHost, [n], suseProbe.replace("held:demo=demo", "held:demo=dem*")),
+      "error: `demo` is held by the pattern `dem*` of a zypper lock, which may hold other packages: release it there",
+    )
 
 @test("zypper's exit statuses: what is done but for something to tell of is done, the rest fails")
 zypperStatuses()
@@ -543,9 +529,7 @@ zypperStatuses()
     assertEq(out.contains("left out a repository"), code == 106)
     _ = fs.removeDirAll(dir)
 
-@test(
-  "zypper's upgrades: `safe` replaces nothing, `full` is a dist-upgrade, patterns are not listed"
-)
+@test("zypper's upgrades: `safe` replaces nothing, `full` is a dist-upgrade, patterns are not listed")
 zypperUpgrades()
   val dir = zypperDir("zypper-upgrade")
   val safe = ran(dir, zypperUpgradeProbe(Safe, s"$dir/root"))
@@ -561,16 +545,13 @@ zypperUpgrades()
   // Only root may simulate an upgrade; another user is told of the safe one.
   val user = zypperDir("zypper-upgrade-user", 1000)
   assertEq(
-    pendingUpgrades(
-      readProbed(ran(user, zypperUpgradeProbe(Safe, s"$user/root")))
-    ),
+    pendingUpgrades(readProbed(ran(user, zypperUpgradeProbe(Safe, s"$user/root")))),
     ["~ demo 1.0-1 -> 2.0-1", "~ b 2-1 -> 3-1"],
   )
-  assert(
-    ran(user, s"( ${zypperUpgradeProbe(Full, s"$user/root")}\n) 2>&1; echo $$?").endsWith(
-      "for root only: set `become`\n1"
-    )
-  )
+  assert(ran(
+    user,
+    s"( ${zypperUpgradeProbe(Full, s"$user/root")}\n) 2>&1; echo $$?",
+  ).endsWith("for root only: set `become`\n1"))
   _ = fs.removeDirAll(user)
   val run = "ZYPP_LOCK_TIMEOUT=1800 zypper --non-interactive"
   assertEq(
@@ -629,23 +610,19 @@ private bsdDir(name: string) -> string = programs(
   ],
 )
 
-@test(
-  "pkg's probe: installed, missing, pinned, latest and locked packages, and a host with no pkg yet"
-)
+@test("pkg's probe: installed, missing, pinned, latest and locked packages, and a host with no pkg yet")
 pkgProbed()
   val dir = bsdDir("pkg-probe")
   assertEq(
     ran(
       dir,
-      pkgProbe(
-        [
-          ("demo", "latest"),
-          ("tree", "latest"),
-          ("nginx", "=1.28.0,3"),
-          ("nosuch", "present"),
-          ("gone", "absent"),
-        ]
-      ),
+      pkgProbe([
+        ("demo", "latest"),
+        ("tree", "latest"),
+        ("nginx", "=1.28.0,3"),
+        ("nosuch", "present"),
+        ("gone", "absent"),
+      ]),
     ),
     [
       "installed:demo=installed 1.0_1,3",
@@ -714,12 +691,10 @@ pkgUpgrades()
     "pkg-broken",
     [("pkg", "[ \"$1\" = -N ] || { echo 'pkg: no repository' >&2; exit 1; }")],
   )
-  assert(
-    ran(
-      broken,
-      s"( ${pkgUpgradeProbe("/nonexistent")}\n) 2>&1; echo $$?",
-    ).endsWith("pkg: no repository\n1")
-  )
+  assert(ran(
+    broken,
+    s"( ${pkgUpgradeProbe("/nonexistent")}\n) 2>&1; echo $$?",
+  ).endsWith("pkg: no repository\n1"))
   _ = fs.removeDirAll(broken)
   assertEq(upgradeNeeds(bsdHost, "full", ""), "=")
   assertEq(

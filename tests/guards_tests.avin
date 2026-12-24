@@ -16,9 +16,9 @@ private guardSh(text: string) -> Value = CommandV(text, [], None, true)
 // The checker's error codes for a role whose one resource has the body `body`.
 private codesOf(body: string) -> string
   val text = s"role r()\n$body\n"
-  checkProject(projectOf([("main.fettle", text)])).filter(d -> not d.warning).map(d -> d.code).mkString(
-    ","
-  )
+  checkProject(projectOf([
+    ("main.fettle", text),
+  ])).filter(d -> not d.warning).map(d -> d.code).mkString(",")
 
 @test("every kind takes `unless` and `onlyIf`, each a command")
 guardsTyped()
@@ -41,31 +41,29 @@ guardsOnOwnKinds()
   val kind = "kind mark(name: string)\n  probe = cmd(\"true\")\n  ok = true\n  apply = cmd(\"true\")\n  show = name\n"
   val use = "role r()\n  mark \"m\"\n    unless = sh\"true\"\n"
   assertEq(
-    checkProject(projectOf([("main.fettle", kind + "\n" + use)])).filter(d -> not d.warning).map(
-      d -> s"${d.code} ${d.message}"
-    ).mkString("\n"),
+    checkProject(projectOf([
+      ("main.fettle", kind + "\n" + use),
+    ])).filter(d -> not d.warning).map(d -> s"${d.code} ${d.message}").mkString("\n"),
     "",
   )
   val bad = "kind mark(name: string, unless: string)\n  probe = cmd(\"true\")\n  ok = true\n  apply = cmd(\"true\")\n  show = name\n"
   assertEq(
-    checkProject(
-      projectOf([("main.fettle", bad)])
-    ).filter(d -> not d.warning).map(d -> d.code).mkString(","),
+    checkProject(projectOf([
+      ("main.fettle", bad),
+    ])).filter(d -> not d.warning).map(d -> d.code).mkString(","),
     "E0280",
   )
 
 @test("`unless` succeeding leaves a file alone; failing, the file is planned")
 guardUnless()
   val dir = scratchDir("guard-unless")
-  val skip = graphOf(
-    [resourceOf("file", s"$dir/a", [("content", StrV("x")), ("unless", guardSh("true"))])]
-  )
+  val skip =
+    graphOf([resourceOf("file", s"$dir/a", [("content", StrV("x")), ("unless", guardSh("true"))])])
   assertEq(bodyOf(planText(planWith(engineIn(dir), skip), dir)), " no changes")
   assertEq(outcomesOf(applyWith(engineIn(dir), skip)), "ok")
   assertEq(fs.exists(s"$dir/a"), false)
-  val run = graphOf(
-    [resourceOf("file", s"$dir/a", [("content", StrV("x")), ("unless", guardSh("false"))])]
-  )
+  val run =
+    graphOf([resourceOf("file", s"$dir/a", [("content", StrV("x")), ("unless", guardSh("false"))])])
   assertEq(bodyOf(planText(planWith(engineIn(dir), run), dir)).contains("file /T/a"), true)
   _ = applyWith(engineIn(dir), run)
   assertEq(textAt(s"$dir/a"), "x")
@@ -75,42 +73,37 @@ guardUnless()
 guardOnlyIf()
   val dir = scratchDir("guard-onlyif")
   val content: List[(string, Value)] = [("content", StrV("x"))]
-  val of = (fields: List[(string, Value)]) -> graphOf(
-    [resourceOf("file", s"$dir/a", content ++ fields)]
-  )
+  val of = (fields: List[(string, Value)]) -> graphOf([
+    resourceOf("file", s"$dir/a", content ++ fields),
+  ])
   assertEq(
     bodyOf(planText(planWith(engineIn(dir), of([("onlyIf", guardSh("false"))])), dir)),
     " no changes",
   )
   assertEq(
-    bodyOf(
-      planText(planWith(engineIn(dir), of([("onlyIf", guardSh("true"))])), dir)
-    ).contains("file /T/a"),
+    bodyOf(planText(
+      planWith(engineIn(dir), of([("onlyIf", guardSh("true"))])),
+      dir,
+    )).contains("file /T/a"),
     true,
   )
   assertEq(
-    bodyOf(
-      planText(
-        planWith(engineIn(dir), of([("onlyIf", guardSh("true")), ("unless", guardSh("true"))])),
-        dir,
-      )
-    ),
+    bodyOf(planText(
+      planWith(engineIn(dir), of([("onlyIf", guardSh("true")), ("unless", guardSh("true"))])),
+      dir,
+    )),
     " no changes",
   )
   assertEq(
-    bodyOf(
-      planText(
-        planWith(engineIn(dir), of([("onlyIf", guardSh("true")), ("unless", guardSh("false"))])),
-        dir,
-      )
-    ).contains("file /T/a"),
+    bodyOf(planText(
+      planWith(engineIn(dir), of([("onlyIf", guardSh("true")), ("unless", guardSh("false"))])),
+      dir,
+    )).contains("file /T/a"),
     true,
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "another kind's own `user` and `environment` are not its guards': they run as the login or `as` user"
-)
+@test("another kind's own `user` and `environment` are not its guards': they run as the login or `as` user")
 guardsKeepTheirUser()
   val fields: List[(string, Value)] = [
     ("schedule", StrV("0 3 * * *")),
@@ -121,18 +114,13 @@ guardsKeepTheirUser()
   ]
   val cron = graphOf([resourceOf("cron", "backup", fields)]).nodes(0)
   assertEq(
-    resourceGuards(cron).map(
-      cs -> cs.length == 1 and cs(0) == Shell("/bin/sh -c 'test -e /off'")
-    ),
+    resourceGuards(cron).map(cs -> cs.length == 1 and cs(0) == Shell("/bin/sh -c 'test -e /off'")),
     Ok(true),
   )
   assertEq(
-    resourceGuards(Node(cron.id, cron.fields, cron.span, "postgres")).map(
-      cs -> cs.length == 1
-        and cs(0) == Shell(
-          "su -s /bin/sh postgres -c '/bin/sh -c '\\''test -e /off'\\'''"
-        )
-    ),
+    resourceGuards(Node(cron.id, cron.fields, cron.span, "postgres")).map(cs ->
+      cs.length == 1
+        and cs(0) == Shell("su -s /bin/sh postgres -c '/bin/sh -c '\\''test -e /off'\\'''")),
     Ok(true),
   )
   // A `command` judges its own guards, in its own setting.
@@ -142,19 +130,18 @@ guardsKeepTheirUser()
 @test("a guard that cannot be run makes the resource one that cannot be planned")
 guardUnrunnable()
   val dir = scratchDir("guard-missing")
-  val g = graphOf(
-    [
-      resourceOf(
-        "file",
-        s"$dir/a",
-        [("content", StrV("x")), ("onlyIf", guardSh("no-such-fettle-tool"))],
-      ),
-    ]
-  )
-  assertEq(
-    bodyOf(planText(planWith(engineIn(dir), g), dir)).contains(
-      "cannot be planned: its `onlyIf` command could not be run (status 127)"
+  val g = graphOf([
+    resourceOf(
+      "file",
+      s"$dir/a",
+      [("content", StrV("x")), ("onlyIf", guardSh("no-such-fettle-tool"))],
     ),
+  ])
+  assertEq(
+    bodyOf(planText(
+      planWith(engineIn(dir), g),
+      dir,
+    )).contains("cannot be planned: its `onlyIf` command could not be run (status 127)"),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -163,15 +150,13 @@ guardUnrunnable()
 guardBeforeApply()
   val dir = scratchDir("guard-before")
   // The guard looks for the file the resource makes, so once made it is left alone.
-  val g = graphOf(
-    [
-      resourceOf(
-        "file",
-        s"$dir/a",
-        [("content", StrV("x")), ("unless", guardSh(s"test -e ${sq(dir)}/a"))],
-      ),
-    ]
-  )
+  val g = graphOf([
+    resourceOf(
+      "file",
+      s"$dir/a",
+      [("content", StrV("x")), ("unless", guardSh(s"test -e ${sq(dir)}/a"))],
+    ),
+  ])
   _ = applyWith(engineIn(dir), g)
   assertEq(textAt(s"$dir/a"), "x")
   _ = fs.writeText(s"$dir/a", "changed")
@@ -182,12 +167,10 @@ guardBeforeApply()
 @test("a resource its guards leave alone stays so once a resource before it has changed the host")
 guardOffAfterChange()
   val dir = scratchDir("guard-after-change")
-  val g = graphOf(
-    [
-      resourceOf("file", s"$dir/a", [("content", StrV("x"))]),
-      resourceOf("file", s"$dir/b", [("content", StrV("y")), ("unless", guardSh("true"))]),
-    ]
-  )
+  val g = graphOf([
+    resourceOf("file", s"$dir/a", [("content", StrV("x"))]),
+    resourceOf("file", s"$dir/b", [("content", StrV("y")), ("unless", guardSh("true"))]),
+  ])
   val a = applyWith(engineIn(dir), g)
   assertEq(outcomesOf(a), "changed ok")
   assertEq(textAt(s"$dir/a"), "x")
@@ -198,9 +181,7 @@ guardOffAfterChange()
 private guardKinds(log: string) -> (string) -> Option[Provider] =
   k -> if k == "command" then builtinProvider(k) else Some(OrderProvider(log, []))
 
-@test(
-  "the actions triggered on a resource its guards leave alone are dropped from the plan and the apply"
-)
+@test("the actions triggered on a resource its guards leave alone are dropped from the plan and the apply")
 guardOffDropsActions()
   val dir = scratchDir("guard-actions")
   val log = s"$dir/log"
@@ -223,33 +204,30 @@ guardOffDropsActions()
   val web2 = open.add(node("service", "nginx", 1))
   val conf2 = open.add(node("file", "/conf2", 2))
   open.trigger([conf2], web2, "reload", at(3))
-  _ = engineIn(dir, providers = guardKinds(log)).apply(
-    planWith(engineIn(dir, providers = guardKinds(log)), open.finish())
-  )
+  _ = engineIn(dir, providers = guardKinds(log)).apply(planWith(
+    engineIn(dir, providers = guardKinds(log)),
+    open.finish(),
+  ))
   assert(textAt(log).contains("nginx reload"), textAt(log))
   _ = fs.removeDirAll(dir)
 
 // A graph of a command `install` that runs `run` unless `<dir>/flag` exists, then a file `<dir>/a`
 // written unless the program `<dir>/bin/tooly` succeeds.
-private toolGuarded(dir: string, run: string) -> Graph = graphOf(
-  [
-    resourceOf("command", "install", [("run", guardSh(run)), ("creates", PathV(s"$dir/flag"))]),
-    resourceOf(
-      "file",
-      s"$dir/a",
-      [("content", StrV("x")), ("unless", CommandV(s"$dir/bin/tooly", [], None, false))],
-    ),
-  ]
-)
+private toolGuarded(dir: string, run: string) -> Graph = graphOf([
+  resourceOf("command", "install", [("run", guardSh(run)), ("creates", PathV(s"$dir/flag"))]),
+  resourceOf(
+    "file",
+    s"$dir/a",
+    [("content", StrV("x")), ("unless", CommandV(s"$dir/bin/tooly", [], None, false))],
+  ),
+])
 
 // The script making `<dir>/bin/tooly` a program exiting `code`.
 private makeTool(dir: string, code: int) -> string
   val tool = sq(s"$dir/bin/tooly")
   s"printf '#!/bin/sh\\nexit $code\\n' >$tool; chmod +x $tool"
 
-@test(
-  "a guard that cannot run while an earlier resource still to apply may install its program waits for its turn (229)"
-)
+@test("a guard that cannot run while an earlier resource still to apply may install its program waits for its turn (229)")
 guardWaitsForInstall()
   val dir = scratchDir("guard-waits")
   _ = fs.createDirAll(s"$dir/bin")
@@ -273,17 +251,14 @@ guardWaitsThenOff()
   // A trigger's action on it is dropped too.
   val log = s"$dir/log"
   val b = GraphBuilder()
-  b.add(
-    resourceOf(
-      "command",
-      "install2",
-      [("run", guardSh(makeTool(dir, 0))), ("creates", PathV(s"$dir/flag2"))],
-    )
-  )
+  b.add(resourceOf(
+    "command",
+    "install2",
+    [("run", guardSh(makeTool(dir, 0))), ("creates", PathV(s"$dir/flag2"))],
+  ))
   _ = fs.remove(s"$dir/bin/tooly")
-  val web = b.add(
-    node("service", "nginx", 2, [("unless", CommandV(s"$dir/bin/tooly", [], None, false))])
-  )
+  val web =
+    b.add(node("service", "nginx", 2, [("unless", CommandV(s"$dir/bin/tooly", [], None, false))]))
   val conf = b.add(node("file", "/conf", 3))
   b.trigger([conf], web, "reload", at(4))
   val p = planWith(engineIn(dir, providers = guardKinds(log)), b.finish())
@@ -293,9 +268,7 @@ guardWaitsThenOff()
   assertEq(textAt(log).trim, "file /conf create")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a waiting guard that still cannot run at the resource's turn fails it; with no installer, it cannot be planned"
-)
+@test("a waiting guard that still cannot run at the resource's turn fails it; with no installer, it cannot be planned")
 guardWaitsInVain()
   val dir = scratchDir("guard-waits-vain")
   val g = toolGuarded(dir, "true")
@@ -304,11 +277,10 @@ guardWaitsInVain()
   assertEq(whyFailed(a, 1).startsWith("its `unless` command could not be run (status 127): "), true)
   assertEq(fs.exists(s"$dir/a"), false)
   _ = fs.writeText(s"$dir/flag", "")
-  assert(
-    bodyOf(planText(planWith(engineIn(dir), g), dir)).contains(
-      " x file /T/a cannot be planned: its `unless` command could not be run (status 127)"
-    )
-  )
+  assert(bodyOf(planText(
+    planWith(engineIn(dir), g),
+    dir,
+  )).contains(" x file /T/a cannot be planned: its `unless` command could not be run (status 127)"))
   _ = fs.removeDirAll(dir)
 
 @test("only statuses 126 and 127 make a guard wait; any other failure is its answer")

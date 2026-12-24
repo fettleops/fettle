@@ -15,9 +15,8 @@ import dev.avinlang.fettle.select.{
 
 // Part of a program planned and applied: `--only` and `--skip` (decision 248).
 
-private terms(values: Vector[string]) -> Vector[Term] = values.flatMap(
-  v -> termsOf(v).getOrElse([])
-)
+private terms(values: Vector[string]) -> Vector[Term] =
+  values.flatMap(v -> termsOf(v).getOrElse([]))
 
 private part(
     only: Vector[string] = [],
@@ -62,10 +61,8 @@ private val roleLines: Vector[string] = [
   "  package \"restic\"", "  tls(\"b\")", "  shared()"
 ]
 
-private nestedGraph() -> Graph = graphFor(
-  roleLines,
-  ["apply web -> nginx()", "apply web -> backups()"],
-)
+private nestedGraph() -> Graph =
+  graphFor(roleLines, ["apply web -> nginx()", "apply web -> backups()"])
 
 @test("a role names what it and every role it calls declare")
 onlyRole()
@@ -126,30 +123,26 @@ severalOfOneTitle()
 
 @test("a role of a module is named by its own name, or by its module's and its own")
 moduleRoles()
-  val g = graphIn(
-    [
-      ("a/a.fettle", "module a\n\nrole setup()\n  package \"a\"\n"),
-      ("b/b.fettle", "module b\n\nrole setup()\n  package \"b\"\n\nrole useB()\n  setup()\n"),
-      (
-        "main.fettle",
-        src(
-          ["import a.{setup}", "import b.{useB}"] ++ selectGroup ++ [
-            "apply web -> setup()",
-            "apply web -> useB()",
-          ]
-        ),
-      ),
-    ]
-  )
+  val g = graphIn([
+    ("a/a.fettle", "module a\n\nrole setup()\n  package \"a\"\n"),
+    ("b/b.fettle", "module b\n\nrole setup()\n  package \"b\"\n\nrole useB()\n  setup()\n"),
+    (
+      "main.fettle",
+      src(["import a.{setup}", "import b.{useB}"]
+        ++ selectGroup
+        ++ [
+          "apply web -> setup()",
+          "apply web -> useB()",
+        ]),
+    ),
+  ])
   assertEq(chosen(g, part(only = ["setup"])), "a b")
   assertEq(chosen(g, part(only = ["a.setup"])), "a")
   assertEq(chosen(g, part(only = ["b.setup"])), "b")
 
 // --- Options and mistakes ---------------------------------------------------------------------
 
-@test(
-  "--only and --skip take comma lists, any number of times, and a resource to the end of the value"
-)
+@test("--only and --skip take comma lists, any number of times, and a resource to the end of the value")
 selectionArguments()
   val both = runArgs(["web", "--only", "a, b", "--only", "c", "--skip", "d"], true).map(a -> a.part)
   assertEq(both, Ok(Selection([RoleT("a"), RoleT("b"), RoleT("c")], [RoleT("d")])))
@@ -166,16 +159,12 @@ selectionArguments()
   )
 
 private unknownIn(s: Selection) -> string =
-  AppliedRoles(
-    projectOf(
-      [
-        (
-          "m.fettle",
-          src(roleLines ++ ["", "role unused()", "  package \"u\"", "", "apply web -> nginx()"]),
-        ),
-      ]
-    ).files
-  )
+  AppliedRoles(projectOf([
+    (
+      "m.fettle",
+      src(roleLines ++ ["", "role unused()", "  package \"u\"", "", "apply web -> nginx()"]),
+    ),
+  ]).files)
     .unknown(s, (n, known) -> nearest(n, known)).getOrElse("")
 
 @test("a name the program does not apply is an error naming the near one")
@@ -302,9 +291,7 @@ triggerSkipped()
   assertEq(fs.exists(pendingIn(dir)), false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a run that skips a resource keeps its pending action, and one of a resource the program does not declare"
-)
+@test("a run that skips a resource keeps its pending action, and one of a resource the program does not declare")
 pendingOfSkipped()
   val dir = scratchDir("part-pending")
   val g = triggerGraph(dir)
@@ -345,26 +332,18 @@ private neededGraph(dir: string) -> Graph = graphFor(
   ["apply web -> base()", "apply web -> app()"],
 )
 
-@test(
-  "a selected file whose directory is not selected and not on the host cannot be planned, and the plan says why"
-)
+@test("a selected file whose directory is not selected and not on the host cannot be planned, and the plan says why")
 neededMissing()
   val dir = scratchDir("part-needed")
   val p = planPart(dir, neededGraph(dir), part(only = ["app"]))
   val text = planText(p, dir)
-  assert(
-    text.contains(
-      "x file /T/d/x cannot be planned: its directory /T/d does not exist on the host, and `directory /T/d` was left out of this run"
-    )
-  )
+  assert(text.contains("x file /T/d/x cannot be planned: its directory /T/d does not exist on the host, and `directory /T/d` was left out of this run"))
   assert(text.contains("? directory /T/d needed, but not selected: would be created (mode 0700)"))
   assert(not text.contains("/T/far"))
   assertEq(planStatus([p]), 1)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "an unselected resource that is out of date is named when a selected change comes after it, and left alone"
-)
+@test("an unselected resource that is out of date is named when a selected change comes after it, and left alone")
 neededOutOfDate()
   val dir = scratchDir("part-stale")
   _ = fs.createDirAll(s"$dir/d")
@@ -448,9 +427,7 @@ partPurge()
   assertEq(textAt(s"$dir/d/kept"), "k")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a directory names what its `source` copies, and a role what the directories it declares copy"
-)
+@test("a directory names what its `source` copies, and a role what the directories it declares copy")
 partTree()
   val dir = scratchDir("part-tree")
   _ = fs.createDirAll(s"$dir/src")
@@ -533,9 +510,7 @@ partActionBlocked()
   assertEq(readPending(textAt(pendingIn(dir))), [Pending(ResourceId("command", "reload"), "run")])
   _ = fs.removeDirAll(dir)
 
-@test(
-  "what a left-out resource was to supply is said to be left out of this run, not failed or skipped"
-)
+@test("what a left-out resource was to supply is said to be left out of this run, not failed or skipped")
 partSupplier()
   val dir = scratchDir("part-supply")
   val g = graphFor(
@@ -557,24 +532,14 @@ partSupplier()
     Ok(x) -> x
     Err(m) -> fail(m)
   val text = planText(p, dir)
-  assert(
-    text.contains(
-      "x command c cannot be planned: fettle-no-such-tool is not installed, and `package fettle-no-such-tool` was left out of this run"
-    )
-  )
-  assert(
-    text.contains(
-      "its directory /etc/fettle-no-such-tool/conf.d does not exist on the host, and `package fettle-no-such-tool` was left out of this run"
-    )
-  )
+  assert(text.contains("x command c cannot be planned: fettle-no-such-tool is not installed, and `package fettle-no-such-tool` was left out of this run"))
+  assert(text.contains("its directory /etc/fettle-no-such-tool/conf.d does not exist on the host, and `package fettle-no-such-tool` was left out of this run"))
   assert(not text.contains("failed"))
   assert(not text.contains("was skipped"))
   assertEq(planStatus([p]), 1)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a left-out resource is named only where none failed or was skipped, and not once found as declared"
-)
+@test("a left-out resource is named only where none failed or was skipped, and not once found as declared")
 leftOutWords()
   val ids = ["a", "b", "c"].map(t -> ResourceId("package", t)).toVector
   val ctx = testContext()
@@ -589,9 +554,7 @@ leftOutWords()
 
 // --- The commands -----------------------------------------------------------------------------
 
-@test(
-  "plan and apply take --only and --skip, and refuse a name that matches nothing before anything changes"
-)
+@test("plan and apply take --only and --skip, and refuse a name that matches nothing before anything changes")
 partCommands()
   val dir = scratchDir("part-cli")
   val lines = [
@@ -636,13 +599,13 @@ rolesCommand()
   val dir = scratchDir("roles")
   _ = fs.writeText(
     s"$dir/main.fettle",
-    src(
-      roleLines ++ selectGroup ++ [
+    src(roleLines
+      ++ selectGroup
+      ++ [
         "apply web -> nginx()",
         "apply all -> shared()",
         "apply web -> backups()",
-      ]
-    ),
+      ]),
   )
   val a = rolesAnswer([dir])
   assertEq(

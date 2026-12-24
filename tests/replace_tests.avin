@@ -36,10 +36,8 @@ replacedOnce(dir: string, file: string, nodes: Vector[Node]) -> string
 
 @test("every match is replaced, the plan showing each line; a second run changes nothing")
 replaceEvery()
-  val (dir, f) = lineHost(
-    "replace-every",
-    "Port 22\n#PermitRootLogin yes\nUsePAM yes\nPermitRootLogin yes\n",
-  )
+  val (dir, f) =
+    lineHost("replace-every", "Port 22\n#PermitRootLogin yes\nUsePAM yes\nPermitRootLogin yes\n")
   val n = rif(f, "^#?PermitRootLogin .*$", StrV("PermitRootLogin no"))
   assertEq(
     lineShown(dir, graphOf([n])),
@@ -54,14 +52,12 @@ replaceEvery()
 
 @test("the graph shows a replacement function as fettle writes it")
 replaceFunctionShown()
-  val shown = (pattern: string, replacement: string) -> graphText(
-    [
-      "role r()",
-      "  replaceInFile \"/etc/a\"",
-      s"    pattern = $pattern",
-      s"    replacement = $replacement",
-    ]
-  )
+  val shown = (pattern: string, replacement: string) -> graphText([
+    "role r()",
+    "  replaceInFile \"/etc/a\"",
+    s"    pattern = $pattern",
+    s"    replacement = $replacement",
+  ])
     .lines
     .find(l -> l.trim.startsWith("replacement = "))
     .map(l -> l.trim)
@@ -78,9 +74,7 @@ replaceFunctionShown()
   assertEq(shown("re\"^(a)$\"", "x -> x + \"_\" + \"b\""), "replacement = x -> \"${x}_b\"")
   assertEq(shown("re\"^a$\"", "\"b\""), "replacement = \"b\"")
 
-@test(
-  "a replacement function puts each group in; with no group its one parameter is the whole match"
-)
+@test("a replacement function puts each group in; with no group its one parameter is the whole match")
 replaceGroups()
   val (dir, f) = lineHost("replace-groups", "  PermitRootLogin yes\nx\n")
   val indent = rif(f, "^(\\s*)#?PermitRootLogin .*$", parts([IntV(1), StrV("PermitRootLogin no")]))
@@ -146,9 +140,7 @@ replaceBounds()
     )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a pattern may span lines, and a replacement may join or split them; the hunks show whole lines"
-)
+@test("a pattern may span lines, and a replacement may join or split them; the hunks show whole lines")
 replaceLines()
   val (dir, f) = lineHost("replace-lines", "a\nb\nc\n")
   val join = rif(f, "a\\nb", StrV("ab"))
@@ -203,9 +195,7 @@ replaceEdges()
   assertEq(edited(dir, f, [rif(f, "caf.$", StrV("thé"))]), "name = thé\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "the replacements of one path follow its lines and blocks, each planned on the text before it"
-)
+@test("the replacements of one path follow its lines and blocks, each planned on the text before it")
 replaceChain()
   val (dir, f) = lineHost("replace-chain", "a = 1\n")
   val nodes = [
@@ -223,9 +213,7 @@ replaceChain()
   assertEq(whyFailed(lineApply(dir, graphOf(fight)), 1), "it did not converge: 1 match replaced")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a line or a block declared after a replacement of its path, and a path declared whole, are errors"
-)
+@test("a line or a block declared after a replacement of its path, and a path declared whole, are errors")
 replaceGraphErrors()
   val conflicts = [
     [rif("/etc/conf", "a", StrV("b"), 1), lif("/etc/conf", "x", 2)],
@@ -256,9 +244,7 @@ replaceGraphErrors()
   _ = b.finish()
   assertEq(errorsOf(b), "")
 
-@test(
-  "a missing file cannot be planned unless something before it may make it; a link or a directory is refused"
-)
+@test("a missing file cannot be planned unless something before it may make it; a link or a directory is refused")
 replaceMissing()
   val dir = stubHost("replace-missing")
   val f = s"$dir/made.conf"
@@ -284,9 +270,7 @@ replaceMissing()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a file changed after the plan fails the step, which writes nothing; validate and the mode are kept"
-)
+@test("a file changed after the plan fails the step, which writes nothing; validate and the mode are kept")
 replaceStep()
   val (dir, f) = lineHost("replace-step", "good\na\n")
   val e = stubEngine(dir, StubTransport(dir))
@@ -307,9 +291,7 @@ replaceStep()
   assertEq(textAt(f), "good\nb\nmore\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "what a `replaceInFile` cannot plan: a large file, bytes that are not text, a bad or runaway pattern"
-)
+@test("what a `replaceInFile` cannot plan: a large file, bytes that are not text, a bad or runaway pattern")
 replaceRefused()
   val p = ReplaceInFileProvider()
   val n = rif("/etc/conf", "a", StrV("b"))
@@ -326,21 +308,21 @@ replaceRefused()
     "~ 1 match replaced",
   )
   assertEq(
-    planned(
-      deltaOf(
-        p,
-        rif("/etc/conf", "(a", StrV("b")),
-        [printed("type=file\nsum=1 2\nsize=2\n--\na\n")],
-      )
-    ),
+    planned(deltaOf(
+      p,
+      rif("/etc/conf", "(a", StrV("b")),
+      [printed("type=file\nsum=1 2\nsize=2\n--\na\n")],
+    )),
     "error: `pattern`: `(a` is not a valid regex: Unclosed group near index 2",
   )
   val runaway = rif("/etc/conf", "(a|aa)+c\\1", StrV("b"))
   val many = "a".repeat(40)
   assertEq(
-    planned(deltaOf(p, runaway, [printed(s"type=file\nsum=1 41\nsize=41\n--\n$many\n")])).contains(
-      "make a repetition possessive"
-    ),
+    planned(deltaOf(
+      p,
+      runaway,
+      [printed(s"type=file\nsum=1 41\nsize=41\n--\n$many\n")],
+    )).contains("make a repetition possessive"),
     true,
   )
 
@@ -348,14 +330,12 @@ replaceRefused()
 replaceGolden()
   val b = GraphBuilder()
   b.add(lif("/etc/ssh/sshd_config", "PermitRootLogin no", 1))
-  val k = b.add(
-    rif(
-      "/etc/ssh/sshd_config",
-      "^(\\s*)X11Forwarding .*$",
-      parts([IntV(1), StrV("X11Forwarding no")]),
-      2,
-    )
-  )
+  val k = b.add(rif(
+    "/etc/ssh/sshd_config",
+    "^(\\s*)X11Forwarding .*$",
+    parts([IntV(1), StrV("X11Forwarding no")]),
+    2,
+  ))
   val g = b.finish()
   val ctx = rootContext()
   ctx.graph = Some(g)
@@ -366,11 +346,8 @@ replaceGolden()
     "^(\\s*)X11Forwarding .*$",
     parts([IntV(1), StrV("X11Forwarding no")]),
   )
-  val d = deltaOf(
-    p,
-    n,
-    [printed("type=file\nsum=123 30\nsize=30\n--\nPort 22\n  X11Forwarding yes\n")],
-  )
+  val d =
+    deltaOf(p, n, [printed("type=file\nsum=123 30\nsize=30\n--\nPort 22\n  X11Forwarding yes\n")])
   assertEq(planned(d), "~ 1 match replaced")
   assertGolden("replace-step.txt", stepsText(p, n, d))
 
@@ -415,42 +392,36 @@ replaceRejected()
   // Every field, a computed pattern with a string replacement, groups joined with `+`, and the whole
   // match.
   assertEq(
-    errorsIn(
-      [
-        "role r(p: string, v: string)",
-        "  replaceInFile \"/etc/a\"",
-        "    pattern = re\"^(\\s*)Port (\\d+)$\"",
-        "    replacement = (indent, port) -> indent + \"Port ${port}0 $v\"",
-        "    onlyAfter = re\"^\\[main\\]$\"",
-        "    onlyBefore = \"^\\\\[\"",
-        "    validate = cmd\"true $staged\"",
-        "  replaceInFile \"/etc/b\"",
-        "    pattern = p",
-        "    replacement = v",
-        "  replaceInFile \"/etc/c\"",
-        "    pattern = re\"\\d+\"",
-        "    replacement = n -> \"<$n>\"",
-      ]
-    ),
+    errorsIn([
+      "role r(p: string, v: string)",
+      "  replaceInFile \"/etc/a\"",
+      "    pattern = re\"^(\\s*)Port (\\d+)$\"",
+      "    replacement = (indent, port) -> indent + \"Port ${port}0 $v\"",
+      "    onlyAfter = re\"^\\[main\\]$\"",
+      "    onlyBefore = \"^\\\\[\"",
+      "    validate = cmd\"true $staged\"",
+      "  replaceInFile \"/etc/b\"",
+      "    pattern = p",
+      "    replacement = v",
+      "  replaceInFile \"/etc/c\"",
+      "    pattern = re\"\\d+\"",
+      "    replacement = n -> \"<$n>\"",
+    ]),
     "",
   )
 
-@test(
-  "a `replaceInFile` in the language: its replacement function made into text with places for its groups"
-)
+@test("a `replaceInFile` in the language: its replacement function made into text with places for its groups")
 replaceInLanguage()
   assertEq(
-    graphText(
-      [
-        "val tail = \"no\"",
-        "role r()",
-        "  replaceInFile \"/etc/ssh/sshd_config\"",
-        "    pattern = re\"^(\\s*)#?PermitRootLogin (\\w+)$\"",
-        "    replacement = (indent, was) -> \"${indent}PermitRootLogin $tail\" + \" # was \" + was",
-        "  replaceInFile \"/etc/ssh/sshd_config\"",
-        "    pattern = \"^Port .*$$\"",
-        "    replacement = \"Port 2222\"",
-      ]
-    ),
+    graphText([
+      "val tail = \"no\"",
+      "role r()",
+      "  replaceInFile \"/etc/ssh/sshd_config\"",
+      "    pattern = re\"^(\\s*)#?PermitRootLogin (\\w+)$\"",
+      "    replacement = (indent, was) -> \"${indent}PermitRootLogin $tail\" + \" # was \" + was",
+      "  replaceInFile \"/etc/ssh/sshd_config\"",
+      "    pattern = \"^Port .*$$\"",
+      "    replacement = \"Port 2222\"",
+    ]),
     "1. replaceInFile \"/etc/ssh/sshd_config\"\n     pattern = \"^(\\\\s*)#?PermitRootLogin (\\\\w+)$\"\n     replacement = (indent, was) -> \"${indent}PermitRootLogin no # was $was\"\n2. replaceInFile \"/etc/ssh/sshd_config\"\n     pattern = \"^Port .*$\"\n     replacement = \"Port 2222\"\nedges:\n  replaceInFile /etc/ssh/sshd_config \"^(\\\\s*)#?PermitRootLogin (\\\\w+)$\" -> replaceInFile /etc/ssh/sshd_config \"^Port .*$\": both edit that file, in the order declared\n",
   )

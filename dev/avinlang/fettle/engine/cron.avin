@@ -96,10 +96,8 @@ tabCommandParts(text: string) -> (Vector[(string, string)], string)
         at += 2
     if not quoted then return whole
     env += (name, value)
-    if text.slice(at, at + 2) == "; " then return (
-      env.toVector,
-      text.slice(at + 2, text.byteLength),
-    )
+    if text.slice(at, at + 2) == "; "
+      return (env.toVector, text.slice(at + 2, text.byteLength))
     if text.slice(at, at + 1) != " " then return whole
     at += 1
   whole
@@ -142,10 +140,8 @@ cronCommand(c: Value) -> Result[string, string]
   val line = c match
     CommandV(_, _, Some(_), _) -> return Err("a cron job's `command` takes no standard input")
     CommandV(t, _, None, true) -> t.trim
-    CommandV(program, args, None, false) -> Program(
-      program,
-      args.map(a -> word(a)).toVector,
-    ).render?
+    CommandV(program, args, None, false) ->
+      Program(program, args.map(a -> word(a)).toVector).render?
     other -> return Err(s"`${other.shown}` is not a command")
   if line.isEmpty then return Err("a cron job's `command` is empty")
   if line.exists(c -> int(c) < 32 and c != '\t' or int(c) == 127)
@@ -216,9 +212,10 @@ cronLineFields(line: string, withUser: bool) -> Option[(string, string, string)]
   leadingWords(line, if withUser then times + 1 else times) match
     Some((words, command)) if command.nonEmpty ->
       val schedule = words.slice(0, times).mkString(" ")
-      if withUser then Some(
-        (schedule, words(times), command.replace("\\%", "%"))
-      ) else Some((schedule, "", command))
+      if withUser
+        Some((schedule, words(times), command.replace("\\%", "%")))
+      else
+        Some((schedule, "", command))
     _ -> None
 
 // What the probe found of a job: whether the host keeps jobs in crontabs (BusyBox crond) or in
@@ -341,9 +338,8 @@ class CronProvider(
     if f.inTab
       for (n, _) in job.environment
         busyboxOwnVariables.find((v, _) -> v == n) match
-          Some((_, what)) -> return Err(
-            s"this host's cron is BusyBox crond, where a job's variables are exported by its own line, and `$n` is cron's own ($what): a crontab sets it for every line under it, the user's other jobs too"
-          )
+          Some((_, what)) ->
+            return Err(s"this host's cron is BusyBox crond, where a job's variables are exported by its own line, and `$n` is cron's own ($what): a crontab sets it for every line under it, the user's other jobs too")
           None -> ()
       // BusyBox crond reads a `#` anywhere in a crontab line as the start of a comment and runs
       // what comes before it, so a job holding one would run cut short.
@@ -354,26 +350,19 @@ class CronProvider(
     if f.exact and f.also.isEmpty then return Ok(Delta(InSync, "", [], None, p))
     if f.inTab and not f.tool then return Err(noCrontab)
     if not f.inTab and f.daemon and not f.dir
-      return Err(
-        s"this host's cron keeps no job files: there is no `$dir`, and it is not BusyBox crond"
-      )
+      return Err(s"this host's cron keeps no job files: there is no `$dir`, and it is not BusyBox crond")
     val note = (if f.daemon then "" else " (cron is not installed yet)")
-      + (
-        if f.userKnown then "" else s" (no user `${job.user}` yet)"
-      )
-    if not f.found and f.also.isEmpty then return Ok(
-      Delta(Create, s"${job.schedule} as ${job.user}$note", [], None, p)
-    )
+      + (if f.userKnown then "" else s" (no user `${job.user}` yet)")
+    if not f.found and f.also.isEmpty
+      return Ok(Delta(Create, s"${job.schedule} as ${job.user}$note", [], None, p))
     val changes = Buffer[FieldChange]()
     val words = Buffer[string]()
     var diff: Option[(string, string)] = None
     if f.found
       cronLineFields(f.line, not f.inTab) match
         Some((schedule, user, line)) ->
-          val (env, command) = if f.inTab then tabCommandParts(line) else (
-            fileEnvironment(p.rest.getOrElse("")),
-            line,
-          )
+          val (env, command) =
+            if f.inTab then tabCommandParts(line) else (fileEnvironment(p.rest.getOrElse("")), line)
           if schedule != job.schedule
             changes += FieldChange("schedule", schedule, job.schedule)
             words += s"schedule $schedule -> ${job.schedule}"

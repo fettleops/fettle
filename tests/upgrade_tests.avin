@@ -95,39 +95,22 @@ upgradeProbes()
   assert(aptSafe.startsWith("export LC_ALL=C\ncommand -v apt-get >/dev/null 2>&1 || "))
   assert(aptSafe.contains(aptIndexAge("")))
   assert(aptSafe.contains("s=$(apt-get -s -o Debug::NoLocking=1 upgrade) || exit 1\n"))
-  assert(
-    aptSafe.contains(
-      "if [ -e /var/run/reboot-required ]; then echo \"reboot=$(sort -u /var/run/reboot-required.pkgs 2>/dev/null | tr '\\n' ' ')\"; fi\n"
-    )
-  )
-  assert(
-    aptUpgradeProbe(Full, "").contains(
-      "s=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade) || exit 1\n"
-    )
-  )
+  assert(aptSafe.contains("if [ -e /var/run/reboot-required ]; then echo \"reboot=$(sort -u /var/run/reboot-required.pkgs 2>/dev/null | tr '\\n' ' ')\"; fi\n"))
+  assert(aptUpgradeProbe(
+    Full,
+    "",
+  ).contains("s=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade) || exit 1\n"))
   assert(aptUpgradeProbe(Safe, "/R").contains("if [ -e /R/var/run/reboot-required ]"))
   val dnfSafe = dnfUpgradeProbe(Safe)
-  assert(
-    dnfSafe.contains(
-      "s=$(dnf -q check-update --setopt=obsoletes=False)\nc=$?\n[ $c -eq 0 ] || [ $c -eq 100 ] || exit 1\n"
-    )
-  )
-  assert(
-    dnfSafe.contains(
-      "rpm -qa --qf 'have %{NAME}.%{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n'"
-    )
-  )
+  assert(dnfSafe.contains("s=$(dnf -q check-update --setopt=obsoletes=False)\nc=$?\n[ $c -eq 0 ] || [ $c -eq 100 ] || exit 1\n"))
+  assert(dnfSafe.contains("rpm -qa --qf 'have %{NAME}.%{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n'"))
   assert(dnfSafe.contains("needs-restarting -r >/dev/null 2>&1; [ $? -ne 1 ] || echo 'reboot='\n"))
   assertEq(dnfSafe.contains("index-age"), false)
   assert(dnfUpgradeProbe(Full).contains("s=$(dnf -q check-update --setopt=obsoletes=True)\n"))
   val apkSafe = apkUpgradeProbe(Safe, "")
   assert(apkSafe.contains(apkIndexAge("")))
   assert(apkSafe.contains("s=$(apk upgrade --simulate) || exit 1\n"))
-  assert(
-    apkSafe.contains(
-      "if [ -d /lib/modules ] && [ ! -d \"/lib/modules/$k\" ]; then echo \"reboot=$k\"; fi\n"
-    )
-  )
+  assert(apkSafe.contains("if [ -d /lib/modules ] && [ ! -d \"/lib/modules/$k\" ]; then echo \"reboot=$k\"; fi\n"))
   assert(apkUpgradeProbe(Full, "").contains("s=$(apk upgrade --available --simulate) || exit 1\n"))
   for probe in [aptSafe, dnfSafe, apkSafe]
     for gnuOnly in ["--no-", "sed -i", "grep -P", "readlink -f", "xargs -r", "date -d"]
@@ -162,9 +145,7 @@ upgradeLineWaits()
   assertEq(upgradeAllLine(Apk, Full, 1, "git"), "apk upgrade --available --wait 1")
   assertEq(upgradeAllLine(Dnf, Safe, 45, "git"), upgradeAllLine(Dnf, Safe, 1800, "git"))
 
-@test(
-  "upgrade's default hour waits 1800 s for the lock, in its refresh and its upgrade; a timeout changes it"
-)
+@test("upgrade's default hour waits 1800 s for the lock, in its refresh and its upgrade; a timeout changes it")
 upgradeLockWait()
   val timeoutOf = (ms: long) -> upgrade("safe", 1, [("timeout", DurationV(ms))])
   assertEq(
@@ -173,7 +154,8 @@ upgradeLockWait()
   )
   assertEq(
     upgradeSteps(timeoutOf(600000), "debian12", "upgrade:curl=1 2\n"),
-    "DEBIAN_FRONTEND=noninteractive apt-get update -o DPkg::Lock::Timeout=300\n" + "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o DPkg::Lock::Timeout=300 "
+    "DEBIAN_FRONTEND=noninteractive apt-get update -o DPkg::Lock::Timeout=300\n"
+      + "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o DPkg::Lock::Timeout=300 "
       + "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold",
   )
   assertEq(
@@ -187,9 +169,8 @@ upgradeLockWait()
 
 @test("what the probe printed becomes the plan's list: upgraded, installed and removed packages")
 upgradePendingLines()
-  val p = readProbed(
-    "index-age=60\nupgrade:libssl3=3.0.14-1~deb12u2 3.0.15-1~deb12u1\ninstall:linux-image-6.1.0-28-amd64=6.1.119-1\n" + "remove:oldpkg=1.0-1\nupgrade:python3-x=1.2.3-4.el9\nreboot=\n"
-  )
+  val p = readProbed("index-age=60\nupgrade:libssl3=3.0.14-1~deb12u2 3.0.15-1~deb12u1\ninstall:linux-image-6.1.0-28-amd64=6.1.119-1\n"
+    + "remove:oldpkg=1.0-1\nupgrade:python3-x=1.2.3-4.el9\nreboot=\n")
   assertEq(
     pendingUpgrades(p),
     [
@@ -201,9 +182,7 @@ upgradePendingLines()
   )
   assertEq(pendingUpgrades(readProbed("index-age=60\nreboot=libc6\n")), [])
 
-@test(
-  "apt: no pending upgrade on a fresh index is in sync; pending ones are listed; the plan names a refresh"
-)
+@test("apt: no pending upgrade on a fresh index is in sync; pending ones are listed; the plan names a refresh")
 aptDeltas()
   val safe = upgrade("safe", 1)
   assertEq(upgradeNeeds(safe, "debian12", "index-age=60\n"), "=")
@@ -414,9 +393,7 @@ upgradableDebian(name: string, fresh: bool) -> string
     _ = fs.createDirAll(s"$dir/root/var/lib/apt/lists")
   dir
 
-@test(
-  "apt safe upgrade: the plan lists each package, the apply upgrades them, a second plan is empty"
-)
+@test("apt safe upgrade: the plan lists each package, the apply upgrades them, a second plan is empty")
 aptUpgradeOnStub()
   val dir = upgradableDebian("up-apt", true)
   val g = graphOf([upgrade("safe", 1)])
@@ -460,11 +437,8 @@ aptFullOnStub()
   put(dir, "dpkg/oldpkg", "installed 1.0-1")
   put(dir, "obsolete/oldpkg", "")
   put(dir, "dist/linux-image-6.1.0-28-amd64", "6.1.119-1")
-  val safe = stubPlan(
-    stubEngine(dir, StubTransport(dir)),
-    graphOf([upgrade("safe", 1)]),
-    "debian12",
-  )
+  val safe =
+    stubPlan(stubEngine(dir, StubTransport(dir)), graphOf([upgrade("safe", 1)]), "debian12")
   assertEq(planText(safe, dir).lines(1), " ~ upgrade safe 2 to upgrade")
   val e = stubEngine(dir, StubTransport(dir))
   val p = stubPlan(e, graphOf([upgrade("full", 1)]), "debian12")
@@ -494,7 +468,8 @@ aptSimulationRead()
   put(
     dir,
     "sim",
-    "Reading package lists...\nBuilding dependency tree...\nReading state information...\nCalculating upgrade...\n" + "The following NEW packages will be installed:\n  linux-image-6.1.0-28-amd64\n"
+    "Reading package lists...\nBuilding dependency tree...\nReading state information...\nCalculating upgrade...\n"
+      + "The following NEW packages will be installed:\n  linux-image-6.1.0-28-amd64\n"
       + "The following packages will be REMOVED:\n  oldpkg\n"
       + "The following packages have been kept back:\n  held\n"
       + "2 upgraded, 1 newly installed, 1 to remove and 1 not upgraded.\n"
@@ -529,9 +504,10 @@ refreshSharedOnStub()
     val e = stubEngine(dir, StubTransport(dir))
     val p = stubPlan(e, g, "debian12")
     assertEq(
-      planText(p, dir).contains(
-        " ~ upgrade safe 2 to upgrade; the index (older than 1h) is refreshed first"
-      ),
+      planText(
+        p,
+        dir,
+      ).contains(" ~ upgrade safe 2 to upgrade; the index (older than 1h) is refreshed first"),
       true,
     )
     assertEq(outcomesOf(e.apply(p)), "changed changed")
@@ -544,9 +520,7 @@ refreshSharedOnStub()
     assertEq(textAt(s"$dir/dpkg/caddy"), "installed 2.9.1\n")
     _ = fs.removeDirAll(dir)
 
-@test(
-  "a reboot the host needs is a note of the apply, after an upgrade and when there was none to do"
-)
+@test("a reboot the host needs is a note of the apply, after an upgrade and when there was none to do")
 rebootOnStub()
   val dir = upgradableDebian("up-reboot", true)
   _ = fs.createDirAll(s"$dir/root/var/run")
@@ -556,7 +530,8 @@ rebootOnStub()
   val e = stubEngine(dir, StubTransport(dir))
   val a = e.apply(stubPlan(e, g, "debian12"))
   assertEq(outcomesOf(a), "changed")
-  val note = "a reboot is required (/var/run/reboot-required, for libc6, linux-image-6.1.0-28-amd64)"
+  val note =
+    "a reboot is required (/var/run/reboot-required, for libc6, linux-image-6.1.0-28-amd64)"
   assertEq(a.notes, [(0, note)])
   assertEq(showApplied([a], 3).contains(s"\nnote: web1 upgrade safe: $note\n"), true)
   // Nothing more to upgrade: the resource is as declared, and the reboot is still noted.
@@ -566,14 +541,13 @@ rebootOnStub()
   assertEq(again.notes, [(0, note)])
   assertEq(
     showApplied([again], 1),
-    "web1  [0/0]  changed 0\nweb1: done in 1 s. 0 changed, 0 failed, 0 unreachable.\n\nnote: web1 upgrade safe: " + note
+    "web1  [0/0]  changed 0\nweb1: done in 1 s. 0 changed, 0 failed, 0 unreachable.\n\nnote: web1 upgrade safe: "
+      + note
       + "\n",
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "dnf: the plan lists check-update's upgrades with rpm's installed versions; safe and full upgrade"
-)
+@test("dnf: the plan lists check-update's upgrades with rpm's installed versions; safe and full upgrade")
 dnfOnStub()
   val dir = stubHost("up-dnf")
   put(dir, "dpkg/nginx", "installed 1.20.1-14.el9_2.1")
@@ -625,7 +599,8 @@ dnfSimulationRead()
   put(
     dir,
     "sim",
-    "\nkernel.x86_64                     5.14.0-503.16.1.el9_5            baseos\n" + "python3-a-package-name-long-enough-to-wrap.noarch\n"
+    "\nkernel.x86_64                     5.14.0-503.16.1.el9_5            baseos\n"
+      + "python3-a-package-name-long-enough-to-wrap.noarch\n"
       + "                                  1.2.3-4.el9                      appstream\n"
       + "openssl-libs.x86_64               1:3.2.2-6.el9_5                  baseos\n"
       + "grub2-tools.x86_64                1:2.06-92.el9                    baseos\n"
@@ -658,7 +633,8 @@ dnf5SimulationRead()
   put(
     dir,
     "sim",
-    "Upgrades\nfettle-upkeep.x86_64     1.1-1 fettle-base\n\nObsoleting packages\n" + "fettle-after.noarch      1.0-1 fettle-base\n    fettle-before.noarch 1.0-1 <unknown>",
+    "Upgrades\nfettle-upkeep.x86_64     1.1-1 fettle-base\n\nObsoleting packages\n"
+      + "fettle-after.noarch      1.0-1 fettle-base\n    fettle-before.noarch 1.0-1 <unknown>",
   )
   val p = stubPlan(stubEngine(dir, StubTransport(dir)), graphOf([upgrade("full", 1)]), "rocky93")
   assertEq(
@@ -687,9 +663,7 @@ dnfRebootOnStub()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "apk: a stale index is refreshed, then `apk upgrade`; full adds and purges; a removed kernel is a note"
-)
+@test("apk: a stale index is refreshed, then `apk upgrade`; full adds and purges; a removed kernel is a note")
 apkOnStub()
   val dir = stubHost("up-apk")
   put(dir, "dpkg/musl", "installed 1.2.5-r0")

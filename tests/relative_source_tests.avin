@@ -115,11 +115,8 @@ sourcesLacking()
       site,
       [("main.fettle", program(["role r()", s"  $kind \"/x\"", s"    source = \"$source\""]))],
     )
-    diagsOf(site).map(
-      d -> (
-        [s"${d.code} ${d.message}", d.label, d.help] ++ d.notes
-      ).mkString(" | ").replace(dir, "/T")
-    ).mkString("\n")
+    diagsOf(site).map(d -> ([s"${d.code} ${d.message}", d.label, d.help]
+      ++ d.notes).mkString(" | ").replace(dir, "/T")).mkString("\n")
   val help = "local files are read relative to the project"
   assertEq(
     found("file", "files/none"),
@@ -192,9 +189,7 @@ sourceTypes()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a path on the host stays absolute, a declared kind's `source` too, and no help says otherwise"
-)
+@test("a path on the host stays absolute, a declared kind's `source` too, and no help says otherwise")
 hostPaths()
   val dir = siteWith(
     "source-host-paths",
@@ -218,17 +213,14 @@ hostPaths()
   val ds = diagsOf(s"$dir/site")
   assertEq(
     ds.map(d -> s"${d.span.start.line} ${d.code} ${d.message} | ${d.help}").mkString("\n"),
-    [8, 12, 14].map(
-      n -> s"$n E0220 `files/motd` is not an absolute path | a path begins with `/`"
-    ).mkString("\n"),
+    [8, 12, 14].map(n ->
+      s"$n E0220 `files/motd` is not an absolute path | a path begins with `/`").mkString("\n"),
   )
   _ = fs.removeDirAll(dir)
 
 // --- Computed paths ---------------------------------------------------------------------------
 
-@test(
-  "a computed `source` is the project's file, and one that names nothing is found on evaluation"
-)
+@test("a computed `source` is the project's file, and one that names nothing is found on evaluation")
 sourceComputed()
   val body = (last: string) -> [
     "val top = \"files/motd\"",
@@ -356,9 +348,7 @@ whoseFile()
   )
   assertEq(errorsAt(s"$dir/site"), "")
   assertEq(
-    siteGraph(s"$dir/site").split("\n").filter(
-      l -> l.contains("source =")
-    ).map(l -> l.trim).mkString("; "),
+    siteGraph(s"$dir/site").split("\n").filter(l -> l.contains("source =")).map(l -> l.trim).mkString("; "),
     "source = files/who; source = pk@path/files/who",
   )
   val p = load(s"$dir/site", s"$dir/no-cache").getOrElse(fail("the project loads"))
@@ -420,15 +410,13 @@ fromAnywhere()
     [
       (
         "main.fettle",
-        program(
-          [
-            "role r()",
-            s"  file \"$dir/made\"",
-            "    source = \"files/motd\"",
-            s"  directory \"$dir/copy\"",
-            "    source = \"files/tree\"",
-          ]
-        ),
+        program([
+          "role r()",
+          s"  file \"$dir/made\"",
+          "    source = \"files/motd\"",
+          s"  directory \"$dir/copy\"",
+          "    source = \"files/tree\"",
+        ]),
       ),
     ],
   )
@@ -457,20 +445,18 @@ planUnreadable()
     [
       (
         "main.fettle",
-        program(
-          [
-            "role r()",
-            s"  file \"$dir/made\"",
-            "    source = \"files/motd\"",
-            s"  directory \"$dir/copy\"",
-            "    source = \"files/tree\"",
-            s"  archive \"$dir/a.tar\"",
-            "    source = \"files/tree/a.txt\"",
-            s"    into = \"$dir\"",
-            s"    creates = \"$dir/x\"",
-            s"    sha256 = \"${sha("x")}\"",
-          ]
-        ),
+        program([
+          "role r()",
+          s"  file \"$dir/made\"",
+          "    source = \"files/motd\"",
+          s"  directory \"$dir/copy\"",
+          "    source = \"files/tree\"",
+          s"  archive \"$dir/a.tar\"",
+          "    source = \"files/tree/a.txt\"",
+          s"    into = \"$dir\"",
+          s"    creates = \"$dir/x\"",
+          s"    sha256 = \"${sha("x")}\"",
+        ]),
       ),
     ],
   )
@@ -479,16 +465,8 @@ planUnreadable()
   assertEq(process.setCurrentDir(dir), Ok(()))
   val plan = planAt("site", dir)
   _ = fs.setPermissions(s"$dir/site/files/motd", 0o644)
-  assert(
-    plan.contains(
-      "the source `files/motd` cannot be read: cannot read /T/site/files/motd: permission denied"
-    )
-  )
-  assert(
-    plan.contains(
-      "the source `files/tree` cannot be copied: `/T/site/files/tree/gone` is a link that names nothing"
-    )
-  )
+  assert(plan.contains("the source `files/motd` cannot be read: cannot read /T/site/files/motd: permission denied"))
+  assert(plan.contains("the source `files/tree` cannot be copied: `/T/site/files/tree/gone` is a link that names nothing"))
   assert(plan.contains("the source `files/tree/a.txt` has the SHA-256 "))
   _ = fs.removeDirAll(dir)
 

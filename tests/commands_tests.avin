@@ -43,9 +43,8 @@ summaryOf(text: string) -> string = text.lines.last
 @test("a command with `always` runs on every apply and is shown with `!`")
 alwaysRuns()
   val dir = scratchDir("always")
-  val g = graphOf(
-    [command("c", [("run", shc(s"echo x >>${sq(dir)}/log")), ("always", BoolV(true))])]
-  )
+  val g =
+    graphOf([command("c", [("run", shc(s"echo x >>${sq(dir)}/log")), ("always", BoolV(true))])])
   val p = planWith(engineIn(dir), g)
   assertEq(bodyOf(planText(p, dir)), " ! command c runs every time")
   assertEq(
@@ -60,9 +59,9 @@ alwaysRuns()
 @test("`creates` runs a command until its path exists, shown with `>`")
 createsGuard()
   val dir = scratchDir("creates")
-  val g = graphOf(
-    [command("c", [("run", shc(s"touch ${sq(dir)}/done")), ("creates", PathV(s"$dir/done"))])]
-  )
+  val g = graphOf([
+    command("c", [("run", shc(s"touch ${sq(dir)}/done")), ("creates", PathV(s"$dir/done"))]),
+  ])
   val p = planWith(engineIn(dir), g)
   assertEq(bodyOf(planText(p, dir)), " > command c /T/done does not exist")
   assertEq(outcomesOf(engineIn(dir).apply(p)), "changed")
@@ -75,18 +74,18 @@ createsGuard()
 unlessAndOnlyIf()
   val dir = scratchDir("unless")
   val flag = s"$dir/flag"
-  val u = graphOf(
-    [command("c", [("run", shc(s"touch ${sq(flag)}")), ("unless", shc(s"test -e ${sq(flag)}"))])]
-  )
+  val u = graphOf([
+    command("c", [("run", shc(s"touch ${sq(flag)}")), ("unless", shc(s"test -e ${sq(flag)}"))]),
+  ])
   assertEq(
     bodyOf(planText(planWith(engineIn(dir), u), dir)),
     " > command c `unless` failed with status 1",
   )
   assertEq(outcomesOf(applyWith(engineIn(dir), u)), "changed")
   assertEq(planWith(engineIn(dir), u).hasWork, false)
-  val o = graphOf(
-    [command("d", [("run", shc(s"rm ${sq(flag)}")), ("onlyIf", shc(s"test -e ${sq(flag)}"))])]
-  )
+  val o = graphOf([
+    command("d", [("run", shc(s"rm ${sq(flag)}")), ("onlyIf", shc(s"test -e ${sq(flag)}"))]),
+  ])
   assertEq(bodyOf(planText(planWith(engineIn(dir), o), dir)), " > command d `onlyIf` succeeded")
   assertEq(outcomesOf(applyWith(engineIn(dir), o)), "changed")
   assertEq(planWith(engineIn(dir), o).hasWork, false)
@@ -102,19 +101,17 @@ guardCombinations()
         if c then _ = shOut(s"touch ${sq(dir)}/c")
         if u then _ = shOut(s"touch ${sq(dir)}/u")
         if o then _ = shOut(s"touch ${sq(dir)}/o")
-        val g = graphOf(
-          [
-            command(
-              "c",
-              [
-                ("run", shc("true")),
-                ("creates", PathV(s"$dir/c")),
-                ("unless", shc(s"test -e ${sq(dir)}/u")),
-                ("onlyIf", CommandV("test", [StrV("-e"), StrV(s"$dir/o")], None, false)),
-              ],
-            ),
-          ]
-        )
+        val g = graphOf([
+          command(
+            "c",
+            [
+              ("run", shc("true")),
+              ("creates", PathV(s"$dir/c")),
+              ("unless", shc(s"test -e ${sq(dir)}/u")),
+              ("onlyIf", CommandV("test", [StrV("-e"), StrV(s"$dir/o")], None, false)),
+            ],
+          ),
+        ])
         val p = planWith(engineIn(dir), g)
         val wanted = not c and not u and o
         assertEq(p.entries(0).op, Some(if wanted then Run(false) else InSync))
@@ -128,46 +125,35 @@ guardCombinations()
 @test("a guard that cannot be run makes the command one that cannot be planned")
 guardNotFound()
   val dir = scratchDir("noguard")
-  val g = graphOf(
-    [
-      command(
-        "c",
-        [("run", shc("true")), ("unless", CommandV("fettle-no-such-program", [], None, false))],
-      ),
-    ]
-  )
+  val g = graphOf([
+    command(
+      "c",
+      [("run", shc("true")), ("unless", CommandV("fettle-no-such-program", [], None, false))],
+    ),
+  ])
   val line = bodyOf(planText(planWith(engineIn(dir), g), dir))
-  assert(
-    line.startsWith(
-      " x command c cannot be planned: the `unless` command could not be run (status 127)"
-    )
-  )
+  assert(line.startsWith(" x command c cannot be planned: the `unless` command could not be run (status 127)"))
   val o = graphOf([command("c", [("run", shc("true")), ("onlyIf", shc("exit 126"))])])
-  assert(
-    bodyOf(planText(planWith(engineIn(dir), o), dir)).contains(
-      "the `onlyIf` command could not be run (status 126)"
-    )
-  )
+  assert(bodyOf(planText(
+    planWith(engineIn(dir), o),
+    dir,
+  )).contains("the `onlyIf` command could not be run (status 126)"))
   _ = fs.removeDirAll(dir)
 
 // A graph of a command `install` that makes the program `<dir>/bin/tooly` (exiting 1) by `run`,
 // unless `<dir>/flag` exists, then a command `c` touching `<dir>/done` unless `tooly` succeeds.
-guardedByTool(dir: string, run: string) -> Graph = graphOf(
-  [
-    command("install", [("run", shc(run)), ("creates", PathV(s"$dir/flag"))]),
-    command(
-      "c",
-      [
-        ("run", shc(s"touch ${sq(dir)}/done")),
-        ("unless", CommandV(s"$dir/bin/tooly", [], None, false)),
-      ],
-    ),
-  ]
-)
+guardedByTool(dir: string, run: string) -> Graph = graphOf([
+  command("install", [("run", shc(run)), ("creates", PathV(s"$dir/flag"))]),
+  command(
+    "c",
+    [
+      ("run", shc(s"touch ${sq(dir)}/done")),
+      ("unless", CommandV(s"$dir/bin/tooly", [], None, false)),
+    ],
+  ),
+])
 
-@test(
-  "a guard that cannot run while an earlier command still to apply may install its program runs once it can"
-)
+@test("a guard that cannot run while an earlier command still to apply may install its program runs once it can")
 guardDeferred()
   val dir = scratchDir("guard-deferred")
   _ = fs.createDirAll(s"$dir/bin")
@@ -192,16 +178,13 @@ guardStillMissing()
   assertEq(fs.exists(s"$dir/done"), false)
   // Nothing before it still to apply: it cannot be planned.
   _ = fs.writeText(s"$dir/flag", "")
-  assert(
-    bodyOf(planText(planWith(engineIn(dir), g), dir)).contains(
-      " x command c cannot be planned: the `unless` command could not be run (status 127)"
-    )
-  )
+  assert(bodyOf(planText(
+    planWith(engineIn(dir), g),
+    dir,
+  )).contains(" x command c cannot be planned: the `unless` command could not be run (status 127)"))
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a deferred guard's plan, applied with nothing having changed the host, never runs the command blind"
-)
+@test("a deferred guard's plan, applied with nothing having changed the host, never runs the command blind")
 guardDeferredUnprobed()
   val dir = scratchDir("guard-blind")
   val g = guardedByTool(dir, "true")
@@ -220,12 +203,8 @@ guardDeferredUnprobed()
 commandStdin()
   val dir = scratchDir("stdin")
   val out = s"$dir/out"
-  val given = CommandV(
-    "sh",
-    [StrV("-c"), StrV(s"cat >${sq(out)}")],
-    Some(StrV("hello\nwörld\n")),
-    false,
-  )
+  val given =
+    CommandV("sh", [StrV("-c"), StrV(s"cat >${sq(out)}")], Some(StrV("hello\nwörld\n")), false)
   _ = applyWith(engineIn(dir), graphOf([command("c", [("run", given), ("always", BoolV(true))])]))
   assertEq(textAt(out), "hello\nwörld\n")
   val secret = CommandV(
@@ -242,10 +221,8 @@ commandStdin()
     Some(SecretV("literal", [StrV("s3cret")])),
     false,
   )
-  val a = applyWith(
-    engineIn(dir),
-    graphOf([command("c", [("run", failing), ("always", BoolV(true))])]),
-  )
+  val a =
+    applyWith(engineIn(dir), graphOf([command("c", [("run", failing), ("always", BoolV(true))])]))
   val report = showApplied([a], 1)
   assert(report.contains("(not shown: the step handles a secret)"))
   assert(not report.contains("s3cret"))
@@ -312,9 +289,8 @@ commandScripts()
     ],
   )
   assertGolden("command-probe.txt", probeText(CommandProvider(), node))
-  val steps = CommandProvider().action(node, "run", rootContext()).map(
-    ss -> ss.map(s -> stepText(s)).mkString("")
-  )
+  val steps = CommandProvider().action(node, "run", rootContext()).map(ss ->
+    ss.map(s -> stepText(s)).mkString(""))
   assertGolden("command-action.txt", steps.getOrElse("(error)"))
   assertEq(
     CommandProvider().action(node, "stop", rootContext()).map(_ -> ""),
@@ -363,9 +339,7 @@ commandTriggered()
   assertEq(textAt(log), "ran\nran\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a command needs `run`, and a download its `url` and `sha256` or `sha256From`, at `fettle check`"
-)
+@test("a command needs `run`, and a download its `url` and `sha256` or `sha256From`, at `fettle check`")
 requiredFields()
   assertEq(
     errorsIn(["role r()", "  command \"c\"", "    always = true"]),
@@ -407,19 +381,17 @@ removesCombinations()
         if c then _ = shOut(s"touch ${sq(dir)}/c")
         if r then _ = shOut(s"touch ${sq(dir)}/r")
         if o then _ = shOut(s"touch ${sq(dir)}/o")
-        val g = graphOf(
-          [
-            command(
-              "c",
-              [
-                ("run", shc("true")),
-                ("creates", PathV(s"$dir/c")),
-                ("removes", PathV(s"$dir/r")),
-                ("onlyIf", shc(s"test -e ${sq(dir)}/o")),
-              ],
-            ),
-          ]
-        )
+        val g = graphOf([
+          command(
+            "c",
+            [
+              ("run", shc("true")),
+              ("creates", PathV(s"$dir/c")),
+              ("removes", PathV(s"$dir/r")),
+              ("onlyIf", shc(s"test -e ${sq(dir)}/o")),
+            ],
+          ),
+        ])
         val p = planWith(engineIn(dir), g)
         val wanted = not c and r and o
         assertEq(p.entries(0).op, Some(if wanted then Run(false) else InSync))
@@ -433,18 +405,16 @@ removesCombinations()
 @test("`always` beside `removes` changes nothing: a missing path still skips the command")
 removesWithAlways()
   val dir = scratchDir("removes-always")
-  val g = graphOf(
-    [
-      command(
-        "c",
-        [
-          ("run", shc(s"touch ${sq(dir)}/ran")),
-          ("removes", PathV(s"$dir/r")),
-          ("always", BoolV(true)),
-        ],
-      ),
-    ]
-  )
+  val g = graphOf([
+    command(
+      "c",
+      [
+        ("run", shc(s"touch ${sq(dir)}/ran")),
+        ("removes", PathV(s"$dir/r")),
+        ("always", BoolV(true)),
+      ],
+    ),
+  ])
   assertEq(planWith(engineIn(dir), g).hasWork, false)
   _ = applyWith(engineIn(dir), g)
   assertEq(fs.exists(s"$dir/ran"), false)
@@ -453,9 +423,9 @@ removesWithAlways()
 @test("`removes` is a guard at `fettle check`, an absolute path, and a path")
 removesChecked()
   assertEq(
-    errorsIn(
-      ["role r()", "  command \"c\"", "    run = cmd(\"rm\", \"/x\")", "    removes = \"/x\""]
-    ),
+    errorsIn([
+      "role r()", "  command \"c\"", "    run = cmd(\"rm\", \"/x\")", "    removes = \"/x\""
+    ]),
     "",
   )
   assertEq(
@@ -490,10 +460,8 @@ okStatusAccepts()
     outcomesOf(applyWith(engineIn(dir), graphOf([everyTime("true", [("okStatus", ok)])]))),
     "changed",
   )
-  val a = applyWith(
-    engineIn(dir),
-    graphOf([everyTime("echo boom >&2; exit 2", [("okStatus", ok)])]),
-  )
+  val a =
+    applyWith(engineIn(dir), graphOf([everyTime("echo boom >&2; exit 2", [("okStatus", ok)])]))
   assertEq(outcomesOf(a), "failed")
   val report = showApplied([a], 1)
   assert(report.contains(": a command failed\n"))
@@ -506,13 +474,15 @@ okStatusWithoutZero()
   val dir = scratchDir("okstatus-zero")
   val a = applyWith(engineIn(dir), graphOf([everyTime("true", [("okStatus", statuses([3]))])]))
   assertEq(outcomesOf(a), "failed")
-  assert(
-    showApplied([a], 1).contains("  exited with status 0, which `okStatus = [3]` does not accept\n")
-  )
+  assert(showApplied(
+    [a],
+    1,
+  ).contains("  exited with status 0, which `okStatus = [3]` does not accept\n"))
   assertEq(
-    outcomesOf(
-      applyWith(engineIn(dir), graphOf([everyTime("exit 3", [("okStatus", statuses([3]))])]))
-    ),
+    outcomesOf(applyWith(
+      engineIn(dir),
+      graphOf([everyTime("exit 3", [("okStatus", statuses([3]))])]),
+    )),
     "changed",
   )
   val b = applyWith(engineIn(dir), graphOf([everyTime("exit 1", [])]))
@@ -537,9 +507,7 @@ okStatusSkippedAction()
   assertEq(fs.exists(s"$dir/ran"), true)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "`failIfOutputHas` fails a command whose output holds the text, on either stream, even at status 0"
-)
+@test("`failIfOutputHas` fails a command whose output holds the text, on either stream, even at status 0")
 failIfOutputHas()
   val dir = scratchDir("failtext")
   val err: List[(string, Value)] = [("failIfOutputHas", StrV("ERROR"))]
@@ -581,9 +549,9 @@ failIfOutputHasSecret()
   )
   val a = applyWith(
     engineIn(dir),
-    graphOf(
-      [command("c", [("run", c), ("always", BoolV(true)), ("failIfOutputHas", StrV("ERROR"))])]
-    ),
+    graphOf([
+      command("c", [("run", c), ("always", BoolV(true)), ("failIfOutputHas", StrV("ERROR"))]),
+    ]),
   )
   assertEq(outcomesOf(a), "failed")
   val report = showApplied([a], 1)
@@ -616,9 +584,7 @@ outcomeChecked()
     "main.fettle:5:23 E0294 `failIfOutputHas` is empty, and every output holds the empty text",
   )
 
-@test(
-  "a computed `okStatus` or `failIfOutputHas` that cannot be right makes the command unplannable"
-)
+@test("a computed `okStatus` or `failIfOutputHas` that cannot be right makes the command unplannable")
 outcomeAtPlan()
   assertEq(
     probeText(CommandProvider(), everyTime("true", [("okStatus", statuses([300]))])),
@@ -646,19 +612,17 @@ dirRuns()
   val dir = scratchDir("cmd-dir")
   _ = fs.createDirAll(s"$dir/work")
   _ = fs.writeText(s"$dir/work/here", "")
-  val g = graphOf(
-    [
-      command(
-        "c",
-        [
-          ("run", shc("pwd >out")),
-          ("unless", shc("test -e out")),
-          ("onlyIf", shc("test -e here")),
-          ("dir", PathV(s"$dir/work")),
-        ],
-      ),
-    ]
-  )
+  val g = graphOf([
+    command(
+      "c",
+      [
+        ("run", shc("pwd >out")),
+        ("unless", shc("test -e out")),
+        ("onlyIf", shc("test -e here")),
+        ("dir", PathV(s"$dir/work")),
+      ],
+    ),
+  ])
   assertEq(
     bodyOf(planText(planWith(engineIn(dir), g), dir)),
     " > command c `unless` failed with status 1, `onlyIf` succeeded (in /T/work)",
@@ -672,14 +636,12 @@ dirRuns()
 dirAlways()
   val dir = scratchDir("cmd-dir-always")
   _ = fs.createDirAll(s"$dir/w")
-  val g = graphOf(
-    [
-      command(
-        "c",
-        [("run", shc("echo x >>log")), ("always", BoolV(true)), ("dir", PathV(s"$dir/w"))],
-      ),
-    ]
-  )
+  val g = graphOf([
+    command(
+      "c",
+      [("run", shc("echo x >>log")), ("always", BoolV(true)), ("dir", PathV(s"$dir/w"))],
+    ),
+  ])
   assertEq(
     bodyOf(planText(planWith(engineIn(dir), g), dir)),
     " ! command c runs every time (in /T/w)",
@@ -691,22 +653,20 @@ dirAlways()
 @test("a missing `dir` makes the command unplannable, unless an earlier resource may make it")
 dirMissing()
   val dir = scratchDir("cmd-dir-missing")
-  val alone = graphOf(
-    [command("c", [("run", shc("true")), ("always", BoolV(true)), ("dir", PathV(s"$dir/w"))])]
-  )
+  val alone = graphOf([
+    command("c", [("run", shc("true")), ("always", BoolV(true)), ("dir", PathV(s"$dir/w"))]),
+  ])
   assertEq(
     bodyOf(planText(planWith(engineIn(dir), alone), dir)),
     " x command c cannot be planned: there is no directory `/T/w` on the host",
   )
-  val made = graphOf(
-    [
-      resourceOf("directory", s"$dir/w"),
-      command(
-        "c",
-        [("run", shc("pwd >out")), ("creates", PathV(s"$dir/w/out")), ("dir", PathV(s"$dir/w"))],
-      ),
-    ]
-  )
+  val made = graphOf([
+    resourceOf("directory", s"$dir/w"),
+    command(
+      "c",
+      [("run", shc("pwd >out")), ("creates", PathV(s"$dir/w/out")), ("dir", PathV(s"$dir/w"))],
+    ),
+  ])
   assertEq(
     bodyOf(planText(planWith(engineIn(dir), made), dir)),
     " + directory /T/w\n > command c (no directory `/T/w` yet)",
@@ -775,14 +735,12 @@ dirClosedDeferred()
 dirClosedToLogin()
   val dir = scratchDir("cmd-dir-closed")
   val login = shOut("id -un").trim
-  val closed = graphOf(
-    [
-      command(
-        "c",
-        [("run", shc("true")), ("onlyIf", shc("true")), ("dir", PathV(s"$dir/w"))],
-      ),
-    ]
-  )
+  val closed = graphOf([
+    command(
+      "c",
+      [("run", shc("true")), ("onlyIf", shc("true")), ("dir", PathV(s"$dir/w"))],
+    ),
+  ])
   _ = shOut(s"mkdir ${sq(dir)}/w && chmod 000 ${sq(dir)}/w")
   assertEq(
     bodyOf(planText(planWith(engineIn(dir), closed), dir)),
@@ -801,15 +759,13 @@ dirClosedToLogin()
 dirOpened()
   val dir = scratchDir("cmd-dir-opened")
   _ = shOut(s"mkdir ${sq(dir)}/w && chmod 000 ${sq(dir)}/w")
-  val g = graphOf(
-    [
-      resourceOf("directory", s"$dir/w", [("mode", ModeV(7 * 64 + 5 * 8 + 5))]),
-      command(
-        "c",
-        [("run", shc("pwd >out")), ("creates", PathV(s"$dir/w/out")), ("dir", PathV(s"$dir/w"))],
-      ),
-    ]
-  )
+  val g = graphOf([
+    resourceOf("directory", s"$dir/w", [("mode", ModeV(7 * 64 + 5 * 8 + 5))]),
+    command(
+      "c",
+      [("run", shc("pwd >out")), ("creates", PathV(s"$dir/w/out")), ("dir", PathV(s"$dir/w"))],
+    ),
+  ])
   assert(planText(planWith(engineIn(dir), g), dir).contains("cannot enter `/T/w` yet)"))
   assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed changed")
   assertEq(fs.exists(s"$dir/w/out"), true)
@@ -818,10 +774,8 @@ dirOpened()
 
 @test("a deferred `dir` whose plan is applied unchanged refuses rather than running elsewhere")
 dirDeferredBlind()
-  val node = command(
-    "c",
-    [("run", shc("true")), ("always", BoolV(true)), ("dir", PathV("/srv/app"))],
-  )
+  val node =
+    command("c", [("run", shc("true")), ("always", BoolV(true)), ("dir", PathV("/srv/app"))])
   val g = graphOf([resourceOf("directory", "/srv/app"), node])
   val ctx = contextOn("debian12", g)
   ctx.toApply += g.nodes(0).id
@@ -832,9 +786,7 @@ dirDeferredBlind()
     "error: there is no directory `/srv/app` on the host",
   )
 
-@test(
-  "`dir` is an absolute path at check and at plan; a relative `creates` beside it is still refused"
-)
+@test("`dir` is an absolute path at check and at plan; a relative `creates` beside it is still refused")
 dirChecked()
   val head = ["role r()", "  command \"c\"", "    run = cmd(\"m\")", "    always = true"]
   assertEq(errorsIn(head ++ ["    dir = \"/srv/app\""]), "")
@@ -843,12 +795,10 @@ dirChecked()
     "main.fettle:5:11 E0220 `srv` is not an absolute path",
   )
   assertEq(
-    errorsIn(
-      [
-        "role r()", "  command \"c\"", "    run = cmd(\"m\")", "    dir = \"/srv\"",
-        "    creates = \"done\""
-      ]
-    ),
+    errorsIn([
+      "role r()", "  command \"c\"", "    run = cmd(\"m\")", "    dir = \"/srv\"",
+      "    creates = \"done\""
+    ]),
     "main.fettle:5:15 E0220 `done` is not an absolute path",
   )
   assertEq(
@@ -856,26 +806,22 @@ dirChecked()
     "error: `dir` is an absolute path, and `srv` is not one",
   )
 
-@test(
-  "`environment` reaches the command and its guards; a secret value never enters a script's text"
-)
+@test("`environment` reaches the command and its guards; a secret value never enters a script's text")
 environmentRuns()
   val dir = scratchDir("cmd-env")
   val out = s"$dir/out"
   val secret = "s3cret 'q' \\n\nline2\n"
-  val g = graphOf(
-    [
-      command(
-        "c",
-        [
-          ("run", shc(s"printf '%s|%s|%s' \"$$A\" \"$$S\" \"$${fettle_v1-unset}\" >${sq(out)}")),
-          ("onlyIf", shc("test -n \"$S\" && test -n \"$A\"")),
-          ("unless", shc(s"test -e ${sq(out)}")),
-          ("environment", envOf([("S", lit(secret)), ("A", StrV("it's $x"))])),
-        ],
-      ),
-    ]
-  )
+  val g = graphOf([
+    command(
+      "c",
+      [
+        ("run", shc(s"printf '%s|%s|%s' \"$$A\" \"$$S\" \"$${fettle_v1-unset}\" >${sq(out)}")),
+        ("onlyIf", shc("test -n \"$S\" && test -n \"$A\"")),
+        ("unless", shc(s"test -e ${sq(out)}")),
+        ("environment", envOf([("S", lit(secret)), ("A", StrV("it's $x"))])),
+      ],
+    ),
+  ])
   val p = planWith(engineIn(dir), g)
   val text = planText(p, dir)
   assertEq(
@@ -889,9 +835,7 @@ environmentRuns()
   assert(not showApplied([a], 1).contains("s3cret"))
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a guard whose variables hold a secret is probed with the secret on its input, not in its text"
-)
+@test("a guard whose variables hold a secret is probed with the secret on its input, not in its text")
 environmentGuardProbe()
   val node = command(
     "c",
@@ -921,14 +865,12 @@ environmentWithStdin()
     Some(StrV("in\n")),
     false,
   )
-  val g = graphOf(
-    [
-      command(
-        "c",
-        [("run", run), ("always", BoolV(true)), ("environment", envOf([("K", lit("k\\ey"))]))],
-      ),
-    ]
-  )
+  val g = graphOf([
+    command(
+      "c",
+      [("run", run), ("always", BoolV(true)), ("environment", envOf([("K", lit("k\\ey"))]))],
+    ),
+  ])
   assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed")
   assertEq(textAt(out), "in\nk\\ey")
   _ = fs.removeDirAll(dir)
@@ -997,9 +939,8 @@ asDeploy(
 userRuns()
   val node = asDeploy()
   assertGolden("command-user-probe.txt", probeText(CommandProvider(), node))
-  val steps = CommandProvider().action(node, "run", rootContext()).map(
-    ss -> ss.map(s -> stepText(s)).mkString("")
-  )
+  val steps = CommandProvider().action(node, "run", rootContext()).map(ss ->
+    ss.map(s -> stepText(s)).mkString(""))
   assertGolden("command-user-action.txt", steps.getOrElse("(error)"))
   assertEq(
     probeText(CommandProvider(), node, testContext()),
@@ -1030,13 +971,11 @@ userShown()
   val ctx = rootContext()
   ctx.graph = Some(g)
   assertEq(
-    planned(
-      CommandProvider().delta(
-        g.nodes(0),
-        [printed("account=yes\n"), printed("dir=yes\n"), Output(1, "", "")],
-        ctx,
-      )
-    ),
+    planned(CommandProvider().delta(
+      g.nodes(0),
+      [printed("account=yes\n"), printed("dir=yes\n"), Output(1, "", "")],
+      ctx,
+    )),
     "> `unless` failed with status 1 (as deploy in /srv/app with A=1, T=(secret))",
   )
 
@@ -1046,13 +985,11 @@ userMissing()
   val ctx = rootContext()
   ctx.graph = Some(alone)
   assertEq(
-    planned(
-      CommandProvider().delta(
-        alone.nodes(0),
-        [printed("account=no\n"), printed("dir=yes\n"), Output(1, "", "")],
-        ctx,
-      )
-    ),
+    planned(CommandProvider().delta(
+      alone.nodes(0),
+      [printed("account=no\n"), printed("dir=yes\n"), Output(1, "", "")],
+      ctx,
+    )),
     "error: there is no user `deploy` on the host",
   )
   val g = graphOf([resourceOf("user", "deploy"), asDeploy()])
@@ -1071,25 +1008,21 @@ userMissing()
   )
   // Once the user is there, the directory is judged next.
   assertEq(
-    planned(
-      CommandProvider().delta(
-        g.nodes(1),
-        [printed("account=yes\n"), printed("dir=no\n"), Output(1, "", "")],
-        later,
-      )
-    ),
+    planned(CommandProvider().delta(
+      g.nodes(1),
+      [printed("account=yes\n"), printed("dir=no\n"), Output(1, "", "")],
+      later,
+    )),
     "error: there is no directory `/srv/app` on the host",
   )
 
 @test("a command is ordered after the user it runs as and the directory it runs in")
 userOrdering()
-  val g = graphText(
-    [
-      "role r()", "  command \"migrate\"", "    run = cmd(\"migrate\")", "    always = true",
-      "    user = \"deploy\"", "    dir = \"/srv/app\"", "  directory \"/srv/app\"",
-      "  user \"deploy\"",
-    ]
-  )
+  val g = graphText([
+    "role r()", "  command \"migrate\"", "    run = cmd(\"migrate\")", "    always = true",
+    "    user = \"deploy\"", "    dir = \"/srv/app\"", "  directory \"/srv/app\"",
+    "  user \"deploy\"",
+  ])
   val c = g.indexOf("command \"migrate\"")
   assert(c >= 0)
   assert(g.indexOf("directory \"/srv/app\"") < c)
@@ -1106,16 +1039,14 @@ downloadCreates()
   val dir = scratchDir("download")
   _ = fs.writeText(s"$dir/src", "#!/bin/sh\necho tool\n")
   _ = fs.createDirAll(s"$dir/bin")
-  val g = graphOf(
-    [
-      download(
-        s"$dir/bin/tool",
-        s"file://$dir/src",
-        sha("#!/bin/sh\necho tool\n"),
-        [("mode", ModeV(0o755))],
-      ),
-    ]
-  )
+  val g = graphOf([
+    download(
+      s"$dir/bin/tool",
+      s"file://$dir/src",
+      sha("#!/bin/sh\necho tool\n"),
+      [("mode", ModeV(0o755))],
+    ),
+  ])
   val p = planWith(engineIn(dir), g)
   assertEq(bodyOf(planText(p, dir)), " + download /T/bin/tool from file:///T/src, mode 0755")
   assertEq(outcomesOf(engineIn(dir).apply(p)), "changed")
@@ -1132,11 +1063,10 @@ downloadMismatch()
   val g = graphOf([download(s"$dir/tool", s"file://$dir/src", sha("genuine\n"))])
   val a = applyWith(engineIn(dir), g)
   assertEq(outcomesOf(a), "failed")
-  assert(
-    showApplied([a], 1).contains(
-      s"gave a file whose SHA-256 is ${sha("tampered\n")}, not ${sha("genuine\n")}"
-    )
-  )
+  assert(showApplied(
+    [a],
+    1,
+  ).contains(s"gave a file whose SHA-256 is ${sha("tampered\n")}, not ${sha("genuine\n")}"))
   assertEq(entriesOf(dir), "src\n")
   _ = fs.writeText(s"$dir/tool", "old\n")
   val b = applyWith(engineIn(dir), g)
@@ -1160,9 +1090,9 @@ downloadChanges()
   assertEq(textAt(s"$dir/tool"), "v2\n")
   _ = shOut(s"chmod 644 ${sq(dir)}/tool")
   val inode = inodeOf(s"$dir/tool")
-  val m = graphOf(
-    [download(s"$dir/tool", s"file://$dir/src", sha("v2\n").toUpper, [("mode", ModeV(0o700))])]
-  )
+  val m = graphOf([
+    download(s"$dir/tool", s"file://$dir/src", sha("v2\n").toUpper, [("mode", ModeV(0o700))]),
+  ])
   assertEq(
     bodyOf(planText(planWith(engineIn(dir), m), dir)),
     " ~ download /T/tool mode 0644 -> 0700",
@@ -1197,9 +1127,11 @@ downloadReplaces()
 downloadChecks()
   val absent = [printed("type=absent\n"), printed("fetcher=curl\n")]
   val good = sha("x")
-  val plan = (url: string, hash: string) -> planned(
-    deltaOf(DownloadProvider(), download("/usr/local/bin/x", url, hash), absent)
-  )
+  val plan = (url: string, hash: string) -> planned(deltaOf(
+    DownloadProvider(),
+    download("/usr/local/bin/x", url, hash),
+    absent,
+  ))
   assertEq(plan("https://example.com/x", good), "+ from https://example.com/x")
   assertEq(plan("https://example.com/x", good.toUpper), "+ from https://example.com/x")
   for h in ["abc", good.slice(0, 63) + "g", "", good + "0"]
@@ -1213,13 +1145,11 @@ downloadChecks()
     plan("https://example.com/a b", good),
     "error: the URL `https://example.com/a b` holds a space or a control character",
   )
-  val none = (probe: string) -> planned(
-    deltaOf(
-      DownloadProvider(),
-      download("/usr/local/bin/x", "https://e.com/x", good),
-      [printed(probe), printed("fetcher=none\n")],
-    )
-  )
+  val none = (probe: string) -> planned(deltaOf(
+    DownloadProvider(),
+    download("/usr/local/bin/x", "https://e.com/x", good),
+    [printed(probe), printed("fetcher=none\n")],
+  ))
   assertEq(none("type=absent\n"), "error: the host has neither `curl` nor `wget` to fetch with")
   assertEq(none(s"type=file\nattrs=644 root root\nsize=1\nsha256=$good\n"), "=")
   assertEq(
@@ -1256,11 +1186,16 @@ downloadScripts()
 
 @test("a download is ordered after its directory and its owner")
 downloadOrdering()
-  val g = graphText(
-    ["role r()", "  download \"/opt/app/bin/app\"", "    url = \"https://example.com/app\"", "    sha256 = \""
-      + sha("app")
-      + "\"", "    owner = \"app\"", "  directory \"/opt/app/bin\"", "  user \"app\"", "    system = true"]
-  )
+  val g = graphText([
+    "role r()",
+    "  download \"/opt/app/bin/app\"",
+    "    url = \"https://example.com/app\"",
+    "    sha256 = \"" + sha("app") + "\"",
+    "    owner = \"app\"",
+    "  directory \"/opt/app/bin\"",
+    "  user \"app\"",
+    "    system = true",
+  ])
   val d = g.indexOf("download \"/opt/app/bin/app\"")
   assert(d >= 0)
   assert(g.indexOf("directory \"/opt/app/bin\"") < d)

@@ -34,9 +34,10 @@ import dev.avinlang.fettle.shell.{Command, Fed, Output, Program, Shell, feedLine
 // /bin/sh <user> -c <line>`.
 commandLine(c: Value, user: string) -> Result[string, string]
   val line = bareLine(c)?
-  if user.isEmpty then Ok(line) else Ok(
-    s"su -s /bin/sh ${quote(accountName(user)?)?} -c ${quote(line)?}"
-  )
+  if user.isEmpty
+    Ok(line)
+  else
+    Ok(s"su -s /bin/sh ${quote(accountName(user)?)?} -c ${quote(line)?}")
 
 // The line of shell running the command `c` as the shell finds it: a program as its quoted words,
 // shell text through `/bin/sh -c`.
@@ -111,9 +112,8 @@ private secretInput(s: Setting, ctx: Context) -> Result[string, string]
     v match
       SecretV(source, parts) ->
         val t = ctx.secretOf(SecretV(source, parts))?
-        if t.exists(c -> int(c) == 0) then return Err(
-          s"the value of `$n` holds a NUL character, which no variable can carry"
-        )
+        if t.exists(c -> int(c) == 0)
+          return Err(s"the value of `$n` holds a NUL character, which no variable can carry")
         out.write(feedLine(t) + "\n")
       _ -> ()
   Ok(out.text)
@@ -140,9 +140,10 @@ private settledLine(c: Value, s: Setting) -> Result[string, string]
     if not carriers.isEmpty then inner.write(s"unset ${carriers.mkString(" ")}; ")
   inner.write(s"exec ${bareLine(c)?}")
   val shell = quote(inner.text)?
-  if s.user.isEmpty then Ok(s"/bin/sh -c $shell") else Ok(
-    s"su -s /bin/sh ${quote(accountName(s.user)?)?} -c $shell"
-  )
+  if s.user.isEmpty
+    Ok(s"/bin/sh -c $shell")
+  else
+    Ok(s"su -s /bin/sh ${quote(accountName(s.user)?)?} -c $shell")
 
 // The line of shell that succeeds when the user of the setting `s`, or the login without one, can
 // enter the directory `d`.
@@ -158,15 +159,12 @@ private entersLine(s: Setting, d: string) -> Result[string, string]
 // the login's name as `login` when `s` has no user) or is not there (`dir=no`).
 private settingProbes(s: Setting) -> Result[Vector[Command], string]
   val out = Buffer[Command]()
-  if s.user.nonEmpty then out += Shell(
-    s"if id -u ${quote(s.user)?} >/dev/null 2>&1; then echo account=yes; else echo account=no; fi"
-  )
+  if s.user.nonEmpty
+    out += Shell(s"if id -u ${quote(s.user)?} >/dev/null 2>&1; then echo account=yes; else echo account=no; fi")
   s.dir match
     Some(d) ->
       val who = if s.user.isEmpty then "; echo \"login=$(id -un)\"" else ""
-      out += Shell(
-        s"if ! [ -d ${quote(d)?} ]; then echo dir=no; elif ${entersLine(s, d)?}; then echo dir=yes; else echo dir=closed$who; fi"
-      )
+      out += Shell(s"if ! [ -d ${quote(d)?} ]; then echo dir=no; elif ${entersLine(s, d)?}; then echo dir=yes; else echo dir=closed$who; fi")
     None -> ()
   Ok(out.toVector)
 
@@ -207,10 +205,8 @@ private entryLack(who: string, user: string, d: string) -> Lack
     and not removal(n)
   val joins = (n: Node) -> user.nonEmpty
     and not removal(n)
-    and (
-      n.id == ResourceId("user", user)
-        or n.id.kind == "groupMember" and n.field("user") == Some(StrV(user))
-    )
+    and (n.id == ResourceId("user", user)
+      or n.id.kind == "groupMember" and n.field("user") == Some(StrV(user)))
   Lack(
     closedTo(who, d),
     n -> sets(n) or joins(n) or makesDirectory(n, d),
@@ -232,9 +228,8 @@ private settingShown(s: Setting) -> string
   s.dir match
     Some(d) -> parts += s"in $d"
     None -> ()
-  if not s.env.isEmpty then parts += "with " + s.env.map(
-    (n, v) -> s"$n=${valueShown(v)}"
-  ).mkString(", ")
+  if not s.env.isEmpty
+    parts += "with " + s.env.map((n, v) -> s"$n=${valueShown(v)}").mkString(", ")
   if parts.isEmpty then "" else s"(${parts.mkString(" ")})"
 
 // A variable's value as a plan shows it: a string as it is, a secret as `(secret)`.
@@ -250,12 +245,10 @@ private withSetting(why: string, shown: string) -> string =
 stdinOf(c: Value, ctx: Context) -> Result[(Array[byte], bool), string] = c match
   CommandV(_, _, None, _) -> Ok((Array.empty[byte](), false))
   CommandV(_, _, Some(StrV(t)), _) -> Ok((t.utf8, false))
-  CommandV(_, _, Some(SecretV(source, parts)), _) -> Ok(
-    (ctx.secretOf(SecretV(source, parts))?.utf8, true)
-  )
-  CommandV(_, _, Some(other), _) -> Err(
-    s"a command's standard input is a string or a secret, not `${other.shown}`"
-  )
+  CommandV(_, _, Some(SecretV(source, parts)), _) ->
+    Ok((ctx.secretOf(SecretV(source, parts))?.utf8, true))
+  CommandV(_, _, Some(other), _) ->
+    Err(s"a command's standard input is a string or a secret, not `${other.shown}`")
   other -> Err(s"`${other.shown}` is not a command")
 
 // A command's guards, each as a line of shell: the `creates` and `removes` paths as shell words,
@@ -281,13 +274,11 @@ impl Guards
   probes -> Vector[Command]
     val out = Buffer[Command]()
     for (name, path) in [("creates", creates), ("removes", removes)]
-      path.foreach(
-        p -> out += Shell(s"if ${exists(p)}; then echo $name=yes; else echo $name=no; fi")
-      )
+      path.foreach(p ->
+        out += Shell(s"if ${exists(p)}; then echo $name=yes; else echo $name=no; fi"))
     for line in [unless, onlyIf]
-      line.foreach(
-        l -> out += (if reads.isEmpty then Shell(l) else Fed(s"$reads$l </dev/null", input))
-      )
+      line.foreach(l ->
+        out += (if reads.isEmpty then Shell(l) else Fed(s"$reads$l </dev/null", input)))
     out.toVector
 
   // The lines that end a script with status `skip` (one the command accepts) when a guard says the
@@ -358,16 +349,14 @@ private guardsOf(node: Node, s: Setting, ctx: Context) -> Result[Guards, string]
   val unless = guardLine(node, "unless", s)?
   val onlyIf = guardLine(node, "onlyIf", s)?
   val fed = s.secret and (unless.isDefined or onlyIf.isDefined)
-  Ok(
-    Guards(
-      guardPath(node, "creates")?,
-      guardPath(node, "removes")?,
-      unless,
-      onlyIf,
-      if fed then secretReads(s) else "",
-      if fed then secretInput(s, ctx)? else "",
-    )
-  )
+  Ok(Guards(
+    guardPath(node, "creates")?,
+    guardPath(node, "removes")?,
+    unless,
+    onlyIf,
+    if fed then secretReads(s) else "",
+    if fed then secretInput(s, ctx)? else "",
+  ))
 
 // The path guard `name` of `node` as a shell word, if set.
 private guardPath(
@@ -429,16 +418,14 @@ private runStep(node: Node, guarded: bool, ctx: Context) -> Result[Step, string]
   input.addAll(own)
   val ok = okStatusOf(node)?
   val before = if guarded then guardsOf(node, s, ctx)?.skipLines(ok(0)) else ""
-  Ok(
-    Step(
-      secretReads(s) + settingChecks(s)? + before + line + "\n",
-      input.toArray(),
-      line,
-      secret or s.secret,
-      ok,
-      failTextOf(node)?,
-    )
-  )
+  Ok(Step(
+    secretReads(s) + settingChecks(s)? + before + line + "\n",
+    input.toArray(),
+    line,
+    secret or s.secret,
+    ok,
+    failTextOf(node)?,
+  ))
 
 // A command that is to run but cannot be judged before what its setting lacks is supplied: the plan
 // notes `note`, and its step refuses with `why` should the host not have changed by then.
@@ -448,9 +435,8 @@ private deferred(note: string, why: string) -> Delta =
 class CommandProvider(): Provider
   // `creates` and `removes` look for a path; `unless` and `onlyIf` run a command of the user's, whose
   // answer may change by itself.
-  override steady(
-      node: Node
-  ) -> bool = node.field("unless").isEmpty and node.field("onlyIf").isEmpty
+  override steady(node: Node) -> bool =
+    node.field("unless").isEmpty and node.field("onlyIf").isEmpty
 
   // The probes of the setting, then of the guards.
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
@@ -489,9 +475,8 @@ class CommandProvider(): Provider
           return Ok(deferred(s"(no directory `$d` yet)", noDirectory(d)))
         at += 1
       None -> ()
-    if g.none then return Ok(
-      Delta(Run(true), withSetting("runs every time", shown), [], None, none)
-    )
+    if g.none
+      return Ok(Delta(Run(true), withSetting("runs every time", shown), [], None, none))
     // The guards that keep the command from running, which the plan asks of (`follow`).
     val held = Buffer[(string, string)]()
     val why = Buffer[string]()
@@ -499,9 +484,8 @@ class CommandProvider(): Provider
       if path.isDefined
         val o = outputs(at)
         at += 1
-        if not o.succeeded then return Err(
-          s"the `$name` probe failed with status ${o.code}: ${o.stderr.trim}"
-        )
+        if not o.succeeded
+          return Err(s"the `$name` probe failed with status ${o.code}: ${o.stderr.trim}")
         val there = readProbed(o.stdout).value(name) == "yes"
         val shown = text(node, name).getOrElse("")
         if name == "creates"
@@ -520,25 +504,24 @@ class CommandProvider(): Provider
           val program = missingProgram(o.stderr, node.field(name))
           val programs = guardPrograms(node, node.field(name), program)
           leftToEarlier(node, ctx, programLack(program, o.code, programs), why)?
-          return Ok(
-            Delta(
-              Run(false),
-              notInstalledNote(program),
-              [],
-              None,
-              Probed([("unrunnable", why)], None),
-            )
-          )
+          return Ok(Delta(
+            Run(false),
+            notInstalledNote(program),
+            [],
+            None,
+            Probed([("unrunnable", why)], None),
+          ))
         if name == "unless"
-          if o.succeeded then held += (
-            "held",
-            name,
-          ) else why += s"`unless` failed with status ${o.code}"
+          if o.succeeded
+            held += ("held", name)
+          else
+            why += s"`unless` failed with status ${o.code}"
         else if o.succeeded then why += "`onlyIf` succeeded"
         else held += ("held", name)
-    if held.isEmpty then Ok(
-      Delta(Run(false), withSetting(why.mkString(", "), shown), [], None, none)
-    ) else Ok(Delta(InSync, "", [], None, Probed(held.toVector, None)))
+    if held.isEmpty
+      Ok(Delta(Run(false), withSetting(why.mkString(", "), shown), [], None, none))
+    else
+      Ok(Delta(InSync, "", [], None, Probed(held.toVector, None)))
 
   override steps(
       node: Node,
@@ -568,12 +551,10 @@ private urlOf(node: Node) -> Result[string, string]
     Some(u) -> u
     None -> return Err("a download needs a `url`")
   val schemes = ["https://", "http://", "ftp://", "file://"]
-  if not schemes.exists(s -> url.startsWith(s)) then return Err(
-    s"`$url` is not an https, http, ftp or file URL"
-  )
-  if url.exists(c -> int(c) <= 32 or int(c) == 127) then return Err(
-    s"the URL `$url` holds a space or a control character"
-  )
+  if not schemes.exists(s -> url.startsWith(s))
+    return Err(s"`$url` is not an https, http, ftp or file URL")
+  if url.exists(c -> int(c) <= 32 or int(c) == 127)
+    return Err(s"the URL `$url` holds a space or a control character")
   Ok(url)
 
 // The `sha256` of a download or an archive, checked as 64 hexadecimal digits and written in lower case.
@@ -602,9 +583,10 @@ private wantedHash(node: Node, ctx: Context) -> Result[(string, Option[string]),
 
 // Whether the host can fetch: the probe found `curl` or `wget`.
 private fetchable(fetcher: string) -> Result[string, string] =
-  if fetcher == "curl" or fetcher == "wget" then Ok(fetcher) else Err(
-    "the host has neither `curl` nor `wget` to fetch with"
-  )
+  if fetcher == "curl" or fetcher == "wget"
+    Ok(fetcher)
+  else
+    Err("the host has neither `curl` nor `wget` to fetch with")
 
 // The first twelve digits of a SHA-256, as the plan shows it.
 private shortHash(h: string) -> string = if h.byteLength > 12 then h.slice(0, 12) else h
@@ -612,9 +594,8 @@ private shortHash(h: string) -> string = if h.byteLength > 12 then h.slice(0, 12
 class DownloadProvider(): Provider
   override steady(node: Node) -> bool = true
 
-  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string] = Ok(
-    [pathProbe(node.id.title, None)?, Shell(fetcherProbe)]
-  )
+  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string] =
+    Ok([pathProbe(node.id.title, None)?, Shell(fetcherProbe)])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val url = urlOf(node)?
@@ -632,15 +613,13 @@ class DownloadProvider(): Provider
         Ok(Delta(Create, ([source] ++ declaredAttributes(node)).mkString(", "), [], None, p))
       "link" ->
         _ = fetchable(fetcher)?
-        Ok(
-          Delta(
-            Modify,
-            "replace the symlink with a download",
-            [FieldChange("type", "symlink", "file")],
-            None,
-            p,
-          )
-        )
+        Ok(Delta(
+          Modify,
+          "replace the symlink with a download",
+          [FieldChange("type", "symlink", "file")],
+          None,
+          p,
+        ))
       "file" ->
         val changes = Buffer[FieldChange]()
         val words = Buffer[string]()
@@ -674,9 +653,7 @@ class DownloadProvider(): Provider
     body.write(get + "\n")
     body.write(hashLines("cat \"$t\""))
     body.write(s"if [ \"$$h\" != $sha ]; then\n")
-    body.write(
-      s"  printf 'fettle: %s gave a file whose SHA-256 is %s, not %s\\n' $url \"$$h\" $sha >&2\n"
-    )
+    body.write(s"  printf 'fettle: %s gave a file whose SHA-256 is %s, not %s\\n' $url \"$$h\" $sha >&2\n")
     body.write("  exit 1\nfi\n")
     val existing = if f.kind == "file" then Some(f) else None
     body.write(attributeLines(node, "\"$t\"", existing, 420, ctx.root)?)

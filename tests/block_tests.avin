@@ -36,9 +36,7 @@ noBlock(file: string, name: string, at: int = 1) -> Node =
 // The text of a file holding `lines`, each ended by a line end.
 linesOf(lines: Vector[string]) -> string = lines.map(l -> s"$l\n").mkString("")
 
-@test(
-  "a block the file lacks is added at its end between its markers, the plan showing it; a second run changes nothing"
-)
+@test("a block the file lacks is added at its end between its markers, the plan showing it; a second run changes nothing")
 blockAdded()
   val (dir, f) = lineHost("block-add", "Port 22\nUsePAM yes\n")
   val g = graphOf([bif(f, "sftp", "Match Group sftp\n  ChrootDirectory %h\n")])
@@ -102,16 +100,12 @@ blockPresent()
     assertEq(textAt(f), text)
     _ = fs.removeDirAll(dir)
 
-@test(
-  "only the whole marker line is a marker: indented, trailing spaces, another name or another case is not"
-)
+@test("only the whole marker line is a marker: indented, trailing spaces, another name or another case is not")
 blockMarkersWhole()
-  val text = linesOf(
-    [
-      " # BEGIN fettle x", "# BEGIN fettle x ", "# BEGIN fettle xy", "# begin fettle x",
-      "# END fettle x2"
-    ]
-  )
+  val text = linesOf([
+    " # BEGIN fettle x", "# BEGIN fettle x ", "# BEGIN fettle xy", "# begin fettle x",
+    "# END fettle x2"
+  ])
   val (dir, f) = lineHost("block-whole", text)
   assertEq(
     edited(dir, f, [bif(f, "x", "a")]),
@@ -119,13 +113,11 @@ blockMarkersWhole()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a repeated block of the same markers is removed, the first one kept and made the declared one"
-)
+@test("a repeated block of the same markers is removed, the first one kept and made the declared one")
 blockRepeated()
-  val text = linesOf(
-    ["# BEGIN fettle x", "a", "# END fettle x", "m", "# BEGIN fettle x", "b", "# END fettle x"]
-  )
+  val text = linesOf([
+    "# BEGIN fettle x", "a", "# END fettle x", "m", "# BEGIN fettle x", "b", "# END fettle x"
+  ])
   val (dir, f) = lineHost("block-repeat", text)
   assertEq(
     lineShown(dir, graphOf([bif(f, "x", "a")])),
@@ -141,13 +133,11 @@ blockRepeated()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "absent removes every block of the markers with its markers; with none, or no file, it is as declared"
-)
+@test("absent removes every block of the markers with its markers; with none, or no file, it is as declared")
 blockAbsent()
-  val text = linesOf(
-    ["a", "# BEGIN fettle x", "1", "# END fettle x", "b", "# BEGIN fettle x", "# END fettle x"]
-  )
+  val text = linesOf([
+    "a", "# BEGIN fettle x", "1", "# END fettle x", "b", "# BEGIN fettle x", "# END fettle x"
+  ])
   val (dir, f) = lineHost("block-absent", text)
   assertEq(
     lineShown(dir, graphOf([noBlock(f, "x")])),
@@ -180,12 +170,9 @@ blockInsertAfter()
   )
   assertEq(
     edited(dir, f, [bif(f, "k", "k = 1", 1, after)]),
-    linesOf(
-      [
-        "[a]", "x = 1", "[b]", "y = 2", "[b]", "# BEGIN fettle k", "k = 1", "# END fettle k",
-        "z = 3"
-      ]
-    ),
+    linesOf([
+      "[a]", "x = 1", "[b]", "y = 2", "[b]", "# BEGIN fettle k", "k = 1", "# END fettle k", "z = 3"
+    ]),
   )
   // The pattern is matched against whole lines, so `b` matches none of them.
   _ = fs.writeText(f, text)
@@ -258,9 +245,7 @@ blockEmptyFile()
     )
     _ = fs.removeDirAll(dir)
 
-@test(
-  "a block's lines: an empty block is its markers alone, a line break ends its last line, and an empty line is a line"
-)
+@test("a block's lines: an empty block is its markers alone, a line break ends its last line, and an empty line is a line")
 blockLinesCount()
   val (dir, f) = lineHost("block-lines", "a\n")
   assertEq(edited(dir, f, [bif(f, "e", "")]), "a\n# BEGIN fettle e\n# END fettle e\n")
@@ -302,16 +287,16 @@ blockComments()
   assertEq(blockMarkers("a b", ";;", "*/"), (";; BEGIN fettle a b */", ";; END fettle a b */"))
   // The markers of another comment are another block's: the old one stays.
   assertEq(
-    edited(dir, f, [bif(f, "c", "x", 1, [("comment", StrV(";"))])]).endsWith(
-      "// END fettle c\n; BEGIN fettle c\nx\n; END fettle c\n"
-    ),
+    edited(
+      dir,
+      f,
+      [bif(f, "c", "x", 1, [("comment", StrV(";"))])],
+    ).endsWith("// END fettle c\n; BEGIN fettle c\nx\n; END fettle c\n"),
     true,
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "markers that do not pair up cannot be planned, present or absent, and the file is left as it is"
-)
+@test("markers that do not pair up cannot be planned, present or absent, and the file is left as it is")
 blockUnpaired()
   val cases = [
     (
@@ -351,9 +336,7 @@ blockUnpairedAtApply()
   assertEq(entriesOf(s"$dir/etc"), "conf\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a file whose last line has no end gets one before the block; a CRLF file is matched and written in CRLF"
-)
+@test("a file whose last line has no end gets one before the block; a CRLF file is matched and written in CRLF")
 blockLineEnds()
   val (dir, f) = lineHost("block-ends", "a")
   assertEq(edited(dir, f, [bif(f, "x", "b")]), "a\n# BEGIN fettle x\nb\n# END fettle x\n")
@@ -368,9 +351,7 @@ blockLineEnds()
   assertEq(edited(dir, f, [noBlock(f, "y")]), "a\r\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a block of quotes, `$`, backslashes, `&`, `/`, tabs and a name of the same is written byte for byte and found again"
-)
+@test("a block of quotes, `$`, backslashes, `&`, `/`, tabs and a name of the same is written byte for byte and found again")
 blockOddText()
   val (dir, f) = lineHost("block-odd", "a\n")
   val block = "it's $HOME \\ \"q\" & /x/\n\tindented\n%s %d\n\\n"
@@ -382,9 +363,7 @@ blockOddText()
   assertEq(edited(dir, f, [noBlock(f, name)]), "a\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a block that cannot be written cannot be planned: too long, a carriage return, its own marker, no `block`"
-)
+@test("a block that cannot be written cannot be planned: too long, a carriage return, its own marker, no `block`")
 blockRefusedAtPlan()
   val (dir, f) = lineHost("block-refused", "a\n")
   // A block of exactly `blockLimit` bytes is written whole.
@@ -453,22 +432,21 @@ blockHostRefuses()
     [("name", StrV("x")), ("block", StrV("b")), ("insertBefore", StrV("a{1"))],
   )
   assertEq(
-    planned(
-      deltaOf(
-        p,
-        n,
-        [printed("type=pattern\nfield=insertBefore\n--\nawk: syntax error in regular expression\n")],
-      )
-    ),
+    planned(deltaOf(
+      p,
+      n,
+      [printed("type=pattern\nfield=insertBefore\n--\nawk: syntax error in regular expression\n")],
+    )),
     "error: the host's `awk` refuses the pattern of `insertBefore`: awk: syntax error in regular expression",
   )
   assertGolden("block-pattern-probe.txt", probeText(p, n))
   val (dir, f) = lineHost("block-refused-pattern", "a\n")
   val g = graphOf([bif(f, "x", "b", 1, [("insertAfter", StrV("a{1"))])])
   assertEq(
-    lineShown(dir, g).startsWith(
-      " x blockInFile /T/etc/conf \"x\" cannot be planned: the host's `awk` refuses the pattern of `insertAfter`: awk: "
-    ),
+    lineShown(
+      dir,
+      g,
+    ).startsWith(" x blockInFile /T/etc/conf \"x\" cannot be planned: the host's `awk` refuses the pattern of `insertAfter`: awk: "),
     true,
   )
   assertEq(textAt(f), "a\n")
@@ -504,13 +482,12 @@ blockFileMissing()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a block's missing file is deferred by a gitCheckout above its path still to apply, as a line's is"
-)
+@test("a block's missing file is deferred by a gitCheckout above its path still to apply, as a line's is")
 blockMadeByCheckout()
   val p = BlockInFileProvider()
   val absent = [printed("type=absent\n")]
-  val missing = "error: there is no file `/etc/conf` on the host, and a `blockInFile` does not create one"
+  val missing =
+    "error: there is no file `/etc/conf` on the host, and a `blockInFile` does not create one"
   for (title, fields, defers) in [
     ("/etc", [("repo", StrV("/srv/git/etc.git"))], true),
     ("/etc/conf", [("repo", StrV("/srv/git/etc.git"))], false),
@@ -587,9 +564,7 @@ blockTwoBlocks()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "blocks and lines of one path apply in the order declared, each planned against the file the ones before it leave"
-)
+@test("blocks and lines of one path apply in the order declared, each planned against the file the ones before it leave")
 blockWithLines()
   val (dir, f) = lineHost("block-lines-mixed", "a\n")
   val nodes: Vector[Node] = [lif(f, "first", 1), bif(f, "b", "x", 2), lif(f, "last", 3)]
@@ -609,9 +584,7 @@ blockWithLines()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a line that would undo a block's line on every run, and a block on a path declared whole, are errors"
-)
+@test("a line that would undo a block's line on every run, and a block on a path declared whole, are errors")
 blockGraphErrors()
   val conflicts = [
     [noLine("/etc/conf", "x", 1), bif("/etc/conf", "b", "x", 2)],
@@ -670,9 +643,7 @@ blockGraphErrors()
       s"2 E0403 `blockInFile /etc/conf \"b\"` edits a block of a path that `${owner.id.shown}` declares whole",
     )
 
-@test(
-  "a block's name in messages: its path and its name; the same name twice is one block, or an error if they differ"
-)
+@test("a block's name in messages: its path and its name; the same name twice is one block, or an error if they differ")
 blockIdentity()
   val b = GraphBuilder()
   b.add(bif("/etc/conf", "a", "1", 1))
@@ -704,9 +675,7 @@ val blockExample: Vector[string] = [
   "    on sftp -> reload",
 ]
 
-@test(
-  "a `blockInFile` in the language: its fields, `staged` in its `validate`, and a trigger on it"
-)
+@test("a `blockInFile` in the language: its fields, `staged` in its `validate`, and a trigger on it")
 blockInLanguage()
   assertEq(errorsIn(blockExample), "")
   assertEq(
@@ -715,49 +684,43 @@ blockInLanguage()
   )
   // Every field, a computed name, and an absent block with no `block`.
   assertEq(
-    errorsIn(
-      [
-        "role r(n: string)",
-        "  blockInFile \"/etc/a.xml\"",
-        "    name = \"u-${n}\"",
-        "    block = \"<u/>\"",
-        "    comment = \"<!--\"",
-        "    commentEnd = \"-->\"",
-        "    insertBefore = \"</config>\"",
-        "    present = true",
-        "  blockInFile \"/etc/b\"",
-        "    name = \"x\"",
-        "    atStart = true",
-        "    block = \"\"",
-        "  blockInFile \"/etc/c\"",
-        "    name = \"x\"",
-        "    present = false",
-      ]
-    ),
+    errorsIn([
+      "role r(n: string)",
+      "  blockInFile \"/etc/a.xml\"",
+      "    name = \"u-${n}\"",
+      "    block = \"<u/>\"",
+      "    comment = \"<!--\"",
+      "    commentEnd = \"-->\"",
+      "    insertBefore = \"</config>\"",
+      "    present = true",
+      "  blockInFile \"/etc/b\"",
+      "    name = \"x\"",
+      "    atStart = true",
+      "    block = \"\"",
+      "  blockInFile \"/etc/c\"",
+      "    name = \"x\"",
+      "    present = false",
+    ]),
     "",
   )
 
 @test("a template renders a block")
 blockRendered()
-  val main = src(
-    [
-      "role r()",
-      "  blockInFile \"/etc/hosts\"",
-      "    name = \"hosts\"",
-      "    block = render(\"hosts.tmpl\", names = [\"a\", \"b\"])",
-      "",
-      "group web",
-      "  host web1 at \"10.0.0.1\"",
-      "",
-      "apply web -> r()",
-    ]
-  )
-  val p = projectOf(
-    [
-      ("main.fettle", main),
-      ("hosts.tmpl", "@params(names: [string])\n@for n in names\n10.0.0.1 ${n}\n@end\n"),
-    ]
-  )
+  val main = src([
+    "role r()",
+    "  blockInFile \"/etc/hosts\"",
+    "    name = \"hosts\"",
+    "    block = render(\"hosts.tmpl\", names = [\"a\", \"b\"])",
+    "",
+    "group web",
+    "  host web1 at \"10.0.0.1\"",
+    "",
+    "apply web -> r()",
+  ])
+  val p = projectOf([
+    ("main.fettle", main),
+    ("hosts.tmpl", "@params(names: [string])\n@for n in names\n10.0.0.1 ${n}\n@end\n"),
+  ])
   assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
   val e = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates)
   assertEq(
@@ -826,12 +789,10 @@ blockRejected()
   )
   // A computed `atStart` beside a pattern is the plan's to judge.
   assertEq(
-    errorsIn(
-      [
-        "role r(top: bool)", "  blockInFile \"/etc/conf\"", "    name = \"x\"", "    block = \"a\"",
-        "    insertAfter = \"a\"", "    atStart = top"
-      ]
-    ),
+    errorsIn([
+      "role r(top: bool)", "  blockInFile \"/etc/conf\"", "    name = \"x\"", "    block = \"a\"",
+      "    insertAfter = \"a\"", "    atStart = top"
+    ]),
     "",
   )
 
@@ -879,12 +840,10 @@ blockGoldenAdd()
   assertEq(planned(d), "~ block added")
   assertEq(
     d.map(x -> x.hunks),
-    Ok(
-      [
-        "@@ -12,0 +13,4 @@", "+# BEGIN fettle sftp", "+Match Group sftp", "+  ChrootDirectory %h",
-        "+# END fettle sftp"
-      ]
-    ),
+    Ok([
+      "@@ -12,0 +13,4 @@", "+# BEGIN fettle sftp", "+Match Group sftp", "+  ChrootDirectory %h",
+      "+# END fettle sftp"
+    ]),
   )
   assertGolden("block-add.txt", stepsText(BlockInFileProvider(), sftpBlock, d))
 
@@ -916,13 +875,11 @@ blockDelta()
     "error: the probe printed `+x:y`",
   )
   assertEq(
-    planned(
-      deltaOf(
-        p,
-        n,
-        [printed("type=file\n--\n!line 3 begins the block, and no line after it ends it\n")],
-      )
-    ),
+    planned(deltaOf(
+      p,
+      n,
+      [printed("type=file\n--\n!line 3 begins the block, and no line after it ends it\n")],
+    )),
     "error: the markers of this block in the file do not pair up: line 3 begins the block, and no line after it ends it",
   )
   assertEq(planned(deltaOf(p, n, [])), "error: the probe gave no output")
