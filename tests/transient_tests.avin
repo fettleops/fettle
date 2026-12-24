@@ -4,7 +4,7 @@ import avin.fs
 
 import dev.avinlang.fettle.engine.{
   Applied, Engine, Failed, Failure, Passing, automaticPause, builtinProvider, leftoverLines,
-  passingOf, repeatable, stepPrologue, takeInput
+  passingOf, repeatable, runningFunction, stepPrologue, takeInput
 }
 
 import dev.avinlang.fettle.graph.{BoolV, Graph, IntV, Node, PathV, StrV}
@@ -308,6 +308,26 @@ leftovers()
   assertEq(
     shOut("n=9\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
     "busy\non\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("whether a step is at work: while its process runs, not once its end is recorded, nor without a step")
+stepAtWork()
+  val dir = pollHost("step-running")
+  val f = sq(s"$dir/step")
+  val asked = () -> shOut(s"$runningFunction\nif fettle_running $f; then echo yes; else echo no; fi").trim
+  assertEq(asked(), "no")
+  _ = shOut(s"( exec sh -c ${sq(stepPrologue(f, true, 0, Some(60)) + "sleep 3")} ) >/dev/null 2>&1 &\nsleep 1")
+  assertEq(asked(), "yes")
+  _ = fs.writeText(s"$dir/step.code", "0\n")
+  assertEq(asked(), "no")
+  _ = fs.remove(s"$dir/step.code")
+  _ = shOut("sleep 3")
+  assertEq(asked(), "no")
+  // A process of the same number that started at another time is another one.
+  assertEq(
+    shOut(s"$runningFunction\necho $$$$ 1 >$f\nif fettle_running $f; then echo yes; else echo no; fi").trim,
+    "no",
   )
   _ = fs.removeDirAll(dir)
 
