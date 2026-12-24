@@ -7,8 +7,8 @@ import avin.time.{Duration, seconds}
 import dev.avinlang.ssh
 
 import dev.avinlang.fettle.engine.{
-  Checksums, Engine, Others, Pending, Turns, applyLockAt, lockWait, pendingRecordFor, providersWith,
-  stateDirAt, stepFileBeside, thisBoot, thisRun, underLock, waitingLine
+  Checksums, Engine, Opening, Others, Pending, Turns, applyLockAt, lockWait, pendingRecordFor,
+  providersWith, stateDirAt, stepFileBeside, thisBoot, thisRun, underLock, waitingLine
 }
 
 import dev.avinlang.fettle.facts.{Facts, gather, readFiles}
@@ -103,6 +103,12 @@ class Reached(
     opened = Some(t)
     Ok(t)
 
+  // What makes the connection the lock on the host `name` is kept over (`takeLock`).
+  private lockLinkTo(name: string) -> Result[Opening, TransportError]
+    val at = target(name).mapErr(why -> TransportError(why, LoginRefused))?
+    val config = r.config
+    Ok(() -> transportTo(at, config))
+
   // Closes the connection a block that was cut off left open.
   close()
     opened.foreach(t -> _ = t.close())
@@ -146,6 +152,7 @@ class Reached(
   ) -> Result[Engine, TransportError]
     val f = facts(target).mapErr(why -> TransportError(why, LoginRefused))?
     val t = open(target)?
+    val lockLink = lockLinkTo(target)?
     val lockFile = applyLockAt(t, f.root)
     val reached = if not change then t
     else if turns.locked(target)
@@ -155,8 +162,9 @@ class Reached(
         lockFile,
         holderFor(r.shared.run, target),
         lockWait(r.a.hostTimeout),
-        holder -> eprintln(waitingLine(target, holder)),
+        b -> eprintln(waitingLine(target, b, lockWait(r.a.hostTimeout))),
         held -> if held then turns.changed(target, true),
+        Some(lockLink),
       )
       opened = Some(x)
       x
@@ -164,7 +172,7 @@ class Reached(
       // A lock another run kept through one whole wait is not waited for as long again.
       val limit: Option[Duration] =
         if turns.refused(target) then Some(4.seconds) else r.a.hostTimeout
-      val locked = lockedFor(target, t, f.root, limit, r.shared.run, turns)
+      val locked = lockedFor(target, t, f.root, limit, r.shared.run, turns, Some(lockLink))
       turns.setRefused(target, locked.isErr)
       locked match
         Ok(x) ->

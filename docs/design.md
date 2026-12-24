@@ -5674,6 +5674,34 @@ stays out too, its `rescue` having run.
     `/` before its first `=` is a file, so `./a=b.json` names a file called so. A host the inventory
     lacks is an error. E0506 names the option.
 
+429. **The apply lock is a lease: a host lets it go a minute after it last heard from the run** (found
+    2026-12-24: a fettle that died while the network was down left a host locked for 17 minutes, until
+    TCP gave up; amends 294 and 351c). Review with the user. (a) The script that holds the lock reads
+    its input with `timeout`. fettle writes a line every 15 seconds; after 30 without one the lock file
+    says `silent`, after 60 the script ends and the lock is free. It ends at once, as before, when its
+    input ends. (b) While a step of the run is at work on the host the lock is kept, however long
+    nothing is heard. (c) The lock has a connection of its own, on a thread of its own: an SSH session
+    serves one thread, which may be in a long step, a slow plan, a question at the terminal or a wait
+    for another host. The cost is one more login for each host applied. (d) On the machine fettle runs
+    on the lock is the process's own and needs no lease. A host without `timeout` keeps the lock as
+    long as the connection stands. (e) Without `flock`, `lockf -s -t 0 FD` is used, as FreeBSD's 14.3
+    and 15.0 manuals give it: **read, not run**. A `lockf` without that form, and a host with
+    neither program, are refused.
+
+430. **A step begins only under the lock** (2026-12-24). Review with the user. A laptop that wakes after
+    its lease ran out would go on where it was. So each step, each write of the pending record and
+    each restart first checks on the host that the lock file names this run and that the lock is held;
+    the check and the note of the step in `step` are one act (`lock.gate`), so a taker either waits for
+    the step or keeps it from beginning. A step kept from beginning has the lock taken again, waiting for
+    it as at first. If nobody else had it meanwhile the run goes on; if another run did, it stops on that
+    host, saying who, as what it planned may no longer hold. The same goes for a connection made again
+    and for a `reboot`.
+
+431. **A waiting apply says what it waits for** (2026-12-24; amends 294 and 352). Review with the user.
+    Another apply; one that no longer answers, whose lock ends within a minute or with its step; or a
+    step an earlier apply left at work, whose run is named by a `by:` line in `step`. Each line gives the
+    longest wait, and a new one is printed when the reason changes. The failure uses the same words.
+
 390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
     Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
     it was refused by its `validate`, so the old one stayed, and the purge then deleted the old
