@@ -1,7 +1,9 @@
 #!/usr/bin/env zsh
 # Integration targets for fettle: containers reached over SSH, run in the colima profile "fettle".
 #
-#   targets.zsh up [names...]     build and start targets (all when none named); idempotent
+#   targets.zsh up [names...]     build and start targets (the shared ones when none named); idempotent
+#   targets.zsh stop <names...>   remove the containers of targets that are not shared
+#   targets.zsh names [--shared]  print every target's name, or the shared ones'
 #   targets.zsh down              remove every target container
 #   targets.zsh status            one line per target: state, mapped port
 #   targets.zsh ssh-config        print a ~/.ssh/config block for the running targets
@@ -51,14 +53,21 @@ state_dir() {
 stdir=$(state_dir)
 profile=${FETTLE_COLIMA_PROFILE:-fettle}
 ctx=${FETTLE_DOCKER_CONTEXT:-colima-$profile}
-all_targets=(debian12 ubuntu2404 ubuntu2604 alpine3 fedora44 rocky9 leap16 arch)
 prefix=fettle-target-
 
-# The targets built from `images/dnf`, each with its base image, and the one built from a directory of
-# another name; any other is built from the directory of its own name.
-typeset -A dnf_base image_of
-image_of=(leap16 zypper)
-dnf_base=(fedora44 fedora:44 rocky9 rockylinux/rockylinux:9)
+# The targets, as systems.tsv lists them: the directory each is built from, and the BASE it is built
+# with where that is not the directory's own. The shared ones are kept running for every test run on
+# the machine; the others are started for a run and removed after it, as the virtual machine is small.
+typeset -A base_of image_of
+all_targets=()
+shared_targets=()
+while IFS=$'\t' read -r t_name t_shared t_image t_base t_rest; do
+  [[ -z $t_name || $t_name == \#* || $t_name == name ]] && continue
+  all_targets+=($t_name)
+  [[ $t_shared == yes ]] && shared_targets+=($t_name)
+  image_of[$t_name]=$t_image
+  [[ $t_base == - ]] || base_of[$t_name]=$t_base
+done < $here/systems.tsv
 
 dk() { docker --context $ctx "$@" }
 
@@ -140,12 +149,9 @@ ssh_config_block() {
 }
 
 start_one() {
-  local n=$1 p i image=$here/images/${image_of[$1]:-$1}
+  local n=$1 p i image=$here/images/${image_of[$1]}
   local -a base
-  if (( ${+dnf_base[$n]} )); then
-    image=$here/images/dnf
-    base=(--build-arg BASE=${dnf_base[$n]})
-  fi
+  (( ${+base_of[$n]} )) && base=(--build-arg BASE=${base_of[$n]})
   if is_running $n; then
     print "$n: already running"
     return 0
@@ -174,7 +180,7 @@ start_one() {
 
 cmd_up() {
   local names=("$@") n
-  (( $#names )) || names=($all_targets)
+  (( $#names )) || names=($shared_targets)
   for n in $names; do valid_name $n; done
   ensure_colima
   ensure_key
@@ -189,6 +195,21 @@ cmd_down() {
   [[ -z $ids ]] || dk rm -f ${=ids} >/dev/null
   rm -f $stdir/ssh_config
   print "targets removed"
+}
+
+cmd_stop() {
+  local n
+  (( $# )) || die "usage: targets.zsh stop <names...>"
+  for n in "$@"; do
+    valid_name $n
+    [[ ${shared_targets[(Ie)$n]} -eq 0 ]] || die "$n is shared by every test run; 'reset' recreates it, 'down' removes all"
+  done
+  for n in "$@"; do dk rm -f $prefix$n >/dev/null; done
+  write_config
+}
+
+cmd_names() {
+  if [[ ${1:-} == --shared ]]; then print -l $shared_targets; else print -l $all_targets; fi
 }
 
 cmd_status() {
@@ -266,11 +287,13 @@ cmd=${1:-}
 case $cmd in
   up) cmd_up "$@" ;;
   down) cmd_down ;;
+  stop) cmd_stop "$@" ;;
+  names) cmd_names "$@" ;;
   status) cmd_status ;;
   ssh-config) cmd_ssh_config ;;
   reset) cmd_reset "$@" ;;
   restartable) cmd_restartable "$@" ;;
   remove) cmd_remove "$@" ;;
   state-dir) print -r -- $stdir ;;
-  *) print -u2 "usage: targets.zsh up [names...] | down | status | ssh-config | reset <name> | restartable <target> <name> | remove <name> | state-dir"; exit 2 ;;
+  *) print -u2 "usage: targets.zsh up [names...] | stop <names...> | names [--shared] | down | status | ssh-config | reset <name> | restartable <target> <name> | remove <name> | state-dir"; exit 2 ;;
 esac

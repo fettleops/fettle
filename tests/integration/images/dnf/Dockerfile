@@ -1,5 +1,6 @@
-# The dnf targets: `BASE` is Fedora (dnf5) or Rocky Linux (dnf4), systemd as PID 1. Nothing here asks
-# for Python; Rocky has the one its dnf is written in, and Fedora has none.
+# The dnf targets: `BASE` is Fedora (dnf5), Rocky Linux or AlmaLinux (dnf4), systemd as PID 1. Nothing
+# here asks for Python; dnf4 has the one it is written in, which on release 8 is not `python3`, and
+# Fedora has none.
 #
 # The running target installs from a repository in the image and from nowhere else, the
 # distribution's repositories being disabled, so a test needs no network and no mirror can fail it.
@@ -18,7 +19,8 @@ RUN dnf -y upgrade \
       /usr/lib/systemd/system/sysinit.target.wants/systemd-tmpfiles-setup* \
       /usr/lib/systemd/system/systemd-update-utmp* \
  && systemctl mask systemd-modules-load.service \
- && systemctl enable dbus.socket dbus-broker sshd
+ && systemctl enable dbus.socket sshd \
+ && { ! rpm -q dbus-broker || systemctl enable dbus-broker; }
 
 # The repository: the distribution's packages the tests install, each with what it needs beyond the
 # base, and the small packages `make-repo.sh` builds.
@@ -51,6 +53,8 @@ RUN useradd -m -s /bin/bash fettle \
       && chown $u:$u /home/$u/.ssh/authorized_keys \
       && chmod 600 /home/$u/.ssh/authorized_keys; \
     done \
+ && mkdir -p /etc/ssh/sshd_config.d \
+ && { grep -q '^Include' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config; } \
  && printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' \
       > /etc/ssh/sshd_config.d/10-fettle.conf
 

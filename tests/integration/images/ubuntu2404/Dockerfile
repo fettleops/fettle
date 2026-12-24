@@ -1,4 +1,5 @@
-FROM ubuntu:24.04
+ARG BASE=ubuntu:24.04
+FROM ${BASE}
 
 ARG PUBKEY
 ENV container=docker DEBIAN_FRONTEND=noninteractive

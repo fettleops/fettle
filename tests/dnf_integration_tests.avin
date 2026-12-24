@@ -30,7 +30,7 @@ dnfLock(root: Transport) -> HostLock =
 
 // `test` run on the dnf target `alias` with the target's `dnfLock` held; where the target is not
 // up, `test` alone, which says so.
-private withTarget(alias: string, test: (string) -> unit) = onTarget(alias) match
+withTarget(alias: string, test: (string) -> unit) = onTarget(alias) match
   Some(t) ->
     val lock = dnfLock(BecomeTransport(t, Sudo))
     test(alias)
@@ -38,135 +38,12 @@ private withTarget(alias: string, test: (string) -> unit) = onTarget(alias) matc
     _ = t.close()
   None -> test(alias)
 
-@test(
-    "ssh target: plan and apply a package, directory, files, service and triggers on fedora44",
-    timeout: 300,
-)
-applyFedora() = withTarget("fettle-fedora44", a -> appliesTo(a))
-
-@test(
-    "ssh target: plan and apply a package, directory, files, service and triggers on rocky9",
-    timeout: 300,
-)
-applyRocky() = withTarget("fettle-rocky9", a -> appliesTo(a))
-
-@test("ssh target: a package no repository holds cannot be planned on fedora44", timeout: 300)
-missingFedora() = withTarget("fettle-fedora44", a -> missingPackages(a))
-
-@test("ssh target: a package no repository holds cannot be planned on rocky9", timeout: 300)
-missingRocky() = withTarget("fettle-rocky9", a -> missingPackages(a))
-
 // Another dnf installing `fettle-slow`, which makes /run/fettle-slow once dnf is at work, its lock
 // held, and then takes five seconds.
-private val slowInstall: string = "dnf -y remove fettle-slow; rm -f /run/fettle-slow; dnf -y install fettle-slow &\n"
+val slowInstall: string = "dnf -y remove fettle-slow; rm -f /run/fettle-slow; dnf -y install fettle-slow &\n"
   + "while [ ! -e /run/fettle-slow ]; do sleep 0.1; done; touch \"$1\"; wait; dnf -y remove fettle-slow"
 
-@test("ssh target: a package waits for another dnf at work on fedora44", timeout: 300)
-lockFedora() = withTarget("fettle-fedora44", a -> waitsForLock(a, slowInstall, 5))
-
-@test("ssh target: a package waits for another dnf at work on rocky9", timeout: 300)
-lockRocky() = withTarget("fettle-rocky9", a -> waitsForLock(a, slowInstall, 5))
-
-@test(
-    "ssh target: the base settings (sysctl, hostname, timezone, mount) apply, converge and go on fedora44",
-    timeout: 300,
-)
-baseSettingsFedora() = withTarget("fettle-fedora44", a -> baseSettingsOn(a))
-
-@test(
-    "ssh target: the base settings (sysctl, hostname, timezone, mount) apply, converge and go on rocky9",
-    timeout: 300,
-)
-baseSettingsRocky() = withTarget("fettle-rocky9", a -> baseSettingsOn(a))
-
-@test("ssh target: a kernel module is kept for the boot, and SELinux is refused, on fedora44")
-kernelModuleFedora() = kernelModuleAndSelinuxOn("fettle-fedora44")
-
-@test("ssh target: a kernel module is kept for the boot, and SELinux is refused, on rocky9")
-kernelModuleRocky() = kernelModuleAndSelinuxOn("fettle-rocky9")
-
-@test("ssh target: cron jobs as files in /etc/cron.d on fedora44 with cronie: applied, unchanged, changed, removed")
-cronFedora() = cronOn("fettle-fedora44", true, "cronie")
-
-@test("ssh target: cron jobs as files in /etc/cron.d on rocky9 with cronie: applied, unchanged, changed, removed")
-cronRocky() = cronOn("fettle-rocky9", true, "cronie")
-
 // On one of the two, as it waits for cron's next minute and both run cronie.
-@test(
-    "ssh target: a cron job's variables reach it from its file in /etc/cron.d on rocky9 with cronie",
-    timeout: 240,
-)
-cronEnvRocky() = cronEnvOn("fettle-rocky9", true, "cronie", "crond")
-
-@test("ssh target: systemd's extras on fedora44: unit files reloaded, masked, a user's own service")
-systemdFedora() = systemdOn("fettle-fedora44", "systemd-pam")
-
-@test("ssh target: systemd's extras on rocky9: unit files reloaded, masked, a user's own service")
-systemdRocky() = systemdOn("fettle-rocky9", "systemd-pam")
-
-@test("ssh target: lineInFile adds and removes lines, keeps owner and mode, validates and triggers on fedora44")
-linesFedora() = linesOn("fettle-fedora44")
-
-@test("ssh target: lineInFile adds and removes lines, keeps owner and mode, validates and triggers on rocky9")
-linesRocky() = linesOn("fettle-rocky9")
-
-@test("ssh target: lineInFile replaces the first matching line and drops the rest, in order, on fedora44 (gawk)")
-replacesFedora() = replacesOn("fettle-fedora44")
-
-@test("ssh target: lineInFile replaces the first matching line and drops the rest, in order, on rocky9 (gawk)")
-replacesRocky() = replacesOn("fettle-rocky9")
-
-@test("ssh target: blockInFile adds, places, changes and removes blocks beside a line on fedora44 (gawk)")
-blocksFedora() = blocksOn("fettle-fedora44")
-
-@test("ssh target: blockInFile adds, places, changes and removes blocks beside a line on rocky9 (gawk)")
-blocksRocky() = blocksOn("fettle-rocky9")
-
-@test("ssh target: lineInFile placements and replaceInFile on fedora44 (gawk)")
-replaceFedora() = replaceOn("fettle-fedora44")
-
-@test("ssh target: lineInFile placements and replaceInFile on rocky9 (gawk)")
-replaceRocky() = replaceOn("fettle-rocky9")
-
-@test("ssh target: a directory tree copied and purged on fedora44")
-treeFedora() = treeOn("fettle-fedora44")
-
-@test("ssh target: a directory tree copied and purged on rocky9")
-treeRocky() = treeOn("fettle-rocky9")
-
-@test("ssh target: a group and a user in it on fedora44: applied, unchanged, changed, removed")
-accountsFedora() = accountsOn("fettle-fedora44")
-
-@test("ssh target: a group and a user in it on rocky9: applied, unchanged, changed, removed")
-accountsRocky() = accountsOn("fettle-rocky9")
-
-@test("ssh target: authorizedKey adds a key for a user made in the same apply, changes and removes it, on fedora44")
-authorizedKeyFedora() = authorizedKeyOn("fettle-fedora44")
-
-@test("ssh target: authorizedKey adds a key for a user made in the same apply, changes and removes it, on rocky9")
-authorizedKeyRocky() = authorizedKeyOn("fettle-rocky9")
-
-@test("ssh target: a waitFor URL with a list of statuses on rocky9, curl fetching", timeout: 240)
-urlWaitsRocky() = urlWaitsOn("fettle-rocky9")
-
-@test("ssh target: knownHost pins servers in a user's and the host's known_hosts, hashed and replaced, on fedora44")
-knownHostFedora() = knownHostOn("fettle-fedora44")
-
-@test("ssh target: knownHost pins servers in a user's and the host's known_hosts, hashed and replaced, on rocky9")
-knownHostRocky() = knownHostOn("fettle-rocky9")
-
-@test("ssh target: groupMember adds a user made in the same apply, keeps its other groups and removes it, on fedora44")
-groupMemberFedora() = groupMemberOn("fettle-fedora44")
-
-@test("ssh target: groupMember adds a user made in the same apply, keeps its other groups and removes it, on rocky9")
-groupMemberRocky() = groupMemberOn("fettle-rocky9")
-
-@test("ssh target: a user and its primary group both declared absent go in one apply on fedora44")
-accountsRemovedTogetherFedora() = accountsRemovedTogetherOn("fettle-fedora44")
-
-@test("ssh target: a user and its primary group both declared absent go in one apply on rocky9")
-accountsRemovedTogetherRocky() = accountsRemovedTogetherOn("fettle-rocky9")
-
 // A dnf target, with a project in `dir` that runs against it, its packages this test's alone while
 // `lock` is held.
 private class DnfHost(
@@ -224,7 +101,7 @@ private dnfHost(alias: string) -> Option[DnfHost] = onTarget(alias).map(t ->
 
 // A package through its versions on the target `alias`: installed at a pinned one, left alone, moved to
 // the newest, moved back to a pinned older one, and removed.
-private versionsOn(alias: string)
+versionsOn(alias: string)
   val h = dnfHost(alias) match
     Some(x) -> x
     None -> return
@@ -255,21 +132,9 @@ private versionsOn(alias: string)
   h.without("fettle-demo")
   h.close()
 
-@test(
-    "ssh target: dnf installs a pinned version, the latest, an older pin, and removes, on fedora44",
-    timeout: 300,
-)
-versionsFedora() = versionsOn("fettle-fedora44")
-
-@test(
-    "ssh target: dnf installs a pinned version, the latest, an older pin, and removes, on rocky9",
-    timeout: 300,
-)
-versionsRocky() = versionsOn("fettle-rocky9")
-
 // `fettle-virtual`, which `fettle-demo` provides, on the target `alias`: installed, in place under
 // either name, and removed, the plan naming the package that goes.
-private virtualOn(alias: string)
+virtualOn(alias: string)
   val h = dnfHost(alias) match
     Some(x) -> x
     None -> return
@@ -285,22 +150,10 @@ private virtualOn(alias: string)
   assertEq(h.has("fettle-demo"), "none")
   h.close()
 
-@test(
-    "ssh target: a name another package provides is installed, in place and removed on fedora44",
-    timeout: 300,
-)
-virtualFedora() = virtualOn("fettle-fedora44")
-
-@test(
-    "ssh target: a name another package provides is installed, in place and removed on rocky9",
-    timeout: 300,
-)
-virtualRocky() = virtualOn("fettle-rocky9")
-
 // On the target `alias`, a plan with nothing to do runs no dnf: packages in place, one at the version
 // it pins, one absent, and the part `--only` leaves. One that lacks a package does run it, and an
 // unknown name beside the others is the only error.
-private quietOn(alias: string)
+quietOn(alias: string)
   val h = dnfHost(alias) match
     Some(x) -> x
     None -> return
@@ -333,22 +186,10 @@ private quietOn(alias: string)
   h.without("fettle-demo")
   h.close()
 
-@test(
-    "ssh target: no dnf runs where every package is as declared, nor for what --only leaves out, on fedora44",
-    timeout: 300,
-)
-quietFedora() = quietOn("fettle-fedora44")
-
-@test(
-    "ssh target: no dnf runs where every package is as declared, nor for what --only leaves out, on rocky9",
-    timeout: 300,
-)
-quietRocky() = quietOn("fettle-rocky9")
-
 // A repository added on the target `alias` and a package of it, signed with the repository's key,
 // installed in the same run; a key that is not the pinned one writes nothing; the repository disabled,
 // and removed. dnf checks the signature against the key fettle imported.
-private repositoryOn(alias: string)
+repositoryOn(alias: string)
   val h = dnfHost(alias) match
     Some(x) -> x
     None -> return
@@ -399,22 +240,10 @@ private repositoryOn(alias: string)
   _ = h.sh(forget)
   h.close()
 
-@test(
-    "ssh target: an rpmRepository with a signed package is added, refused for its key, disabled, removed on fedora44",
-    timeout: 300,
-)
-repositoryFedora() = repositoryOn("fettle-fedora44")
-
-@test(
-    "ssh target: an rpmRepository with a signed package is added, refused for its key, disabled, removed on rocky9",
-    timeout: 300,
-)
-repositoryRocky() = repositoryOn("fettle-rocky9")
-
 // `upgrade` on the target `alias`, with one package that has a newer version and one another obsoletes:
 // `safe` upgrades the first and leaves the second, `full` replaces the second too. A container has no
 // kernel of its own and these hosts no `needs-restarting`, so no reboot is asked for.
-private upgradeOn(alias: string)
+upgradeOn(alias: string)
   val h = dnfHost(alias) match
     Some(x) -> x
     None -> return
@@ -437,21 +266,9 @@ private upgradeOn(alias: string)
   h.without("fettle-upkeep fettle-after")
   h.close()
 
-@test(
-    "ssh target: upgrade safe leaves an obsoleted package and upgrade full replaces it on fedora44",
-    timeout: 300,
-)
-upgradeFedora() = upgradeOn("fettle-fedora44")
-
-@test(
-    "ssh target: upgrade safe leaves an obsoleted package and upgrade full replaces it on rocky9",
-    timeout: 300,
-)
-upgradeRocky() = upgradeOn("fettle-rocky9")
-
 // A service declared by another name of its unit on the target `alias`, as RHEL and Fedora ship many:
 // disabled though systemd calls the name `alias`, then enabled and disabled through it.
-private aliasOn(alias: string)
+aliasOn(alias: string)
   val h = dnfHost(alias) match
     Some(x) -> x
     None -> return
@@ -470,21 +287,9 @@ private aliasOn(alias: string)
   _ = h.sh(s"rm -f $units/$own.service $units/$nick.service; systemctl daemon-reload")
   h.close()
 
-@test(
-    "ssh target: a service named by an alias of its unit is as enabled as the unit on fedora44",
-    timeout: 300,
-)
-aliasFedora() = aliasOn("fettle-fedora44")
-
-@test(
-    "ssh target: a service named by an alias of its unit is as enabled as the unit on rocky9",
-    timeout: 300,
-)
-aliasRocky() = aliasOn("fettle-rocky9")
-
 // A `locale` on the target `alias`, its data the package `glibc-langpack-fr`: installed and made the
 // default in /etc/locale.conf, which is put back at the end.
-private langpackOn(alias: string)
+langpackOn(alias: string)
   val h = dnfHost(alias) match
     Some(x) -> x
     None -> return
@@ -498,15 +303,3 @@ private langpackOn(alias: string)
   _ = h.sh(if saved == "MISSING\n" then "rm -f /etc/locale.conf"
     else s"printf '%s' ${sq(saved)} >/etc/locale.conf")
   h.close()
-
-@test(
-    "ssh target: a locale after its langpack is made the default and converges on fedora44",
-    timeout: 300,
-)
-langpackFedora() = langpackOn("fettle-fedora44")
-
-@test(
-    "ssh target: a locale after its langpack is made the default and converges on rocky9",
-    timeout: 300,
-)
-langpackRocky() = langpackOn("fettle-rocky9")
