@@ -100,25 +100,21 @@ apkProbeText()
 
 @test("every dnf package of a host shares one probe, told what each is declared to be")
 dnfProbeShared()
-  val g = graphOf(
-    [
-      pkg("nginx", 1, [("version", StrV("latest"))]),
-      pkg("git", 2, [("version", StrV("2.43.5"))]),
-      pkg("vim", 3),
-      pkg("nano", 4, [("present", BoolV(false)), ("version", StrV("latest"))]),
-      pkg("jq", 5, [("version", StrV("not a version"))]),
-    ]
-  )
+  val g = graphOf([
+    pkg("nginx", 1, [("version", StrV("latest"))]),
+    pkg("git", 2, [("version", StrV("2.43.5"))]),
+    pkg("vim", 3),
+    pkg("nano", 4, [("present", BoolV(false)), ("version", StrV("latest"))]),
+    pkg("jq", 5, [("version", StrV("not a version"))]),
+  ])
   val ctx = contextOn("rocky93", g)
-  val want = dnfProbe(
-    [
-      ("nginx", "latest"),
-      ("git", "=2.43.5"),
-      ("vim", "present"),
-      ("jq", "present"),
-      ("nano", "absent"),
-    ]
-  )
+  val want = dnfProbe([
+    ("nginx", "latest"),
+    ("git", "=2.43.5"),
+    ("vim", "present"),
+    ("jq", "present"),
+    ("nano", "absent"),
+  ])
   for i in [0, 1, 2, 4]
     assertEq(PackageProvider().probes(g.nodes(i), ctx), Ok([Shell(want)]))
   // A package outside the graph is asked about after the graph's own.
@@ -143,13 +139,12 @@ dnfPrints(packages: Vector[(string, string)], installed: string, held: string) -
     + "    { new[$1] = 1; show($0) }\n"
     + "    END { for (p in o) if (!(p in new)) show(o[p]) }\n"
     + "    function show(l, f, k, i) { k = split(l, f, \" \"); print \"package: \" f[1] \" \" f[2]; for (i = 4; i <= k; i++) print f[i] (i == 4 ? \" = 2:\" f[2] : \"\"); print \"\" }'; }\n"
-  shOut(
-    s"$host(${dnfProbe(packages)})\ncat \"$$log\"; rm -f \"$$log\""
-  ).lines.map(l -> l.trim).sorted
+  shOut(s"$host(${dnfProbe(packages)})\ncat \"$$log\"; rm -f \"$$log\"").lines.map(l -> l.trim).sorted
 
 @test("dnf is not run when every package is installed, at the version it pins, or absent")
 dnfNotAsked()
-  val have = "nginx 1.20.1-14.el9 nginx\ngit 2.43.5-1.el9 git\nvim 8.2-1.el9 vim-enhanced\njq 1.6-1.el9 jq"
+  val have =
+    "nginx 1.20.1-14.el9 nginx\ngit 2.43.5-1.el9 git\nvim 8.2-1.el9 vim-enhanced\njq 1.6-1.el9 jq"
   assertEq(
     dnfPrints(
       [
@@ -180,7 +175,8 @@ dnfAskedOnce()
     dnfPrints(
       [("nginx", "present"), ("git", "present"), ("vim", "present"), ("g++", "latest")],
       "git 2.43.5-1.el9 git",
-      "nginx 1.20.1-14.el9 old nginx webserver\nnginx 1.20.1-16.el9 new nginx webserver\n" + "vim-enhanced 8.2-1.el9 new vim-enhanced vim /usr/bin/vim\ngcc-c++ 11.5-1.el9 new gcc-c++ g++",
+      "nginx 1.20.1-14.el9 old nginx webserver\nnginx 1.20.1-16.el9 new nginx webserver\n"
+        + "vim-enhanced 8.2-1.el9 new vim-enhanced vim /usr/bin/vim\ngcc-c++ 11.5-1.el9 new gcc-c++ g++",
     ),
     [
       "asked nginx,vim,g++",
@@ -215,29 +211,23 @@ dnfOlderProvider()
     ],
   )
 
-@test(
-  "`latest` takes the version of the package installed under the name, whatever else provides it"
-)
+@test("`latest` takes the version of the package installed under the name, whatever else provides it")
 dnfLatestProvider()
   val held = "caddy 2.10-1 new caddy webserver\nhttpd 2.4-1 new httpd webserver\nnginx 1.30-1 new nginx webserver"
   // Installed: the installed provider's newest version.
-  assert(
-    dnfPrints(
-      [("webserver", "latest")],
-      "webserver 2.3-1 httpd",
-      held,
-    ).contains("candidate:webserver=2.4-1")
-  )
+  assert(dnfPrints(
+    [("webserver", "latest")],
+    "webserver 2.3-1 httpd",
+    held,
+  ).contains("candidate:webserver=2.4-1"))
   // Not installed: the same one at every probe, the lowest version as text.
   assert(dnfPrints([("webserver", "latest")], "", held).contains("candidate:webserver=1.30-1"))
   // A package of that very name comes before the others that provide it.
-  assert(
-    dnfPrints(
-      [("webserver", "present")],
-      "",
-      held + "\nwebserver 9-1 new webserver",
-    ).contains("candidate:webserver=9-1")
-  )
+  assert(dnfPrints(
+    [("webserver", "present")],
+    "",
+    held + "\nwebserver 9-1 new webserver",
+  ).contains("candidate:webserver=9-1"))
 
 @test("the versions of a pinned dnf package are listed only where the pin is not installed")
 dnfPinnedVersions()
@@ -299,9 +289,7 @@ managers()
   assertEq(managerFor("Other", "freebsd"), Ok(Pkg))
   assertEq(
     managerFor("Other", "nixos"),
-    Err(
-      "packages on nixos are not supported yet (apt, dnf, apk, pacman, zypper and FreeBSD's pkg are)"
-    ),
+    Err("packages on nixos are not supported yet (apt, dnf, apk, pacman, zypper and FreeBSD's pkg are)"),
   )
   assertEq(managerFor("Macos").isErr, true)
   val g = graphOf([pkg("git", 1)])
@@ -328,13 +316,11 @@ namesAndVersions()
     assertEq(validVersion(ok), true)
   for bad in ["", "-1", "1 2", ">=1", "1*", "1;rm"]
     assertEq(validVersion(bad), false)
-  val g = graphOf(
-    [
-      pkg("-y", 1),
-      pkg("git", 2, [("version", StrV(">=2"))]),
-      pkg("vim", 3, [("version", StrV(""))]),
-    ]
-  )
+  val g = graphOf([
+    pkg("-y", 1),
+    pkg("git", 2, [("version", StrV(">=2"))]),
+    pkg("vim", 3, [("version", StrV(""))]),
+  ])
   val ctx = contextOn("debian12", g)
   assertEq(PackageProvider().probes(g.nodes(0), ctx), Err("`-y` is not a package name"))
   assertEq(
@@ -617,7 +603,8 @@ latestStale()
 
 @test("apt on Ubuntu 24.04: nginx's Ubuntu revision is compared exactly")
 ubuntuDeltas()
-  val probe = "index-age=60\ninstalled:nginx=installed 1.24.0-2ubuntu7\ncandidate:nginx=1.24.0-2ubuntu7.1\n"
+  val probe =
+    "index-age=60\ninstalled:nginx=installed 1.24.0-2ubuntu7\ncandidate:nginx=1.24.0-2ubuntu7.1\n"
   assertEq(
     needs(pkg("nginx", 1, [("version", StrV("latest"))]), "ubuntu2404", probe),
     "~ upgrade 1.24.0-2ubuntu7 -> 1.24.0-2ubuntu7.1",
@@ -729,9 +716,7 @@ oneTransaction()
   )
   assertEq(stepsFor([pkg("caddy", 1)], "debian12", stale), "")
 
-@test(
-  "dnf installs and upgrades in two transactions and never refreshes; apk refreshes with `apk update`"
-)
+@test("dnf installs and upgrades in two transactions and never refreshes; apk refreshes with `apk update`")
 otherTransactions()
   val rocky = "installed:nginx=installed 1.20.1-14.el9_2.1\ncandidate:nginx=1.20.1-16.el9_4.1\ncandidate:git=2.43.5-1.el9_4\n"
     + "version:vim=8.2.2637-20.el9_1\n"
@@ -777,26 +762,18 @@ otherTransactions()
 refreshOnce()
   val g = graphOf([pkg("curl", 1), pkg("git", 2)])
   val ctx = contextOn("debian12", g)
-  val first = PackageProvider().together(
-    [(g.nodes(0), deltaFor(g.nodes(0), ctx, "candidate:curl=1\n"))],
-    ctx,
-  )
-  val second = PackageProvider().together(
-    [(g.nodes(1), deltaFor(g.nodes(1), ctx, "candidate:git=2\n"))],
-    ctx,
-  )
+  val first =
+    PackageProvider().together([(g.nodes(0), deltaFor(g.nodes(0), ctx, "candidate:curl=1\n"))], ctx)
+  val second =
+    PackageProvider().together([(g.nodes(1), deltaFor(g.nodes(1), ctx, "candidate:git=2\n"))], ctx)
   assertEq(first.map(s -> s.length), Ok(2))
   assertEq(
     second.map(s -> shownOf(s)),
-    Ok(
-      s"DEBIAN_FRONTEND=noninteractive apt-get install -y $lock300 --no-install-recommends -o Dpkg::Options::=--force-confold git"
-    ),
+    Ok(s"DEBIAN_FRONTEND=noninteractive apt-get install -y $lock300 --no-install-recommends -o Dpkg::Options::=--force-confold git"),
   )
   assertEq(ctx.marked("index"), true)
 
-@test(
-  "each command that takes the manager's lock waits for half the timeout, five minutes by default"
-)
+@test("each command that takes the manager's lock waits for half the timeout, five minutes by default")
 lockWaits()
   assertEq(lockWait(600000), 300)
   assertEq(lockWait(1800000), 900)
@@ -828,7 +805,8 @@ lockWaitFromTimeout()
   // The refresh before the install waits as long.
   assertEq(
     stepsFor([pkg("curl", 1, timeoutOf(60000))], "debian12", "candidate:curl=1\n"),
-    "DEBIAN_FRONTEND=noninteractive apt-get update -o DPkg::Lock::Timeout=30\n" + s"DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=30 $flags curl",
+    "DEBIAN_FRONTEND=noninteractive apt-get update -o DPkg::Lock::Timeout=30\n"
+      + s"DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=30 $flags curl",
   )
   assertEq(
     stepsFor(
@@ -853,9 +831,7 @@ debianHost(name: string) -> string
   put(dir, "repo/git", "1:2.39.5-0+deb12u1")
   dir
 
-@test(
-  "N packages are one probe in the plan and one install in the apply, and a second plan is empty"
-)
+@test("N packages are one probe in the plan and one install in the apply, and a second plan is empty")
 batchedOnStub()
   val dir = debianHost("pkg-batch")
   val g = graphOf([pkg("caddy", 1), pkg("curl", 2), pkg("git", 3)])
@@ -888,14 +864,14 @@ batchedOnStub()
 @test("packages split by another resource install in two transactions with one refresh")
 splitByFile()
   val dir = debianHost("pkg-split")
-  val g = graphOf(
-    [pkg("caddy", 1), node("file", s"$dir/x", 2, [("content", StrV("x"))]), pkg("curl", 3)]
-  )
+  val g =
+    graphOf([pkg("caddy", 1), node("file", s"$dir/x", 2, [("content", StrV("x"))]), pkg("curl", 3)])
   val e = stubEngine(dir, StubTransport(dir))
   assertEq(outcomesOf(e.apply(stubPlan(e, g, "debian12"))), "changed changed changed")
   assertEq(
     logOf(dir),
-    "apt-get update -o DPkg::Lock::Timeout=300\napt-get install -y -o DPkg::Lock::Timeout=300 --no-install-recommends -o Dpkg::Options::=--force-confold caddy\n" + "apt-get install -y -o DPkg::Lock::Timeout=300 --no-install-recommends -o Dpkg::Options::=--force-confold curl\n",
+    "apt-get update -o DPkg::Lock::Timeout=300\napt-get install -y -o DPkg::Lock::Timeout=300 --no-install-recommends -o Dpkg::Options::=--force-confold caddy\n"
+      + "apt-get install -y -o DPkg::Lock::Timeout=300 --no-install-recommends -o Dpkg::Options::=--force-confold curl\n",
   )
   _ = fs.removeDirAll(dir)
 
@@ -959,9 +935,10 @@ versionAndAbsentOnStub()
   put(dir, "dpkg/caddy", "installed 2.9.1")
   put(dir, "older/caddy", "2.8.4")
   put(dir, "dpkg/git", "installed 1:2.39.5-0+deb12u1")
-  val g = graphOf(
-    [pkg("caddy", 1, [("version", StrV("2.8.4"))]), pkg("git", 2, [("present", BoolV(false))])]
-  )
+  val g = graphOf([
+    pkg("caddy", 1, [("version", StrV("2.8.4"))]),
+    pkg("git", 2, [("present", BoolV(false))]),
+  ])
   val e = stubEngine(dir, StubTransport(dir))
   val p = stubPlan(e, g, "debian12")
   assertEq(
@@ -1072,9 +1049,7 @@ providedNames()
   assertEq(stubPlan(stubEngine(rocky, StubTransport(rocky)), gone, "rocky93").hasWork, false)
   _ = fs.removeDirAll(rocky)
 
-@test(
-  "a package removed under its own name and a name it provides is removed once, with the others beside it"
-)
+@test("a package removed under its own name and a name it provides is removed once, with the others beside it")
 providedRemovedOnce()
   val found = "installed:a=installed 1-1\nprovider:a=a\ninstalled:virtual-a=installed 1-1\nprovider:virtual-a=a\n"
     + "installed:b=installed 2-1\nprovider:b=b\n"
@@ -1086,7 +1061,8 @@ providedRemovedOnce()
 
 @test("a pin or `latest` on a provided name is judged against the providing package's versions")
 providedVersions()
-  val have = "installed:dnf-automatic=installed 5.2.1-1.fc41\nprovider:dnf-automatic=dnf5-plugin-automatic\n"
+  val have =
+    "installed:dnf-automatic=installed 5.2.1-1.fc41\nprovider:dnf-automatic=dnf5-plugin-automatic\n"
   val held = "candidate:dnf-automatic=5.2.2-1.fc41\nversion:dnf-automatic=5.2.2-1.fc41\nversion:dnf-automatic=5.2.1-1.fc41\n"
   assertEq(
     needs(pkg("dnf-automatic", 1, [("version", StrV("5.2.1"))]), "rocky93", have + held),
@@ -1112,9 +1088,7 @@ installedPinLacksNothing()
     1,
   )
 
-@test(
-  "on a dnf host a plan asks the repositories once for what is missing, and once all is installed never"
-)
+@test("on a dnf host a plan asks the repositories once for what is missing, and once all is installed never")
 dnfAskedInRun()
   val dir = stubHost("pkg-asked")
   put(dir, "repo/git", "2.43.5-1.el9_4")
@@ -1135,9 +1109,7 @@ dnfAskedInRun()
   assertEq(fs.exists(s"$dir/asked"), false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a name nothing provides on a dnf host is still a missing package, and a plain name's removal names no provider"
-)
+@test("a name nothing provides on a dnf host is still a missing package, and a plain name's removal names no provider")
 providedNamesMissing()
   val rocky = stubHost("pkg-provides-none")
   put(rocky, "repo/git", "2.43.5-1.el9_4")
@@ -1243,15 +1215,13 @@ private aptAgeUnder(root: string) -> long
   val out = LocalTransport().run(aptIndexAge(root), Array.empty[byte]()) match
     Ok(o) -> o.out
     Err(e) -> fail(s"the probe did not run: $e")
-  readProbed(out).get("index-age").flatMap(a -> a.toLongOption()).getOrElse(-1)
+  readProbed(out).get("index-age").flatMap(a -> a.toLongOption).getOrElse(-1)
 
 // Sets the modification time of `f` to 2000-01-01, long before any refresh limit.
 private makeOld(f: string)
   _ = LocalTransport().run(s"touch -t 200001010000 ${sq(f)}", Array.empty[byte]())
 
-@test(
-  "apt's index age is that of its newest sign of an update: an update that found nothing new is fresh"
-)
+@test("apt's index age is that of its newest sign of an update: an update that found nothing new is fresh")
 aptIndexAgeNewest()
   val dir = stubHost("apt-age")
   val apt = s"$dir/root/var/lib/apt"
@@ -1284,12 +1254,10 @@ addedRepositoryOnApk()
   _ = fs.createDirAll(s"$dir/root/var/cache/apk")
   _ = fs.writeText(s"$dir/root/var/cache/apk/APKINDEX.0.tar.gz", "")
   val script = s"mkdir -p ${sq(dir)}/next; echo 1.7.1-r0 >${sq(dir)}/next/jq"
-  val g = graphOf(
-    [
-      node("command", "enable community", 1, [("run", shc(script)), ("always", BoolV(true))]),
-      pkg("jq", 2),
-    ]
-  )
+  val g = graphOf([
+    node("command", "enable community", 1, [("run", shc(script)), ("always", BoolV(true))]),
+    pkg("jq", 2),
+  ])
   val e = stubEngine(dir, StubTransport(dir))
   val p = stubPlan(e, g, "alpine320")
   val text = planText(p, dir)

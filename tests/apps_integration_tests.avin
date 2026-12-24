@@ -53,9 +53,7 @@ private class AppHost(
     val tar = s"$dir/up.tar"
     _ = shOut(s"cd ${sq(from)} && COPYFILE_DISABLE=1 tar -cf ${sq(tar)} .")
     assertEq(
-      sh(
-        s"rm -rf $to; id $who >/dev/null 2>&1 || useradd -m -s /bin/sh $who 2>/dev/null || adduser -D -s /bin/sh $who; mkdir -p $to && echo made"
-      ),
+      sh(s"rm -rf $to; id $who >/dev/null 2>&1 || useradd -m -s /bin/sh $who 2>/dev/null || adduser -D -s /bin/sh $who; mkdir -p $to && echo made"),
       "made\n",
     )
     val sent = root.run(s"tar -xf - -C $to && chmod -R a+rX $to", sourceBytes(tar).ok.get)
@@ -63,9 +61,7 @@ private class AppHost(
 
   // Removes the account and `to`.
   close(to: string)
-    _ = sh(
-      s"rm -rf $to; id $who >/dev/null 2>&1 && { userdel -r $who 2>/dev/null || deluser --remove-home $who; }; true"
-    )
+    _ = sh(s"rm -rf $to; id $who >/dev/null 2>&1 && { userdel -r $who 2>/dev/null || deluser --remove-home $who; }; true")
     _ = ssh.close()
     _ = fs.removeDirAll(dir)
 
@@ -110,13 +106,9 @@ private venvOn(alias: string, python: string, without: string)
   h.ready(files, venvDir)
   _ = h.sh(without)
   // The account's own settings name the only index there is.
-  _ = h.sh(
-    s"su -s /bin/sh ${h.who} -c 'mkdir -p ~/.config/pip && printf \"[global]\\nno-index = true\\nfind-links = $venvDir/wheels\\n\" >~/.config/pip/pip.conf'"
-  )
+  _ = h.sh(s"su -s /bin/sh ${h.who} -c 'mkdir -p ~/.config/pip && printf \"[global]\\nno-index = true\\nfind-links = $venvDir/wheels\\n\" >~/.config/pip/pip.conf'")
   val env = s"$venvDir/app/venv"
-  val version = () -> h.sh(
-    s"$env/bin/python -B -c 'import fettle_a, fettle_b; print(fettle_a.version, fettle_b.version)'"
-  ).trim
+  val version = () -> h.sh(s"$env/bin/python -B -c 'import fettle_a, fettle_b; print(fettle_a.version, fettle_b.version)'").trim
   val notOwned = () -> h.sh(s"find $env ! -user ${h.who} | head -n 3")
 
   h.body(venvBody(h, python, "fettle-a==1.0"))
@@ -210,25 +202,14 @@ movedCheckoutVenv()
   val note = named("note-moved")
   val asOwner = (script: string) -> s"su -s /bin/sh ${h.who} -c ${sq(script)}"
   val cfg = "git -c user.name=t -c user.email=t@example.com"
-  _ = h.sh(
-    "command -v git >/dev/null 2>&1 || { apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null; }"
-  )
-  _ = h.sh(
-    asOwner(
-      s"mkdir -p ~/.config/pip && printf \"[global]\\nno-index = true\\nfind-links = $movedDir/wheels\\n\" >~/.config/pip/pip.conf"
-    )
-  )
+  _ = h.sh("command -v git >/dev/null 2>&1 || { apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null; }")
+  _ = h.sh(asOwner(s"mkdir -p ~/.config/pip && printf \"[global]\\nno-index = true\\nfind-links = $movedDir/wheels\\n\" >~/.config/pip/pip.conf"))
   _ = h.sh(s"chown ${h.who} $movedDir")
-  _ = h.sh(
-    asOwner(
-      s"set -e; cd $movedDir; git init -q --bare origin.git; mkdir src; cd src; git init -q; " + "for r in fettle-a==1.0 fettle-a==2.0; do echo $r >requirements.txt; git add requirements.txt; "
-        + s"$cfg commit -q -m \"$$r\"; git rev-parse HEAD >>commits; done; git push -q ../origin.git HEAD:refs/heads/main"
-    )
-  )
+  _ = h.sh(asOwner(s"set -e; cd $movedDir; git init -q --bare origin.git; mkdir src; cd src; git init -q; "
+    + "for r in fettle-a==1.0 fettle-a==2.0; do echo $r >requirements.txt; git add requirements.txt; "
+    + s"$cfg commit -q -m \"$$r\"; git rev-parse HEAD >>commits; done; git push -q ../origin.git HEAD:refs/heads/main"))
   val commits = h.sh(s"cat $movedDir/src/commits").trim.split('\n')
-  val version = () -> h.sh(
-    s"$movedDir/venv/bin/python -B -c 'import fettle_a; print(fettle_a.version)'"
-  ).trim
+  val version = () -> h.sh(s"$movedDir/venv/bin/python -B -c 'import fettle_a; print(fettle_a.version)'").trim
   h.body(movedBody(h, movedDir, commits(0), note))
   h.converges()
   assertEq(version(), "1.0")
@@ -237,9 +218,7 @@ movedCheckoutVenv()
   h.body(movedBody(h, movedDir, commits(1), note))
   val shown = h.planned()
   assert(
-    shown.contains(
-      s"* venv $movedDir/venv may change: it reads $movedDir/app/requirements.txt, in `gitCheckout $movedDir/app`, which changes first"
-    ),
+    shown.contains(s"* venv $movedDir/venv may change: it reads $movedDir/app/requirements.txt, in `gitCheckout $movedDir/app`, which changes first"),
     shown,
   )
   assert(shown.contains(s"* command $note run if venv $movedDir/venv changes"), shown)
@@ -292,7 +271,8 @@ private npmBody(h: AppHost, port: int, version: string, global: string) -> Vecto
   )
   _ = fs.writeText(
     h.dir + "/package-lock.json",
-    s"{\"name\": \"app\", \"version\": \"1.0.0\", \"lockfileVersion\": 2, \"requires\": true, \"packages\": {" + s"\"\": {\"name\": \"app\", \"version\": \"1.0.0\", \"dependencies\": {$n: \"$version\"}}, "
+    s"{\"name\": \"app\", \"version\": \"1.0.0\", \"lockfileVersion\": 2, \"requires\": true, \"packages\": {"
+      + s"\"\": {\"name\": \"app\", \"version\": \"1.0.0\", \"dependencies\": {$n: \"$version\"}}, "
       + s"\"node_modules/$npmName\": $at}, \"dependencies\": {$n: $at}}\n",
   )
   [
@@ -333,12 +313,8 @@ private npmOn(alias: string, without: string)
   _ = h.sh(without)
   val scope = npmName.split("/")(0)
   val setting = s"$scope:registry=http://127.0.0.1:$port/"
-  _ = h.sh(
-    s"echo '$setting' >>~root/.npmrc; su -s /bin/sh ${h.who} -c \"echo '$setting' >~/.npmrc\""
-  )
-  _ = h.sh(
-    s"setsid sh -c ${sq(registry)} registry $port $npmName $npmDir >/dev/null 2>&1 </dev/null &"
-  )
+  _ = h.sh(s"echo '$setting' >>~root/.npmrc; su -s /bin/sh ${h.who} -c \"echo '$setting' >~/.npmrc\"")
+  _ = h.sh(s"setsid sh -c ${sq(registry)} registry $port $npmName $npmDir >/dev/null 2>&1 </dev/null &")
   val local = (f: string) -> s"$npmDir/app/node_modules/$npmName/$f"
   val global = (f: string) -> "\"$(npm root -g)/" + npmName + "/" + f + "\""
   val versionOf = (f: string) -> h.sh(s"sed -n 's/.*\"version\": \"\\([^\"]*\\)\".*/\\1/p' $f").trim
@@ -376,23 +352,19 @@ private npmOn(alias: string, without: string)
   assert(h.planned().contains("finish an interrupted install"), h.planned())
   h.converges()
 
-  h.body(
-    [
-      s"nodeModules \"$npmDir/app\"",
-      "  present = false",
-      s"npmPackage \"$npmName\"",
-      "  present = false",
-    ]
-  )
+  h.body([
+    s"nodeModules \"$npmDir/app\"",
+    "  present = false",
+    s"npmPackage \"$npmName\"",
+    "  present = false",
+  ])
   h.converges()
   assertEq(
     // npm keeps the directory of the scope, empty.
     h.sh(s"ls $npmDir/app; cd \"$$(npm root -g)\" && ls -A $scope && rmdir $scope"),
     "package-lock.json\npackage.json\n"
   )
-  _ = h.sh(
-    s"kill $$(cat $npmDir/pid); sed -i '/^$scope:/d' ~root/.npmrc; [ -s ~root/.npmrc ] || rm -f ~root/.npmrc"
-  )
+  _ = h.sh(s"kill $$(cat $npmDir/pid); sed -i '/^$scope:/d' ~root/.npmrc; [ -s ~root/.npmrc ] || rm -f ~root/.npmrc")
   _ = fs.removeDirAll(files)
   h.close(npmDir)
 
@@ -419,7 +391,8 @@ private commandBody(h: AppHost) -> Vector[string] = [
   s"directory \"$cmdDir\"",
   s"  owner = \"${h.who}\"",
   s"command \"${named("cmd-context")}\"",
-  "  run = sh\"echo \\\"$$(id -un) $$(pwd) $$HOME $$MODE $$TOKEN\\\" >out; " + "cat /proc/[0-9]*/cmdline 2>/dev/null | tr -cd ' -~' >args\"",
+  "  run = sh\"echo \\\"$$(id -un) $$(pwd) $$HOME $$MODE $$TOKEN\\\" >out; "
+    + "cat /proc/[0-9]*/cmdline 2>/dev/null | tr -cd ' -~' >args\"",
   s"  creates = \"$cmdDir/out\"",
   "  onlyIf = sh\"test \\\"$$(pwd)\\\" = " + cmdDir + " && test -n \\\"$$TOKEN\\\"\"",
   s"  dir = \"$cmdDir\"",

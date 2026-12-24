@@ -31,9 +31,8 @@ impl Sources
   unattended -> bool = file.isDefined or command.isDefined or env.isDefined
 
 // `text` without one line end at its end, `\n` or `\r\n`.
-private chomp(
-    text: string
-) -> string = if text.endsWith("\r\n") then text.stripSuffix("\r\n") else text.stripSuffix("\n")
+private chomp(text: string) -> string =
+  if text.endsWith("\r\n") then text.stripSuffix("\r\n") else text.stripSuffix("\n")
 
 // The passphrase `src` gives, as bytes in a block. A typed one is asked twice where `confirm`, and the
 // two must agree. An empty passphrase is refused.
@@ -70,9 +69,10 @@ private plainName(file: string) -> string
 plainErrors(
     file: string,
     text: string,
-) -> string = readPlain(file, text).diagnostics.filter(d -> not d.warning).map(
-  d -> render(d, text)
-).mkString("")
+) -> string = readPlain(file, text).diagnostics.filter(d -> not d.warning).map(d -> render(
+  d,
+  text,
+)).mkString("")
 
 // The file `file` names: what it leads to where it is a link, so that a write through it replaces that
 // file and leaves the link. Replacing the link would leave behind what it led to: for `encrypt` the
@@ -95,9 +95,8 @@ private replace(file: string, text: string, secret: bool) -> Result[unit, string
 private fill(tmp: string, text: string, secret: bool) -> Result[unit, string]
   val out = fs.create(tmp, mode = if secret then 0o600 else 0o666).mapErr(e -> s"$e")?
   // The umask may have narrowed the mode; nothing has been able to widen it.
-  val wrote = (if secret then out.setPermissions(0o600) else Ok(())).flatMap(
-    _ -> out.writeText(text)
-  ).flatMap(_ -> out.sync())
+  val wrote = (if secret then out.setPermissions(0o600)
+    else Ok(())).flatMap(_ -> out.writeText(text)).flatMap(_ -> out.sync())
   val closed = out.close()
   wrote.flatMap(_ -> closed).mapErr(e -> s"$e")
 
@@ -116,9 +115,9 @@ private opened(file: string, pass: ByteBlock) -> Result[string, string]
 data Editing(editor: string, again: (string) -> bool)
 
 // The editor `$VISUAL` names, else `$EDITOR`, else `vi`.
-editorOf(env: (string) -> Option[string]) -> string = env("VISUAL").filter(v -> not v.isEmpty).orElse(
-  env("EDITOR").filter(v -> not v.isEmpty)
-).getOrElse("vi")
+editorOf(
+    env: (string) -> Option[string]
+) -> string = env("VISUAL").filter(v -> not v.isEmpty).orElse(env("EDITOR").filter(v -> not v.isEmpty)).getOrElse("vi")
 
 // Runs the editor on `plain`'s text in a fresh `0700` directory until it reads, and answers the edited
 // text; `None` where the text does not read and the user does not edit it again. The directory and
@@ -147,9 +146,8 @@ private editIn(
       "sh",
       file,
     ).run().mapErr(e -> s"the editor `${editing.editor}`: $e")?
-    if not ran.isSuccess then return Err(
-      s"the editor `${editing.editor}` failed, so nothing was saved"
-    )
+    if not ran.isSuccess
+      return Err(s"the editor `${editing.editor}` failed, so nothing was saved")
     val text = fs.readText(file).mapErr(e -> s"$e")?
     val errors = plainErrors(name, text)
     if errors.isEmpty then return Ok(Some(text))
@@ -204,9 +202,8 @@ encrypt(file: string, src: Sources, limits: Limits = moderate()) -> Result[unit,
   val plain = localfile.readText(file).mapErr(e -> s"$e")?
   if plain.startsWith("$FETTLE_VAULT;") then return Err(s"`$file` is already a vault")
   val errors = plainErrors(file, plain)
-  if not errors.isEmpty then return Err(
-    s"`$file` was not sealed, since its secrets do not read:\n$errors"
-  )
+  if not errors.isEmpty
+    return Err(s"`$file` was not sealed, since its secrets do not read:\n$errors")
   val pass = passphrase(src, true)?
   val result = store(file, plain, pass, limits)
   wipe(pass)
@@ -294,9 +291,8 @@ private class Opened(val root: string, val src: Sources, val interactive: bool)
     openVault(text, p) match
       Ok(plain) ->
         val parsed = readPlain(file, plain)
-        if parsed.diagnostics.exists(d -> not d.warning) then return Unreadable(
-          s"holds secrets that do not read; `fettle vault edit $file` shows where"
-        )
+        if parsed.diagnostics.exists(d -> not d.warning)
+          return Unreadable(s"holds secrets that do not read; `fettle vault edit $file` shows where")
         opened(file) = parsed
         Names(parsed.names)
       Err(e) -> Unreadable(e.shown)

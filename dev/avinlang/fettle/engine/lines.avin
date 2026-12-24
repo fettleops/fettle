@@ -73,9 +73,8 @@ private val patternProgram: string = "BEGIN { if (\"\" ~ (\"^(\" ENVIRON[\"R\"] 
 private lineOf(node: Node) -> Result[string, string]
   val l = text(node, "line").getOrElse("")
   if l.contains("\n") then return Err("`line` is one line, and this holds a line break")
-  if l.endsWith("\r") then return Err(
-    "`line` ends with a carriage return, which is a line's end, not its text"
-  )
+  if l.endsWith("\r")
+    return Err("`line` ends with a carriage return, which is a line's end, not its text")
   if l.byteLength > lineLimit then return Err(s"`line` is longer than $lineLimit bytes")
   Ok(l)
 
@@ -108,9 +107,10 @@ private earlierEdits(node: Node, ctx: Context) -> Vector[Node] = ctx.graph match
     val at = g.nodes.indexWhere(n -> n.id == node.id)
     if at < 0 then []
     else
-      g.nodes.slice(0, at).filter(
-        n -> editsLines(n.id.kind) and n.id.title == node.id.title and not ctx.left.contains(n.id)
-      ).toVector
+      g.nodes.slice(0, at).filter(n ->
+        editsLines(n.id.kind)
+          and n.id.title == node.id.title
+          and not ctx.left.contains(n.id)).toVector
   None -> []
 
 // The `awk` command that edits the file as `node`, a `lineInFile` or a `blockInFile`, declares.
@@ -131,9 +131,8 @@ private missingFileError(kind: string, path: string) -> string =
   s"there is no file `$path` on the host, and ${kindArticle(kind)} `$kind` does not create one"
 
 // `an` before a kind whose name begins with a vowel (`an iniSetting`), `a` before any other.
-private kindArticle(kind: string) -> string = if kind.headOption.exists(
-  c -> "aeiou".exists(v -> v == c)
-) then "an" else "a"
+private kindArticle(kind: string) -> string =
+  if kind.headOption.exists(c -> "aeiou".exists(v -> v == c)) then "an" else "a"
 
 // The lack of the file `path`, which a resource applied before may make: a `file` of its path, or a
 // `package`, `command`, `archive` or a `gitCheckout` above the path, none of them declared absent
@@ -178,33 +177,29 @@ private editProbe(
   val report = reportCommand(node, ctx)?
   val compiled = StringWriter()
   for (pattern, field) in patterns
-    compiled.write(
-      s"if ! e=$$(R=${quote(pattern)?} LC_ALL=C awk '$patternProgram' 2>&1 </dev/null); then\n" + "  echo type=pattern\n"
-        + s"  echo field=$field\n"
-        + "  echo --\n"
-        + "  printf '%s\\n' \"$e\"\n"
-        + "el"
-    )
+    compiled.write(s"if ! e=$$(R=${quote(pattern)?} LC_ALL=C awk '$patternProgram' 2>&1 </dev/null); then\n"
+      + "  echo type=pattern\n"
+      + s"  echo field=$field\n"
+      + "  echo --\n"
+      + "  printf '%s\\n' \"$e\"\n"
+      + "el")
   val first = compiled.text + "if"
-  Ok(
-    [
-      Shell(
-        s"p=$p\n" + s"$first [ -L \"$$p\" ]; then\n"
-          + "  echo type=link\n"
-          + "elif [ -d \"$p\" ]; then\n"
-          + "  echo type=dir\n"
-          + "elif [ -f \"$p\" ]; then\n"
-          + "  echo type=file\n"
-          + "  echo --\n"
-          + s"  $report\n"
-          + "elif [ -e \"$p\" ]; then\n"
-          + "  echo type=other\n"
-          + "else\n"
-          + "  echo type=absent\n"
-          + "fi"
-      ),
-    ]
-  )
+  Ok([
+    Shell(s"p=$p\n"
+      + s"$first [ -L \"$$p\" ]; then\n"
+      + "  echo type=link\n"
+      + "elif [ -d \"$p\" ]; then\n"
+      + "  echo type=dir\n"
+      + "elif [ -f \"$p\" ]; then\n"
+      + "  echo type=file\n"
+      + "  echo --\n"
+      + s"  $report\n"
+      + "elif [ -e \"$p\" ]; then\n"
+      + "  echo type=other\n"
+      + "else\n"
+      + "  echo type=absent\n"
+      + "fi"),
+  ])
 
 // What a probe of `node` that found no regular file to edit means: the path absent, as declared
 // when `node` is absent, a change when something applied before it may make the file (described by
@@ -221,15 +216,16 @@ private editTrouble(
     if not present(node) then Ok(Delta(InSync, "", [], None, probed))
     else
       val path = node.id.title
-      leftToEarlier(node, ctx, fileLack(path), missingFileError(node.id.kind, path)).map(
-        _ -> Delta(Modify, deferred, changes, None, probed)
-      )
+      leftToEarlier(
+        node,
+        ctx,
+        fileLack(path),
+        missingFileError(node.id.kind, path),
+      ).map(_ -> Delta(Modify, deferred, changes, None, probed))
   "pattern" ->
     val said = probed.rest.getOrElse("").trim.lines.find(l -> l.trim.nonEmpty).getOrElse("").trim
     Err(s"the host's `awk` refuses the pattern of `${probed.value("field")}`: $said")
-  "link" -> Err(
-    s"the path is a symlink, and ${kindArticle(node.id.kind)} `${node.id.kind}` does not edit through one"
-  )
+  "link" -> Err(s"the path is a symlink, and ${kindArticle(node.id.kind)} `${node.id.kind}` does not edit through one")
   "" -> Err("the probe printed no type")
   k -> Err(s"the path is ${kindWords(k)}, not a file")
 
@@ -254,12 +250,8 @@ private writeStep(
   val p = quote(path)?
   val body = StringWriter()
   body.write(s"p=$p\n")
-  body.write(
-    s"if [ ! -e \"$$p\" ] && [ ! -L \"$$p\" ]; then printf '%s\\n' ${quote(missingFileError(kind, path))?} >&2; exit 1; fi\n"
-  )
-  body.write(
-    s"if [ -L \"$$p\" ] || [ ! -f \"$$p\" ]; then echo '$kind: there is no such regular file' >&2; exit 1; fi\n"
-  )
+  body.write(s"if [ ! -e \"$$p\" ] && [ ! -L \"$$p\" ]; then printf '%s\\n' ${quote(missingFileError(kind, path))?} >&2; exit 1; fi\n")
+  body.write(s"if [ -L \"$$p\" ] || [ ! -f \"$$p\" ]; then echo '$kind: there is no such regular file' >&2; exit 1; fi\n")
   body.write(guard)
   // The owner, group and mode of the file, which the staged file is given: `uid:gid mode`.
   body.write("a=$(stat -c '%u:%g %a' \"$p\" 2>/dev/null || stat -f '%u:%g %Mp%Lp' \"$p\")\n")
@@ -287,12 +279,12 @@ private lineChanges(records: string) -> Result[Vector[LineChange], string]
   val out = Buffer[LineChange]()
   for r in records.split('\n')
     if r.startsWith("+")
-      r.slice(1, r.byteLength).toLongOption() match
+      r.slice(1, r.byteLength).toLongOption match
         Some(n) -> out += Added(int(n))
         None -> return Err(s"the probe printed `$r`")
     else if r.startsWith("-") or r.startsWith("~")
       val colon = r.indexOf(":")
-      val number = if colon < 0 then None else r.slice(1, colon).toLongOption()
+      val number = if colon < 0 then None else r.slice(1, colon).toLongOption
       val was = r.slice(colon + 1, r.byteLength)
       number match
         Some(n) -> out += (if r.startsWith("-") then Gone(int(n), was) else Replaced(int(n), was))
@@ -369,9 +361,8 @@ class LineInFileProvider(): Provider
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
     val o = outputs(0)
-    if not o.succeeded then return Err(
-      s"the file cannot be read (status ${o.code}): ${o.stderr.trim}"
-    )
+    if not o.succeeded
+      return Err(s"the file cannot be read (status ${o.code}): ${o.stderr.trim}")
     val probed = readProbed(o.stdout)
     val line = lineOf(node)?
     _ = patternOf(node)?

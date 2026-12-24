@@ -41,40 +41,36 @@ selinuxModeError(mode: string) -> Option[string] =
 
 // Whether `text` is a name of the policy's: letters, digits and `_`, and `-` where `dash` says.
 private policyName(text: string, dash: bool) -> bool =
-  text.nonEmpty and text.forall(
-    c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or dash and c == '-'
-  )
+  text.nonEmpty and text.forall(c ->
+    'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or dash and c == '-')
 
 // Why `policy` is not the name of an SELinux policy (`targeted`, `mls`), or `None`.
 selinuxPolicyError(policy: string) -> Option[string] =
   if policyName(policy, true) then None
-  else Some(
-    s"`$policy` is not an SELinux policy's name: it is a directory of /etc/selinux, as `targeted`"
-  )
+  else
+    Some(s"`$policy` is not an SELinux policy's name: it is a directory of /etc/selinux, as `targeted`")
 
 // Why `name` is not an SELinux boolean's name, or `None`.
 sebooleanError(name: string) -> Option[string] =
   if policyName(name, false) then None
-  else Some(
-    s"`$name` is not an SELinux boolean: it is letters, digits and `_`, as `getsebool -a` lists it"
-  )
+  else
+    Some(s"`$name` is not an SELinux boolean: it is letters, digits and `_`, as `getsebool -a` lists it")
 
 // Why `name` is not an SELinux type, or `None`.
 setypeError(name: string) -> Option[string] =
   if policyName(name, false) then None
-  else Some(
-    s"`$name` is not an SELinux type: it is letters, digits and `_`, as `httpd_sys_content_t`"
-  )
+  else
+    Some(s"`$name` is not an SELinux type: it is letters, digits and `_`, as `httpd_sys_content_t`")
 
 // Why `pattern` is not a file context's expression, or `None`: an absolute path's expression, one
 // line, with no blank.
 sefcontextPatternError(pattern: string) -> Option[string] =
-  if not pattern.startsWith("/") then Some(
-    s"`$pattern` is not a file context: it is an expression of absolute paths, as `/srv/web(/.*)?`"
-  )
-  else if pattern.exists(c -> int(c) <= 32 or int(c) == 127) then Some(
-    s"`$pattern` holds a blank or a control character, which `semanage fcontext` does not take"
-  )
+  if not pattern.startsWith("/")
+    Some(s"`$pattern` is not a file context: it is an expression of absolute paths, as `/srv/web(/.*)?`")
+  else if pattern.exists(c ->
+    int(c) <= 32
+      or int(c)
+        == 127) then Some(s"`$pattern` holds a blank or a control character, which `semanage fcontext` does not take")
   else None
 
 // The directory or file that `restorecon -R` labels again after the rule `pattern` changes: the
@@ -92,9 +88,10 @@ sefcontextRoot(pattern: string) -> Option[string]
     if c == "\\" and i + 1 < n
       prefix.write(pattern.slice(i + 1, i + 2))
       i += 2
-    else if "^$*+?()[]{}|".contains(c) or c == "." and i + 1 < n and "*+?{".contains(
-      pattern.slice(i + 1, i + 2)
-    )
+    else if "^$*+?()[]{}|".contains(c) or c == "." and i + 1 < n and "*+?{".contains(pattern.slice(
+      i + 1,
+      i + 2,
+    ))
       stop = i
       i = n
     else

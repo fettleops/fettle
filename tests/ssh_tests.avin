@@ -18,13 +18,9 @@ sshConfig(text: string) -> ssh.SshConfig = ssh.SshConfig.parse(text).ok.get
 // The configuration with nothing in it.
 noConfig() -> ssh.SshConfig = sshConfig("")
 
-@test(
-  "a plan takes what the target says over the SSH configuration, and the configuration over the defaults"
-)
+@test("a plan takes what the target says over the SSH configuration, and the configuration over the defaults")
 plans()
-  val config = sshConfig(
-    "Host web\n  HostName 10.0.0.11\n  Port 2222\n  User deploy\n  IdentityFile /keys/web\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /kh\n  ConnectTimeout 3\n  ServerAliveInterval 7\n"
-  )
+  val config = sshConfig("Host web\n  HostName 10.0.0.11\n  Port 2222\n  User deploy\n  IdentityFile /keys/web\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /kh\n  ConnectTimeout 3\n  ServerAliveInterval 7\n")
   val p = planFor(SshTarget("web"), config).ok.get
   assertEq(p.hostName, "10.0.0.11")
   assertEq(p.port, 2222)
@@ -76,9 +72,7 @@ hostKeyPolicies()
   )
   assertEq(planFor(SshTarget("h"), plain).map(p -> p.knownHosts), Ok(ssh.defaultKnownHosts()))
 
-@test(
-  "a plan with nothing configured: port 22, the local user, ssh's default keys, ten seconds to connect"
-)
+@test("a plan with nothing configured: port 22, the local user, ssh's default keys, ten seconds to connect")
 planDefaults()
   val p = planFor(SshTarget("example.org"), noConfig()).ok.get
   assertEq(p.hostName, "example.org")
@@ -108,9 +102,7 @@ homeKeys()
   assertEq(expandHome("~bob/x"), "~bob/x")
   assertEq(planFor(SshTarget("h", keys = ["~/k"]), noConfig()).map(p -> p.keys(0)), Ok(home + "/k"))
 
-@test(
-  "the configuration for a jump: the target's own block first, the user's configuration for every other host"
-)
+@test("the configuration for a jump: the target's own block first, the user's configuration for every other host")
 jumpConfigs()
   val p = planFor(
     SshTarget("app", user = Some("deploy"), keys = ["/k/a b"]),
@@ -118,9 +110,7 @@ jumpConfigs()
   ).ok.get
   val text = jumpConfigText(p, "bastion", "/home/me/.ssh/config", true)
   assertEq(
-    text.startsWith(
-      "Host fettle-target\n  HostName 10.1.1.1\n  Port 22\n  User deploy\n  IdentityFile \"/k/a b\"\n"
-    ),
+    text.startsWith("Host fettle-target\n  HostName 10.1.1.1\n  Port 22\n  User deploy\n  IdentityFile \"/k/a b\"\n"),
     true,
   )
   assertEq(
@@ -128,9 +118,12 @@ jumpConfigs()
     true,
   )
   assertEq(jumpConfigText(p, "bastion", "/none", false).contains("Include"), false)
-  val read = ssh.SshConfig.parse(
-    jumpConfigText(p, "j1,j2", "/none", false)
-  ).ok.get.host("fettle-target").ok.get
+  val read = ssh.SshConfig.parse(jumpConfigText(
+    p,
+    "j1,j2",
+    "/none",
+    false,
+  )).ok.get.host("fettle-target").ok.get
   assertEq(read.hostName, "10.1.1.1")
   assertEq(read.user, "deploy")
   assertEq(read.proxyJump, Some("j1,j2"))

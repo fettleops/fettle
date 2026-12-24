@@ -37,9 +37,11 @@ reachOf(
     inProject: (string) -> string = f -> f,
 ) -> Result[Reach, string]
   val (address, settings) = Evaluator(files, _ -> None, [], _ -> Unopened).connectionOf(name)?
-  val secretText = (v: Value) -> reveal(v, vault, inProject).map(
-    t -> t.stripSuffix("\n")
-  ).mapErr(e -> s"host `$name`: $e")
+  val secretText = (v: Value) -> reveal(
+    v,
+    vault,
+    inProject,
+  ).map(t -> t.stripSuffix("\n")).mapErr(e -> s"host `$name`: $e")
   var target = address match
     StrV(a) if a.nonEmpty -> SshTarget(a)
     _ -> return Err(s"the address of host `$name` is not a host name")
@@ -64,12 +66,10 @@ reachOf(
           _ -> -1
         val size = number("size")
         val most = number("maxFailures")
-        if size < 1 then return Err(
-          s"host `$name`: a rollout's batches hold at least 1 host, not $size"
-        )
-        if most < 0 then return Err(
-          s"host `$name`: a rollout's `maxFailures` is a number of hosts from 0, not $most"
-        )
+        if size < 1
+          return Err(s"host `$name`: a rollout's batches hold at least 1 host, not $size")
+        if most < 0
+          return Err(s"host `$name`: a rollout's `maxFailures` is a number of hosts from 0, not $most")
         rollout = Rollout(int(size), Some(int(most)))
       ("rollout", VariantV(_, "AllAtOnce", _)) -> rollout = Rollout()
       ("become", VariantV(_, variant, fields)) ->
@@ -118,14 +118,13 @@ adHoc(spec: string) -> Result[SshTarget, string]
   else
     val colon = rest.indexOf(':')
     if colon >= 0
-      if rest.lastIndexOf(':') != colon then return Err(
-        s"`$spec`: write an IPv6 address in brackets, `[address]:port`"
-      )
+      if rest.lastIndexOf(':') != colon
+        return Err(s"`$spec`: write an IPv6 address in brackets, `[address]:port`")
       host = rest.slice(0, colon)
       portText = Some(rest.slice(colon + 1, rest.byteLength))
   if host.isEmpty then return Err(s"`$spec` names no host")
   val port = portText match
-    Some(t) -> t.toIntOption() match
+    Some(t) -> t.toIntOption match
       Some(p) if 1 <= p <= 65535 -> Some(p)
       _ -> return Err(s"`$spec`: `$t` is not a TCP port")
     None -> None
@@ -142,18 +141,16 @@ data Term(name: string, exclude: bool, word: string)
 selectionTerms(words: Vector[string]) -> Result[Vector[Term], string]
   val out = Buffer[Term]()
   for word in words
-    if word.isEmpty or word.endsWith(",") or word.endsWith(":") then return Err(
-      s"fettle: `$word` names an empty host or group"
-    )
+    if word.isEmpty or word.endsWith(",") or word.endsWith(":")
+      return Err(s"fettle: `$word` names an empty host or group")
     for item in word.split(',')
       var first = true
       for piece in item.split(':')
         val exclude = piece.startsWith("!")
         val name = if exclude then piece.drop(1) else piece
         if name.isEmpty then return Err(s"fettle: `$word` names an empty host or group")
-        if not first and not exclude then return Err(
-          s"fettle: `$word`: what follows `:` is an exclusion, `:!$name`; a list is written with commas, `,$name`"
-        )
+        if not first and not exclude
+          return Err(s"fettle: `$word`: what follows `:` is an exclusion, `:!$name`; a list is written with commas, `,$name`")
         out += Term(name, exclude, word)
         first = false
   Ok(out.toVector)
@@ -179,19 +176,16 @@ selectedHosts(
         if not chosen.contains(h) then chosen += h
   val includes = terms.filter(t -> not t.exclude)
   if terms.isEmpty then return Err("fettle: no host or group is named")
-  if includes.isEmpty then return Err(
-    s"fettle: `${terms(0).word}` only excludes: name the hosts or groups to take `${terms(0).name}` out of, `all` for every host"
-  )
+  if includes.isEmpty
+    return Err(s"fettle: `${terms(0).word}` only excludes: name the hosts or groups to take `${terms(0).name}` out of, `all` for every host")
   val empty = if includes.length == 1 then "the group is empty" else "the groups are empty"
-  if chosen.isEmpty then return Err(
-    s"fettle: `${includes.map(t -> t.name).mkString(",")}` selects no host: $empty"
-  )
+  if chosen.isEmpty
+    return Err(s"fettle: `${includes.map(t -> t.name).mkString(",")}` selects no host: $empty")
   val excluded = Buffer[string]()
   for t in terms
     if t.exclude
       for h in membersOf(t).getOrElse([])
         if not excluded.contains(h) then excluded += h
-      if not chosen.exists(h -> not excluded.contains(h)) then return Err(
-        s"fettle: `${t.word}` selects no host: `!${t.name}` excludes the last of them"
-      )
+      if not chosen.exists(h -> not excluded.contains(h))
+        return Err(s"fettle: `${t.word}` selects no host: `!${t.name}` excludes the last of them")
   Ok(hosts.filter(h -> chosen.contains(h) and not excluded.contains(h)))

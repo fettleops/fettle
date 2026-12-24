@@ -92,9 +92,8 @@ private class Converter(val fn: string)
     CommandV(_, _, _, _) -> refuse("E0271", s"`$fn` cannot write a command")
     _ -> refuse("E0271", s"`$fn` cannot write a resource reference")
 
-  private fields(fs: List[(string, Value)]) -> List[(DKey, Datum)] = fs.map(
-    (k, x) -> (DKey(k, false), datum(x))
-  )
+  private fields(fs: List[(string, Value)]) -> List[(DKey, Datum)] =
+    fs.map((k, x) -> (DKey(k, false), datum(x)))
 
   private keyOf(k: Value) -> DKey = k match
     IntV(n) -> DKey(s"$n", true)
@@ -178,9 +177,8 @@ yamlString(t: string) -> string
   val chars = t.charIterator().toVector
   val plain = chars.nonEmpty
     and (letter(chars(0)) or chars(0) == '_' or chars(0) == '/')
-    and chars.forall(
-      c -> letter(c) or digit(c) or c == '_' or c == '.' or c == '/' or c == '-' or c == ' '
-    )
+    and chars.forall(c ->
+      letter(c) or digit(c) or c == '_' or c == '.' or c == '/' or c == '-' or c == ' ')
     and chars(chars.length - 1) != ' '
     and not yamlWords.contains(t.toLower)
   if plain then return t
@@ -264,21 +262,26 @@ private class TomlWriter()
     DBool(b) -> s"$b"
     DNone ->
       if refusal.isEmpty
-        refusal = Some(
-          Refusal("E0272", "`toToml` cannot write `none` in a list, as TOML has no null")
-        )
+        refusal = Some(Refusal(
+          "E0272",
+          "`toToml` cannot write `none` in a list, as TOML has no null",
+        ))
       "\"\""
     DList(xs) -> s"[${xs.map(i -> inline(i)).mkString(", ")}]"
     DTable(es) ->
       val kept = es.filter((_, v) -> v != DNone)
-      if kept.isEmpty then "{}" else s"{ ${kept.map((k, v) -> s"${tomlKey(k.text)} = ${inline(v)}").mkString(", ")} }"
+      if kept.isEmpty
+        "{}"
+      else
+        s"{ ${kept.map((k, v) -> s"${tomlKey(k.text)} = ${inline(v)}").mkString(", ")} }"
 
 // `k` as a TOML key: bare when it is ASCII letters, digits, `_` and `-`, quoted otherwise.
 private tomlKey(k: string) -> string
   val chars = k.charIterator().toVector
-  if chars.nonEmpty and chars.forall(
-    c -> letter(c) or digit(c) or c == '_' or c == '-'
-  ) then k else tomlString(k)
+  if chars.nonEmpty and chars.forall(c -> letter(c) or digit(c) or c == '_' or c == '-')
+    k
+  else
+    tomlString(k)
 
 // `t` as a TOML basic string: the quote, the backslash and every control character escaped.
 tomlString(t: string) -> string
@@ -319,12 +322,10 @@ private iniOf(entries: List[(DKey, Datum)]) -> Result[string, Refusal]
       DTable(es) ->
         val name = k.text
         if name.isEmpty or name.contains("]") or lineBreak(name)
-          return Err(
-            Refusal(
-              "E0274",
-              s"`toIni` cannot write the section name ${tomlString(name)}: a section name is not empty and has no `]` and no line break",
-            )
-          )
+          return Err(Refusal(
+            "E0274",
+            s"`toIni` cannot write the section name ${tomlString(name)}: a section name is not empty and has no `]` and no line break",
+          ))
         if wrote then out.write("\n")
         out.write(s"[$name]\n")
         wrote = true
@@ -338,37 +339,32 @@ private iniOf(entries: List[(DKey, Datum)]) -> Result[string, Refusal]
 
 private iniLine(k: string, x: Datum) -> Result[string, Refusal]
   if (k.isEmpty
-      or k.contains(
-        "="
-      )
+      or k.contains("=")
       or lineBreak(k)
       or k.startsWith("[")
       or k.startsWith(";")
       or k.startsWith("#")
       or k.trim != k)
-    return Err(
-      Refusal(
-        "E0274",
-        s"`toIni` cannot write the key ${tomlString(k)}: a key is not empty, has no `=`, no line break and no space at either end, and does not begin with `[`, `;` or `#`",
-      )
-    )
+    return Err(Refusal(
+      "E0274",
+      s"`toIni` cannot write the key ${tomlString(k)}: a key is not empty, has no `=`, no line break and no space at either end, and does not begin with `[`, `;` or `#`",
+    ))
   val value = x match
     DStr(t) -> Some(t)
     DInt(n) -> Some(s"$n")
     DBool(b) -> Some(s"$b")
     _ -> None
   value match
-    None -> Err(
-      Refusal("E0272", s"`toIni` writes plain values, and the key `$k` holds a list or a table")
-    )
+    None -> Err(Refusal(
+      "E0272",
+      s"`toIni` writes plain values, and the key `$k` holds a list or a table",
+    ))
     Some(v) ->
       if lineBreak(v)
-        Err(
-          Refusal(
-            "E0274",
-            s"`toIni` cannot write a line break in a value, and the key `$k`'s value holds one",
-          )
-        )
+        Err(Refusal(
+          "E0274",
+          s"`toIni` cannot write a line break in a value, and the key `$k`'s value holds one",
+        ))
       else Ok(s"$k = $v\n")
 
 private lineBreak(t: string) -> bool = t.contains("\n") or t.contains("\r")

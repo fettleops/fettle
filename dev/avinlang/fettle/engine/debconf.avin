@@ -61,9 +61,8 @@ private debconfHost(ctx: Context) -> Result[unit, string]
     Some(x) -> x
     None -> return Err("the host's facts are not known")
   if f.distro == "Debian" or f.distro == "Ubuntu" then Ok(())
-  else Err(
-    s"a `debconf` answer is for Debian and Ubuntu, whose packages ask their questions through debconf; this host is ${f.distro}"
-  )
+  else
+    Err(s"a `debconf` answer is for Debian and Ubuntu, whose packages ask their questions through debconf; this host is ${f.distro}")
 
 // The probe of the question `question` (a shell word), read from the file `file` of debconf's
 // database under `root`, the answer printed only when `show`.
@@ -110,27 +109,27 @@ class DebconfProvider(val root: string = ""): Provider
     val a = answerOf(node, ctx, true)?
     val shown = if a.hidden then "(secret)" else s"\"${a.value}\""
     p.value("found") match
-      "unreadable" -> Err(
-        "debconf's database cannot be read, so the answer cannot be compared: a `password` question's answer is readable by root only (`become`)"
-      )
+      "unreadable" -> Err("debconf's database cannot be read, so the answer cannot be compared: a `password` question's answer is readable by root only (`become`)")
       "yes" if p.value("sha") == sha256Hex(a.value) -> Ok(Delta(InSync, "", [], None, p))
       "yes" ->
         val before = if a.hidden then "(secret)" else s"\"${p.value("value")}\""
-        Ok(
-          Delta(Modify, s"value: $before -> $shown", [FieldChange("value", before, shown)], None, p)
-        )
+        Ok(Delta(
+          Modify,
+          s"value: $before -> $shown",
+          [FieldChange("value", before, shown)],
+          None,
+          p,
+        ))
       _ -> Ok(Delta(Create, s"set ${a.kind} $shown", [], None, p))
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
     val a = answerOf(node, ctx, true)?
     val shown = if a.hidden then "(secret)" else a.value
-    Ok(
-      [
-        Step(
-          "set -e\ndebconf-set-selections\n",
-          debconfLine(a).utf8,
-          s"debconf-set-selections (${a.owner} ${a.question} ${a.kind} $shown)",
-          a.hidden,
-        ),
-      ]
-    )
+    Ok([
+      Step(
+        "set -e\ndebconf-set-selections\n",
+        debconfLine(a).utf8,
+        s"debconf-set-selections (${a.owner} ${a.question} ${a.kind} $shown)",
+        a.hidden,
+      ),
+    ])

@@ -29,13 +29,9 @@ class MarkProvider(val dir: string, val isSteady: bool): Provider
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     val t = sq(node.id.title)
-    Ok(
-      [
-        Shell(
-          s"cd ${sq(dir)}; echo $t >>probed; ${shellOf(node, "asks")}\ncat $t 2>/dev/null || echo none"
-        ),
-      ]
-    )
+    Ok([
+      Shell(s"cd ${sq(dir)}; echo $t >>probed; ${shellOf(node, "asks")}\ncat $t 2>/dev/null || echo none"),
+    ])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs(0).stdout.contains("refused") then return Err("the probe was refused")
@@ -214,14 +210,12 @@ growth()
 @test("a step drops every answer held: what it broke is found and put right", timeout: 300)
 stepDrops()
   val dir = marked("ahead-step", ["b", "c", "d"])
-  val g = graphOf(
-    [
-      mark("a", [("also", StrV("echo bad >c"))]),
-      mark("b"),
-      mark("c", [("also", StrV("echo bad >d"))]),
-      mark("d"),
-    ]
-  )
+  val g = graphOf([
+    mark("a", [("also", StrV("echo bad >c"))]),
+    mark("b"),
+    mark("c", [("also", StrV("echo bad >d"))]),
+    mark("d"),
+  ])
   val r = runOf(dir, g)
   // `d` was probed as declared in the script that probed `b` and `c`, before `c`'s step undid it.
   assertEq(r.probed, "a b c d c d d")
@@ -265,27 +259,23 @@ plannedAction()
 @test("a failed resource drops every answer held, its step having run or not", timeout: 300)
 failureDrops()
   val dir = marked("ahead-failed", ["b", "c", "d"])
-  val g = graphOf(
-    [
-      mark("a", [("also", StrV("echo bad >b"))]),
-      mark("b", [("also", StrV("echo bad >c; exit 3"))]),
-      mark("c"),
-      mark("d"),
-    ]
-  )
+  val g = graphOf([
+    mark("a", [("also", StrV("echo bad >b"))]),
+    mark("b", [("also", StrV("echo bad >c; exit 3"))]),
+    mark("c"),
+    mark("d"),
+  ])
   val r = runOf(dir, g)
   assertEq(r.outcomes, "changed failed changed ok")
   assertEq(textAt(s"$dir/c"), "ok\n")
   _ = fs.removeDirAll(dir)
   // `b`'s probe is refused once `a` has changed, so `b` fails with no step run.
   val dir2 = marked("ahead-refused", ["b", "c"])
-  val g2 = graphOf(
-    [
-      mark("a", [("also", StrV("touch no"))]),
-      mark("b", [("asks", StrV("[ ! -e no ] || echo refused"))]),
-      mark("c"),
-    ]
-  )
+  val g2 = graphOf([
+    mark("a", [("also", StrV("touch no"))]),
+    mark("b", [("asks", StrV("[ ! -e no ] || echo refused"))]),
+    mark("c"),
+  ])
   val r2 = runOf(dir2, g2)
   assertEq(r2.outcomes, "changed failed ok")
   assertEq(r2.probed, "a b c c")
@@ -297,19 +287,17 @@ commandDrops()
   put(dir, "made", "x")
   val d = sq(dir)
   // `a`'s step removes what the command `creates`, so the command runs though the plan said not.
-  val g = graphOf(
-    [
-      mark("a", [("also", StrV("rm made"))]),
-      node(
-        "command",
-        "make",
-        2,
-        [("run", shc(s"cd $d; touch made; echo bad >b")), ("creates", PathV(s"$dir/made"))],
-      ),
-      mark("b"),
-      mark("c"),
-    ]
-  )
+  val g = graphOf([
+    mark("a", [("also", StrV("rm made"))]),
+    node(
+      "command",
+      "make",
+      2,
+      [("run", shc(s"cd $d; touch made; echo bad >b")), ("creates", PathV(s"$dir/made"))],
+    ),
+    mark("b"),
+    mark("c"),
+  ])
   val r = runOf(dir, g)
   assertEq(r.outcomes, "changed changed changed ok")
   assertEq(textAt(s"$dir/b"), "ok\n")
@@ -416,15 +404,13 @@ waitEnds()
 hangs()
   val dir = marked("ahead-hang", ["b", "c", "d", "e"])
   // `c`'s probe hangs the first time it runs once `a` has changed.
-  val g = graphOf(
-    [
-      mark("a", [("also", StrV("touch stuck; echo bad >b"))]),
-      mark("b"),
-      mark("c", [("asks", StrV("if [ -e stuck ]; then rm stuck; sleep 150; fi"))]),
-      mark("d"),
-      mark("e"),
-    ]
-  )
+  val g = graphOf([
+    mark("a", [("also", StrV("touch stuck; echo bad >b"))]),
+    mark("b"),
+    mark("c", [("asks", StrV("if [ -e stuck ]; then rm stuck; sleep 150; fi"))]),
+    mark("d"),
+    mark("e"),
+  ])
   val began = time.monotonic()
   val r = runOf(dir, g, seconds = 15)
   assertEq((time.monotonic() - began).toMillis < 140000, true)
@@ -435,15 +421,13 @@ hangs()
 @test("a probe that hung ahead of its turn is not run ahead again in the run", timeout: 300)
 hangsOnce()
   val dir = marked("ahead-hang-once", ["b", "c", "d"])
-  val g = graphOf(
-    [
-      mark("a", [("also", StrV("touch stuck; echo bad >b"))]),
-      mark("b"),
-      mark("x"),
-      mark("c"),
-      mark("d", [("asks", StrV("if [ -e stuck ]; then rm stuck; sleep 150; fi"))]),
-    ]
-  )
+  val g = graphOf([
+    mark("a", [("also", StrV("touch stuck; echo bad >b"))]),
+    mark("b"),
+    mark("x"),
+    mark("c"),
+    mark("d", [("asks", StrV("if [ -e stuck ]; then rm stuck; sleep 150; fi"))]),
+  ])
   put(dir, "x", "ok")
   val r = runOf(dir, g, seconds = 15)
   assertEq(r.outcomes, "changed changed ok ok ok")
@@ -455,14 +439,12 @@ hangsOnce()
 @test("a probe that fails ahead of its turn fails only its own resource, at its turn", timeout: 300)
 failsAhead()
   val dir = marked("ahead-fails", ["b", "c", "d"])
-  val g = graphOf(
-    [
-      mark("a", [("also", StrV("touch no"))]),
-      mark("b"),
-      mark("c", [("asks", StrV("[ ! -e no ] || echo refused"))]),
-      mark("d"),
-    ]
-  )
+  val g = graphOf([
+    mark("a", [("also", StrV("touch no"))]),
+    mark("b"),
+    mark("c", [("asks", StrV("[ ! -e no ] || echo refused"))]),
+    mark("d"),
+  ])
   val r = runOf(dir, g)
   assertEq(r.outcomes, "changed ok failed ok")
   assertEq(
@@ -522,7 +504,8 @@ parallelHosts()
         k -> alsoWhen(
           k == h + 1,
           s"echo bad >m${k + 1}",
-        ) ++ alsoWhen(k == 0, s"echo bad >m${h + 1}"),
+        )
+          ++ alsoWhen(k == 0, s"echo bad >m${h + 1}"),
       )
       val r = runOf(dir, g)
       val whole = titles(12, k -> textAt(s"$dir/m$k") != "ok\n").isEmpty

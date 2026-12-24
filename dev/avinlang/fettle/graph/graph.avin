@@ -114,9 +114,8 @@ impl Graph
 
   // The last of the `late` sources of the triggers on the resource at `target`, after which their
   // actions run again; -1 when it has none.
-  lateAfter(target: int) -> int = triggers.filter(t -> t.target == target).flatMap(
-    t -> t.sources.filter(s -> late(target, s)).toVector
-  ).maxOption.getOrElse(-1)
+  lateAfter(target: int) -> int = triggers.filter(t -> t.target == target).flatMap(t ->
+    t.sources.filter(s -> late(target, s)).toVector).maxOption.getOrElse(-1)
 
   // The resource `e` makes run first.
   earlier(e: Edge) -> int = if reversed(e) then e.to else e.from
@@ -171,7 +170,8 @@ impl Why
     Needs -> "its probe needs that service running"
     Answers -> "it answers a question the package asks"
     Holds -> "an upgrade comes after the packages held from it"
-    Barrier -> "a block comes after what is declared before it, and before what is declared after it"
+    Barrier ->
+      "a block comes after what is declared before it, and before what is declared after it"
 
 // The graph as `fettle graph` prints it: one line per resource in order, one of a `once` block
 // saying so, its fields indented under it, then the edges and the triggers, each naming the resource
@@ -244,9 +244,8 @@ class GraphBuilder
   // Makes the resource at `i` one of every open `try`.
   private inTries(i: int) -> int
     for k in openTries
-      if not tries(k).members.contains(i) then tries(k) = tries(k) with {
-        members = tries(k).members ++ [i],
-      }
+      if not tries(k).members.contains(i)
+        tries(k) = tries(k) with {members = tries(k).members ++ [i]}
     i
 
   // Adds a resource, merging it with an identical earlier declaration of the same identity; one
@@ -262,9 +261,8 @@ class GraphBuilder
             s"`${node.id.shown}` is declared twice with different fields",
             node.span,
             s"differs in ${differing.mkString(", ")}",
-            differing.map(
-              f -> s"`$f`: ${shownField(earlier, f)} there, ${shownField(node, f)} here"
-            ),
+            differing.map(f ->
+              s"`$f`: ${shownField(earlier, f)} there, ${shownField(node, f)} here"),
             "declare it once, or make both declarations agree",
             false,
             [(earlier.span, "first declared here")],
@@ -346,12 +344,8 @@ class GraphBuilder
       for n in nodes
         val stops = n.field("running") == Some(BoolV(false))
           or n.field("masked") == Some(BoolV(true))
-        if n.id.kind == "service" and n.id.title == title and not stops and not after(i) then order(
-          i,
-          to,
-          Needs,
-          span,
-        )
+        if n.id.kind == "service" and n.id.title == title and not stops and not after(i)
+          order(i, to, Needs, span)
         i += 1
     needed.clear()
 
@@ -396,43 +390,39 @@ class GraphBuilder
       root.field("source") match
         Some(PathV(source)) -> list(source) match
           Ok(entries) -> for entry in entries
-            val path = if root.id.title == "/" then s"/${entry.rel}" else s"${root.id.title}/${entry.rel}"
+            val path =
+              if root.id.title == "/" then s"/${entry.rel}" else s"${root.id.title}/${entry.rel}"
             if not standsElsewhere(path, root.id.title, claimed)
               fresh += add(copied(root, s"$source/${entry.rel}", path, entry))
           Err(_) -> ()
         _ -> ()
       if root.field("recurse") == Some(BoolV(true))
-        val given = ["owner", "group", "mode", "fileMode", "timeout", "mayFail"].flatMap(
-          f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
-        )
-        val handed = add(
-          Node(
-            ResourceId("recurse", root.id.title),
-            given.toList,
-            root.span,
-            root.user,
-            root.id.title,
-            root.calls,
-            root.once,
-          )
-        )
+        val given = [
+          "owner", "group", "mode", "fileMode", "timeout", "mayFail"
+        ].flatMap(f -> root.field(f).map(v -> [(f, v)]).getOrElse([]))
+        val handed = add(Node(
+          ResourceId("recurse", root.id.title),
+          given.toList,
+          root.span,
+          root.user,
+          root.id.title,
+          root.calls,
+          root.once,
+        ))
         order(k, handed, Recurses, root.span)
         fresh += handed
       if root.field("purge") == Some(BoolV(true))
-        val policy = ["timeout", "mayFail"].flatMap(
-          f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
-        )
-        val purge = add(
-          Node(
-            ResourceId("purge", root.id.title),
-            policy.toList,
-            root.span,
-            root.user,
-            root.id.title,
-            root.calls,
-            root.once,
-          )
-        )
+        val policy = ["timeout", "mayFail"].flatMap(f ->
+          root.field(f).map(v -> [(f, v)]).getOrElse([]))
+        val purge = add(Node(
+          ResourceId("purge", root.id.title),
+          policy.toList,
+          root.span,
+          root.user,
+          root.id.title,
+          root.calls,
+          root.once,
+        ))
         order(k, purge, Purges, root.span)
         fresh += purge
       if fresh.isEmpty then continue
@@ -440,9 +430,8 @@ class GraphBuilder
       for b in 0..<tries.length
         if tries(b).members.contains(k)
           // A purge runs last on the host, after every block (decision 365).
-          val more = fresh.filter(
-            m -> nodes(m).id.kind != "purge" and not tries(b).members.contains(m)
-          ).toVector
+          val more = fresh.filter(m ->
+            nodes(m).id.kind != "purge" and not tries(b).members.contains(m)).toVector
           tries(b) = tries(b) with {members = tries(b).members ++ more}
       for e in edges.toVector
         if e.from == k and followsTree(e.why) and not fresh.contains(e.to)
@@ -463,14 +452,9 @@ class GraphBuilder
   private copied(root: Node, source: string, path: string, entry: TreeEntry) -> Node
     val mode = root.field(if entry.dir then "mode" else "fileMode").getOrElse(ModeV(entry.mode))
     val shared = ["owner", "group"].flatMap(f -> root.field(f).map(v -> [(f, v)]).getOrElse([]))
-    val policy = ["timeout", "mayFail"].flatMap(
-      f -> root.field(f).map(v -> [(f, v)]).getOrElse([])
-    )
-    val fields = (
-      if entry.dir then shared ++ [("mode", mode)] ++ policy else [
-        ("source", PathV(source)),
-      ] ++ shared ++ [("mode", mode)] ++ policy
-    ).toList
+    val policy = ["timeout", "mayFail"].flatMap(f -> root.field(f).map(v -> [(f, v)]).getOrElse([]))
+    val fields = (if entry.dir then shared ++ [("mode", mode)] ++ policy
+      else [("source", PathV(source))] ++ shared ++ [("mode", mode)] ++ policy).toList
     val kind = if entry.dir then "directory" else "file"
     Node(
       identityOf(kind, path, fields),
@@ -524,9 +508,8 @@ class GraphBuilder
     Graph(
       order.map(k -> nodes(k)).toVector,
       edges.map(e -> Edge(position(e.from), position(e.to), e.why, e.span)).toVector,
-      triggers.map(
-        t -> TriggerEdge(t.sources.map(s -> position(s)), position(t.target), t.action, t.span)
-      ).toVector,
+      triggers.map(t ->
+        TriggerEdge(t.sources.map(s -> position(s)), position(t.target), t.action, t.span)).toVector,
       tries.map(b -> b with {members = b.members.map(m -> position(m)).sorted}).toVector,
     )
 
@@ -541,9 +524,8 @@ class GraphBuilder
       val node = nodes(k)
       if node.id.kind != "gitCheckout" or removal(node) then continue
       val home = node.field("owner") match
-        Some(StrV(o)) -> find(
-          ResourceId("user", o)
-        ).map(i -> homeOf(nodes(i))).getOrElse(usualHome(o))
+        Some(StrV(o)) ->
+          find(ResourceId("user", o)).map(i -> homeOf(nodes(i))).getOrElse(usualHome(o))
         _ -> usualHome("root")
       val after = reachedFrom(k)
       val server = node.field("repo") match
@@ -561,9 +543,7 @@ class GraphBuilder
               node.id.title,
             ))
           order(j, k, Credential, node.span)
-        else if n.id.kind == "knownHost" and not removal(n) and not after(j) and server.isDefined and server == Some(
-          knownHostName(n.id.title, intField(n, "port").getOrElse(22))
-        )
+        else if n.id.kind == "knownHost" and not removal(n) and not after(j) and server.isDefined and server == Some(knownHostName(n.id.title, intField(n, "port").getOrElse(22)))
           order(j, k, Credential, node.span)
 
   // Orders each directory's `recurse` after every resource that puts something in that directory, so
@@ -576,12 +556,8 @@ class GraphBuilder
       val after = reachedFrom(t)
       for k in 0..<nodes.length
         val n = nodes(k)
-        if not after(k) and not removal(n) and putsIn(n, top.id.title) then order(
-          k,
-          t,
-          Held,
-          top.span,
-        )
+        if not after(k) and not removal(n) and putsIn(n, top.id.title)
+          order(k, t, Held, top.span)
 
   // For each resource, whether it is the one at `start` or ordered after it, at any remove.
   private reachedFrom(start: int) -> Buffer[bool]
@@ -614,9 +590,8 @@ class GraphBuilder
     for k in forward
       at(k) = p
       p += 1
-    val runs = edges.map(
-      e -> if removal(nodes(e.from)) then Edge(e.to, e.from, e.why, e.span) else e
-    ).toVector
+    val runs = edges.map(e ->
+      if removal(nodes(e.from)) then Edge(e.to, e.from, e.why, e.span) else e).toVector
     val rank = (k: int) ->
       if nodes(k).id.kind == "purge" then 3 * n - 1 - at(k)
       elif removal(nodes(k)) then 2 * n - 1 - at(k)
@@ -722,9 +697,8 @@ class GraphBuilder
     order.toVector
 
   // How a cycle report shows the edge `e`.
-  private cycleLink(
-      e: Edge
-  ) -> string = s"`${nodes(e.to).id.shown}` after `${nodes(e.from).id.shown}`: ${e.why.shown}"
+  private cycleLink(e: Edge) -> string =
+    s"`${nodes(e.to).id.shown}` after `${nodes(e.from).id.shown}`: ${e.why.shown}"
 
   // Reports one cycle among the resources not placed: each edge of `edges` with why it exists, the
   // first at the diagnostic's own span and the others as its secondary spans, so no line is shown
@@ -863,7 +837,10 @@ class GraphBuilder
                 node.span,
                 "the same path",
                 [],
-                if owner == "file" then s"put $theWhat in the file's content, or leave the file's content undeclared" else "a path is one of them",
+                if owner
+                  == "file"
+                  then s"put $theWhat in the file's content, or leave the file's content undeclared"
+                else "a path is one of them",
                 false,
                 [(nodes(i).span, s"`${nodes(i).id.shown}` declared here")],
               )
@@ -958,9 +935,8 @@ class GraphBuilder
           node.span,
         )
         "npmPackage" -> ()
-        _ if files.contains(title) and (
-          editsLines(other.id.kind) or pathKinds.contains(other.id.kind)
-        ) ->
+        _ if files.contains(title) and (editsLines(other.id.kind)
+            or pathKinds.contains(other.id.kind)) ->
           order(j, k, Listed, node.span)
         "gitCheckout" | "archive" if node.id.kind != "npmPackage" ->
           val made = if other.id.kind == "archive" then unpacked.getOrElse(title) else title
@@ -1161,9 +1137,8 @@ private standsElsewhere(path: string, top: string, claimed: Table[string, Node])
 within(path: string, dir: string) -> bool = path == dir or below(path, dir)
 
 // Whether `path` is below `dir`.
-below(path: string, dir: string) -> bool = path != dir and path.startsWith(
-  if dir == "/" then "/" else dir + "/"
-)
+below(path: string, dir: string) -> bool =
+  path != dir and path.startsWith(if dir == "/" then "/" else dir + "/")
 
 // The home directory a new user `name` gets when none is declared.
 usualHome(name: string) -> string = if name == "root" then "/root" else s"/home/$name"
@@ -1200,15 +1175,13 @@ repoServer(repo: string) -> Option[string]
         if close < 0 then return None
         val host = place.slice(1, close)
         val after = place.slice(close + 1, place.byteLength)
-        val port = if after.startsWith(":") then after.drop(1).toLongOption() else Some(22)
+        val port = if after.startsWith(":") then after.drop(1).toLongOption else Some(22)
         return port.map(n -> knownHostName(host.toLower, n))
       val colon = place.lastIndexOf(":")
-      if colon < 0 then return if place.isEmpty then None else Some(
-        knownHostName(place.toLower, 22)
-      )
-      place.slice(colon + 1, place.byteLength).toLongOption().map(
-        n -> knownHostName(place.slice(0, colon).toLower, n)
-      )
+      if colon < 0
+        return if place.isEmpty then None else Some(knownHostName(place.toLower, 22))
+      place.slice(colon + 1, place.byteLength).toLongOption.map(n ->
+        knownHostName(place.slice(0, colon).toLower, n))
     None ->
       if repo.contains("://") or repo.startsWith("/") then return None
       val colon = repo.indexOf(":")
@@ -1242,16 +1215,16 @@ pathField(n: Node, name: string) -> Option[string] = n.field(name) match
 private putsIn(n: Node, top: string) -> bool
   val held = (f: string) -> pathField(n, f).exists(p -> below(p, top))
   n.id.kind match
-    "archive" -> below(n.id.title, top) or held("creates") or pathField(n, "into").exists(
-      p -> within(p, top) or within(top, p)
-    )
+    "archive" -> below(n.id.title, top) or held("creates") or pathField(n, "into").exists(p ->
+      within(p, top) or within(top, p))
     "command" -> held("creates")
     "user" -> held("home")
     "authorizedKey" -> held("path")
     "knownHost" -> n.field("user").isEmpty and below(systemKnownHosts, top)
-    k -> (
-      pathKinds.contains(k) or k == "gitCheckout" or k == "mount" or editsLines(k)
-    ) and below(n.id.title, top)
+    k -> (pathKinds.contains(k)
+      or k == "gitCheckout"
+      or k == "mount"
+      or editsLines(k)) and below(n.id.title, top)
 
 // Whether an edge out of a tree's directory, of the kind `why`, holds for every resource the tree
 // made too: one the program wrote (a reference, an `after`), not a known relationship.
@@ -1264,9 +1237,9 @@ private followsTree(why: Why) -> bool = why match
 // Whether the `file` `n` declares only attributes: present, with neither `content` nor `source`, so
 // its lines are not the program's and a `lineInFile` may edit them.
 private attributesOnly(n: Node) -> bool =
-  n.field("content").isEmpty and n.field("source").isEmpty and n.field("present") != Some(
-    BoolV(false)
-  )
+  n.field("content").isEmpty
+    and n.field("source").isEmpty
+    and n.field("present") != Some(BoolV(false))
 
 // The directory `path` is in, without a trailing slash: `/a` for `/a/b`, and the empty string for
 // `/a`.
@@ -1275,9 +1248,8 @@ private upOf(path: string) -> string
   if slash <= 0 then "" else path.slice(0, slash)
 
 // Whether `kind` edits some lines of a file whose other lines are not the program's.
-editsLines(
-    kind: string
-) -> bool = kind == "lineInFile" or kind == "blockInFile" or editsOnControl(kind)
+editsLines(kind: string) -> bool =
+  kind == "lineInFile" or kind == "blockInFile" or editsOnControl(kind)
 
 // Whether `kind` edits a file's text on the control machine, from the text the probe sends, rather
 // than with the host's `awk`: a `replaceInFile` (decision 239) or an `iniSetting` (decision 242).
@@ -1289,9 +1261,7 @@ editsOnControl(kind: string) -> bool = kind == "replaceInFile" or kind == "iniSe
 // `b`'s block. A pattern with none of the characters special to a POSIX extended regular expression
 // matches only the line it spells.
 private undoes(a: Node, b: Node) -> Option[(string, string)]
-  if a.id.kind != "lineInFile" or editsOnControl(b.id.kind) or b.field("present") == Some(
-    BoolV(false)
-  ) then
+  if a.id.kind != "lineInFile" or editsOnControl(b.id.kind) or b.field("present") == Some(BoolV(false)) then
     return None
   val line = a.field("line") match
     Some(StrV(l)) -> l
@@ -1302,18 +1272,15 @@ private undoes(a: Node, b: Node) -> Option[(string, string)]
   if b.id.kind == "lineInFile"
     return b.field("line") match
       Some(StrV(l)) if pattern == Some(l) ->
-        Some(
-          (
-            "replaces the line",
-            "give `replaces` a pattern that the other line does not match, or declare one line",
-          )
-        )
+        Some((
+          "replaces the line",
+          "give `replaces` a pattern that the other line does not match, or declare one line",
+        ))
       _ -> None
   val lines = blockAndMarkers(b)
   val help = "keep that line out of the block, or the `lineInFile` off it"
-  if a.field("present") == Some(BoolV(false)) and lines.contains(line) then return Some(
-    ("removes a line of the block", help)
-  )
+  if a.field("present") == Some(BoolV(false)) and lines.contains(line)
+    return Some(("removes a line of the block", help))
   pattern match
     Some(p) if lines.contains(p) and (p != line or a.field("present") == Some(BoolV(false))) ->
       Some(("replaces a line of the block", help))

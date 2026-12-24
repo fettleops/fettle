@@ -45,9 +45,7 @@ sourcesIn(dir: string, ext: string) -> string =
   "Types: deb\nURIs: https://dl.cloudsmith.io/public/caddy/stable/deb/debian\nSuites: any-version\nComponents: main\n"
     + s"Signed-By: $dir/apt/keyrings/caddy-stable.$ext\n"
 
-@test(
-  "a repository is written as a deb822 file with its fetched key, the index refreshed, then nothing to do"
-)
+@test("a repository is written as a deb822 file with its fetched key, the index refreshed, then nothing to do")
 repositoryCreated()
   val dir = keyHost("repo-create", armoredKey)
   val g = graphOf([caddyRepo(s"file://$dir/key", sha(armoredKey))])
@@ -93,9 +91,7 @@ keyMissing()
   assertEq(entriesOf(s"$dir/apt/keyrings"), "")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a key at an http URL is fetched by fettle and uploaded: the host runs no curl or wget, then nothing to do"
-)
+@test("a key at an http URL is fetched by fettle and uploaded: the host runs no curl or wget, then nothing to do")
 keyFetchedHere()
   val ks = keyServer(armoredKey)
   defer ks.server.shutdown()
@@ -134,9 +130,7 @@ keyFetchedRedirected()
   assertEq(logOf(dir), "apt-get update -o DPkg::Lock::Timeout=300\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a fetched key whose SHA-256 is not the pin is refused by fettle, naming both hashes, and nothing is written"
-)
+@test("a fetched key whose SHA-256 is not the pin is refused by fettle, naming both hashes, and nothing is written")
 fetchedKeyMismatch()
   val ks = keyServer(armoredKey)
   defer ks.server.shutdown()
@@ -160,9 +154,8 @@ fetchedKeyNotFound()
   defer ks.server.shutdown()
   val dir = noFetcherHost("repo-http-404", "")
   val e = stubEngine(dir, StubTransport(dir))
-  val a = e.apply(
-    stubPlan(e, graphOf([caddyRepo(s"${ks.base}/nokey", sha(armoredKey))]), "debian12")
-  )
+  val a =
+    e.apply(stubPlan(e, graphOf([caddyRepo(s"${ks.base}/nokey", sha(armoredKey))]), "debian12"))
   assertEq(outcomesOf(a), "failed")
   assertEq(
     whyFailed(a),
@@ -208,9 +201,7 @@ hostKeyCopied()
   assertEq(stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12").hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a key URL names a file on the host only as file:///, and a key is armored by its first 64 bytes"
-)
+@test("a key URL names a file on the host only as file:///, and a key is armored by its first 64 bytes")
 keyUrlsAndArmor()
   assertEq(hostKeyPath("file:///etc/apt/vendor.asc"), Some("/etc/apt/vendor.asc"))
   assertEq(hostKeyPath("https://download.docker.com/linux/debian/gpg"), None)
@@ -249,22 +240,18 @@ binaryKey()
   assertEq(stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12").hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a changed field rewrites the sources file without fetching the key again, its diff in the plan"
-)
+@test("a changed field rewrites the sources file without fetching the key again, its diff in the plan")
 sourcesChanged()
   val dir = keyHost("repo-sources", armoredKey)
   val e = stubEngine(dir, StubTransport(dir))
   _ = e.apply(stubPlan(e, graphOf([caddyRepo(s"file://$dir/key", sha(armoredKey))]), "debian12"))
-  val g = graphOf(
-    [
-      caddyRepo(
-        s"file://$dir/key",
-        sha(armoredKey),
-        [("architectures", ListV([StrV("amd64"), StrV("arm64")]))],
-      ),
-    ]
-  )
+  val g = graphOf([
+    caddyRepo(
+      s"file://$dir/key",
+      sha(armoredKey),
+      [("architectures", ListV([StrV("amd64"), StrV("arm64")]))],
+    ),
+  ])
   val t = StubTransport(dir)
   val e2 = stubEngine(dir, t)
   val p = stubPlan(e2, g, "debian12")
@@ -274,11 +261,7 @@ sourcesChanged()
   )
   assertEq(outcomesOf(e2.apply(p)), "changed")
   assert(not t.scripts.exists(s -> s.contains("curl")))
-  assert(
-    textAt(s"$dir/apt/sources.list.d/caddy-stable.sources").contains(
-      "Components: main\nArchitectures: amd64 arm64\nSigned-By: "
-    )
-  )
+  assert(textAt(s"$dir/apt/sources.list.d/caddy-stable.sources").contains("Components: main\nArchitectures: amd64 arm64\nSigned-By: "))
   assertEq(
     logOf(dir),
     "apt-get update -o DPkg::Lock::Timeout=300\napt-get update -o DPkg::Lock::Timeout=300\n",
@@ -318,20 +301,18 @@ twoRepositories()
   )
   val e = stubEngine(dir, StubTransport(dir))
   assertEq(
-    outcomesOf(
-      e.apply(
-        stubPlan(e, graphOf([caddyRepo(s"file://$dir/key", sha(armoredKey)), other]), "debian12")
-      )
-    ),
+    outcomesOf(e.apply(stubPlan(
+      e,
+      graphOf([caddyRepo(s"file://$dir/key", sha(armoredKey)), other]),
+      "debian12",
+    ))),
     "changed changed",
   )
   assertEq(logOf(dir), "apt-get update -o DPkg::Lock::Timeout=300\n")
   assertEq(entriesOf(s"$dir/apt/sources.list.d"), "caddy-stable.sources\nnodesource.sources\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a package comes after every apt repository, wherever it is declared, and installs after one refresh"
-)
+@test("a package comes after every apt repository, wherever it is declared, and installs after one refresh")
 packageAfterRepository()
   val b = GraphBuilder()
   b.add(node("package", "caddy", 1))
@@ -346,9 +327,8 @@ packageAfterRepository()
   assertEq(Repository.shown, "packages and upgrades come after package repositories")
   val dir = keyHost("repo-package", armoredKey)
   put(dir, "next/caddy", "2.9.1")
-  val ordered = graphOf(
-    [node("package", "caddy", 1), caddyRepo(s"file://$dir/key", sha(armoredKey))]
-  )
+  val ordered =
+    graphOf([node("package", "caddy", 1), caddyRepo(s"file://$dir/key", sha(armoredKey))])
   val e = stubEngine(dir, StubTransport(dir))
   val p = stubPlan(e, ordered, "debian12")
   // The index does not list caddy until the repository is added and refreshed (decision 232).
@@ -376,9 +356,12 @@ repositoryChecks()
       "Signed-By: /etc/apt/keyrings/caddy-stable.asc",
     ],
   )
-  val bad = (fields: List[(string, Value)]) -> aptRepoOf(
-    node("aptRepository", "r", 1, fields)
-  ).err.getOrElse("accepted")
+  val bad = (fields: List[(string, Value)]) -> aptRepoOf(node(
+    "aptRepository",
+    "r",
+    1,
+    fields,
+  )).err.getOrElse("accepted")
   val base: List[(string, Value)] = [
     ("uris", ListV([StrV("https://e.com/deb")])),
     ("suites", ListV([StrV("stable")])),
@@ -402,9 +385,8 @@ repositoryChecks()
     "an aptRepository with no `components` names each suite as an exact path ending in `/`",
   )
   assertEq(
-    bad(
-      ("suites", ListV([StrV("./")])) :: base.filter((k, _) -> k != "suites" and k != "components")
-    ),
+    bad(("suites", ListV([StrV("./")]))
+      :: base.filter((k, _) -> k != "suites" and k != "components")),
     "accepted",
   )
   val replaced = (f: string, v: Value) -> (f, v) :: base.filter((k, _) -> k != f)
@@ -452,7 +434,8 @@ caddyProgram()
     Err(m) -> fail(m)
   assertEq(
     planText(plan, dir),
-    "vps (debian 12, amd64)\n" + " + aptRepository caddy-stable https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n"
+    "vps (debian 12, amd64)\n"
+      + " + aptRepository caddy-stable https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n"
       + " + package caddy install (not in the repositories yet)\n"
       + " + file /etc/caddy/Caddyfile 3 lines (its directory /etc/caddy is to be made by `package caddy`)\n"
       + " ~ service caddy start, enable (not installed yet)\n"

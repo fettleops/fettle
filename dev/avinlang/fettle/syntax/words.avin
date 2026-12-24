@@ -81,7 +81,7 @@ private class HoleScan()
     context =
       if context == EscapedBare then Bare
       else if context == EscapedDouble then InDouble
-      else contextAfter(context, c.toString())
+      else contextAfter(context, c.toString)
 
 // The words of a `cmd"…"` form, which runs no shell. Its literal text splits at white space; a
 // stretch in single quotes is literal text, white space and all, with no escape inside it; each
@@ -109,7 +109,8 @@ private val shellHelp: string =
   "use `sh\"…\"` for pipes, redirections and expansion, or put the character in single quotes to pass it as it is"
 
 // A `$` of text is written `$$`, in single quotes as anywhere.
-private val dollarHelp: string = "use `sh\"…\"` for expansion, or write `'$$'`, in single quotes, to pass a `$` as it is"
+private val dollarHelp: string =
+  "use `sh\"…\"` for expansion, or write `'$$'`, in single quotes, to pass a `$` as it is"
 
 // The words `parts`, the text and interpolations of a `cmd"…"`, stand for, or why they cannot be
 // read: a shell character outside single quotes, a double quote, an unclosed single quote, or no
@@ -126,24 +127,20 @@ commandWords(parts: List[StrPart]) -> Result[List[CmdWord], CmdWordError]
       ExprP(x) -> splitter.hole(x)
       LineP(x, _, _) -> splitter.hole(x)
   if splitter.inQuote
-    return Err(
-      CmdWordError(
-        "E0286",
-        "a single quote in a command string is never closed",
-        "unclosed `'`",
-        "close it with another `'`; a single-quoted stretch is one word, white space and all",
-      )
-    )
+    return Err(CmdWordError(
+      "E0286",
+      "a single quote in a command string is never closed",
+      "unclosed `'`",
+      "close it with another `'`; a single-quoted stretch is one word, white space and all",
+    ))
   splitter.endWord()
   if splitter.words.isEmpty
-    return Err(
-      CmdWordError(
-        "E0284",
-        "a command string needs a program",
-        "no program",
-        "write the program first: `cmd\"ls -l\"`",
-      )
-    )
+    return Err(CmdWordError(
+      "E0284",
+      "a command string needs a program",
+      "no program",
+      "write the program first: `cmd\"ls -l\"`",
+    ))
   Ok(splitter.words.toList)
 
 private class WordSplitter()
@@ -176,23 +173,19 @@ private class WordSplitter()
       started = true
       quoted = true
     else if c == '"'
-      return Some(
-        CmdWordError(
-          "E0286",
-          "a double quote cannot stand in a command string, which runs no shell",
-          "`\"`",
-          "to pass a `\"` as it is, put it in single quotes, `'say \"hi\"'`; a word holding white space goes in single quotes too, or in an interpolation, which is always one word",
-        )
-      )
+      return Some(CmdWordError(
+        "E0286",
+        "a double quote cannot stand in a command string, which runs no shell",
+        "`\"`",
+        "to pass a `\"` as it is, put it in single quotes, `'say \"hi\"'`; a word holding white space goes in single quotes too, or in an interpolation, which is always one word",
+      ))
     else if shellSyntax.contains(s"$c")
-      return Some(
-        CmdWordError(
-          "E0285",
-          s"`$c` is shell syntax, but a command string runs no shell",
-          s"`$c`",
-          if c == '$' then dollarHelp else shellHelp,
-        )
-      )
+      return Some(CmdWordError(
+        "E0285",
+        s"`$c` is shell syntax, but a command string runs no shell",
+        s"`$c`",
+        if c == '$' then dollarHelp else shellHelp,
+      ))
     else
       text(c)
     None

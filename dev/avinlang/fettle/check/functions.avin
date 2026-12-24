@@ -76,7 +76,8 @@ fettleName(jinja: string) -> Option[string] = jinja match
 
 // Whether a value of type `t` has a text form: what `${…}` interpolates and `toString` writes.
 written(t: Ty) -> bool = t match
-  StrTy | IntTy | PathTy | BoolTy | ModeTy | DurationTy | SizeTy | VersionTy | ErrTy | NothingTy -> true
+  StrTy | IntTy | PathTy | BoolTy | ModeTy | DurationTy | SizeTy | VersionTy | ErrTy | NothingTy ->
+    true
   _ -> false
 
 // `n` in words for a count of arguments.
@@ -95,7 +96,7 @@ impl Ty
 // The int `text` writes, or why it writes none: an optional `+` or `-`, then decimal digits, and
 // nothing else, not even spaces, in a 64-bit int.
 intOf(text: string) -> Result[long, string]
-  text.toLongOption() match
+  text.toLongOption match
     Some(n) -> Ok(n)
     None ->
       val digits = if text.startsWith("-") or text.startsWith("+") then text.drop(1) else text
@@ -106,7 +107,7 @@ intOf(text: string) -> Result[long, string]
 // The pieces of `text` between the occurrences of `separator`, empty pieces kept; the empty
 // separator splits it into its characters, so the empty string has none.
 splitText(text: string, separator: string) -> List[string]
-  if separator.isEmpty then return text.charIterator().toVector.toList.map(c -> c.toString())
+  if separator.isEmpty then return text.charIterator().toVector.toList.map(c -> c.toString)
   text.split(separator).toList
 
 // The last name of `p`, as the shell's `basename` gives it: trailing slashes do not count, `/` is
@@ -177,9 +178,8 @@ quotedPattern(text: string) -> string = Regex.quote(text)
 // writes it: an empty line stays empty, so no line ends in blanks.
 indentText(text: string, margin: string) -> string
   val lines = text.split("\n").toList
-  lines.zipWithIndex.map(
-    (l, i) -> if i == 0 or l.isEmpty or l == "\r" then l else margin + l
-  ).mkString("\n")
+  lines.zipWithIndex.map((l, i) ->
+    if i == 0 or l.isEmpty or l == "\r" then l else margin + l).mkString("\n")
 
 // `text` as a comment in a file whose comments begin with `open` (decision 320). Without `close`,
 // each line is `open`, a space and the line, a blank line `open` alone, so no line ends in a blank.
@@ -218,9 +218,8 @@ val managedText: string =
 boolOf(text: string) -> Result[bool, string] = text.toLower match
   "true" | "yes" | "on" | "1" -> Ok(true)
   "false" | "no" | "off" | "0" -> Ok(false)
-  _ -> Err(
-    s"`toBool` reads `$text`, which is not a bool: `true`, `yes`, `on` or `1`, or `false`, `no`, `off` or `0`"
-  )
+  _ ->
+    Err(s"`toBool` reads `$text`, which is not a bool: `true`, `yes`, `on` or `1`, or `false`, `no`, `off` or `0`")
 
 // Whether `text` is an IPv4 address in dotted decimal (`version` 4) or an IPv6 address (6).
 isIpAddress(text: string, version: int) -> bool = IpAddress.parse(text) match
@@ -249,17 +248,16 @@ inNetworkOf(text: string, cidr: string) -> Result[bool, string]
 // The address and prefix length `cidr` writes, or why it writes none.
 private cidrOf(cidr: string) -> Result[(Vector[byte], int), string]
   val at = cidr.indexOf("/")
-  val shape = s"`$cidr` is not a network: an address, `/` and a prefix length, as `10.0.0.0/8` or `fd00::/8`"
+  val shape =
+    s"`$cidr` is not a network: an address, `/` and a prefix length, as `10.0.0.0/8` or `fd00::/8`"
   if at < 0 then return Err(shape)
   val a = IpAddress.parse(cidr.slice(0, at)) match
     Some(x) -> x
     None -> return Err(shape)
   val most = a.bytes().length * 8
-  cidr.slice(at + 1, cidr.byteLength).toIntOption() match
-    Some(n) if n >= 0 and n <= most and not cidr.slice(
-      at + 1,
-      cidr.byteLength,
-    ).startsWith("+") -> Ok((a.bytes(), n))
+  cidr.slice(at + 1, cidr.byteLength).toIntOption match
+    Some(n) if n >= 0 and n <= most and not cidr.slice(at + 1, cidr.byteLength).startsWith("+") ->
+      Ok((a.bytes(), n))
     _ -> Err(s"`$cidr` is not a network: its prefix length is 0 to $most")
 
 // `bytes` with every bit after the first `prefix` cleared.
@@ -273,13 +271,10 @@ private masked(bytes: Vector[byte], prefix: int) -> Vector[byte] = bytes.zipWith
 jsonValueOf(text: string) -> Result[Json, string]
   val doc = json.parse(text) match
     Ok(d) -> d
-    Err(e) -> return Err(
-      s"`fromJson` reads text that is not JSON: ${e.message} at line ${e.line}, column ${e.column}"
-    )
+    Err(e) ->
+      return Err(s"`fromJson` reads text that is not JSON: ${e.message} at line ${e.line}, column ${e.column}")
   if holdsReal(doc)
-    return Err(
-      "`fromJson` reads a number with a fraction or an exponent, and fettle's numbers are ints"
-    )
+    return Err("`fromJson` reads a number with a fraction or an exponent, and fettle's numbers are ints")
   Ok(doc)
 
 private holdsReal(j: Json) -> bool = j match

@@ -91,7 +91,8 @@ private moduleOut(state: string, load: string = "", options: string = "") -> Vec
 ]
 
 // A probe's state lines: `/proc/modules` readable, the kernel's modules there, `modprobe` installed.
-private val moduleReady: string = "proc=yes\nkernel=6.8.0\ntree=yes\nbuiltin=no\nmodprobe=yes\ndisabled=0\n"
+private val moduleReady: string =
+  "proc=yes\nkernel=6.8.0\ntree=yes\nbuiltin=no\nmodprobe=yes\ndisabled=0\n"
 
 private moduleNeeds(n: Node, out: Vector[Output]) -> string =
   planned(deltaOf(KernelModuleProvider(), n, out, contextOn("debian12", graphOf([n]))))
@@ -124,18 +125,14 @@ kernelModuleNames()
     assertEq((bad, kernelModuleError(bad).isDefined), (bad, true))
   assertEq(
     kernelModuleError("x.ko"),
-    Some(
-      "`x.ko` is not a kernel module's name: it is letters, digits, `_` and `-`, as `lsmod` lists it (`br_netfilter`)"
-    ),
+    Some("`x.ko` is not a kernel module's name: it is letters, digits, `_` and `-`, as `lsmod` lists it (`br_netfilter`)"),
   )
   assertEq(moduleName("snd-hda-intel"), "snd_hda_intel")
   assertEq(moduleParamError("max_loop", "64"), None)
   assertEq(moduleParamError("ids", "1,2,3"), None)
   assertEq(
     moduleParamError("max-loop", "64"),
-    Some(
-      "`max-loop` is not a module option's name: it is letters, digits and `_`, as `modinfo` lists it"
-    ),
+    Some("`max-loop` is not a module option's name: it is letters, digits and `_`, as `modinfo` lists it"),
   )
   for v in ["", "a b", "\"x\"", "'x'", "a\nb"]
     assertEq(
@@ -169,9 +166,11 @@ kernelModuleFiles()
 kernelModuleChecks()
   assertEq(baseDiags(["kernelModule \"br_netfilter\""]), "")
   assertEq(
-    baseDiags(
-      ["kernelModule \"loop\"", "  params = { \"max_loop\": \"64\" }", "  persistent = false"]
-    ),
+    baseDiags([
+      "kernelModule \"loop\"",
+      "  params = { \"max_loop\": \"64\" }",
+      "  persistent = false",
+    ]),
     "",
   )
   assertEq(baseDiags(["kernelModule \"loop\"", "  present = false"]), "")
@@ -222,7 +221,8 @@ kernelModuleDeltas()
     "~ at boot max_loop=64",
   )
   // A module built into the kernel is loaded, and takes no options from modprobe.
-  val builtin = s"proc=yes\nkernel=6.8.0\ntree=yes\nbuiltin=yes\nmodprobe=yes\ndisabled=0\nloaded=no\n"
+  val builtin =
+    s"proc=yes\nkernel=6.8.0\ntree=yes\nbuiltin=yes\nmodprobe=yes\ndisabled=0\nloaded=no\n"
   assertEq(moduleNeeds(kmod("ext4", [("persistent", BoolV(false))]), moduleOut(builtin)), "=")
   assertEq(
     moduleNeeds(kmod("ext4", [paramsOf([("x", "1")])]), moduleOut(builtin)),
@@ -257,9 +257,7 @@ kernelModuleCannotLoad()
   assertEq(
     moduleNeeds(
       n,
-      moduleOut(
-        "proc=yes\nkernel=6.8.0-117-generic\ntree=no\nbuiltin=no\nmodprobe=yes\nloaded=no\n"
-      ),
+      moduleOut("proc=yes\nkernel=6.8.0-117-generic\ntree=no\nbuiltin=no\nmodprobe=yes\nloaded=no\n"),
     ),
     "error: `br_netfilter` is not loaded, and this host has no modules for its running kernel 6.8.0-117-generic (no /lib/modules/6.8.0-117-generic): a container shares its host's kernel, so load the module on the host",
   )
@@ -279,9 +277,7 @@ kernelModuleCannotLoad()
   assertEq(
     moduleNeeds(
       n,
-      moduleOut(
-        "proc=yes\nkernel=6.8.0\ntree=yes\nbuiltin=no\nmodprobe=yes\ndisabled=1\nloaded=no\n"
-      ),
+      moduleOut("proc=yes\nkernel=6.8.0\ntree=yes\nbuiltin=no\nmodprobe=yes\ndisabled=1\nloaded=no\n"),
     ),
     "error: `br_netfilter` is not loaded, and this host's kernel loads no more modules until it restarts (kernel.modules_disabled is 1)",
   )
@@ -323,9 +319,12 @@ kernelModuleBeforeSysctl()
   val ctx2 = contextOn("debian12", graphOf([off, s]))
   ctx2.toApply += off.id
   assertEq(
-    planned(
-      deltaOf(SysctlProvider(), s, stubbed("proc=yes\nknown=no\nfile=no\n"), ctx2)
-    ).startsWith("error:"),
+    planned(deltaOf(
+      SysctlProvider(),
+      s,
+      stubbed("proc=yes\nknown=no\nfile=no\n"),
+      ctx2,
+    )).startsWith("error:"),
     true,
   )
 

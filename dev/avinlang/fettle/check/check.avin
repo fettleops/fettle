@@ -146,7 +146,8 @@ leavesPackage(rel: string) -> bool = rel.startsWith("/") or rel.split("/").conta
 // a path in the package too, is a link out of it: `rel` itself, or a file of the tree it names.
 linkOutText(field: string, rel: string, link: string) -> string =
   if link == rel then s"`$field` in a package names `$rel`, a link that leads out of the package"
-  else s"`$field` in a package names `$rel`, which holds `$link`, a link that leads out of the package"
+  else
+    s"`$field` in a package names `$rel`, which holds `$link`, a link that leads out of the package"
 
 // The local file or directory `given`, written in the package with the prefix `pkg` or, where that is
 // empty, in the project, as the project knows it: with no empty part or `.`, so `./site/` is `site`.
@@ -320,9 +321,9 @@ class Checker(
     for e in resultsOf(value)
       e match
         StrE(parts, _, s) ->
-          literalText(parts).filter(
-            given -> packageHere().isDefined or not given.startsWith("/")
-          ).foreach(given -> localNamed(field, given, tree, s))
+          literalText(parts).filter(given ->
+            packageHere().isDefined
+              or not given.startsWith("/")).foreach(given -> localNamed(field, given, tree, s))
         _ -> ()
 
   // The local file, or with `tree` the directory, that `what` (`local`, or a field) names as `given`:
@@ -356,9 +357,8 @@ class Checker(
           else if tree then "not a directory"
           else "not a regular file"
         val help =
-          if given.startsWith(
-            "~"
-          ) then "`~` is a name like any other here, not your home directory: write the whole path, or one relative to the project"
+          if given.startsWith("~")
+            "`~` is a name like any other here, not your home directory: write the whole path, or one relative to the project"
           else if pkg.isDefined then "a package's local files are read relative to the package"
           else "local files are read relative to the project"
         error("E0211", lackText(what, file, l), s, label, help, lackNotes(l))
@@ -477,13 +477,8 @@ class Checker(
     for (f, i) in files.zipWithIndex
       enter(f, i)
       for (n, (s, used)) in importUses
-        if not used then warn(
-          "W0217",
-          s"`$n` is imported and never used",
-          s,
-          "unused import",
-          "remove it",
-        )
+        if not used
+          warn("W0217", s"`$n` is imported and never used", s, "unused import", "remove it")
 
   // Makes the `i`th file, `f`, the one being checked.
   private enter(f: SourceFile, i: int)
@@ -600,7 +595,10 @@ class Checker(
 
   // Where `first` is, as a message at `at` says it: its line, with its file when that is another.
   private placeFrom(first: Span, at: Span) -> string =
-    if first.file == at.file then s"line ${first.start.line}" else s"${first.file}:${first.start.line}"
+    if first.file == at.file
+      s"line ${first.start.line}"
+    else
+      s"${first.file}:${first.start.line}"
 
   private resolveImports(f: SourceFile)
     for i in f.imports
@@ -664,9 +662,10 @@ class Checker(
 
   // The type `name` names in the current file, by its program-wide name.
   private findType(name: string) -> Option[string] =
-    find(name, m -> types.idOf(qualified(m.name, name))).orElse(
-      builtinData.find(d -> d.name == name).map(d -> d.name)
-    )
+    find(
+      name,
+      m -> types.idOf(qualified(m.name, name)),
+    ).orElse(builtinData.find(d -> d.name == name).map(d -> d.name))
 
   private findData(name: string) -> Option[DataDecl] = findType(name).flatMap(id -> types.get(id))
 
@@ -832,7 +831,8 @@ class Checker(
                   [
                     "string", "int", "bool", "path", "mode", "duration", "size", "secret",
                     "version", "json", "Set"
-                  ] ++ types.names.map(x -> shownType(x)),
+                  ]
+                    ++ types.names.map(x -> shownType(x)),
                 ),
               )
               ErrTy
@@ -855,16 +855,17 @@ class Checker(
         s"there is no resource kind `$n` for `ref` to name",
         s,
         "unknown kind",
-        if guess.isEmpty then "`ref` names a kind: a built-in one, or one this module declares or imports" else guess,
+        if guess.isEmpty
+          then "`ref` names a kind: a built-in one, or one this module declares or imports"
+        else guess,
       )
     StrTy
 
   // The names of the kinds the current file sees declared by a program: its module's and those it
   // imports.
   private ownKindNames() -> Vector[string] =
-    current.ownKinds.keysIterator().toVector ++ imported.keysIterator().filter(
-      n -> modules.get(imported(n)).exists(m -> m.ownKinds.contains(n))
-    ).toVector
+    current.ownKinds.keysIterator().toVector ++ imported.keysIterator().filter(n ->
+      modules.get(imported(n)).exists(m -> m.ownKinds.contains(n))).toVector
 
   // --- Declarations -------------------------------------------------------------------------
 
@@ -926,10 +927,8 @@ class Checker(
         if not x.isPrivate then exposed(t, s"the value `$n`", "its value", s)
     ApplyD(x) ->
       val vars = targetVars(x.target, x.span)
-      val env: List[Local] = if x.alias.isEmpty then [] else scoped(
-        [Local(x.alias, HostTy(vars), x.span, false)],
-        [],
-      )
+      val env: List[Local] =
+        if x.alias.isEmpty then [] else scoped([Local(x.alias, HostTy(vars), x.span, false)], [])
       for c in x.calls
         roleCall(c, env, x.span)
     GroupD(x) -> checkGroup(x.name, x.varsType, x.fields, x.hosts, x.span)
@@ -1149,12 +1148,8 @@ class Checker(
           )
         // What the probe needs running, each a service by its name (decision 296).
         NeedsS(needs, sp) ->
-          if seen.contains("needs") then error(
-            "E0235",
-            "`needs` is set twice",
-            sp,
-            "set again here",
-          )
+          if seen.contains("needs")
+            error("E0235", "`needs` is set twice", sp, "set again here")
           seen += "needs"
           for n in needs
             if n.kind != "service"
@@ -1164,7 +1159,9 @@ class Checker(
                 s"a kind's `needs` names a service, and `${n.kind}` is not `service`",
                 n.kindSpan,
                 "not a service",
-                if near.isEmpty then "name a service the probe needs running: `needs = service \"docker\"`" else near,
+                if near.isEmpty
+                  then "name a service the probe needs running: `needs = service \"docker\"`"
+                else near,
                 [
                   "a kind's resources wait for a service its `needs` names that the plan starts before them, as Docker's do for the daemon",
                 ],
@@ -1272,10 +1269,8 @@ class Checker(
         if computing.contains(key) then return ErrTy
         computing += key
         v.pattern match
-          BindP(_, _) -> valTypes(q) = inScopeOf(
-            v.span.file,
-            () -> valValue(v.pattern, v.declared, v.value, []),
-          )
+          BindP(_, _) ->
+            valTypes(q) = inScopeOf(v.span.file, () -> valValue(v.pattern, v.declared, v.value, []))
           p ->
             val bound = inScopeOf(
               v.span.file,
@@ -1289,9 +1284,8 @@ class Checker(
 
   // --- Inventory ----------------------------------------------------------------------------
 
-  private hostNamed(name: string) -> bool = current.groups.valuesIterator().exists(
-    g -> g.hosts.exists(h -> h.name == name)
-  )
+  private hostNamed(name: string) -> bool =
+    current.groups.valuesIterator().exists(g -> g.hosts.exists(h -> h.name == name))
 
   // The vars type of the hosts `target` names: a group's, or an empty record for `all`.
   private targetVars(target: string, s: Span) -> Ty
@@ -1367,9 +1361,10 @@ class Checker(
           None -> ()
       vars match
         Some(d) ->
-          val missing = d.params.filter(
-            p -> p.default.isEmpty and not given.contains(p.name) and not mine.contains(p.name)
-          ).map(p -> p.name)
+          val missing = d.params.filter(p ->
+            p.default.isEmpty
+              and not given.contains(p.name)
+              and not mine.contains(p.name)).map(p -> p.name)
           if not missing.isEmpty
             error(
               "E0208",
@@ -1423,9 +1418,8 @@ class Checker(
   // Checks the statements of the block `word` begins, written at `at`, noting the resources it names,
   // whose names end with it.
   private inner(stmts: List[Stmt], env: List[Local], where: Where, word: string, at: Span)
-    val own = block(stmts, env, where).filter(
-      l -> l.ty is RefTy(_) or l.ty == GroupTy
-    ).map(l -> l.name)
+    val own =
+      block(stmts, env, where).filter(l -> l.ty is RefTy(_) or l.ty == GroupTy).map(l -> l.name)
     val deeper = ended.filter(e -> covers(at, e.block)).map(e -> e.name)
     ended = (own ++ deeper).distinct.map(n -> Ended(n, word, at, "")) ++ ended
 
@@ -1512,10 +1506,12 @@ class Checker(
           val one = of is ResourceS(_, _, _)
           error(
             "E0555",
-            if one then "a resource cannot be taken apart by a pattern" else "a group of resources cannot be taken apart by a pattern",
+            if one then "a resource cannot be taken apart by a pattern"
+            else "a group of resources cannot be taken apart by a pattern",
             p.extent,
             "not one name",
-            if one then "bind it to one name, `val name = …`, and read its fields as `name.field`" else "bind it to one name, `val name = …`, which `on` and `after` take",
+            if one then "bind it to one name, `val name = …`, and read its fields as `name.field`"
+            else "bind it to one name, `val name = …`, which `on` and `after` take",
           )
           patternNames(p).map(n -> Local(n, ErrTy, sp, false))
     OnS(_, _, sp) ->
@@ -1583,13 +1579,14 @@ class Checker(
       AsS(_, _, _) -> "the `as`"
       _ -> ""
     if what.isEmpty then stmt(s, env, Where(where.role, kind))
-    else error(
-      "E0234",
-      s"a resource's block holds its fields, `on` and `after`, and nothing else",
-      s.extent,
-      "inside a resource",
-      s"move $what out of the block, before the `$kind`",
-    )
+    else
+      error(
+        "E0234",
+        s"a resource's block holds its fields, `on` and `after`, and nothing else",
+        s.extent,
+        "inside a resource",
+        s"move $what out of the block, before the `$kind`",
+      )
 
   // Checks the section `s` of a `try`, whose `on` and `after` name only what it declares itself.
   private section(s: Section, env: List[Local], where: Where)
@@ -1603,9 +1600,8 @@ class Checker(
   // Reports `e`, which `what` of a section names, when it is a value bound outside the section.
   private inSection(e: Expr, env: List[Local], what: string) -> unit = (e, around) match
     (NameE(n, s), Some(outer)) -> lookupLocal(n, env) match
-      Some(l) if (
-        (l.ty is RefTy(_)) or l.ty == GroupTy
-      ) and outer.exists(o -> o.name == n and o.span == l.span) ->
+      Some(l) if ((l.ty is RefTy(_))
+          or l.ty == GroupTy) and outer.exists(o -> o.name == n and o.span == l.span) ->
         error("E0493", outsideSection(what, n), s, "declared outside the section")
       _ -> ()
     _ -> ()
@@ -1627,12 +1623,8 @@ class Checker(
 
   // Checks a resource declaration, answering its reference type.
   private resource(r: ResourceDecl, env: List[Local], where: Where) -> Ty
-    if r.kind == "reboot" and around.isDefined then error(
-      "E0494",
-      sectionReboot(""),
-      r.span,
-      "a `reboot` in a section",
-    )
+    if r.kind == "reboot" and around.isDefined
+      error("E0494", sectionReboot(""), r.span, "a `reboot` in a section")
     val spec = kindNamed(r.kind) match
       Some(k) -> k
       None ->
@@ -1676,12 +1668,8 @@ class Checker(
             Some(f) if f.kind == RegexT or f.kind == ReplacementT -> ()
             Some(f) ->
               val wanted = fieldTy(f.kind)
-              val inner = if name == "validate" then Local(
-                "staged",
-                PathTy,
-                sp,
-                false,
-              ) :: env else env
+              val inner =
+                if name == "validate" then Local("staged", PathTy, sp, false) :: env else env
               val t = expr(value, inner, Some(wanted))
               if t == SecretTy and not f.secret
                 secretField(r.kind, name, value)
@@ -1708,9 +1696,7 @@ class Checker(
     if (r.kind == "command"
         and not triggered
         and around.isEmpty
-        and not commandGuards.exists(
-          f -> set.contains(f)
-        ))
+        and not commandGuards.exists(f -> set.contains(f)))
       error(
         "E0222",
         "a `command` with no guard runs on every apply",
@@ -1754,7 +1740,8 @@ class Checker(
     if r.kind == "package" then packageHold(r)
     if r.kind == "debconf" then debconfFields(r)
     if r.kind == "reboot" then reboot(r, triggered)
-    if r.kind == "sysctl" or r.kind == "hostname" or r.kind == "timezone" or r.kind == "mount" then baseSetting(r)
+    if r.kind == "sysctl" or r.kind == "hostname" or r.kind == "timezone" or r.kind == "mount"
+      baseSetting(r)
     if r.kind == "locale" then localeSetting(r)
     if r.kind == "kernelModule" then kernelModule(r)
     if r.kind == "selinux" or r.kind == "seboolean" or r.kind == "sefcontext" then selinuxSetting(r)
@@ -1797,9 +1784,9 @@ class Checker(
               "nothing removes it",
               s"give `${k.name}` a `remove = cmd(…)` that removes what its `apply` makes, and an `exists`",
             )
-          val wanted = fields.find(p -> p.name == name).map(p -> reportedType(p.declared)).orElse(
-            if name == "present" then Some(BoolTy) else None
-          ).orElse(commonFields.find(f -> f.name == name).map(f -> fieldTy(f.kind)))
+          val wanted = fields.find(p -> p.name == name).map(p -> reportedType(p.declared)).orElse(if name
+              == "present" then Some(BoolTy)
+            else None).orElse(commonFields.find(f -> f.name == name).map(f -> fieldTy(f.kind)))
           wanted match
             None ->
               error(
@@ -1818,7 +1805,8 @@ class Checker(
           val actions = kindActions(k)
           if not actions.contains(action)
             val offered =
-              if actions.isEmpty then s"`${r.kind}` declares no actions: give it one as `action name = command`"
+              if actions.isEmpty
+                s"`${r.kind}` declares no actions: give it one as `action name = command`"
               else s"`${r.kind}` offers ${actions.map(a -> s"`$a`").mkString(", ")}"
             error(
               "E0214",
@@ -1848,11 +1836,8 @@ class Checker(
   private retriesField(r: ResourceDecl)
     for s in r.body
       s match
-        FieldS(
-          "retries",
-          UnaryE("-", IntE(n, _), sp),
-          _,
-        ) if n > 0 -> error("E0298", retriesError(-n), sp, "negative")
+        FieldS("retries", UnaryE("-", IntE(n, _), sp), _) if n > 0 ->
+          error("E0298", retriesError(-n), sp, "negative")
         _ -> ()
 
   // What a `waitFor` owes beyond its fields' types (decision 235), checked where it is written out:
@@ -1864,17 +1849,13 @@ class Checker(
     val target = r.title match
       StrE(parts, _, sp) -> literalText(parts).map(t -> (waitTargetOf(t), sp))
       _ -> None
-    target.foreach(
-      (t, sp) -> t.err.foreach(
-        e -> error(
-          "E0296",
-          e,
-          sp,
-          "not a condition",
-          "write `waitFor \"port 5432\"`, `waitFor \"http://localhost:8000/health\"` or `waitFor \"/run/app.sock\"`",
-        )
-      )
-    )
+    target.foreach((t, sp) -> t.err.foreach(e -> error(
+      "E0296",
+      e,
+      sp,
+      "not a condition",
+      "write `waitFor \"port 5432\"`, `waitFor \"http://localhost:8000/health\"` or `waitFor \"/run/app.sock\"`",
+    )))
     val known = target.flatMap((t, _) -> t.toOption)
     for s in r.body
       s match
@@ -1890,19 +1871,12 @@ class Checker(
                 if items.isEmpty then error("E0366", waitStatusEmpty, lsp, "no status")
                 for item in items
                   writtenStatusError(item).foreach(e -> error("E0298", e, item.extent, "refused"))
-              _ -> writtenStatusError(value).foreach(
-                e -> error("E0298", e, value.extent, "refused")
-              )
+              _ ->
+                writtenStatusError(value).foreach(e -> error("E0298", e, value.extent, "refused"))
             None ->
               val bad: Option[string] = (name, value) match
-                (
-                  "contains",
-                  StrE(parts, _, _),
-                ) -> literalText(parts).flatMap(t -> waitContainsError(t))
-                (
-                  "address",
-                  StrE(parts, _, _),
-                ) -> literalText(parts).flatMap(t -> waitAddressError(t))
+                ("contains", StrE(parts, _, _)) -> literalText(parts).flatMap(t -> waitContainsError(t))
+                ("address", StrE(parts, _, _)) -> literalText(parts).flatMap(t -> waitAddressError(t))
                 _ -> None
               bad.foreach(e -> error("E0298", e, value.extent, "refused"))
         _ -> ()
@@ -1961,25 +1935,21 @@ class Checker(
             "with `present = false`",
           )
         FieldS("mode", ModeE(m, at), _) if recurses.isDefined and not absent ->
-          recurseModeError(m).foreach(
-            why -> error(
-              "E0512",
-              why,
-              at,
-              "read without execute",
-              "give `mode` an execute bit wherever it has a read bit (`0o750`), and the files their `fileMode`",
-            )
-          )
+          recurseModeError(m).foreach(why -> error(
+            "E0512",
+            why,
+            at,
+            "read without execute",
+            "give `mode` an execute bit wherever it has a read bit (`0o750`), and the files their `fileMode`",
+          ))
         FieldS("fileMode", ModeE(m, at), _) if recurses.isDefined and not absent ->
-          recurseFileModeError(m).foreach(
-            why -> error(
-              "E0512",
-              why,
-              at,
-              "a special bit",
-              "declare the one file that needs it, with its `mode`",
-            )
-          )
+          recurseFileModeError(m).foreach(why -> error(
+            "E0512",
+            why,
+            at,
+            "a special bit",
+            "declare the one file that needs it, with its `mode`",
+          ))
         _ -> ()
     recurses.foreach(
       sp ->
@@ -1994,29 +1964,20 @@ class Checker(
             )
           r.title match
             StrE([TextP(t)], _, at) if t.startsWith("/") ->
-              refusedRecurse(normalAbsolute(t)).foreach(
-                why -> error(
-                  "E0511",
-                  why,
-                  at,
-                  "refused",
-                  "recurse into a directory below it that the program owns",
-                )
-              )
+              refusedRecurse(normalAbsolute(t)).foreach(why -> error(
+                "E0511",
+                why,
+                at,
+                "refused",
+                "recurse into a directory below it that the program owns",
+              ))
             _ -> ()
     )
     if purged and not absent
       r.title match
         StrE([TextP(t)], _, sp) if t.startsWith("/") ->
-          refusedPurge(normalAbsolute(t)).foreach(
-            why -> error(
-              "E0264",
-              why,
-              sp,
-              "refused",
-              "purge a directory below it that the program owns",
-            )
-          )
+          refusedPurge(normalAbsolute(t)).foreach(why ->
+            error("E0264", why, sp, "refused", "purge a directory below it that the program owns"))
         _ -> ()
 
   // What a `sysctl`, `hostname`, `timezone` or `mount` owes beyond its fields' types (decision 236),
@@ -2059,15 +2020,13 @@ class Checker(
     for s in r.body
       s match
         FieldS("value", StrE(parts, _, sp), _) if r.kind == "sysctl" ->
-          literalText(parts).flatMap(t -> sysctlValueError(t)).foreach(
-            e -> error("E0299", e, sp, "not a value")
-          )
-        FieldS(f, StrE(parts, _, sp), _) if r.kind == "mount" and (
-          f == "src" or f == "fstype" or f == "options"
-        ) ->
-          literalText(parts).flatMap(t -> mountWordError(f, t)).foreach(
-            e -> error("E0302", e, sp, "not one word")
-          )
+          literalText(parts).flatMap(t -> sysctlValueError(t)).foreach(e ->
+            error("E0299", e, sp, "not a value"))
+        FieldS(f, StrE(parts, _, sp), _) if r.kind == "mount" and (f == "src"
+            or f == "fstype"
+            or f == "options") ->
+          literalText(parts).flatMap(t -> mountWordError(f, t)).foreach(e ->
+            error("E0302", e, sp, "not one word"))
         FieldS(
           f,
           UnaryE("-", IntE(n, _), sp),
@@ -2101,11 +2060,8 @@ class Checker(
     val title: Option[(string, Span)] = r.title match
       StrE(parts, _, sp) -> literalText(parts).map(t -> (t, sp))
       _ -> None
-    title.foreach(
-      (t, sp) -> localeError(t).foreach(
-        e -> error("E0350", e, sp, "not a locale", "`locale -a` lists the host's locales")
-      )
-    )
+    title.foreach((t, sp) -> localeError(t).foreach(e ->
+      error("E0350", e, sp, "not a locale", "`locale -a` lists the host's locales")))
     var absent: Option[Span] = None
     var preferred: Option[Span] = None
     for s in r.body
@@ -2115,23 +2071,19 @@ class Checker(
         _ -> ()
     absent.foreach(
       at ->
-        preferred.foreach(
-          sp -> error(
-            "E0351",
-            localeDefaultAbsent,
-            sp,
-            "default",
-            "leave `default` out, and declare another locale the default",
-          )
-        )
-        title.foreach(
-          (t, sp) -> if localeBuiltin(t) and localeError(t).isEmpty then error(
-            "E0352",
-            localeBuiltinAbsent(t),
-            at,
-            "present = false",
-          )
-        )
+        preferred.foreach(sp -> error(
+          "E0351",
+          localeDefaultAbsent,
+          sp,
+          "default",
+          "leave `default` out, and declare another locale the default",
+        ))
+        title.foreach((t, sp) -> if localeBuiltin(t) and localeError(t).isEmpty then error(
+          "E0352",
+          localeBuiltinAbsent(t),
+          at,
+          "present = false",
+        ))
     )
 
   // What a `kernelModule` owes beyond its fields' types (decision 300), checked where it is written
@@ -2139,9 +2091,8 @@ class Checker(
   // checked when the host is planned, in the same words.
   private kernelModule(r: ResourceDecl)
     r.title match
-      StrE(parts, _, sp) -> literalText(parts).flatMap(t -> kernelModuleError(t)).foreach(
-        e -> error("E0411", e, sp, "not a module", "`lsmod` lists the loaded ones")
-      )
+      StrE(parts, _, sp) -> literalText(parts).flatMap(t -> kernelModuleError(t)).foreach(e ->
+        error("E0411", e, sp, "not a module", "`lsmod` lists the loaded ones"))
       _ -> ()
     for s in r.body
       s match
@@ -2168,9 +2119,8 @@ class Checker(
             key.foreach(
               n -> moduleParamError(n, "1") match
                 Some(e) -> error("E0411", e, k.extent, "not an option")
-                None -> value.flatMap(t -> moduleParamError(n, t)).foreach(
-                  e -> error("E0411", e, v.extent, "not a value")
-                )
+                None -> value.flatMap(t -> moduleParamError(n, t)).foreach(e ->
+                  error("E0411", e, v.extent, "not a value"))
             )
         _ -> ()
 
@@ -2184,22 +2134,18 @@ class Checker(
       StrE(parts, _, sp) -> literalText(parts).map(t -> (t, sp))
       _ -> None
     if r.kind == "selinux"
-      title.foreach(
-        (t, sp) -> selinuxModeError(t).foreach(e -> error("E0412", e, sp, "not a mode"))
-      )
+      title.foreach((t, sp) ->
+        selinuxModeError(t).foreach(e -> error("E0412", e, sp, "not a mode")))
       for s in r.body
         s match
-          FieldS("policy", StrE(parts, _, sp), _) -> literalText(parts).flatMap(
-            t -> selinuxPolicyError(t)
-          ).foreach(e -> error("E0412", e, sp, "not a policy"))
+          FieldS("policy", StrE(parts, _, sp), _) ->
+            literalText(parts).flatMap(t -> selinuxPolicyError(t)).foreach(e ->
+              error("E0412", e, sp, "not a policy"))
           _ -> ()
       return
     if r.kind == "seboolean"
-      title.foreach(
-        (t, sp) -> sebooleanError(t).foreach(
-          e -> error("E0413", e, sp, "not a boolean", "`getsebool -a` lists them")
-        )
-      )
+      title.foreach((t, sp) -> sebooleanError(t).foreach(e ->
+        error("E0413", e, sp, "not a boolean", "`getsebool -a` lists them")))
       return
     var absent = false
     var restore = false
@@ -2208,9 +2154,9 @@ class Checker(
         FieldS("present", BoolE(true, _), _) -> ()
         FieldS("present", _, _) -> absent = true
         FieldS("restore", _, _) -> restore = true
-        FieldS("type", StrE(parts, _, sp), _) -> literalText(parts).flatMap(t -> setypeError(t)).foreach(
-          e -> error("E0414", e, sp, "not a type")
-        )
+        FieldS("type", StrE(parts, _, sp), _) ->
+          literalText(parts).flatMap(t -> setypeError(t)).foreach(e ->
+            error("E0414", e, sp, "not a type"))
         _ -> ()
     title.foreach(
       (t, sp) -> sefcontextPatternError(t) match
@@ -2259,9 +2205,8 @@ class Checker(
           [TextP(text)] -> Some(text)
           [] -> Some("")
           _ -> None
-        written.flatMap(t -> upgradeModeError(t)).foreach(
-          e -> error("E0295", e, sp, "not a mode", "write `upgrade \"safe\"` or `upgrade \"full\"`")
-        )
+        written.flatMap(t -> upgradeModeError(t)).foreach(e ->
+          error("E0295", e, sp, "not a mode", "write `upgrade \"safe\"` or `upgrade \"full\"`"))
       _ -> ()
 
   // A `package` written `hold = true` beside `present = false` (`E0400`) or `version = "latest"`
@@ -2299,9 +2244,8 @@ class Checker(
   // same words.
   private debconfFields(r: ResourceDecl)
     r.title match
-      StrE(parts, _, sp) -> literalText(parts).flatMap(t -> debconfQuestionError(t)).foreach(
-        e -> error("E0408", e, sp, "not a question", "`debconf-show <package>` lists its questions")
-      )
+      StrE(parts, _, sp) -> literalText(parts).flatMap(t -> debconfQuestionError(t)).foreach(e ->
+        error("E0408", e, sp, "not a question", "`debconf-show <package>` lists its questions"))
       _ -> ()
     var declared: Option[string] = None
     for s in r.body
@@ -2309,24 +2253,21 @@ class Checker(
         FieldS("type", StrE(parts, _, sp), _) -> literalText(parts).foreach(
           t ->
             declared = Some(t)
-            debconfTypeError(t).foreach(
-              e -> error(
-                "E0407",
-                e,
-                sp,
-                "not a type",
-                "`debconf-get-selections` (debconf-utils) prints each question's type",
-              )
-            )
+            debconfTypeError(t).foreach(e -> error(
+              "E0407",
+              e,
+              sp,
+              "not a type",
+              "`debconf-get-selections` (debconf-utils) prints each question's type",
+            ))
         )
         _ -> ()
     for s in r.body
       s match
-        FieldS("value", StrE(parts, _, sp), _) -> literalText(parts).foreach(
-          v -> debconfValueError(declared.getOrElse(""), v).foreach(
-            e -> error("E0409", e, sp, "not an answer")
-          )
-        )
+        FieldS("value", StrE(parts, _, sp), _) -> literalText(parts).foreach(v -> debconfValueError(
+          declared.getOrElse(""),
+          v,
+        ).foreach(e -> error("E0409", e, sp, "not an answer")))
         _ -> ()
 
   // What a `reboot` owes beyond its fields' types (decision 255): a title that says when it is made
@@ -2391,17 +2332,15 @@ class Checker(
             [TextP(text)] -> Some(text)
             [] -> Some("")
             _ -> None
-          written.flatMap(t -> gitRevisionError(t)).foreach(
-            e -> error("E0265", e, sp, "not a full commit SHA-1")
-          )
+          written.flatMap(t -> gitRevisionError(t)).foreach(e ->
+            error("E0265", e, sp, "not a full commit SHA-1"))
         FieldS(name, StrE(parts, _, sp), _) if name == "branch" or name == "tag" ->
           val written: Option[string] = parts match
             [TextP(text)] -> Some(text)
             [] -> Some("")
             _ -> None
-          written.flatMap(t -> gitRefNameError(name, t)).foreach(
-            e -> error("E0441", e, sp, s"not a $name's name")
-          )
+          written.flatMap(t -> gitRefNameError(name, t)).foreach(e ->
+            error("E0441", e, sp, s"not a $name's name"))
         FieldS("depth", UnaryE("-", IntE(n, _), sp), _) ->
           error("E0266", s"`depth` is 1 or more, and this is -$n", sp, "less than 1")
         FieldS("depth", IntE(n, sp), _) if n < 1 ->
@@ -2429,9 +2368,8 @@ class Checker(
               )
               _ -> ()
         FieldS("python", StrE(parts, _, sp), _) ->
-          literalText(parts).flatMap(t -> pythonError(t)).foreach(
-            e -> error("E0552", e, sp, "not a Python")
-          )
+          literalText(parts).flatMap(t -> pythonError(t)).foreach(e ->
+            error("E0552", e, sp, "not a Python"))
         _ -> ()
 
   // An `npmPackage`'s name (`E0553`) and `version` (`E0554`) written out. Computed ones are checked
@@ -2442,18 +2380,14 @@ class Checker(
       _ -> None
     r.title match
       StrE(parts, _, sp) ->
-        literalText(parts).flatMap(t -> npmNameError(t)).foreach(
-          e -> error("E0553", e, sp, "not a package's name")
-        )
+        literalText(parts).flatMap(t -> npmNameError(t)).foreach(e ->
+          error("E0553", e, sp, "not a package's name"))
       _ -> ()
     for s in r.body
       s match
         FieldS("version", StrE(parts, _, sp), _) ->
-          literalText(parts).foreach(
-            t -> npmVersionError(t).foreach(
-              e -> error("E0554", e, sp, "not one version", npmVersionHelp(name, t))
-            )
-          )
+          literalText(parts).foreach(t -> npmVersionError(t).foreach(e ->
+            error("E0554", e, sp, "not one version", npmVersionHelp(name, t))))
         _ -> ()
 
   // An `archive`'s or a `download`'s `sha256` written out (without interpolation) as anything but 64
@@ -2467,9 +2401,8 @@ class Checker(
             [TextP(text)] -> Some(text)
             [] -> Some("")
             _ -> None
-          written.flatMap(t -> sha256Error(t)).foreach(
-            e -> error("E0275", e, sp, "not a SHA-256 digest")
-          )
+          written.flatMap(t -> sha256Error(t)).foreach(e ->
+            error("E0275", e, sp, "not a SHA-256 digest"))
         _ -> ()
 
   // A `download` that sets neither `sha256` nor `sha256From` (`E0245`) or both (`E0442`), and its
@@ -2488,20 +2421,20 @@ class Checker(
     for s in r.body
       s match
         FieldS("sha256From", StrE(parts, _, sp), _) ->
-          if pinned then error(
-            "E0442",
-            sha256BothError,
-            sp,
-            "`sha256` is set too",
-            "keep `sha256` to pin the file in the program, the stronger form",
-          )
+          if pinned
+            error(
+              "E0442",
+              sha256BothError,
+              sp,
+              "`sha256` is set too",
+              "keep `sha256` to pin the file in the program, the stronger form",
+            )
           val written: Option[string] = parts match
             [TextP(text)] -> Some(text)
             [] -> Some("")
             _ -> None
-          written.flatMap(t -> sha256FromError(t)).foreach(
-            e -> error("E0443", e, sp, "not an https URL")
-          )
+          written.flatMap(t -> sha256FromError(t)).foreach(e ->
+            error("E0443", e, sp, "not an https URL"))
         FieldS("sha256From", _, sp) if pinned ->
           error("E0442", sha256BothError, sp, "`sha256` is set too")
         _ -> ()
@@ -2517,9 +2450,8 @@ class Checker(
           StrE(parts, _, sp),
           _,
         ) if name == "replaces" or name == "insertAfter" or name == "insertBefore" ->
-          literalText(parts).flatMap(t -> linePatternError(t, name)).foreach(
-            e -> error("E0256", e, sp, "not a pattern awk can read whole")
-          )
+          literalText(parts).flatMap(t -> linePatternError(t, name)).foreach(e ->
+            error("E0256", e, sp, "not a pattern awk can read whole"))
         _ -> ()
 
   // The placements of a `lineInFile` or a `blockInFile`, of which one at most is given (`E0262`,
@@ -2556,9 +2488,8 @@ class Checker(
           StrE(parts, _, sp),
           _,
         ) if name == "name" or name == "comment" or name == "commentEnd" ->
-          literalText(parts).flatMap(t -> blockMarkerError(name, t)).foreach(
-            e -> error("E0261", e, sp, "not part of a marker line")
-          )
+          literalText(parts).flatMap(t -> blockMarkerError(name, t)).foreach(e ->
+            error("E0261", e, sp, "not part of a marker line"))
         _ -> ()
     if not set.contains("present") and not set.contains("block")
       error("E0245", "a `blockInFile` needs the field `block`", r.span, "no `block`")
@@ -2580,13 +2511,11 @@ class Checker(
             Ok(_) -> ()
         )
         FieldS("options", StrE(parts, _, sp), _) ->
-          literalText(parts).flatMap(t -> keyOptionsError(t)).foreach(
-            e -> error("E0462", e, sp, "not options")
-          )
+          literalText(parts).flatMap(t -> keyOptionsError(t)).foreach(e ->
+            error("E0462", e, sp, "not options"))
         FieldS("path", StrE(parts, _, sp), _) ->
-          literalText(parts).flatMap(t -> keyPathError(t)).foreach(
-            e -> error("E0463", e, sp, "not a file")
-          )
+          literalText(parts).flatMap(t -> keyPathError(t)).foreach(e ->
+            error("E0463", e, sp, "not a file"))
         _ -> ()
 
   // A `knownHost`'s host, port and keys, where written out (decision 285): a host name as `ssh` is
@@ -2596,9 +2525,8 @@ class Checker(
     val host = r.title match
       StrE(parts, _, sp) -> literalText(parts).map(t -> (t, sp))
       _ -> None
-    host.foreach(
-      (t, sp) -> knownHostError(t).foreach(e -> error("E0360", e, sp, "not a host name"))
-    )
+    host.foreach((t, sp) ->
+      knownHostError(t).foreach(e -> error("E0360", e, sp, "not a host name")))
     var port: Option[long] = Some(22)
     var absent = false
     for s in r.body
@@ -2606,9 +2534,8 @@ class Checker(
         FieldS("port", IntE(n, _), sp) ->
           port = Some(n)
           knownHostPortError(n).foreach(e -> error("E0361", e, sp, "not a port"))
-        FieldS("port", UnaryE("-", IntE(n, _), _), sp) -> knownHostPortError(-n).foreach(
-          e -> error("E0361", e, sp, "not a port")
-        )
+        FieldS("port", UnaryE("-", IntE(n, _), _), sp) ->
+          knownHostPortError(-n).foreach(e -> error("E0361", e, sp, "not a port"))
         FieldS("port", _, _) -> port = None
         FieldS("present", BoolE(false, _), _) -> absent = true
         _ -> ()
@@ -2651,14 +2578,12 @@ class Checker(
     for s in r.body
       s match
         FieldS(name, StrE(parts, _, sp), _) ->
-          literalText(parts).flatMap(t -> iniFieldError(name, t)).foreach(
-            e -> error(
-              iniFieldCode(name),
-              e,
-              sp,
-              if name == "separator" then "not a separator" else "does not read back",
-            )
-          )
+          literalText(parts).flatMap(t -> iniFieldError(name, t)).foreach(e -> error(
+            iniFieldCode(name),
+            e,
+            sp,
+            if name == "separator" then "not a separator" else "does not read back",
+          ))
         _ -> ()
 
   // A `replaceInFile`'s patterns and its `replacement` (decision 239). Each pattern is a `regex` or a
@@ -2780,25 +2705,14 @@ class Checker(
           if items.isEmpty then error("E0293", okStatusError("it is empty"), sp, "no status")
           for item in items
             item match
-              IntE(n, isp) if n > 255 -> error(
-                "E0293",
-                okStatusError(s"$n is outside 0 to 255"),
-                isp,
-                "not a status",
-              )
-              UnaryE("-", IntE(n, _), isp) -> error(
-                "E0293",
-                okStatusError(s"-$n is outside 0 to 255"),
-                isp,
-                "not a status",
-              )
+              IntE(n, isp) if n > 255 ->
+                error("E0293", okStatusError(s"$n is outside 0 to 255"), isp, "not a status")
+              UnaryE("-", IntE(n, _), isp) ->
+                error("E0293", okStatusError(s"-$n is outside 0 to 255"), isp, "not a status")
               _ -> ()
         FieldS("failIfOutputHas", StrE([], _, sp), _) -> error("E0294", failTextEmpty, sp, "empty")
-        FieldS(
-          "failIfOutputHas",
-          StrE([TextP("")], _, sp),
-          _,
-        ) -> error("E0294", failTextEmpty, sp, "empty")
+        FieldS("failIfOutputHas", StrE([TextP("")], _, sp), _) ->
+          error("E0294", failTextEmpty, sp, "empty")
         FieldS("environment", MapE(entries, _), _) -> commandEnvironment(entries)
         _ -> ()
 
@@ -2813,12 +2727,8 @@ class Checker(
             variableNameError(n) match
               Some(e) -> error("E0450", e, k.extent, "not a variable")
               None -> ()
-            if seen.contains(n) then error(
-              "E0451",
-              s"the variable `$n` is given twice",
-              k.extent,
-              "given before",
-            )
+            if seen.contains(n)
+              error("E0451", s"the variable `$n` is given twice", k.extent, "given before")
             seen += n
           None -> ()
         _ -> ()
@@ -2841,12 +2751,8 @@ class Checker(
         _ -> ()
     if not set.contains("present")
       for f in ["schedule", "command"]
-        if not set.contains(f) then error(
-          "E0245",
-          s"a `cron` needs the field `$f`",
-          r.span,
-          s"no `$f`",
-        )
+        if not set.contains(f)
+          error("E0245", s"a `cron` needs the field `$f`", r.span, s"no `$f`")
 
   // A cron job's `environment` as written out: each name a variable's name, given once, and each
   // value a line cron reads back as it is. Computed names and values are the provider's to check.
@@ -2861,12 +2767,8 @@ class Checker(
           cronVariableNameError(n) match
             Some(e) -> error("E0258", e, k.extent, "not a variable")
             None -> ()
-          if seen.contains(n) then error(
-            "E0258",
-            s"the variable `$n` is given twice",
-            k.extent,
-            "given before",
-          )
+          if seen.contains(n)
+            error("E0258", s"the variable `$n` is given twice", k.extent, "given before")
           seen += n
           v match
             StrE(parts, _, sp) -> literalText(parts) match
@@ -2895,8 +2797,10 @@ class Checker(
 
   // How `what` names what the block of `x` declares, whose own names end with it (decision 401).
   private endedHelp(x: Ended, what: string) -> string
-    val bound = s"`${x.name}` is bound in the `${x.word}` on line ${x.block.start.line} and ends with it"
-    if x.group.isEmpty then s"$bound: name the whole block, `val all = ${x.word} …`, and write `$what all`"
+    val bound =
+      s"`${x.name}` is bound in the `${x.word}` on line ${x.block.start.line} and ends with it"
+    if x.group.isEmpty
+      s"$bound: name the whole block, `val all = ${x.word} …`, and write `$what all`"
     else s"$bound: write `$what ${x.group}` for all that block declares"
 
   // An expression `on` or `after` names: a resource reference, or the group of the resources of a role
@@ -2904,9 +2808,8 @@ class Checker(
   private refExpr(e: Expr, env: List[Local], what: string)
     inSection(e, env, what)
     e match
-      NameE(n, s) if not visible(n, env) -> ended.find(
-        x -> x.name == n and not covers(x.block, s)
-      ) match
+      NameE(n, s) if not visible(n, env) -> ended.find(x -> x.name == n
+          and not covers(x.block, s)) match
         Some(x) ->
           error("E0201", s"there is no value `$n`", s, "unknown name", endedHelp(x, what))
           return
@@ -2996,9 +2899,8 @@ class Checker(
             )
             val written = line.flatMap(e -> literalOf(e)) match
               Some(_) if r.kind == "authorizedKey" -> keyId.flatMap(id -> id.key)
-              Some(l) if section.isEmpty -> Some(
-                if r.kind == "iniSetting" then iniKey(None, l) else l
-              )
+              Some(l) if section.isEmpty ->
+                Some(if r.kind == "iniSetting" then iniKey(None, l) else l)
               Some(l) -> section.flatMap(e -> literalOf(e)).map(s -> iniKey(Some(s), l))
               None -> None
             val sectionShown = section.map(s -> s"${showExpr(s)} ").getOrElse("")
@@ -3087,9 +2989,8 @@ class Checker(
     BindP(n, s) ->
       if types.variantOf(enumOf(t), n).isDefined then [] else [Local(n, t, s, warnUnused)]
     TupleP(items, s) -> t match
-      TupleTy(ts) if ts.length == items.length -> items.zip(ts).toList.flatMap(
-        (i, it) -> bindPattern(i, it, warnUnused)
-      )
+      TupleTy(ts) if ts.length == items.length ->
+        items.zip(ts).toList.flatMap((i, it) -> bindPattern(i, it, warnUnused))
       ErrTy -> items.flatMap(i -> bindPattern(i, ErrTy, warnUnused))
       _ ->
         error(
@@ -3121,9 +3022,10 @@ class Checker(
       fields.flatMap(f -> bindPattern(f, inner, warnUnused))
     // The matched value's type says which variant is meant, and only where it has none of the name is
     // the name looked up by itself.
-    VariantP(n, fields, s) -> types.variantOf(enumOf(t), n).map(v -> (enumOf(t), v)).orElse(
-      variantsNamed(n, false).headOption
-    ) match
+    VariantP(n, fields, s) -> types.variantOf(enumOf(t), n).map(v -> (
+      enumOf(t),
+      v,
+    )).orElse(variantsNamed(n, false).headOption) match
       None ->
         error(
           "E0201",
@@ -3148,9 +3050,8 @@ class Checker(
             s,
             "field count",
           )
-        fields.zip(v.params).toList.flatMap(
-          (f, prm) -> bindPattern(f, reportedType(prm.declared), warnUnused)
-        )
+        fields.zip(v.params).toList.flatMap((f, prm) ->
+          bindPattern(f, reportedType(prm.declared), warnUnused))
     LitP(e, _) ->
       mismatch(expr(e, [], Some(t)), t, e, "a pattern")
       []
@@ -3174,9 +3075,8 @@ class Checker(
   // of them has matched `none`, so a binding arm after `none -> …` binds the present value. `Some(…)`
   // matches the optional itself wherever it stands.
   private armType(t: Ty, before: List[Pattern], p: Pattern) -> Ty = t match
-    OptTy(inner) if not somePattern(p) and before.exists(
-      b -> coveredBy(b, t).contains("none")
-    ) -> inner
+    OptTy(inner) if not somePattern(p) and before.exists(b -> coveredBy(b, t).contains("none")) ->
+      inner
     _ -> t
 
   private somePattern(p: Pattern) -> bool = p match
@@ -3222,9 +3122,8 @@ class Checker(
             "remove it",
           )
         covered ++= fresh
-        all = (
-          not optional or covered.contains("none")
-        ) and presentCovered(inner, variants, covered)
+        all = (not optional
+          or covered.contains("none")) and presentCovered(inner, variants, covered)
     if not all and t != ErrTy
       if optional
         val present = if presentCovered(inner, variants, covered) then [] else ["`Some(_)`"]
@@ -3245,9 +3144,9 @@ class Checker(
           "add an arm `_ -> …`",
         )
       else
-        val missing = variants.filter(v -> not covered.contains(v.name)).map(
-          v -> if v.params.isEmpty then s"`${v.name}`" else s"`${v.name}(${v.params.map(_ -> "_").mkString(", ")})`"
-        )
+        val missing = variants.filter(v -> not covered.contains(v.name)).map(v ->
+          if v.params.isEmpty then s"`${v.name}`"
+          else s"`${v.name}(${v.params.map(_ -> "_").mkString(", ")})`")
         error(
           "E0204",
           s"this `match` does not cover ${missing.mkString(", ")}",
@@ -3272,9 +3171,8 @@ class Checker(
       OptTy(inner) if fields.forall(f -> irrefutable(f, inner)) -> ["Some"]
       _ -> []
     VariantP(n, fields, _) ->
-      val ts: List[Ty] = types.variantOf(enumOf(t), n).map(
-        v -> v.params.map(p -> reportedType(p.declared))
-      ).getOrElse([])
+      val ts: List[Ty] = types.variantOf(enumOf(t), n).map(v ->
+        v.params.map(p -> reportedType(p.declared))).getOrElse([])
       if fields.zipWithIndex.forall((f, i) -> irrefutable(f, typeAt(ts, i))) then [n] else []
     AltP(alts, _) -> alts.flatMap(a -> coveredBy(a, t))
     LitP(BoolE(b, _), _) -> [s"$b"]
@@ -3344,9 +3242,8 @@ class Checker(
       mismatch(actual, declared, e, "this")
       return
     val help =
-      if holdsJson(
-        declared
-      ) then "a `json` is a string, int, bool, path or `none`, or a list of them or a map of them by `string` keys"
+      if holdsJson(declared)
+        "a `json` is a string, int, bool, path or `none`, or a list of them or a map of them by `string` keys"
       else oneName(actual, declared)
     error(
       "E0380",
@@ -3360,7 +3257,8 @@ class Checker(
   // and the language's own of its name.
   private oneName(actual: Ty, expected: Ty) -> string =
     if actual.shown != expected.shown then ""
-    else s"fettle has a `${actual.shown}` of its own, and the program declares another: give the program's another name"
+    else
+      s"fettle has a `${actual.shown}` of its own, and the program declares another: give the program's another name"
 
   private fieldMismatch(
       actual: Ty,
@@ -3459,11 +3357,8 @@ class Checker(
         _ -> None
       var element: Ty = NothingTy
       for i in items
-        val t = expr(
-          i,
-          env,
-          wanted.orElse(if element == NothingTy then None else Some(asText(element))),
-        )
+        val t =
+          expr(i, env, wanted.orElse(if element == NothingTy then None else Some(asText(element))))
         if wantsJson(wanted)
           element = wanted.getOrElse(JsonTy)
           mismatch(t, element, i, "an item of this list")
@@ -3645,13 +3540,14 @@ class Checker(
             l.span,
             "wrong variant",
           )
-        else error(
-          "E0238",
-          s"a pattern after `is` cannot bind names, and this binds `${l.name}`",
-          l.span,
-          "binds a name",
-          "write `_` for a part `is` does not test, `==` to compare with a value, or `match` to bind it",
-        )
+        else
+          error(
+            "E0238",
+            s"a pattern after `is` cannot bind names, and this binds `${l.name}`",
+            l.span,
+            "binds a name",
+            "write `_` for a part `is` does not test, `==` to compare with a value, or `match` to bind it",
+          )
       BoolTy
 
   private octalText(v: long) -> string
@@ -3716,13 +3612,11 @@ class Checker(
         s"pass it on standard input: `$form.stdin(secret)`",
       )
       false
-    else if not (
-      word == StrTy
+    else if not (word == StrTy
         or word == PathTy
         or word == IntTy
         or word == ErrTy
-        or (t != word and word == NothingTy)
-    )
+        or (t != word and word == NothingTy))
       error(
         "E0203",
         s"a command's arguments are strings or paths, or lists of them, not `${t.shown}`",
@@ -3799,8 +3693,7 @@ class Checker(
         "a secret",
         "pass it as a field that takes a secret, or on a command's standard input with `.stdin(…)`; `secret.concat` joins text to a secret",
       )
-    else if not (
-      t == StrTy
+    else if not (t == StrTy
         or t == IntTy
         or t == PathTy
         or t == BoolTy
@@ -3811,17 +3704,14 @@ class Checker(
         or t == ErrTy
         or t == NothingTy
         or t == RefTy("")
-        or t.isData
-    )
+        or t.isData)
       error(
         "E0203",
         s"${article(t.shown)} `${t.shown}` cannot be interpolated into a string",
         x.extent,
         s"${article(t.shown)} ${t.shown}",
-        if t == JsonTy then s"`$${${showExpr(x)}.toJson()}` writes it as JSON text" else tupleHelp(
-          t,
-          "interpolate",
-        ),
+        if t == JsonTy then s"`$${${showExpr(x)}.toJson()}` writes it as JSON text"
+        else tupleHelp(t, "interpolate"),
       )
 
   // The help for a tuple of `t` where only its elements may stand, which `verb` names: take it apart
@@ -3972,9 +3862,7 @@ class Checker(
   private binary(op: string, l: Expr, r: Expr, s: Span, env: List[Local]) -> Ty
     val a = expr(l, env, None)
     val b = expr(r, env, Some(asText(a)))
-    if ((
-          op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">="
-        )
+    if ((op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">=")
         and (holdsSecret(a) or holdsSecret(b)))
       error("E0210", "a secret cannot be compared", s, "secret comparison")
       return BoolTy
@@ -4127,12 +4015,10 @@ class Checker(
             val part = t match
               ListTy(e) -> e
               _ -> t
-            if not (
-              part == StrTy
+            if not (part == StrTy
                 or part == SecretTy
                 or part == ErrTy
-                or (t != part and part == NothingTy)
-            )
+                or (t != part and part == NothingTy))
               error(
                 "E0203",
                 s"`secret.concat` joins strings and secrets, or lists of them, not ${quotedWithArticle(t.shown)}",
@@ -4226,10 +4112,7 @@ class Checker(
             IntE(n, us) if n < 0 -> error("E0346", negativeIndent, us, "below zero")
             _ -> ()
         StrTy
-      (StrTy, "sha1") | (StrTy, "sha512") | (StrTy, "md5") | (
-        StrTy,
-        "shellQuote",
-      ) | (StrTy, "urlEncode") ->
+      (StrTy, "sha1") | (StrTy, "sha512") | (StrTy, "md5") | (StrTy, "shellQuote") | (StrTy, "urlEncode") ->
         takes(method, args, [], s, env)
         StrTy
       (StrTy, "splitLines") ->
@@ -4245,12 +4128,8 @@ class Checker(
             argType(method, a, d, w, env)
           val literal = (i: int) -> if i < args.length then literalOf(args(i).value) else None
           literal(0) match
-            Some(open) if open.isEmpty -> error(
-              "E0470",
-              emptyCommentMarker,
-              args.head.value.extent,
-              "empty marker",
-            )
+            Some(open) if open.isEmpty ->
+              error("E0470", emptyCommentMarker, args.head.value.extent, "empty marker")
             _ -> ()
           (literalOf(target), literal(1)) match
             (Some(t), Some(close)) if close.nonEmpty and t.contains(close) -> error(
@@ -4282,9 +4161,8 @@ class Checker(
           )
           literalRead(
             target,
-            text -> if isIpAddress(text, 4) or isIpAddress(text, 6) then Ok(()) else Err(
-              s"`inNetwork` reads `$text`, which is not an IP address"
-            ),
+            text -> if isIpAddress(text, 4) or isIpAddress(text, 6) then Ok(())
+              else Err(s"`inNetwork` reads `$text`, which is not an IP address"),
             "E0348",
             "not an address",
           )
@@ -4602,14 +4480,9 @@ class Checker(
           s,
           "unknown function",
           (t, method) match
-            (
-              ListTy(_),
-              "first" | "head",
-            ) -> "write `get(0)`, which is `none` where the list is empty"
+            (ListTy(_), "first" | "head") -> "write `get(0)`, which is `none` where the list is empty"
             (ListTy(_), "last") -> "write `get(-1)`, which is `none` where the list is empty"
-            _ -> fettleName(method).filter(n -> functionsOf(t).contains(n)).map(n -> s"fettle calls it `$n`").getOrElse(
-              didYouMean(method, functionsOf(t))
-            )
+            _ -> fettleName(method).filter(n -> functionsOf(t).contains(n)).map(n -> s"fettle calls it `$n`").getOrElse(didYouMean(method, functionsOf(t)))
         )
         ErrTy
 
@@ -4770,9 +4643,8 @@ class Checker(
   private version(args: List[Arg], s: Span, env: List[Local]) -> Ty
     if takes("version", args, [("text", StrTy)], s, env)
       args(0).value match
-        StrE(parts, _, ts) -> literalText(parts).flatMap(t -> versionError(t)).foreach(
-          why -> error("E0292", why, ts, "not a version", versionHelp)
-        )
+        StrE(parts, _, ts) -> literalText(parts).flatMap(t -> versionError(t)).foreach(why ->
+          error("E0292", why, ts, "not a version", versionHelp))
         _ -> ()
     VersionTy
 
@@ -4986,9 +4858,8 @@ class Checker(
               didYouMean(a.name, params.map(p -> p.name)),
             )
             expr(a.value, env, None)
-    val missing = params.filter(
-      p -> p.default.isEmpty and not given.contains(p.name)
-    ).map(p -> s"`${p.name}`")
+    val missing =
+      params.filter(p -> p.default.isEmpty and not given.contains(p.name)).map(p -> s"`${p.name}`")
     if not missing.isEmpty
       error("E0206", s"`$n` is missing ${missing.mkString(", ")}", s, "missing arguments")
 
@@ -5016,12 +4887,8 @@ class Checker(
                 "the cycle begins here",
                 "share the common text as a fragment that renders none of the templates rendering it",
                 [],
-                cycle.drop(1).map(
-                  (n, sp) -> (
-                    sp,
-                    if n.startsWith("@") then s"renders `${own(n)}`" else s"calls `${own(n)}`",
-                  )
-                ),
+                cycle.drop(1).map((n, sp) ->
+                  (sp, if n.startsWith("@") then s"renders `${own(n)}`" else s"calls `${own(n)}`")),
               )
             else
               error(
@@ -5041,9 +4908,8 @@ class Checker(
       path: Buffer[(string, Span)],
       visited: Buffer[string],
   ) -> Option[List[(string, Span)]]
-    val made: Vector[(string, Span)] = calls.get(at).map(b -> b.toVector).getOrElse(
-      Vector[(string, Span)]()
-    )
+    val made: Vector[(string, Span)] =
+      calls.get(at).map(b -> b.toVector).getOrElse(Vector[(string, Span)]())
     for (callee, s) in made
       if callee == start
         return Some((path.toList) ++ [(callee, s)])

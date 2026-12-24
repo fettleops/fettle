@@ -28,27 +28,23 @@ private val timeFields: List[TimeField] = [
 // Why `name` cannot be a cron job's name, if it cannot: the job is the file `/etc/cron.d/<name>`,
 // and cron passes over a file there whose name holds anything but letters, digits, `_` and `-`.
 cronNameError(name: string) -> Option[string]
-  val chars = name.forall(
-    c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '-'
-  )
+  val chars =
+    name.forall(c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '-')
   if name.nonEmpty and chars and not name.startsWith("-") then None
-  else Some(
-    s"`$name` is not a cron job's name: letters, digits, `_` and `-`, as cron reads the files of `/etc/cron.d`"
-  )
+  else
+    Some(s"`$name` is not a cron job's name: letters, digits, `_` and `-`, as cron reads the files of `/etc/cron.d`")
 
 // The words of `text` between its spaces and tabs.
-cronWords(text: string) -> Vector[string] = text.replace("\t", " ").split(' ').filter(
-  w -> w.nonEmpty
-).toVector
+cronWords(text: string) -> Vector[string] =
+  text.replace("\t", " ").split(' ').filter(w -> w.nonEmpty).toVector
 
 // A schedule as it is written to the host: its words, one space between them.
 cronSchedule(text: string) -> string = cronWords(text).mkString(" ")
 
 // The number `text` stands for in the field `f`: one or two digits, or one of the field's names.
 private timeValue(text: string, f: TimeField) -> Option[long]
-  if text.nonEmpty and text.byteLength <= 2 and text.forall(
-    c -> '0' <= c <= '9'
-  ) then return text.toLongOption()
+  if text.nonEmpty and text.byteLength <= 2 and text.forall(c -> '0' <= c <= '9')
+    return text.toLongOption
   val word = text.toLower
   var at = f.low
   for n in f.names
@@ -70,15 +66,12 @@ private timeItemError(item: string, f: TimeField) -> Option[string]
   val dash = base.indexOf("-")
   if slash >= 0
     val step = item.slice(slash + 1, item.byteLength)
-    val n = if step.nonEmpty and step.byteLength <= 2 and step.forall(
-      c -> '0' <= c <= '9'
-    ) then step.toLongOption() else None
+    val n = if step.nonEmpty and step.byteLength <= 2 and step.forall(c -> '0' <= c <= '9') then step.toLongOption else None
     n match
       Some(s) if 1 <= s <= f.high -> ()
       _ -> return Some(s"`$step` cannot be a step of the ${f.name} (1 to ${f.high})")
-    if base != "*" and dash < 0 then return Some(
-      s"the step of `$item` follows `*` or a range, not one ${f.name}"
-    )
+    if base != "*" and dash < 0
+      return Some(s"the step of `$item` follows `*` or a range, not one ${f.name}")
   if base == "*" then return None
   if dash < 0
     return timeValue(base, f) match
@@ -99,14 +92,10 @@ private timeItemError(item: string, f: TimeField) -> Option[string]
 cronScheduleError(text: string) -> Option[string]
   val words = cronWords(text)
   if words.length == 1 and words(0).startsWith("@")
-    return if cronSpecials.contains(words(0)) then None else Some(
-      s"`${words(0)}` is not a schedule cron knows (${cronSpecials.mkString(", ")})"
-    )
+    return if cronSpecials.contains(words(0)) then None else Some(s"`${words(0)}` is not a schedule cron knows (${cronSpecials.mkString(", ")})")
   if words.length != 5
     val count = if words.length == 1 then "1 field" else s"${words.length} fields"
-    return Some(
-      s"a schedule is five fields (minute, hour, day of the month, month, weekday) or a word such as `@daily`, and this has $count"
-    )
+    return Some(s"a schedule is five fields (minute, hour, day of the month, month, weekday) or a word such as `@daily`, and this has $count")
   var i = 0
   for f in timeFields
     for item in words(i).split(',')
@@ -139,7 +128,5 @@ cronVariableValueError(name: string, value: string) -> Option[string]
   else if value.endsWith(" ") or value.endsWith("\t")
     Some(s"the value of `$name` ends in a blank, which cron drops from a value even between quotes")
   else if value.contains("'") and value.contains("\"")
-    Some(
-      s"the value of `$name` holds both `'` and `\"`, and cron reads a value between quotes of one kind with no escape"
-    )
+    Some(s"the value of `$name` holds both `'` and `\"`, and cron reads a value between quotes of one kind with no escape")
   else None

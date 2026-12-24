@@ -75,43 +75,43 @@ declaredHostKeys(texts: Vector[string], name: string) -> Result[Vector[KeyLine],
   val out = Buffer[KeyLine]()
   for text in texts
     if text.contains("PRIVATE KEY") or text.startsWith("PuTTY-User-Key-File")
-      return Err(
-        ("E0363", "`key` is a private key; give the host's public key, as `ssh-keyscan` prints it")
-      )
+      return Err((
+        "E0363",
+        "`key` is a private key; give the host's public key, as `ssh-keyscan` prints it",
+      ))
     if text.exists(c -> int(c) == 0) then return Err(("E0362", "`key` holds a NUL byte"))
     for raw in text.split('\n')
       val t = raw.trim
       if t.isEmpty or t.startsWith("#") then continue
       val k = hostKeyOf(t, name)?
       if not out.exists(o -> o.sameKey(k)) then out += k
-  if out.isEmpty then return Err(
-    ("E0362", "`key` holds no key; give the host's public key, as `ssh-keyscan` prints it")
-  )
+  if out.isEmpty
+    return Err((
+      "E0362",
+      "`key` holds no key; give the host's public key, as `ssh-keyscan` prints it",
+    ))
   Ok(out.toVector)
 
 // The key the line `t` of a `knownHost`'s `key` declares, for the host named `name`.
 private hostKeyOf(t: string, name: string) -> Result[KeyLine, (string, string)]
   if t.startsWith("@")
-    return Err(
-      (
-        "E0362",
-        s"`key` holds a line marked `${t.split(' ')(0)}`, which a `knownHost` does not declare",
-      )
-    )
+    return Err((
+      "E0362",
+      s"`key` holds a line marked `${t.split(' ')(0)}`, which a `knownHost` does not declare",
+    ))
   val words = t.replace("\t", " ").split(' ').filter(w -> w.nonEmpty).toVector
   var keyText = t
   if not keyTypeKnown(words(0))
     if words.length < 2 or not keyTypeKnown(words(1))
-      return Err(
-        (
-          "E0362",
-          s"`key` begins with `${words(0)}`, which is not a key type OpenSSH reads (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, …)",
-        )
-      )
+      return Err((
+        "E0362",
+        s"`key` begins with `${words(0)}`, which is not a key type OpenSSH reads (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, …)",
+      ))
     if not words(0).split(',').exists(n -> n == name)
-      return Err(
-        ("E0362", s"`key` holds a line for `${words(0)}`, and this `knownHost` is `$name`")
-      )
+      return Err((
+        "E0362",
+        s"`key` holds a line for `${words(0)}`, and this `knownHost` is `$name`",
+      ))
     keyText = words.drop(1).mkString(" ")
   declaredKey(keyText) match
     Ok(k) -> Ok(k)

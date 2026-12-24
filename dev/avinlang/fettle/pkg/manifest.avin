@@ -29,7 +29,10 @@ impl Version
 
   // Whether it comes after `o`.
   after(o: Version) -> bool =
-    if major != o.major then major > o.major else if minor != o.minor then minor > o.minor else patch > o.patch
+    if major != o.major
+      major > o.major
+    else
+      if minor != o.minor then minor > o.minor else patch > o.patch
 
 // The later of two versions.
 later(a: Version, b: Version) -> Version = if b.after(a) then b else a
@@ -42,20 +45,20 @@ parseVersion(text: string) -> Option[Version]
   if parts.length != 3 then return None
   for p in parts
     if p.isEmpty or not p.chars.forall(c -> c.isDigit) or p.byteLength > 6 then return None
-  Some(Version(parts(0).toInt(), parts(1).toInt(), parts(2).toInt()))
+  Some(Version(parts(0).toInt, parts(1).toInt, parts(2).toInt))
 
 // The version of the fettle that is running.
 val runningFettle: Version = parseVersion(fettleVersion).getOrElse(Version(0, 0, 0))
 
 // What `isModuleName` asks of a name, in an error's words.
-val moduleNameRule: string = "letters, digits and `_`, not starting with a digit, and no reserved word"
+val moduleNameRule: string =
+  "letters, digits and `_`, not starting with a digit, and no reserved word"
 
 // Whether `n` can name a module: a letter or `_`, then letters, digits and `_`, and no word the
 // language reserves, as an import could not name one.
 isModuleName(n: string) -> bool =
-  not n.isEmpty and not keywords.contains(n) and n.chars.zipWithIndex.forall(
-    (c, i) -> c == '_' or c.isLetter and int(c) < 128 or i > 0 and c.isDigit
-  )
+  not n.isEmpty and not keywords.contains(n) and n.chars.zipWithIndex.forall((c, i) ->
+    c == '_' or c.isLetter and int(c) < 128 or i > 0 and c.isDigit)
 
 // The name a package's URL gives it: its last segment without `.git`.
 nameOfUrl(url: string) -> string
@@ -90,7 +93,7 @@ private class Reader(val file: string, val text: string)
 
   private advance()
     val c = text.charAt(at)
-    at += c.toString().byteLength
+    at += c.toString.byteLength
     if c == '\n' then line += 1
 
   private failure(message: string) -> string = s"$file:$line: $message"
@@ -135,16 +138,13 @@ private class Reader(val file: string, val text: string)
           valueAt(within)?
         else
           return Err(failure(s"`$key` needs a value: write `$key = \"…\"` or `$key { … }`"))
-      if within == "package.fettle" and fettle.isEmpty then fettle = Some(
-        HField(key, value, keyLine)
-      )
+      if within == "package.fettle" and fettle.isEmpty
+        fettle = Some(HField(key, value, keyLine))
       if out.exists(f -> f.key == key) then return Err(s"$file:$keyLine: `$key` is given twice")
       out += HField(key, value, keyLine)
       skip(false)
       if at < n and peek() != '\n' and peek() != ',' and peek() != '}'
-        return Err(
-          failure(s"`${peek()}` cannot follow a value; a field ends with its line or a comma")
-        )
+        return Err(failure(s"`${peek()}` cannot follow a value; a field ends with its line or a comma"))
     Ok(out.toList)
 
   // The value at `path`, which starts here.
@@ -197,7 +197,7 @@ private class Reader(val file: string, val text: string)
             '/' -> "/"
             _ -> return Err(failure(s"`\\$e` is no escape a manifest knows")))
         else
-          out = out + c.toString()
+          out = out + c.toString
       Ok(out)
     else
       val start = at
@@ -206,22 +206,20 @@ private class Reader(val file: string, val text: string)
       if at == start then return Err(failure(s"expected $what, found `${peek()}`"))
       Ok(text.slice(start, at))
 
-  private isBare(c: char) -> bool = not (
-    c == ' '
-      or c == '\t'
-      or c == '\r'
-      or c == '\n'
-      or c == ','
-      or c == '{'
-      or c == '}'
-      or c == '='
-      or c == ':'
-      or c == '"'
-      or c == '#'
-      or c == '['
-      or c == ']'
-      or c == '/' and at + 1 < n and text.charAt(at + 1) == '/'
-  )
+  private isBare(c: char) -> bool = not (c == ' '
+    or c == '\t'
+    or c == '\r'
+    or c == '\n'
+    or c == ','
+    or c == '{'
+    or c == '}'
+    or c == '='
+    or c == ':'
+    or c == '"'
+    or c == '#'
+    or c == '['
+    or c == ']'
+    or c == '/' and at + 1 < n and text.charAt(at + 1) == '/')
 
 // --- The manifest -----------------------------------------------------------------------------
 
@@ -287,22 +285,16 @@ parseManifest(
             deps += dependency(file, d)?
         _ -> return Err(s"$file:${f.line}: `dependencies` is an object, `dependencies { … }`")
       other ->
-        return Err(
-          s"$file:${f.line}: `$other` is not a setting of fettle.hocon, which holds `package` and `dependencies`"
-        )
+        return Err(s"$file:${f.line}: `$other` is not a setting of fettle.hocon, which holds `package` and `dependencies`")
   for (d, i) in deps.zipWithIndex
     for e in deps.toList.take(i)
       if (e.path.isEmpty and d.path.isEmpty and e.git == d.git
           or e.path.isDefined and e.path == d.path)
         val what = d.path.getOrElse(d.git)
-        return Err(
-          s"$file:${d.line}: `$what` is a dependency twice, as `${e.label}` and as `${d.label}`"
-        )
+        return Err(s"$file:${d.line}: `$what` is a dependency twice, as `${e.label}` and as `${d.label}`")
       // Names that no entry gives are the packages' own, known once those are fetched.
       if e.name.isDefined and e.name == d.name
-        return Err(
-          s"$file:${d.line}: `${e.path.getOrElse(e.git)}` and `${d.path.getOrElse(d.git)}` are both named `${d.name.getOrElse("")}`; give one a `name` of its own"
-        )
+        return Err(s"$file:${d.line}: `${e.path.getOrElse(e.git)}` and `${d.path.getOrElse(d.git)}` are both named `${d.name.getOrElse("")}`; give one a `name` of its own")
   Ok(Manifest(deps.toList, text, close, about))
 
 // The later fettle than `running` that the manifest `text` of the project in `file` needs, as the
@@ -311,9 +303,11 @@ fettleRefusal(file: string, text: string, running: Version = runningFettle) -> O
   val reader = Reader(file, text)
   _ = reader.root()
   (needOf(file, reader.fettle), reader.fettle) match
-    (Ok(Some(v)), Some(f)) if v.after(running) -> Some(
-      tooOld(s"$file:${f.line}: this project", v, running)
-    )
+    (Ok(Some(v)), Some(f)) if v.after(running) -> Some(tooOld(
+      s"$file:${f.line}: this project",
+      v,
+      running,
+    ))
     _ -> None
 
 private tooOld(needer: string, v: Version, running: Version) -> string =
@@ -328,9 +322,7 @@ private needOf(file: string, f: Option[HField]) -> Result[Option[Version], strin
   parseVersion(text) match
     Some(v) -> Ok(Some(v))
     None ->
-      Err(
-        s"$file:${x.line}: `$text` is not a version; `fettle` is the oldest fettle that will do, three numbers, `fettle = \"${runningFettle.shown}\"`"
-      )
+      Err(s"$file:${x.line}: `$text` is not a version; `fettle` is the oldest fettle that will do, three numbers, `fettle = \"${runningFettle.shown}\"`")
 
 // The text of the field `x` of the object `of`, which is an error where it is no string.
 private textOf(file: string, of: string, x: HField) -> Result[string, string] = x.value match
@@ -354,22 +346,16 @@ private aboutIn(file: string, f: HField, fettle: Option[Version]) -> Result[Abou
       "description" -> about = about with {description = Some(textOf(file, "package", x)?)}
       "license" -> about = about with {license = Some(textOf(file, "package", x)?)}
       "version" ->
-        return Err(
-          s"$file:${x.line}: `package` takes no `version`: the git tag is the version, `v1.2.0` for 1.2.0"
-        )
+        return Err(s"$file:${x.line}: `package` takes no `version`: the git tag is the version, `v1.2.0` for 1.2.0")
       other ->
-        return Err(
-          s"$file:${x.line}: `package` takes `name`, `description`, `license` and `fettle`, not `$other`"
-        )
+        return Err(s"$file:${x.line}: `package` takes `name`, `description`, `license` and `fettle`, not `$other`")
   Ok(about)
 
 private dependency(file: string, f: HField) -> Result[Dep, string]
   val fields = f.value match
     HObj(fs, _, _) -> fs
     _ ->
-      return Err(
-        s"$file:${f.line}: the dependency `${f.key}` is an object: `${f.key} { git = \"…\", version = \"…\" }`"
-      )
+      return Err(s"$file:${f.line}: the dependency `${f.key}` is an object: `${f.key} { git = \"…\", version = \"…\" }`")
   var git: Option[string] = None
   var path: Option[string] = None
   var version: Option[(Version, (int, int))] = None
@@ -381,46 +367,35 @@ private dependency(file: string, f: HField) -> Result[Dep, string]
     x.key match
       "git" -> git = Some(text)
       "path" ->
-        if text.isEmpty then return Err(
-          s"$file:${x.line}: `${f.key}.path` is empty; write the directory, `path = \"../..\"`"
-        )
+        if text.isEmpty
+          return Err(s"$file:${x.line}: `${f.key}.path` is empty; write the directory, `path = \"../..\"`")
         path = Some(text)
       "version" -> parseVersion(text) match
         Some(v) -> version = Some((v, (start, end)))
-        None -> return Err(
-          s"$file:${x.line}: `$text` is not a version; a version is three numbers, `1.2.0`"
-        )
+        None ->
+          return Err(s"$file:${x.line}: `$text` is not a version; a version is three numbers, `1.2.0`")
       "name" ->
         if not isModuleName(text)
-          return Err(
-            s"$file:${x.line}: `$text` is no module name, which `name` is: $moduleNameRule"
-          )
+          return Err(s"$file:${x.line}: `$text` is no module name, which `name` is: $moduleNameRule")
         name = Some(text)
-      other -> return Err(
-        s"$file:${x.line}: a dependency takes `git`, `version`, `path` and `name`, not `$other`"
-      )
+      other ->
+        return Err(s"$file:${x.line}: a dependency takes `git`, `version`, `path` and `name`, not `$other`")
   path match
     Some(p) ->
       if git.isDefined
-        return Err(
-          s"$file:${f.line}: the dependency `${f.key}` has a `git` URL and a `path`; it is fetched by one or read from the other"
-        )
+        return Err(s"$file:${f.line}: the dependency `${f.key}` has a `git` URL and a `path`; it is fetched by one or read from the other")
       if version.isDefined
-        return Err(
-          s"$file:${f.line}: the dependency `${f.key}` has a `path` and a `version`; a version is a git tag's, and a `path` is the directory as it stands"
-        )
+        return Err(s"$file:${f.line}: the dependency `${f.key}` has a `path` and a `version`; a version is a git tag's, and a `path` is the directory as it stands")
       return Ok(Dep(f.key, "", Version(0, 0, 0), name, (0, 0), f.line, Some(p)))
     None -> ()
   val url = git match
     Some(u) if not u.isEmpty -> u
-    _ -> return Err(
-      s"$file:${f.line}: the dependency `${f.key}` needs its `git` URL, or the `path` of a package on this disk"
-    )
+    _ ->
+      return Err(s"$file:${f.line}: the dependency `${f.key}` needs its `git` URL, or the `path` of a package on this disk")
   val (v, at) = version match
     Some(x) -> x
-    None -> return Err(
-      s"$file:${f.line}: the dependency `${f.key}` needs its `version`, `version = \"1.0.0\"`"
-    )
+    None ->
+      return Err(s"$file:${f.line}: the dependency `${f.key}` needs its `version`, `version = \"1.0.0\"`")
   Ok(Dep(f.key, url, v, name, at, f.line))
 
 // The text of `m` with the dependency on `url` wanting `v`: its version rewritten where it is
@@ -464,12 +439,9 @@ parseSum(file: string, text: string) -> Result[List[SumEntry], string]
   for (l, i) in text.lines.zipWithIndex
     if l.trim.isEmpty then continue
     val ws = l.trim.split(" ").filter(w -> not w.isEmpty)
-    val bad = Err(
-      s"$file:${i + 1}: a line is a URL, a version, a commit and a hash, `github.com/owner/pkg v1.0.0 <commit> sha256:<hex>`"
-    )
-    if ws.length != 4 or not ws(1).startsWith("v") or not ws(3).startsWith(
-      "sha256:"
-    ) then return bad
+    val bad = Err(s"$file:${i + 1}: a line is a URL, a version, a commit and a hash, `github.com/owner/pkg v1.0.0 <commit> sha256:<hex>`")
+    if ws.length != 4 or not ws(1).startsWith("v") or not ws(3).startsWith("sha256:")
+      return bad
     parseVersion(ws(1)) match
       Some(v) -> out += SumEntry(ws(0), v, ws(2), ws(3))
       None -> return bad
@@ -477,6 +449,5 @@ parseSum(file: string, text: string) -> Result[List[SumEntry], string]
 
 // The text of `fettle.sum` recording `entries`, in the order of their URLs.
 sumText(entries: Iterable[SumEntry]) -> string =
-  entries.toVector.sortBy(e -> e.url).map(
-    e -> s"${e.url} ${e.version.tag} ${e.commit} ${e.hash}\n"
-  ).mkString("")
+  entries.toVector.sortBy(e -> e.url).map(e ->
+    s"${e.url} ${e.version.tag} ${e.commit} ${e.hash}\n").mkString("")

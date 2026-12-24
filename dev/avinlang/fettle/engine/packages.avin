@@ -46,9 +46,7 @@ managerFor(distro: string, id: string = "") -> Result[Manager, string] = distro 
   "Other" if id == "freebsd" -> Ok(Pkg)
   d ->
     val name = if d == "Other" and id.nonEmpty then id else d
-    Err(
-      s"packages on $name are not supported yet (apt, dnf, apk, pacman, zypper and FreeBSD's pkg are)"
-    )
+    Err(s"packages on $name are not supported yet (apt, dnf, apk, pacman, zypper and FreeBSD's pkg are)")
 
 // The manager of the host whose facts `ctx` holds.
 private managerOf(ctx: Context) -> Result[Manager, string] = ctx.facts match
@@ -115,23 +113,21 @@ repositoryHost(kind: string, m: Manager, ctx: Context) -> Result[unit, string]
 
 // Whether `c` may stand in a package name or version: ASCII letters and digits and `. + _ -`, and
 // in a version also `~`, `:` and `,` (which FreeBSD writes before an epoch: `1.26.2_1,3`).
-private nameChar(
-    c: char
-) -> bool = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '.' or c == '+' or c == '_' or c == '-'
+private nameChar(c: char) -> bool = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '.' or c == '+' or c == '_' or c == '-'
 
 private versionChar(c: char) -> bool = nameChar(c) or c == '~' or c == ':' or c == ','
 
 // Whether `name` is a package name every manager takes: plain characters, not starting with one a
 // command would read as an option or a hidden file.
 validPackageName(name: string) -> bool =
-  name.nonEmpty and not name.exists(c -> not nameChar(c)) and not (
-    name.startsWith("-") or name.startsWith(".") or name.startsWith("+") or name.startsWith("_")
-  )
+  name.nonEmpty and not name.exists(c -> not nameChar(c)) and not (name.startsWith("-")
+    or name.startsWith(".")
+    or name.startsWith("+")
+    or name.startsWith("_"))
 
 // Whether `v` is a package version: plain characters, not starting with `-`.
-validVersion(v: string) -> bool = v.nonEmpty and not v.exists(
-  c -> not versionChar(c)
-) and not v.startsWith("-")
+validVersion(v: string) -> bool =
+  v.nonEmpty and not v.exists(c -> not versionChar(c)) and not v.startsWith("-")
 
 // The version `node` declares: none, `latest`, or an exact one.
 private declaredVersion(node: Node) -> Result[Option[string], string] = node.field("version") match
@@ -162,9 +158,8 @@ private anyHold(ctx: Context) -> bool =
 val versionlockPlugin: string = "python3-dnf-plugin-versionlock"
 
 // Whether the graph `ctx` holds installs the versionlock plugin, which a held package comes after.
-private versionlockComing(ctx: Context) -> bool = ctx.graph.exists(
-  g -> g.nodes.exists(n -> n.id == ResourceId("package", versionlockPlugin) and wantsPackage(n))
-)
+private versionlockComing(ctx: Context) -> bool = ctx.graph.exists(g ->
+  g.nodes.exists(n -> n.id == ResourceId("package", versionlockPlugin) and wantsPackage(n)))
 
 // Why a package cannot be held on a dnf host without the versionlock plugin.
 val versionlockMissing: string =
@@ -177,11 +172,8 @@ heldOn(m: Manager, name: string, p: Probed) -> bool = m match
   Apt -> p.get(s"want:$name") == Some("hold")
   Dnf | Pacman | Zypper | Pkg -> p.entries.exists((k, _) -> k == s"held:$name")
   // A world entry is the name, an optional `@<repository tag>`, then its constraint.
-  Apk -> p.get(s"world:$name").exists(
-    w -> w.slice(name.byteLength, w.byteLength).dropWhile(
-      c -> c != '=' and c != '<' and c != '>' and c != '~'
-    ).startsWith("=")
-  )
+  Apk -> p.get(s"world:$name").exists(w -> w.slice(name.byteLength, w.byteLength).dropWhile(c ->
+    c != '=' and c != '<' and c != '>' and c != '~').startsWith("="))
 
 // Why the hold the probe `p` found on `name` cannot be released, if it cannot: pacman or zypper holds
 // it by a pattern (`linux*`), which holds other packages too.
@@ -203,7 +195,7 @@ private refreshOf(node: Node) -> long = node.field("refresh") match
 private indexStale(
     p: Probed,
     limit: long,
-) -> bool = p.get("index-age").flatMap(a -> a.toLongOption()) match
+) -> bool = p.get("index-age").flatMap(a -> a.toLongOption) match
   Some(age) -> age * 1000 > limit
   None -> true
 
@@ -390,9 +382,8 @@ packageState(m: Manager, name: string, p: Probed) -> PackageState
 // Whether the installed version `installed` is the declared `wanted`: the same, or for dnf, zypper and
 // pacman the version without its release.
 private sameVersion(m: Manager, installed: string, wanted: string) -> bool =
-  installed == wanted or (
-    (m == Dnf or m == Zypper or m == Pacman) and installed.startsWith(wanted + "-")
-  )
+  installed == wanted or ((m == Dnf or m == Zypper or m == Pacman)
+    and installed.startsWith(wanted + "-"))
 
 // The versions of `name` the repositories hold, as the probe `p` listed them.
 private versionsOf(name: string, p: Probed) -> Vector[string] =
@@ -409,9 +400,8 @@ private unavailable(
     state: PackageState,
     p: Probed,
 ) -> Option[string]
-  if state.installed.exists(
-    i -> wanted.forall(w -> w == "latest" or sameVersion(m, i, w))
-  ) then return None
+  if state.installed.exists(i -> wanted.forall(w -> w == "latest" or sameVersion(m, i, w)))
+    return None
   val versions = versionsOf(name, p)
   val listed = state.candidate.isDefined or (m == Apk and not versions.isEmpty)
   val noPackage =
@@ -423,12 +413,10 @@ private unavailable(
     else s"there is no package `$name` in the host's repositories${asOf(m, p)}"
   wanted match
     Some(v) if v != "latest" ->
-      if versions.exists(
-        x -> sameVersion(m, x, v)
-      ) or state.candidate.exists(c -> sameVersion(m, c, v)) then None
-      else if listed or not versions.isEmpty then Some(
-        s"there is no version `$v` of package `$name` in the host's repositories${onlyVersion(m, state)}${asOf(m, p)}"
-      )
+      if (versions.exists(x -> sameVersion(m, x, v))
+          or state.candidate.exists(c -> sameVersion(m, c, v)))
+        None
+      else if listed or not versions.isEmpty then Some(s"there is no version `$v` of package `$name` in the host's repositories${onlyVersion(m, state)}${asOf(m, p)}")
       else Some(noPackage)
     _ -> if listed then None else Some(noPackage)
 
@@ -441,10 +429,9 @@ private onlyVersion(m: Manager, state: PackageState) -> string = state.candidate
 // What an error over a package missing from pacman's index adds: that no `package` refreshes it.
 private asOf(m: Manager, p: Probed) -> string =
   if m != Pacman then ""
-  else if p.get(
-    "index-age"
-  ).isEmpty then "; it has no index, or lacks one of a repository: declare `upgrade \"full\"` before this, which fetches it"
-  else "; only an `upgrade \"full\"` refreshes pacman's index: declare one before this if the package is new"
+  else if p.get("index-age").isEmpty then "; it has no index, or lacks one of a repository: declare `upgrade \"full\"` before this, which fetches it"
+  else
+    "; only an `upgrade \"full\"` refreshes pacman's index: declare one before this if the package is new"
 
 // Whether applying a resource of kind `kind` titled `title` may add a package to the host's
 // repositories: an `aptRepository` or an `rpmRepository`; a `package`, as one such as `epel-release`
@@ -468,9 +455,7 @@ private val repositoryPaths: Vector[string] = [
 private repositoryLack(m: Manager, why: string) -> Lack = Lack(
   why,
   n -> not removal(n)
-    and (
-      addsRepositories(n.id.kind, n.id.title) or m == Pacman and n.id.kind == "upgrade"
-    ),
+    and (addsRepositories(n.id.kind, n.id.title) or m == Pacman and n.id.kind == "upgrade"),
   n -> n.id.kind != "command" and (n.id.kind != "package" or n.id.title.endsWith("-release")),
 )
 
@@ -571,25 +556,20 @@ private lineStep(line: string) -> Step = Step(s"set -e\n$line\n", Array.empty[by
 // safe way to do (decision 331).
 private unsupported(node: Node, m: Manager, ctx: Context) -> Option[string]
   if m != Pacman then return None
-  if node.field("refresh").isDefined then return Some(
-    "a package's `refresh` cannot be kept on pacman: an index refreshed for one package makes the next install a partial upgrade, which Arch Linux does not support; `upgrade \"full\"` refreshes it with every package"
-  )
-  val upgrades = ctx.graph.exists(
-    g -> g.nodes.exists(n -> n.id == ResourceId("upgrade", "full") and not removal(n))
-  )
+  if node.field("refresh").isDefined
+    return Some("a package's `refresh` cannot be kept on pacman: an index refreshed for one package makes the next install a partial upgrade, which Arch Linux does not support; `upgrade \"full\"` refreshes it with every package")
+  val upgrades = ctx.graph.exists(g ->
+    g.nodes.exists(n -> n.id == ResourceId("upgrade", "full") and not removal(n)))
   if (wantsPackage(node) and node.field("version") == Some(StrV("latest")) and not upgrades)
-    return Some(
-      "`version = \"latest\"` on pacman is the newest version in the host's index, which only an `upgrade \"full\"` refreshes: declare one before this"
-    )
+    return Some("`version = \"latest\"` on pacman is the newest version in the host's index, which only an `upgrade \"full\"` refreshes: declare one before this")
   None
 
 // The provider of `package`, on the manager the host's distribution has. `root` is where the
 // host's files are (empty, but a scratch directory in tests).
 class PackageProvider(val root: string = ""): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    if not validPackageName(node.id.title) then return Err(
-      s"`${node.id.title}` is not a package name"
-    )
+    if not validPackageName(node.id.title)
+      return Err(s"`${node.id.title}` is not a package name")
     _ = declaredVersion(node)?
     _ = wantedHold(node)?
     val m = managerOf(ctx)?
@@ -623,9 +603,8 @@ class PackageProvider(val root: string = ""): Provider
       Some(h) if wantsPackage(node) -> h
       _ -> return Ok(d)
     val versionlock = d.current.get("versionlock") != Some("missing")
-    if m == Dnf and hold and not versionlock and not versionlockComing(ctx) then return Err(
-      versionlockMissing
-    )
+    if m == Dnf and hold and not versionlock and not versionlockComing(ctx)
+      return Err(versionlockMissing)
     d.current.get("versionlock-error") match
       Some(e) -> return Err(s"the packages dnf's versionlock holds cannot be read: $e")
       None -> ()
@@ -638,17 +617,15 @@ class PackageProvider(val root: string = ""): Provider
     val word = if hold then "hold" else "unhold"
     val change = FieldChange("hold", s"$held", s"$hold")
     if d.op == InSync then return Ok(Delta(Modify, word, [change], None, d.current))
-    Ok(
-      Delta(
-        d.op,
-        if d.summary.isEmpty then word else s"${d.summary}, $word",
-        d.changes ++ [change],
-        d.textDiff,
-        d.current,
-        d.hunks,
-        d.waits,
-      )
-    )
+    Ok(Delta(
+      d.op,
+      if d.summary.isEmpty then word else s"${d.summary}, $word",
+      d.changes ++ [change],
+      d.textDiff,
+      d.current,
+      d.hunks,
+      d.waits,
+    ))
 
   private versionDelta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
@@ -661,9 +638,8 @@ class PackageProvider(val root: string = ""): Provider
     if not wantsPackage(node)
       return state.installed match
         Some(v) ->
-          val provider = p.get(s"provider:$name").filter(
-            r -> takesProvided(m) and r.nonEmpty and r != name
-          )
+          val provider =
+            p.get(s"provider:$name").filter(r -> takesProvided(m) and r.nonEmpty and r != name)
           val summary = provider match
             Some(r) -> s"remove $v (`$name` is provided by `$r`, which is removed)"
             None -> s"remove $v"
@@ -681,15 +657,13 @@ class PackageProvider(val root: string = ""): Provider
       None -> Ok(Delta(InSync, "", [], None, p))
       Some("latest") -> state.candidate match
         Some(c) if c != installed ->
-          Ok(
-            Delta(
-              Modify,
-              s"upgrade $installed -> $c",
-              [FieldChange("version", installed, c)],
-              None,
-              p,
-            )
-          )
+          Ok(Delta(
+            Modify,
+            s"upgrade $installed -> $c",
+            [FieldChange("version", installed, c)],
+            None,
+            p,
+          ))
         _ if packageRefreshes(m) and not ctx.marked("index") and indexStale(p, refreshOf(node)) ->
           val limit = durationText(refreshOf(node))
           val why = s"$installed; refresh the index (older than $limit) for a newer version"
@@ -722,31 +696,25 @@ class PackageProvider(val root: string = ""): Provider
       None -> return Ok(d)
     val lack = repositoryLack(m, why)
     if stillToCome(node, ctx, lack)
-      return Ok(
-        Delta(
-          d.op,
-          s"${d.summary} (not in the repositories yet)",
-          d.changes,
-          None,
-          d.current,
-          [],
-          true,
-        )
-      )
+      return Ok(Delta(
+        d.op,
+        s"${d.summary} (not in the repositories yet)",
+        d.changes,
+        None,
+        d.current,
+        [],
+        true,
+      ))
     if (packageRefreshes(m)
-        and (
-          not ctx.marked("index") and indexStale(d.current, refreshOf(node))
-            or repositoriesChanged(ctx)
-        ))
-      return Ok(
-        Delta(
-          d.op,
-          s"${d.summary} (not in the index yet; it is refreshed first)",
-          d.changes,
-          None,
-          d.current,
-        )
-      )
+        and (not ctx.marked("index") and indexStale(d.current, refreshOf(node))
+          or repositoriesChanged(ctx)))
+      return Ok(Delta(
+        d.op,
+        s"${d.summary} (not in the index yet; it is refreshed first)",
+        d.changes,
+        None,
+        d.current,
+      ))
     Err(lackCause(node, ctx, lack).getOrElse(why))
 
   // The package itself, when the repositories do not hold it: its install refreshes the index first,
@@ -763,10 +731,8 @@ class PackageProvider(val root: string = ""): Provider
         None -> []
     _ -> []
 
-  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] = together(
-    [(node, delta)],
-    ctx,
-  )
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] =
+    together([(node, delta)], ctx)
 
   override batches -> bool = true
 
@@ -800,9 +766,8 @@ class PackageProvider(val root: string = ""): Provider
         None -> ()
       // The installed package a provided name stands for. dnf5 and pacman remove by a package's own name
       // only, and zypper asked for a provided name is content with any version of its provider.
-      val own = d.current.get(s"provider:$name").filter(
-        r -> takesProvided(m) and r.nonEmpty
-      ).getOrElse(name)
+      val own = d.current.get(s"provider:$name").filter(r ->
+        takesProvided(m) and r.nonEmpty).getOrElse(name)
       val versionChange = d.op == Create or d.changes.exists(c -> c.field != "hold")
       if held and (d.op == Remove or versionChange)
         changesHeld = true
@@ -820,11 +785,11 @@ class PackageProvider(val root: string = ""): Provider
         val wanted = declaredVersion(node)?
         if unavailable(m, name, wanted, state, d.current).isDefined then unlisted = true
         wanted match
-          Some(
-            "latest"
-          ) -> if state.installed.isDefined and not installUpgrades(
-            m
-          ) then upgrades += name else installs += (if m == Dnf then name else own)
+          Some("latest") ->
+            if state.installed.isDefined and not installUpgrades(m)
+              upgrades += name
+            else
+              installs += (if m == Dnf then name else own)
           Some(v) ->
             installs += versioned(m, name, v)
             if state.installed.isDefined then downgrade = true
@@ -844,24 +809,17 @@ class PackageProvider(val root: string = ""): Provider
     if m != Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
     if not relocks.isEmpty then out += holdStep(m, false, relocks.toVector, wait)?
     val allowHeld = if m == Apt and changesHeld then " --allow-change-held-packages" else ""
-    if not removes.isEmpty then out += commandStep(
-      m,
-      removeLine(m, wordsOf(removes.toVector)?, wait) + allowHeld,
-      wait,
-      root,
-    )
-    if not installs.isEmpty then out += commandStep(
-      m,
-      installLine(m, wordsOf(installs.toVector)?, downgrade, wait) + allowHeld,
-      wait,
-      root,
-    )
-    if not upgrades.isEmpty then out += commandStep(
-      m,
-      upgradeLine(m, wordsOf(upgrades.toVector)?, wait),
-      wait,
-      root,
-    )
+    if not removes.isEmpty
+      out += commandStep(m, removeLine(m, wordsOf(removes.toVector)?, wait) + allowHeld, wait, root)
+    if not installs.isEmpty
+      out += commandStep(
+        m,
+        installLine(m, wordsOf(installs.toVector)?, downgrade, wait) + allowHeld,
+        wait,
+        root,
+      )
+    if not upgrades.isEmpty
+      out += commandStep(m, upgradeLine(m, wordsOf(upgrades.toVector)?, wait), wait, root)
     if m == Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
     if not relocks.isEmpty then out += holdStep(m, true, relocks.toVector, wait)?
     if not holds.isEmpty then out += holdStep(m, true, holds.toVector, wait)?
@@ -897,9 +855,11 @@ class PackageProvider(val root: string = ""): Provider
       + "  w=\"$w $n=$v\"\n"
       + "done\n"
       + s"$add$$w\n"
-    Ok(
-      Step(script, Array.empty[byte](), s"$add ${names.map(n -> s"$n=<installed>").mkString(" ")}")
-    )
+    Ok(Step(
+      script,
+      Array.empty[byte](),
+      s"$add ${names.map(n -> s"$n=<installed>").mkString(" ")}",
+    ))
 
 // --- aptRepository ---------------------------------------------------------------------------------
 
@@ -916,15 +876,13 @@ data AptRepo(
 )
 
 // Whether `c` may stand in a repository's file name: what apt reads in `sources.list.d`.
-private repoNameChar(
-    c: char
-) -> bool = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '-' or c == '.'
+private repoNameChar(c: char) -> bool =
+  'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '-' or c == '.'
 
 // Whether `w` may stand as one value of a deb822 field: no white space, no control character, no
 // `#`.
-private deb822Word(w: string) -> bool = w.nonEmpty and not w.exists(
-  c -> int(c) <= 32 or int(c) == 127 or c == '#'
-)
+private deb822Word(w: string) -> bool =
+  w.nonEmpty and not w.exists(c -> int(c) <= 32 or int(c) == 127 or c == '#')
 
 // The list of strings `field` of `node`, each checked as a deb822 word.
 private repoWords(node: Node, field: string) -> Result[Vector[string], string]
@@ -946,9 +904,7 @@ aptRepoOf(node: Node) -> Result[AptRepo, string]
       or name.exists(c -> not repoNameChar(c))
       or name.startsWith(".")
       or name.startsWith("-"))
-    return Err(
-      s"`$name` is not a repository name (letters, digits, `_`, `-` and `.`, as apt reads them)"
-    )
+    return Err(s"`$name` is not a repository name (letters, digits, `_`, `-` and `.`, as apt reads them)")
   val uris = repoWords(node, "uris")?
   val suites = repoWords(node, "suites")?
   val components = repoWords(node, "components")?
@@ -956,9 +912,7 @@ aptRepoOf(node: Node) -> Result[AptRepo, string]
   if uris.isEmpty then return Err("an aptRepository needs `uris`")
   if suites.isEmpty then return Err("an aptRepository needs `suites`")
   if components.isEmpty and suites.exists(s -> not s.endsWith("/"))
-    return Err(
-      "an aptRepository with no `components` names each suite as an exact path ending in `/`"
-    )
+    return Err("an aptRepository with no `components` names each suite as an exact path ending in `/`")
   val declaredKey = keyUrlOf(node)?
   val key = declaredKey match
     Some(k) -> k
@@ -972,9 +926,9 @@ aptRepoOf(node: Node) -> Result[AptRepo, string]
 // The URL of the signing key `node` declares in `key`, if it declares one.
 private keyUrlOf(node: Node) -> Result[Option[string], string] = node.field("key") match
   None -> Ok(None)
-  Some(StrV(k)) if deb822Word(k) and (
-    k.startsWith("https://") or k.startsWith("http://") or k.startsWith("file:///")
-  ) ->
+  Some(StrV(k)) if deb822Word(k) and (k.startsWith("https://")
+      or k.startsWith("http://")
+      or k.startsWith("file:///")) ->
     Ok(Some(k))
   Some(StrV(k)) -> Err(s"`key` is the URL of the signing key (https://…), not `$k`")
   Some(other) -> Err(s"`key` is the URL of the signing key (https://…), not `${other.shown}`")
@@ -982,9 +936,8 @@ private keyUrlOf(node: Node) -> Result[Option[string], string] = node.field("key
 // The SHA-256 `node` pins its key to in `keySha256`, if it declares one.
 private keyPinOf(node: Node) -> Result[Option[string], string] = node.field("keySha256") match
   None -> Ok(None)
-  Some(StrV(h)) if h.byteLength == 64 and not h.exists(
-    c -> not ('0' <= c <= '9' or 'a' <= c <= 'f')
-  ) -> Ok(Some(h))
+  Some(StrV(h)) if h.byteLength == 64 and not h.exists(c ->
+    not ('0' <= c <= '9' or 'a' <= c <= 'f')) -> Ok(Some(h))
   Some(StrV(h)) -> Err(s"`keySha256` is 64 lowercase hexadecimal digits, not `$h`")
   Some(other) -> Err(s"`keySha256` is 64 lowercase hexadecimal digits, not `${other.shown}`")
 
@@ -1028,17 +981,14 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
       _ = aptRepoOf(node)?
     val d = quote(dir)?
     val n = quote(node.id.title)?
-    Ok(
-      [
-        Shell(
-          s"d=$d\nn=$n\n" + hashFunction
-            + "for e in asc gpg; do\n"
-            + "  if [ -f \"$d/keyrings/$n.$e\" ]; then hash \"$d/keyrings/$n.$e\"; printf '%s=%s\\n' \"$e\" \"$h\"; fi\n"
-            + "done\n"
-            + "if [ -f \"$d/sources.list.d/$n.sources\" ]; then echo sources=yes; echo --; cat \"$d/sources.list.d/$n.sources\"; fi"
-        ),
-      ]
-    )
+    Ok([
+      Shell(s"d=$d\nn=$n\n"
+        + hashFunction
+        + "for e in asc gpg; do\n"
+        + "  if [ -f \"$d/keyrings/$n.$e\" ]; then hash \"$d/keyrings/$n.$e\"; printf '%s=%s\\n' \"$e\" \"$h\"; fi\n"
+        + "done\n"
+        + "if [ -f \"$d/sources.list.d/$n.sources\" ]; then echo sources=yes; echo --; cat \"$d/sources.list.d/$n.sources\"; fi"),
+    ])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
@@ -1050,15 +1000,15 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
     val sources = p.get("sources").isDefined
     val any = asc.isDefined or gpg.isDefined or sources
     if not wantsRepo(node)
-      return Ok(
-        if any then Delta(
-          Remove,
-          "remove",
-          [FieldChange("present", "true", "false")],
-          None,
-          p,
-        ) else Delta(InSync, "", [], None, p)
-      )
+      return Ok(if any
+          then Delta(
+            Remove,
+            "remove",
+            [FieldChange("present", "true", "false")],
+            None,
+            p,
+          )
+        else Delta(InSync, "", [], None, p))
     val r = aptRepoOf(node)?
     val shown = (r.uris ++ r.suites ++ r.components).mkString(" ")
     if not any then return Ok(Delta(Create, shown, [], None, p))
@@ -1086,10 +1036,8 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
     if changes.isEmpty then Ok(Delta(InSync, "", [], None, p))
     else Ok(Delta(Modify, words.mkString(", "), changes.toVector, diff, p))
 
-  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] = together(
-    [(node, delta)],
-    ctx,
-  )
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] =
+    together([(node, delta)], ctx)
 
   override batches -> bool = true
 
@@ -1137,13 +1085,9 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
             body.write(s"cat ${quote(path)?} >\"$$t\"\n")
             body.write("hash \"$t\"\n")
             body.write(s"if [ \"$$h\" != ${r.keySha256} ]; then\n")
-            body.write(
-              s"  echo \"the key at \"$url\" has SHA-256 $$h, not the pinned ${r.keySha256}\" >&2\n"
-            )
+            body.write(s"  echo \"the key at \"$url\" has SHA-256 $$h, not the pinned ${r.keySha256}\" >&2\n")
             body.write("  exit 1\nfi\n")
-            body.write(
-              "if head -c 64 \"$t\" | grep -q 'BEGIN PGP PUBLIC KEY BLOCK'; then e=asc; o=gpg; else e=gpg; o=asc; fi\n"
-            )
+            body.write("if head -c 64 \"$t\" | grep -q 'BEGIN PGP PUBLIC KEY BLOCK'; then e=asc; o=gpg; else e=gpg; o=asc; fi\n")
           None ->
             // A key fetched here and checked, its bytes on the step's standard input.
             input = fetchKey(r.key, r.keySha256)?
@@ -1158,9 +1102,7 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
       lines += quote(l)?
     body.write("s=$(mktemp \"$d/.fettle.XXXXXX\")\n")
     body.write("trap 'rm -f \"$s\"' EXIT\n")
-    body.write(
-      s"printf '%s\\n' ${lines.mkString(" ")} \"Signed-By: $$d/keyrings/$$n.$$e\" >\"$$s\"\n"
-    )
+    body.write(s"printf '%s\\n' ${lines.mkString(" ")} \"Signed-By: $$d/keyrings/$$n.$$e\" >\"$$s\"\n")
     body.write("chmod 0644 \"$s\"\n")
     body.write("mv -f \"$s\" \"$d/sources.list.d/$n.sources\"\n")
     body.write("trap - EXIT\n")
@@ -1189,12 +1131,9 @@ private repoUrlOf(
     field: string,
 ) -> Result[Option[string], string] = node.field(field) match
   None -> Ok(None)
-  Some(StrV(u)) if not deb822Word(u) -> Err(
-    s"`$u` in `$field` holds white space, a control character or `#`"
-  )
-  Some(StrV(u)) if u.startsWith("https://") or u.startsWith("http://") or u.startsWith("ftp://") or u.startsWith(
-    "file:///"
-  ) -> Ok(Some(u))
+  Some(StrV(u)) if not deb822Word(u) ->
+    Err(s"`$u` in `$field` holds white space, a control character or `#`")
+  Some(StrV(u)) if u.startsWith("https://") or u.startsWith("http://") or u.startsWith("ftp://") or u.startsWith("file:///") -> Ok(Some(u))
   Some(StrV(u)) -> Err(s"`$field` is an https://, http://, ftp:// or file:/// URL, not `$u`")
   Some(other) -> Err(s"`$field` is a string, not `${other.shown}`")
 
@@ -1219,9 +1158,8 @@ rpmRepoOf(node: Node) -> Result[RpmRepo, string]
   val description = node.field("description") match
     None -> name
     Some(StrV(d)) if d.trim.nonEmpty and not d.exists(c -> int(c) < 32 or int(c) == 127) -> d
-    Some(StrV(_)) -> return Err(
-      "`description` is one line of text, not empty, without control characters"
-    )
+    Some(StrV(_)) ->
+      return Err("`description` is one line of text, not empty, without control characters")
     Some(other) -> return Err(s"`description` is a string, not `${other.shown}`")
   val baseurl = repoUrlOf(node, "baseurl")?
   val metalink = repoUrlOf(node, "metalink")?
@@ -1229,9 +1167,7 @@ rpmRepoOf(node: Node) -> Result[RpmRepo, string]
   if baseurl.isEmpty and metalink.isEmpty and mirrorlist.isEmpty
     return Err("an rpmRepository needs `baseurl`, `metalink` or `mirrorlist`")
   if metalink.isDefined and mirrorlist.isDefined
-    return Err(
-      "an rpmRepository takes `metalink` or `mirrorlist`, not both: dnf reads only the metalink"
-    )
+    return Err("an rpmRepository takes `metalink` or `mirrorlist`, not both: dnf reads only the metalink")
   val enabled = repoFlagOf(node, "enabled", true)?
   val gpgcheck = repoFlagOf(node, "gpgcheck", true)?
   val repoGpgcheck = repoFlagOf(node, "repoGpgcheck", false)?
@@ -1239,27 +1175,22 @@ rpmRepoOf(node: Node) -> Result[RpmRepo, string]
   val pin = keyPinOf(node)?
   if key.isDefined and pin.isEmpty
     return Err("an rpmRepository with a `key` needs `keySha256`, the SHA-256 its key must have")
-  if key.isEmpty and pin.isDefined then return Err(
-    "`keySha256` pins a `key`, and this rpmRepository has none"
-  )
+  if key.isEmpty and pin.isDefined
+    return Err("`keySha256` pins a `key`, and this rpmRepository has none")
   if key.isEmpty and (gpgcheck or repoGpgcheck)
-    return Err(
-      "an rpmRepository that checks signatures (`gpgcheck`, unless set false, or `repoGpgcheck`) needs `key`, the URL of its signing key"
-    )
-  Ok(
-    RpmRepo(
-      name,
-      description,
-      baseurl,
-      metalink,
-      mirrorlist,
-      enabled,
-      gpgcheck,
-      repoGpgcheck,
-      key,
-      pin,
-    )
-  )
+    return Err("an rpmRepository that checks signatures (`gpgcheck`, unless set false, or `repoGpgcheck`) needs `key`, the URL of its signing key")
+  Ok(RpmRepo(
+    name,
+    description,
+    baseurl,
+    metalink,
+    mirrorlist,
+    enabled,
+    gpgcheck,
+    repoGpgcheck,
+    key,
+    pin,
+  ))
 
 private flag(b: bool) -> string = if b then "1" else "0"
 
@@ -1297,15 +1228,12 @@ class RpmRepositoryProvider(
     val r = quote(reposDir)?
     val k = quote(keyDir)?
     val n = quote(node.id.title)?
-    Ok(
-      [
-        Shell(
-          s"r=$r\nk=$k\nn=$n\n" + hashFunction
-            + "if [ -f \"$k/RPM-GPG-KEY-$n\" ]; then hash \"$k/RPM-GPG-KEY-$n\"; printf 'key=%s\\n' \"$h\"; fi\n"
-            + "if [ -f \"$r/$n.repo\" ]; then echo repo=yes; echo --; cat \"$r/$n.repo\"; fi"
-        ),
-      ]
-    )
+    Ok([
+      Shell(s"r=$r\nk=$k\nn=$n\n"
+        + hashFunction
+        + "if [ -f \"$k/RPM-GPG-KEY-$n\" ]; then hash \"$k/RPM-GPG-KEY-$n\"; printf 'key=%s\\n' \"$h\"; fi\n"
+        + "if [ -f \"$r/$n.repo\" ]; then echo repo=yes; echo --; cat \"$r/$n.repo\"; fi"),
+    ])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 1 then return Err("the probe gave no output")
@@ -1315,15 +1243,15 @@ class RpmRepositoryProvider(
     val key = p.get("key")
     val repo = p.get("repo").isDefined
     if not wantsRepo(node)
-      return Ok(
-        if key.isDefined or repo then Delta(
-          Remove,
-          "remove",
-          [FieldChange("present", "true", "false")],
-          None,
-          p,
-        ) else Delta(InSync, "", [], None, p)
-      )
+      return Ok(if key.isDefined
+          or repo then Delta(
+            Remove,
+            "remove",
+            [FieldChange("present", "true", "false")],
+            None,
+            p,
+          )
+        else Delta(InSync, "", [], None, p))
     val r = rpmRepoOf(node)?
     val url = r.baseurl.orElse(r.metalink).orElse(r.mirrorlist).getOrElse("")
     val shown = if r.enabled then url else s"$url (disabled)"
@@ -1379,21 +1307,16 @@ class RpmRepositoryProvider(
               body.write(s"cat ${quote(path)?} >\"$$t\"\n")
               body.write("hash \"$t\"\n")
               body.write(s"if [ \"$$h\" != $pin ]; then\n")
-              body.write(
-                s"  echo \"the key at \"$url\" has SHA-256 $$h, not the pinned $pin\" >&2\n"
-              )
+              body.write(s"  echo \"the key at \"$url\" has SHA-256 $$h, not the pinned $pin\" >&2\n")
               body.write("  exit 1\nfi\n")
               body.write("if ! head -c 64 \"$t\" | grep -q 'BEGIN PGP PUBLIC KEY BLOCK'; then\n")
-              body.write(
-                s"  echo \"the key at \"$url\" is not ASCII-armored, as rpm imports a key\" >&2\n"
-              )
+              body.write(s"  echo \"the key at \"$url\" is not ASCII-armored, as rpm imports a key\" >&2\n")
               body.write("  exit 1\nfi\n")
             None ->
               // A key fetched here and checked, its bytes on the step's standard input.
               input = fetchKey(key, pin)?
-              if not isArmoredKey(input) then return Err(
-                s"the key at $key is not ASCII-armored, as rpm imports a key"
-              )
+              if not isArmoredKey(input)
+                return Err(s"the key at $key is not ASCII-armored, as rpm imports a key")
               body.write(takeInput("t"))
           body.write("chmod 0644 \"$t\"\n")
           body.write("mv -f \"$t\" \"$k/RPM-GPG-KEY-$n\"\n")

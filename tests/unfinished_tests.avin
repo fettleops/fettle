@@ -28,9 +28,7 @@ private stepsOfAna(o: Output, fields: List[(string, Value)] = []) -> string
   val n = user("ana", fields)
   stepsText(UserProvider(), n, deltaOf(UserProvider(), n, [o]))
 
-@test(
-  "a record left by the making of an account is planned to be finished, and none changes nothing"
-)
+@test("a record left by the making of an account is planned to be finished, and none changes nothing")
 unfinishedPlanned()
   assertEq(planOfAna(anaCut(None)), "=")
   assertEq(planOfAna(anaCut(inHome)), "~ finish an interrupted account")
@@ -60,9 +58,8 @@ unfinishedAndMore()
     "~ finish an interrupted account, groups +sudo, shell /bin/bash -> /bin/zsh, password: (secret) changed, authorizedKeys +1",
   )
   // The account is made whole first; its keys need its home.
-  val shown = stepsOfAna(anaCut(inHome, more = found), fields).lines.filter(
-    l -> l.startsWith("## ") and l != "## input" and l != "## end"
-  )
+  val shown = stepsOfAna(anaCut(inHome, more = found), fields).lines.filter(l ->
+    l.startsWith("## ") and l != "## input" and l != "## end")
   assertEq(
     shown.mkString("\n"),
     "## finish the interrupted account ana\n## usermod -G sudo -s /bin/zsh ana\n## chpasswd -e (the password of ana) (withheld)\n## write the authorized keys of ana",
@@ -74,9 +71,7 @@ unfinishedScripts()
   assertGolden("user-finish-alpine320.txt", stepsOfAna(anaCut(inHome, "busybox")))
   // An account made again keeps its uid, or has the one declared.
   assert(stepsOfAna(anaCut(inHome)).contains("\n  useradd -u 1001 -m ana\n"))
-  assert(
-    stepsOfAna(anaCut(inHome), [("uid", IntV(1500))]).contains("\n  useradd -u 1500 -m ana\n")
-  )
+  assert(stepsOfAna(anaCut(inHome), [("uid", IntV(1500))]).contains("\n  useradd -u 1500 -m ana\n"))
   assert(stepsOfAna(anaCut(inHome, "busybox")).contains("\n  adduser -D -u 1001 ana\n"))
   // busybox gives a system account no skeleton files; `useradd` does.
   val system: List[(string, Value)] = [("system", BoolV(true)), ("home", PathV("/home/ana"))]
@@ -131,23 +126,17 @@ recordHoldsNoSecret()
     val text = stepsText(UserProvider(), n, deltaOf(UserProvider(), n, [none]))
     assert(text.contains(s"\nr=/var/lib/fettle/user-$name\n"), text)
 
-@test(
-  "two interrupted accounts and a group are planned in one round trip, beside the pending record"
-)
+@test("two interrupted accounts and a group are planned in one round trip, beside the pending record")
 unfinishedOneRoundTrip()
   val g = graphOf([group("staff"), user("ana"), user("bo")])
-  val t = Scripted(
+  val t = Scripted([
     [
-      [
-        printed(""),
-        printed("tools=shadow\ngroup=staff:x:50:\n"),
-        anaCut(inHome),
-        printed(
-          "tools=shadow\ncut=home /home/bo\npasswd=bo:x:1002:1002::/home/bo:/bin/sh\nprimary=bo\ngroups=bo\n"
-        ),
-      ],
-    ]
-  )
+      printed(""),
+      printed("tools=shadow\ngroup=staff:x:50:\n"),
+      anaCut(inHome),
+      printed("tools=shadow\ncut=home /home/bo\npasswd=bo:x:1002:1002::/home/bo:/bin/sh\nprimary=bo\ngroups=bo\n"),
+    ],
+  ])
   val e = Engine(t, rootContext(), "/srv/state/pending", k -> builtinProvider(k))
   val p = e.plan("web1", facts("debian12"), g).getOrElse(fail("no plan"))
   assertEq(

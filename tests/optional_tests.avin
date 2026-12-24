@@ -19,14 +19,14 @@ private optionalStatement(
     arms: Vector[(string, string)],
     value: string = "none",
 ) -> Vector[string] =
-  ["data S(e: string? = none)", "", "role r()", s"  val s = S($value)", "  match s.e"] ++ arms.flatMap(
-    (p, run) -> [
-      s"    $p ->",
-      "      command \"c\"",
-      s"        run = $run",
-      "        always = true",
-    ]
-  )
+  [
+    "data S(e: string? = none)",
+    "",
+    "role r()",
+    s"  val s = S($value)",
+    "  match s.e",
+  ] ++ arms.flatMap((p, run) ->
+    [s"    $p ->", "      command \"c\"", s"        run = $run", "        always = true"])
 
 // The graph of a single command `c` whose `run` is `run`.
 private ran(run: string) -> string = s"1. command \"c\"\n     run = $run\n     always = true\n"
@@ -51,7 +51,8 @@ narrowedAfterNone()
 notNarrowedBeforeNone()
   assertEq(
     errorsIn(optionalRole([emailArm, noneArm])),
-    "main.fettle:8:7 E0205 this arm is never reached: the arms before it cover every value\n" + "main.fettle:7:25 E0203 a command's arguments are strings or paths, or lists of them, not `string?`",
+    "main.fettle:8:7 E0205 this arm is never reached: the arms before it cover every value\n"
+      + "main.fettle:7:25 E0203 a command's arguments are strings or paths, or lists of them, not `string?`",
   )
   // A literal arm before `none` narrows nothing: `email` after it is still optional.
   assertEq(
@@ -80,7 +81,8 @@ statementMatch()
     assertEq(graphText(optionalStatement(arms, present)), ran("cmd(\"b\", \"x@e.com\")"))
   assertEq(
     errorsIn(optionalStatement([("email", "cmd(\"b\", email)"), ("none", "cmd(\"a\")")])),
-    "main.fettle:10:5 E0205 this arm is never reached: the arms before it cover every value\n" + "main.fettle:8:24 E0203 a command's arguments are strings or paths, or lists of them, not `string?`",
+    "main.fettle:10:5 E0205 this arm is never reached: the arms before it cover every value\n"
+      + "main.fettle:8:24 E0203 a command's arguments are strings or paths, or lists of them, not `string?`",
   )
   assertEq(
     errorsIn(optionalStatement([("Some(email)", "cmd(\"b\", email)")])),
@@ -125,9 +127,7 @@ optionalUnreachable()
     "main.fettle:8:7 E0205 this arm is never reached: the arms before it cover its variants",
   )
 
-@test(
-  "after `none`, an optional enum's variants are matched as the enum's, and covering them all is exhaustive"
-)
+@test("after `none`, an optional enum's variants are matched as the enum's, and covering them all is exhaustive")
 narrowedEnum()
   val lines: Vector[string] = [
     "data Tier", "  Small", "  Large", "", "data S(t: Tier? = none)", "", "role r()",
@@ -145,26 +145,23 @@ narrowedEnum()
   )
   // `Some(…)` holds a pattern of the enum.
   assertEq(
-    graphText(
-      lines.slice(0, 10) ++ [
+    graphText(lines.slice(0, 10)
+      ++ [
         "      Some(Small) -> cmd(\"small\")",
         "      Some(t) -> cmd(\"other\")",
         "      none -> cmd(\"none\")",
         "    always = true",
-      ]
-    ),
+      ]),
     ran("cmd(\"other\")"),
   )
 
 @test("`Some(x)` on a value that is never `none` is an error (E0290), and it has one field (E0237)")
 someOnNonOptional()
   assertEq(
-    errorsIn(
-      [
-        "role r()", "  val e = \"x\"", "  command \"c\"", "    run = match e",
-        "      Some(x) -> cmd(x)", "      _ -> cmd(\"a\")", "    always = true"
-      ]
-    ),
+    errorsIn([
+      "role r()", "  val e = \"x\"", "  command \"c\"", "    run = match e",
+      "      Some(x) -> cmd(x)", "      _ -> cmd(\"a\")", "    always = true"
+    ]),
     "main.fettle:5:7 E0290 `Some(…)` matches a present optional value, and this matches a `string`",
   )
   assertEq(

@@ -64,23 +64,19 @@ private val inits: Vector[string] = ["Systemd", "OpenRc", "Launchd", "NoInit"]
 // one, otherwise what is wrong.
 private validated(f: Facts) -> Result[Facts, string]
   if not oses.contains(f.os) then return Err(s"`${f.os}` is not an Os (${oses.mkString(", ")})")
-  if not distros.contains(f.distro) then return Err(
-    s"`${f.distro}` is not a Distro (${distros.mkString(", ")})"
-  )
-  if not cpuNames.contains(f.arch) then return Err(
-    s"`${f.arch}` is not a Cpu (${cpuNames.mkString(", ")})"
-  )
-  if not inits.contains(f.init) then return Err(
-    s"`${f.init}` is not an Init (${inits.mkString(", ")})"
-  )
-  if wholeVersion(f.distro) and f.version.toLongOption().isEmpty
+  if not distros.contains(f.distro)
+    return Err(s"`${f.distro}` is not a Distro (${distros.mkString(", ")})")
+  if not cpuNames.contains(f.arch)
+    return Err(s"`${f.arch}` is not a Cpu (${cpuNames.mkString(", ")})")
+  if not inits.contains(f.init)
+    return Err(s"`${f.init}` is not an Init (${inits.mkString(", ")})")
+  if wholeVersion(f.distro) and f.version.toLongOption.isEmpty
     return Err(s"the ${f.distro} version `${f.version}` is not a whole number")
   Ok(f)
 
 // Whether the distribution's version is a whole number.
-private wholeVersion(
-    distro: string
-) -> bool = distro == "Debian" or distro == "Fedora" or distro == "Rhel"
+private wholeVersion(distro: string) -> bool =
+  distro == "Debian" or distro == "Fedora" or distro == "Rhel"
 
 // Reads facts written as JSON, as a fixture or `fettle facts --json` writes them: an object with
 // `os`, `distro`, `version`, `arch`, `init`, `cpus`, `memory` (bytes), `hostname`, `user` and `root`,
@@ -94,37 +90,35 @@ readFacts(text: string) -> Result[Facts, string] = parseJson(text) match
       if str(k).isEmpty then return Err(s"the facts have no `$k`")
     val missing = omissible.filter(k -> not j.has(k))
     val at = (k: string) -> j.get(k).getOrElse(Json.Null)
-    validated(
-      Facts(
-        str("os"),
-        str("distro"),
-        str("version"),
-        str("arch"),
-        str("init"),
-        num("cpus"),
-        num("memory"),
-        str("hostname"),
-        str("user"),
-        j.get("root").flatMap(v -> v.asBool).getOrElse(false),
-        textAt(at("codename"), "codename")?,
-        textAt(at("kernel"), "kernel")?.getOrElse(""),
-        bytesAt(j, "swap")?,
-        textAt(at("vm"), "vm")?,
-        textAt(at("container"), "container")?,
-        textAt(at("defaultInterface"), "defaultInterface")?,
-        textAt(at("ipv4"), "ipv4")?,
-        textAt(at("ipv6"), "ipv6")?,
-        listAt(j, "interfaces", x -> interfaceIn(x))?,
-        listAt(j, "mounts", x -> mountIn(x))?,
-        missing,
-        listAt(
-          j,
-          "packages",
-          x -> x.asString.map(s -> Ok(s)).getOrElse(Err("a package is not a string")),
-        )?,
-        listAt(j, "files", x -> fileIn(x))?,
-      )
-    )
+    validated(Facts(
+      str("os"),
+      str("distro"),
+      str("version"),
+      str("arch"),
+      str("init"),
+      num("cpus"),
+      num("memory"),
+      str("hostname"),
+      str("user"),
+      j.get("root").flatMap(v -> v.asBool).getOrElse(false),
+      textAt(at("codename"), "codename")?,
+      textAt(at("kernel"), "kernel")?.getOrElse(""),
+      bytesAt(j, "swap")?,
+      textAt(at("vm"), "vm")?,
+      textAt(at("container"), "container")?,
+      textAt(at("defaultInterface"), "defaultInterface")?,
+      textAt(at("ipv4"), "ipv4")?,
+      textAt(at("ipv6"), "ipv6")?,
+      listAt(j, "interfaces", x -> interfaceIn(x))?,
+      listAt(j, "mounts", x -> mountIn(x))?,
+      missing,
+      listAt(
+        j,
+        "packages",
+        x -> x.asString.map(s -> Ok(s)).getOrElse(Err("a package is not a string")),
+      )?,
+      listAt(j, "files", x -> fileIn(x))?,
+    ))
 
 // The string `j`, or `None` where it is null; `what` names it in the error for anything else.
 private textAt(j: Json, what: string) -> Result[Option[string], string]
@@ -162,32 +156,27 @@ private named(
 
 private interfaceIn(j: Json) -> Result[Interface, string]
   val name = named(j, "name", "an interface")?
-  Ok(
-    Interface(
-      name,
-      textAt(j.get("mac").getOrElse(Json.Null), "mac")?,
-      listAt(j, "ipv4", x -> addressIn(x))?,
-      listAt(j, "ipv6", x -> addressIn(x))?,
-    )
-  )
+  Ok(Interface(
+    name,
+    textAt(j.get("mac").getOrElse(Json.Null), "mac")?,
+    listAt(j, "ipv4", x -> addressIn(x))?,
+    listAt(j, "ipv6", x -> addressIn(x))?,
+  ))
 
 private addressIn(j: Json) -> Result[IpAddress, string] =
   Ok(IpAddress(named(j, "ip", "an address")?, bytesAt(j, "prefix")?))
 
 private mountIn(j: Json) -> Result[FileSystem, string]
   val path = named(j, "path", "a mount")?
-  if not path.startsWith("/") then return Err(
-    s"the mount `$path` of the facts is not an absolute path"
-  )
-  Ok(
-    FileSystem(
-      path,
-      named(j, "device", s"the mount `$path`")?,
-      named(j, "fstype", s"the mount `$path`")?,
-      bytesAt(j, "size")?,
-      bytesAt(j, "free")?,
-    )
-  )
+  if not path.startsWith("/")
+    return Err(s"the mount `$path` of the facts is not an absolute path")
+  Ok(FileSystem(
+    path,
+    named(j, "device", s"the mount `$path`")?,
+    named(j, "fstype", s"the mount `$path`")?,
+    bytesAt(j, "size")?,
+    bytesAt(j, "free")?,
+  ))
 
 // The facts as JSON on one line, in the form `readFacts` reads and the fixtures are written in.
 factsJson(f: Facts) -> string
@@ -219,9 +208,8 @@ factsJson(f: Facts) -> string
     ("packages", jsonList(f.packages.map(p -> jsonQuote(p)))),
   ].filter((k, _) -> not f.missing.contains(k)).map((k, v) -> s"\"$k\": $v")
   // Reads of files are written where a run made some (decision 302).
-  val read = if f.files.isEmpty then [] else [
-    s"\"files\": ${jsonList(f.files.map(r -> fileJson(r)))}",
-  ]
+  val read =
+    if f.files.isEmpty then [] else [s"\"files\": ${jsonList(f.files.map(r -> fileJson(r)))}"]
   visibleJson(s"{${(strings ++ rest ++ later ++ read).mkString(", ")}}")
 
 private jsonText(t: Option[string]) -> string = t.map(x -> jsonQuote(x)).getOrElse("null")
@@ -242,7 +230,8 @@ private mountJson(m: FileSystem) -> string
 // The facts as a person reads them, one a line, each named as the program names it; then the
 // interfaces and the mounts, a table each.
 showFacts(f: Facts) -> string
-  val distro = if f.version.isEmpty or f.distro == "Other" then f.distro else s"${f.distro} ${f.version}"
+  val distro =
+    if f.version.isEmpty or f.distro == "Other" then f.distro else s"${f.distro} ${f.version}"
   val shown = if f.distro == "Other" then s"Other(${f.version})" else distro
   val rows = [
     ("os", f.os),
@@ -266,28 +255,22 @@ showFacts(f: Facts) -> string
     ("ipv6", f.ipv6.getOrElse("none")),
     ("packages", s"${f.packages.length} installed"),
   ].filter((k, _) -> not f.missing.contains(k))
-  val interfaces = f.interfaces.map(
-    i -> [
-      i.name,
-      i.mac.getOrElse("-"),
-      (i.ipv4 ++ i.ipv6).map(a -> s"${a.ip}/${a.prefix}").mkString(", "),
-    ]
-  )
-  val mounts = f.mounts.map(
-    m -> [m.fstype, roundSize(m.size), s"${roundSize(m.free)} free", m.device, m.path]
-  )
-  (rows ++ later).map((k, v) -> s"${k.padEnd(17)}$v\n").mkString("") + table("interfaces", interfaces) + table(
-    "mounts",
-    mounts,
-  )
+  val interfaces = f.interfaces.map(i -> [
+    i.name,
+    i.mac.getOrElse("-"),
+    (i.ipv4 ++ i.ipv6).map(a -> s"${a.ip}/${a.prefix}").mkString(", "),
+  ])
+  val mounts =
+    f.mounts.map(m -> [m.fstype, roundSize(m.size), s"${roundSize(m.free)} free", m.device, m.path])
+  (rows ++ later).map((k, v) ->
+    s"${k.padEnd(17)}$v\n").mkString("") + table("interfaces", interfaces) + table("mounts", mounts)
 
 // `rows` under the heading `title`, their columns lined up; nothing where there are none.
 private table(title: string, rows: List[Vector[string]]) -> string
   if rows.isEmpty then return ""
   val widths = (0..<rows.head.length).map(n -> rows.map(r -> r(n).charCount).max).toVector
-  val lines = rows.map(
-    r -> r.zipWithIndex.map((cell, n) -> cell.padEnd(widths(n) + 2)).mkString("").stripTrailing
-  )
+  val lines = rows.map(r ->
+    r.zipWithIndex.map((cell, n) -> cell.padEnd(widths(n) + 2)).mkString("").stripTrailing)
   s"$title\n${lines.map(l -> s"  $l\n").mkString("")}"
 
 // `bytes` in the largest binary unit it holds one of, to a tenth: `38.6GiB`.
@@ -463,10 +446,10 @@ parseFacts(text: string) -> Result[Facts, string]
     if eq <= 0 then return Err(s"line ${n + 1} of the facts is not `key=value`: `$line`")
     val key = line.slice(0, eq)
     val value = line.slice(eq + 1, line.byteLength)
-    if key.startsWith("net.") or key.startsWith("disk.") then many += (
-      key,
-      value,
-    ) else kv(key) = value
+    if key.startsWith("net.") or key.startsWith("disk.")
+      many += (key, value)
+    else
+      kv(key) = value
   val os = osOf(need(kv, "kernel")?)?
   val arch = cpuOf(need(kv, "machine")?)?
   val cpus = number(need(kv, "cpus")?, "cpus")?
@@ -476,32 +459,30 @@ parseFacts(text: string) -> Result[Facts, string]
   val (distro, version) = distroOf(os, kv)?
   val net = networkOf(many.toVector)
   val of = (k: string) -> kv.get(k).getOrElse("")
-  validated(
-    Facts(
-      os,
-      distro,
-      version,
-      arch,
-      init,
-      cpus,
-      memory,
-      need(kv, "hostname")?,
-      need(kv, "user")?,
-      uid == 0,
-      kv.get("os-release.VERSION_CODENAME").map(v -> unquoted(v)).filter(v -> v.nonEmpty),
-      need(kv, "release")?,
-      number(kv.get("swap").getOrElse("0"), "swap")?,
-      hypervisor(of),
-      containerOf(of),
-      net.defaultInterface,
-      net.ipv4,
-      net.ipv6,
-      net.interfaces,
-      fileSystemsOf(many.toVector, os == "Linux"),
-      if kv.get("packages").isDefined then [] else ["packages"],
-      of("packages").split(' ').filter(p -> p.nonEmpty).distinct.toList,
-    )
-  )
+  validated(Facts(
+    os,
+    distro,
+    version,
+    arch,
+    init,
+    cpus,
+    memory,
+    need(kv, "hostname")?,
+    need(kv, "user")?,
+    uid == 0,
+    kv.get("os-release.VERSION_CODENAME").map(v -> unquoted(v)).filter(v -> v.nonEmpty),
+    need(kv, "release")?,
+    number(kv.get("swap").getOrElse("0"), "swap")?,
+    hypervisor(of),
+    containerOf(of),
+    net.defaultInterface,
+    net.ipv4,
+    net.ipv6,
+    net.interfaces,
+    fileSystemsOf(many.toVector, os == "Linux"),
+    if kv.get("packages").isDefined then [] else ["packages"],
+    of("packages").split(' ').filter(p -> p.nonEmpty).distinct.toList,
+  ))
 
 // The value of the fact `k` in `kv`, or an error when it is missing or empty.
 private need(kv: Table[string, string], k: string) -> Result[string, string] = kv.get(k) match
@@ -509,7 +490,7 @@ private need(kv: Table[string, string], k: string) -> Result[string, string] = k
   _ -> Err(s"the facts have no `$k`")
 
 // `text` as a whole number of at least zero, or an error naming the fact `what`.
-private number(text: string, what: string) -> Result[long, string] = text.toLongOption() match
+private number(text: string, what: string) -> Result[long, string] = text.toLongOption match
   Some(n) if n >= 0 -> Ok(n)
   _ -> Err(s"the fact `$what` is not a number: `$text`")
 
@@ -543,19 +524,17 @@ private unquoted(v: string) -> string
     var escaped = false
     for c in inner.chars
       if escaped
-        if not "\"\\$`".contains(c.toString()) then out.write("\\")
-        out.write(c.toString())
+        if not "\"\\$`".contains(c.toString) then out.write("\\")
+        out.write(c.toString)
         escaped = false
       elif c == '\\'
         escaped = true
       else
-        out.write(c.toString())
+        out.write(c.toString)
     if escaped then out.write("\\")
     return out.text
-  if v.byteLength >= 2 and v.startsWith("'") and v.endsWith("'") then return v.slice(
-    1,
-    v.byteLength - 1,
-  )
+  if v.byteLength >= 2 and v.startsWith("'") and v.endsWith("'")
+    return v.slice(1, v.byteLength - 1)
   v
 
 // The distribution and its version on `os`, from the `os-release.` and `macos` facts in `kv`.
@@ -571,9 +550,10 @@ private distroOf(os: string, kv: Table[string, string]) -> Result[(string, strin
     if os == "FreeBsd" then return Ok(("Other", "freebsd"))
     return Err("the facts have no `ID` from /etc/os-release")
   val major = version.takeWhile(c -> c != '.')
-  val needing = (name: string, v: string) -> if v.isEmpty then Err(
-    s"$name has no VERSION_ID in /etc/os-release (a testing or rolling release, which fettle does not manage)"
-  ) else Ok((name, v))
+  val needing = (
+      name: string,
+      v: string,
+  ) -> if v.isEmpty then Err(s"$name has no VERSION_ID in /etc/os-release (a testing or rolling release, which fettle does not manage)") else Ok((name, v))
   id match
     "debian" -> needing("Debian", version)
     "ubuntu" -> needing("Ubuntu", version)

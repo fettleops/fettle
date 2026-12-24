@@ -24,13 +24,9 @@ private appTree(name: string, files: Vector[(string, string)]) -> string
 
 // The graph of a role declaring `dir/app` with `recurse` and `fields`, then `more`.
 private recurseGraph(dir: string, fields: Vector[string], more: Vector[string] = []) -> Graph =
-  graphFrom(
-    [
-      "role r()",
-      s"  val app = directory \"$dir/app\"",
-      "    recurse = true",
-    ] ++ fields.map(f -> s"    $f") ++ more
-  )
+  graphFrom(["role r()", s"  val app = directory \"$dir/app\"", "    recurse = true"]
+    ++ fields.map(f -> s"    $f")
+    ++ more)
 
 // The plan of `g` as text, `dir` written `/T`.
 private recursePlan(g: Graph, dir: string) -> string = planText(planWith(engineIn(dir), g), dir)
@@ -67,9 +63,7 @@ recurseRefusedChecked()
     assertEq(directoryErrors(p, ["owner = \"app\"", "recurse = true"]), "")
   assertEq(directoryErrors("/etc", ["owner = \"root\"", "recurse = false"]), "")
 
-@test(
-  "refusedRecurse names the directories that are shared, at any depth where they are the system's"
-)
+@test("refusedRecurse names the directories that are shared, at any depth where they are the system's")
 refusedRecurseNames()
   assertEq(
     refusedRecurse("/"),
@@ -101,9 +95,7 @@ refusedRecurseNames()
   ]
     assertEq((p, refusedRecurse(p).isDefined), (p, false))
 
-@test(
-  "with recurse, a mode that lists a directory without entering it, and special bits for every file, are E0512"
-)
+@test("with recurse, a mode that lists a directory without entering it, and special bits for every file, are E0512")
 recurseModesChecked()
   assertEq(
     directoryErrors("/srv/app", ["recurse = true", "mode = 0o644"]),
@@ -126,37 +118,33 @@ recurseModesChecked()
 
 // --- the graph ---------------------------------------------------------------------------------------
 
-@test(
-  "recurse comes after all the program puts in the directory and before what follows the directory"
-)
+@test("recurse comes after all the program puts in the directory and before what follows the directory")
 recurseOrder()
-  val g = graphFrom(
-    [
-      "role r()",
-      "  val app = directory \"/srv/app\"",
-      "    owner = \"app\"",
-      "    mode = 0o750",
-      "    fileMode = 0o640",
-      "    timeout = 10m",
-      "    recurse = true",
-      "  service \"app\"",
-      "    after app",
-      "    on app -> restart",
-      "  file \"/srv/app/conf\"",
-      "    content = \"x\"",
-      "  archive \"/opt/app.tar\"",
-      "    url = \"https://example.com/app.tar\"",
-      s"    sha256 = \"${"0".repeat(64)}\"",
-      "    into = app.path",
-      "  command \"build\"",
-      "    run = cmd\"make\"",
-      "    creates = \"/srv/app/bin/app\"",
-      "    after app",
-      "  file \"/srv/other\"",
-      "    content = \"x\"",
-      "  user \"app\"",
-    ]
-  )
+  val g = graphFrom([
+    "role r()",
+    "  val app = directory \"/srv/app\"",
+    "    owner = \"app\"",
+    "    mode = 0o750",
+    "    fileMode = 0o640",
+    "    timeout = 10m",
+    "    recurse = true",
+    "  service \"app\"",
+    "    after app",
+    "    on app -> restart",
+    "  file \"/srv/app/conf\"",
+    "    content = \"x\"",
+    "  archive \"/opt/app.tar\"",
+    "    url = \"https://example.com/app.tar\"",
+    s"    sha256 = \"${"0".repeat(64)}\"",
+    "    into = app.path",
+    "  command \"build\"",
+    "    run = cmd\"make\"",
+    "    creates = \"/srv/app/bin/app\"",
+    "    after app",
+    "  file \"/srv/other\"",
+    "    content = \"x\"",
+    "  user \"app\"",
+  ])
   val order = g.nodes.map(n -> n.id.shown)
   val at = (what: string) -> order.indexWhere(n -> n.startsWith(what))
   val r = at("recurse /srv/app")
@@ -171,21 +159,15 @@ recurseOrder()
   assertEq(r < at("service app"), true)
   val text = showGraph(g)
   assertEq(
-    text.contains(
-      "recurse \"/srv/app\" (from directory \"/srv/app\")\n     owner = \"app\"\n     mode = 0o750\n     fileMode = 0o640\n     timeout = "
-    ),
+    text.contains("recurse \"/srv/app\" (from directory \"/srv/app\")\n     owner = \"app\"\n     mode = 0o750\n     fileMode = 0o640\n     timeout = "),
     true,
   )
   assertEq(
-    text.contains(
-      "directory /srv/app -> recurse /srv/app: it hands that directory's owner, group and modes down"
-    ),
+    text.contains("directory /srv/app -> recurse /srv/app: it hands that directory's owner, group and modes down"),
     true,
   )
   assertEq(
-    text.contains(
-      "file /srv/app/conf -> recurse /srv/app: it hands over what that one puts in the directory"
-    ),
+    text.contains("file /srv/app/conf -> recurse /srv/app: it hands over what that one puts in the directory"),
     true,
   )
   assertEq(text.contains("user app -> recurse /srv/app: its `owner` names it"), true)
@@ -194,19 +176,17 @@ recurseOrder()
 
 @test("what the program orders after the recurse stays after it, even in the directory: no cycle")
 recurseNoCycle()
-  val g = graphFrom(
-    [
-      "role r()",
-      "  val app = directory \"/srv/app\"",
-      "    owner = \"app\"",
-      "    recurse = true",
-      "  val s = service \"app\"",
-      "    after app",
-      "  file \"/srv/app/late\"",
-      "    content = \"x\"",
-      "    after s",
-    ]
-  )
+  val g = graphFrom([
+    "role r()",
+    "  val app = directory \"/srv/app\"",
+    "    owner = \"app\"",
+    "    recurse = true",
+    "  val s = service \"app\"",
+    "    after app",
+    "  file \"/srv/app/late\"",
+    "    content = \"x\"",
+    "    after s",
+  ])
   assertEq(
     g.nodes.map(n -> n.id.shown).mkString("\n"),
     "directory /srv/app\nrecurse /srv/app\nservice app\nfile /srv/app/late",
@@ -215,15 +195,13 @@ recurseNoCycle()
 @test("a directory declared absent, or with recurse = false, makes no recurse")
 recurseNotMade()
   for f in ["present = false", "owner = \"app\""]
-    val g = graphFrom(
-      [
-        "role r()",
-        "  val deep = false",
-        "  directory \"/srv/app\"",
-        "    recurse = deep",
-        s"    $f",
-      ]
-    )
+    val g = graphFrom([
+      "role r()",
+      "  val deep = false",
+      "  directory \"/srv/app\"",
+      "    recurse = deep",
+      s"    $f",
+    ])
     assertEq(g.nodes.length, 1)
 
 // --- the plan and the apply --------------------------------------------------------------------------
@@ -272,20 +250,14 @@ recurseExactFileModes()
     assertEq((given, planWith(engineIn(dir), g).hasWork), (given, false))
     _ = fs.removeDirAll(dir)
 
-@test(
-  "the plan names the first five entries and counts the rest, and changes only those that differ"
-)
+@test("the plan names the first five entries and counts the rest, and changes only those that differ")
 recurseBounded()
   val dir = appTree("recurse-bounded", [])
-  _ = shOut(
-    s"cd ${sq(dir)}/app && i=0; while [ $$i -lt 400 ]; do i=$$((i + 1)); echo x >f$$i; done; chmod 600 f*; touch -t 202001010000 f400; chmod 640 f1 f2 f3 f4 f5 f6 f7 f8"
-  )
+  _ = shOut(s"cd ${sq(dir)}/app && i=0; while [ $$i -lt 400 ]; do i=$$((i + 1)); echo x >f$$i; done; chmod 600 f*; touch -t 202001010000 f400; chmod 640 f1 f2 f3 f4 f5 f6 f7 f8")
   val g = recurseGraph(dir, ["fileMode = 0o600"])
   val text = recursePlan(g, dir)
   assertEq(
-    text.contains(
-      " ~ recurse /T/app 8 entries differ: mode of 8\n ~ /T/app/f1 mode 0640 -> 0600\n ~ /T/app/f2 mode 0640 -> 0600\n ~ /T/app/f3 mode 0640 -> 0600\n ~ /T/app/f4 mode 0640 -> 0600\n ~ /T/app/f5 mode 0640 -> 0600\n ~ and 3 more\n"
-    ),
+    text.contains(" ~ recurse /T/app 8 entries differ: mode of 8\n ~ /T/app/f1 mode 0640 -> 0600\n ~ /T/app/f2 mode 0640 -> 0600\n ~ /T/app/f3 mode 0640 -> 0600\n ~ /T/app/f4 mode 0640 -> 0600\n ~ /T/app/f5 mode 0640 -> 0600\n ~ and 3 more\n"),
     true,
   )
   assertEq(applyWith(engineIn(dir), g).failed, 0)
@@ -296,24 +268,21 @@ recurseBounded()
 recurseSingular()
   val dir = appTree("recurse-one", [("a", "644")])
   assertEq(
-    recursePlan(recurseGraph(dir, ["fileMode = 0o600"]), dir).contains(
-      " ~ recurse /T/app 1 entry differs: mode of 1\n ~ /T/app/a mode 0644 -> 0600\n\n"
-    ),
+    recursePlan(
+      recurseGraph(dir, ["fileMode = 0o600"]),
+      dir,
+    ).contains(" ~ recurse /T/app 1 entry differs: mode of 1\n ~ /T/app/a mode 0644 -> 0600\n\n"),
     true,
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "an owner and a group the host does not have yet differ everywhere, links included, not through them"
-)
+@test("an owner and a group the host does not have yet differ everywhere, links included, not through them")
 recurseUnknownOwner()
   val dir = appTree("recurse-owner", [("a", "644")])
   _ = fs.createDirAll(s"$dir/outside/deep")
   _ = shOut(s"ln -s ../outside ${sq(dir)}/app/link")
-  val text = recursePlan(
-    recurseGraph(dir, ["owner = \"fettle-nobody\"", "group = \"fettle-none\""]),
-    dir,
-  )
+  val text =
+    recursePlan(recurseGraph(dir, ["owner = \"fettle-nobody\"", "group = \"fettle-none\""]), dir)
   assertEq(text.contains(" ~ recurse /T/app 2 entries differ: owner of 2, group of 2\n"), true)
   assertEq(text.contains(" -> fettle-nobody, group "), true)
   assertEq(text.contains("/T/app/link owner "), true)
@@ -325,9 +294,7 @@ recurseLinks()
   val dir = appTree("recurse-links", [])
   _ = fs.createDirAll(s"$dir/outside")
   _ = fs.writeText(s"$dir/outside/f", "x")
-  _ = shOut(
-    s"cd ${sq(dir)} && chmod 755 outside && chmod 644 outside/f && ln -s ../outside app/dir && ln -s ../outside/f app/file && ln -s nowhere app/gone"
-  )
+  _ = shOut(s"cd ${sq(dir)} && chmod 755 outside && chmod 644 outside/f && ln -s ../outside app/dir && ln -s ../outside/f app/file && ln -s nowhere app/gone")
   val g = recurseGraph(dir, ["mode = 0o700", "fileMode = 0o600"])
   assertEq(applyWith(engineIn(dir), g).failed, 0)
   assertEq(modeOf(s"$dir/outside"), "755")
@@ -335,9 +302,7 @@ recurseLinks()
   assertEq(planWith(engineIn(dir), g).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "names with spaces, line ends, quotes, a leading -, pattern and shell characters are handed over"
-)
+@test("names with spaces, line ends, quotes, a leading -, pattern and shell characters are handed over")
 recurseNames()
   val names = [
     "a b", "-rf", "it's", "new\nline", "o//", "*", "[x]", "back\\slash", "$HOME", "`id`", "\"q\"",
@@ -345,16 +310,12 @@ recurseNames()
   ]
   val dir = appTree("recurse-names", [])
   for n in names
-    _ = shOut(
-      s"mkdir -p ${sq(s"$dir/app/$n")}; echo x >${sq(s"$dir/app/$n/o\nz")}; chmod 755 ${sq(s"$dir/app/$n")}; chmod 644 ${sq(s"$dir/app/$n/o\nz")}"
-    )
+    _ = shOut(s"mkdir -p ${sq(s"$dir/app/$n")}; echo x >${sq(s"$dir/app/$n/o\nz")}; chmod 755 ${sq(s"$dir/app/$n")}; chmod 644 ${sq(s"$dir/app/$n/o\nz")}")
   val g = recurseGraph(dir, ["mode = 0o700", "fileMode = 0o600"])
   val text = recursePlan(g, dir)
   // `o//` names the directory `o`.
   assertEq(
-    text.contains(
-      s" ~ recurse /T/app ${names.length * 2} entries differ: mode of ${names.length * 2}\n"
-    ),
+    text.contains(s" ~ recurse /T/app ${names.length * 2} entries differ: mode of ${names.length * 2}\n"),
     true,
   )
   assertEq(applyWith(engineIn(dir), g).failed, 0)
@@ -371,9 +332,7 @@ recurseOddSample()
   assertEq(text.lines(2).trim, "~ \"/T/app/it's\\n$(id) \\\"\" mode 0644 -> 0600")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a declared file's own mode wins, in the plan and for good, with pattern characters in its path"
-)
+@test("a declared file's own mode wins, in the plan and for good, with pattern characters in its path")
 recurseDeclaredWins()
   val dir = appTree("recurse-declared", [("other", "644"), ("a1", "644")])
   val g = recurseGraph(
@@ -406,9 +365,7 @@ recurseDeclaredWins()
   assertEq(planWith(engineIn(dir), g).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a copied tree and recurse agree: one apply settles both, and recurse reaches what the tree lacks"
-)
+@test("a copied tree and recurse agree: one apply settles both, and recurse reaches what the tree lacks")
 recurseWithSource()
   val dir = appTree("recurse-source", [("upload", "666")])
   val s = sampleTree(dir)
@@ -419,9 +376,7 @@ recurseWithSource()
   assertEq(planWith(engineIn(dir), g).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a copied tree whose modes are the local files' keeps them under a recurse that gives only subdirectories one"
-)
+@test("a copied tree whose modes are the local files' keeps them under a recurse that gives only subdirectories one")
 recurseWithSourceModes()
   val dir = appTree("recurse-source-modes", [])
   val s = sampleTree(dir)
@@ -434,9 +389,7 @@ recurseWithSourceModes()
   assertEq(planWith(engineIn(dir), g).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a .ssh directory, a nested recurse, a checkout, a venv, node_modules, another's home and a path declared absent are left whole"
-)
+@test("a .ssh directory, a nested recurse, a checkout, a venv, node_modules, another's home and a path declared absent are left whole")
 recurseLeftWhole()
   val dir = appTree(
     "recurse-left",
@@ -473,9 +426,7 @@ recurseLeftWhole()
   // Only `x` is the outer tree's to hand over.
   assertEq(text.contains(" ~ recurse /T/app 1 entry differs: owner of 1\n ~ /T/app/x owner "), true)
   assertEq(
-    text.contains(
-      " ~ recurse /T/app/inner 1 entry differs: mode of 1\n ~ /T/app/inner/f mode 0644 -> 0600\n"
-    ),
+    text.contains(" ~ recurse /T/app/inner 1 entry differs: mode of 1\n ~ /T/app/inner/f mode 0644 -> 0600\n"),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -494,9 +445,7 @@ recurseOwnHome()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a checkout that makes the whole directory, and an archive that gives it another owner, cannot be planned with it"
-)
+@test("a checkout that makes the whole directory, and an archive that gives it another owner, cannot be planned with it")
 recurseClaimed()
   val dir = appTree("recurse-claimed", [])
   val checkout = recurseGraph(
@@ -509,9 +458,10 @@ recurseClaimed()
     ],
   )
   assertEq(
-    recursePlan(checkout, dir).contains(
-      " x recurse /T/app cannot be planned: `gitCheckout /T/app` makes all it would hand over: give the checkout its `owner` and `group`"
-    ),
+    recursePlan(
+      checkout,
+      dir,
+    ).contains(" x recurse /T/app cannot be planned: `gitCheckout /T/app` makes all it would hand over: give the checkout its `owner` and `group`"),
     true,
   )
   val archive = (into: string, owner: string) -> recurseGraph(
@@ -526,25 +476,25 @@ recurseClaimed()
     ],
   )
   assertEq(
-    recursePlan(archive(s"$dir/app", "fettle-www"), dir).contains(
-      " x recurse /T/app cannot be planned: `archive /T/a.tar` unpacks into `/T/app` with the owner `fettle-www`, and `recurse` gives it the owner `fettle-app`"
-    ),
+    recursePlan(
+      archive(s"$dir/app", "fettle-www"),
+      dir,
+    ).contains(" x recurse /T/app cannot be planned: `archive /T/a.tar` unpacks into `/T/app` with the owner `fettle-www`, and `recurse` gives it the owner `fettle-app`"),
     true,
   )
   assertEq(recursePlan(archive(s"$dir/app", "fettle-app"), dir).contains("x recurse"), false)
   // Below the directory the archive's owner is what it unpacked's.
   _ = fs.createDirAll(s"$dir/app/vendor/lib")
   assertEq(
-    recursePlan(archive(s"$dir/app/vendor", "fettle-www"), dir).contains(
-      " ~ recurse /T/app 1 entry differs: owner of 1\n ~ /T/app/vendor owner "
-    ),
+    recursePlan(
+      archive(s"$dir/app/vendor", "fettle-www"),
+      dir,
+    ).contains(" ~ recurse /T/app 1 entry differs: owner of 1\n ~ /T/app/vendor owner "),
     true,
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a setuid or setgid bit survives a change of mode, and the plan names first the file a new owner takes it from"
-)
+@test("a setuid or setgid bit survives a change of mode, and the plan names first the file a new owner takes it from")
 recurseSpecialBits()
   val dir = appTree(
     "recurse-special",
@@ -559,9 +509,7 @@ recurseSpecialBits()
   assertEq(planWith(engineIn(dir), modes).hasWork, false)
   val text = recursePlan(recurseGraph(dir, ["owner = \"fettle-app\""]), dir)
   assertEq(
-    text.contains(
-      " ~ recurse /T/app 7 entries differ: owner of 7, setuid or setgid lost by 1\n ~ /T/app/su owner "
-    ),
+    text.contains(" ~ recurse /T/app 7 entries differ: owner of 7, setuid or setgid lost by 1\n ~ /T/app/su owner "),
     true,
   )
   assertEq(text.contains(" -> fettle-app, loses setuid\n"), true)
@@ -584,9 +532,10 @@ recurseHardLinks()
   assertEq(recursePlan(g, dir).contains("3 entries differ: mode of 3"), true)
   _ = shOut(s"cd ${sq(dir)} && ln app/b outside")
   assertEq(
-    recursePlan(g, dir).contains(
-      " x recurse /T/app cannot be planned: `/T/app/b` has another name (a hard link) that `recurse` does not reach, which would change with it: copy the file, or remove the link"
-    ),
+    recursePlan(
+      g,
+      dir,
+    ).contains(" x recurse /T/app cannot be planned: `/T/app/b` has another name (a hard link) that `recurse` does not reach, which would change with it: copy the file, or remove the link"),
     true,
   )
   // A linked file that is as declared already is no one's concern.
@@ -633,9 +582,7 @@ recurseFails()
   assertEq(a.outcomes.map(o -> s"$o").mkString(" ").contains("not today"), true)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a directory not on the host yet has nothing to hand over, and one apply hands over what it then gets"
-)
+@test("a directory not on the host yet has nothing to hand over, and one apply hands over what it then gets")
 recurseFresh()
   val dir = scratchDir("recurse-fresh")
   val g = recurseGraph(
@@ -669,58 +616,51 @@ recurseTriggers()
   assertEq(planWith(engineIn(dir), g).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "what the checker cannot see is refused when the host is planned, and a path that leads to a shared directory too"
-)
+@test("what the checker cannot see is refused when the host is planned, and a path that leads to a shared directory too")
 recurseComputed()
   val dir = scratchDir("recurse-computed")
-  val g = graphFrom(
-    [
-      "role r()", "  val top = \"etc\"", "  directory \"/${top}\"", "    owner = \"fettle-app\"",
-      "    recurse = true"
-    ]
-  )
+  val g = graphFrom([
+    "role r()", "  val top = \"etc\"", "  directory \"/${top}\"", "    owner = \"fettle-app\"",
+    "    recurse = true"
+  ])
   assertEq(
-    recursePlan(g, dir).contains(
-      " x recurse /etc cannot be planned: `recurse` refuses `/etc`, which the system or other programs share"
-    ),
+    recursePlan(
+      g,
+      dir,
+    ).contains(" x recurse /etc cannot be planned: `recurse` refuses `/etc`, which the system or other programs share"),
     true,
   )
-  val modes = graphFrom(
-    [
-      "role r()",
-      "  val m = 0o644",
-      s"  directory \"$dir/app\"",
-      "    mode = m",
-      "    recurse = true",
-    ]
-  )
+  val modes = graphFrom([
+    "role r()",
+    "  val m = 0o644",
+    s"  directory \"$dir/app\"",
+    "    mode = m",
+    "    recurse = true",
+  ])
   assertEq(
-    recursePlan(modes, dir).contains(
-      " x recurse /T/app cannot be planned: `mode` is the mode of every sub"
-    ),
+    recursePlan(
+      modes,
+      dir,
+    ).contains(" x recurse /T/app cannot be planned: `mode` is the mode of every sub"),
     true,
   )
   _ = shOut(s"ln -s / ${sq(dir)}/root")
-  val link = graphFrom(
-    [
-      "role r()",
-      s"  directory \"$dir/root/usr\"",
-      "    owner = \"fettle-app\"",
-      "    recurse = true",
-    ]
-  )
+  val link = graphFrom([
+    "role r()",
+    s"  directory \"$dir/root/usr\"",
+    "    owner = \"fettle-app\"",
+    "    recurse = true",
+  ])
   assertEq(
-    recursePlan(link, dir).contains(
-      "cannot be planned: `recurse` refuses `/usr`, which the system or other programs share; `/T/root/usr` is that directory on the host"
-    ),
+    recursePlan(
+      link,
+      dir,
+    ).contains("cannot be planned: `recurse` refuses `/usr`, which the system or other programs share; `/T/root/usr` is that directory on the host"),
     true,
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a directory that is a symbolic link is the directory's to refuse, and nothing is reached through it"
-)
+@test("a directory that is a symbolic link is the directory's to refuse, and nothing is reached through it")
 recurseRootLink()
   val dir = scratchDir("recurse-root-link")
   _ = fs.createDirAll(s"$dir/real/sub")
@@ -730,9 +670,7 @@ recurseRootLink()
   assertEq(text.contains("recurse /T/app"), false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "naming the directory in `--only` selects its recurse, which still leaves what an unselected role declares"
-)
+@test("naming the directory in `--only` selects its recurse, which still leaves what an unselected role declares")
 recurseSelected()
   val dir = appTree("recurse-part", [("kept", "644"), ("f", "644")])
   val g = graphFor(

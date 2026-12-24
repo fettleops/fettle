@@ -38,11 +38,8 @@ private slowly(remove: string, install: string) -> string =
 lockLeap() = waitsForLock("fettle-leap16", slowly("zypper -n remove", "zypper -n install"), 5)
 
 @test("ssh target: a package waits for another pacman at work on arch")
-lockArch() = waitsForLock(
-  "fettle-arch",
-  slowly("pacman -R --noconfirm", "pacman -S --noconfirm"),
-  5,
-)
+lockArch() =
+  waitsForLock("fettle-arch", slowly("pacman -R --noconfirm", "pacman -S --noconfirm"), 5)
 
 // A target, with a project in `dir` that runs against it.
 private class PackagerHost(
@@ -76,14 +73,12 @@ private class PackagerHost(
     assertEq(plan(), 0)
 
   // `<name> <version>` of the package `name`, without its release, or `none`.
-  has(name: string) -> string = sh(
-    s"if command -v rpm >/dev/null; then rpm -q --qf '%{NAME} %{VERSION}' $name || echo none; " + s"else pacman -Q $name 2>/dev/null | sed 's/-[^-]*$$//' | grep . || echo none; fi"
-  ).trim.lines.last
+  has(name: string) -> string = sh(s"if command -v rpm >/dev/null; then rpm -q --qf '%{NAME} %{VERSION}' $name || echo none; "
+    + s"else pacman -Q $name 2>/dev/null | sed 's/-[^-]*$$//' | grep . || echo none; fi").trim.lines.last
 
   // The packages `names` removed, one at a time.
-  without(names: string) = _ = sh(
-    s"for p in $names; do if command -v rpm >/dev/null; then ! rpm -q $$p >/dev/null || rpm -e $$p; " + "else ! pacman -Q $p >/dev/null 2>&1 || pacman -R --noconfirm $p; fi; done"
-  )
+  without(names: string) = _ = sh(s"for p in $names; do if command -v rpm >/dev/null; then ! rpm -q $$p >/dev/null || rpm -e $$p; "
+    + "else ! pacman -Q $p >/dev/null 2>&1 || pacman -R --noconfirm $p; fi; done")
 
   close()
     _ = ssh.close()
@@ -94,9 +89,7 @@ private packagerHost(alias: string) -> Option[PackagerHost] = onTarget(alias).ma
   PackagerHost(t, alias, dir, kh)
 )
 
-@test(
-  "ssh target: zypper installs a pinned version, the latest, an older pin, and removes, on leap16"
-)
+@test("ssh target: zypper installs a pinned version, the latest, an older pin, and removes, on leap16")
 versionsLeap()
   val h = packagerHost("fettle-leap16") match
     Some(x) -> x
@@ -165,17 +158,13 @@ holdLeap()
   assertEq(locked(), "0")
   h.close()
 
-@test(
-  "ssh target: upgrade \"safe\" leaves what another package replaces, \"full\" replaces it, on leap16"
-)
+@test("ssh target: upgrade \"safe\" leaves what another package replaces, \"full\" replaces it, on leap16")
 upgradeLeap()
   val h = packagerHost("fettle-leap16") match
     Some(x) -> x
     None -> return
   h.without("fettle-demo fettle-upkeep fettle-before fettle-after")
-  _ = h.sh(
-    "cd /srv/fettle/base && rpm -i fettle-upkeep-1.0-1.noarch.rpm fettle-before-1.0-1.noarch.rpm"
-  )
+  _ = h.sh("cd /srv/fettle/base && rpm -i fettle-upkeep-1.0-1.noarch.rpm fettle-before-1.0-1.noarch.rpm")
   h.body(["upgrade \"safe\""])
   val safe = h.planned()
   assert(safe.contains("~ fettle-upkeep 1.0-1 -> 1.1-1"))
@@ -220,9 +209,9 @@ versionsArch()
   _ = h.sh("pacman -U --noconfirm /srv/fettle/old/fettle-demo-1.0-1-any.pkg.tar.gz")
   h.body(["package \"fettle-demo\"", "  version = \"latest\""])
   assertEq(h.plan(), 1)
-  h.body(
-    ["package \"fettle-demo\"", "  version = \"latest\"", "upgrade \"full\"", "  refresh = 24h"]
-  )
+  h.body([
+    "package \"fettle-demo\"", "  version = \"latest\"", "upgrade \"full\"", "  refresh = 24h"
+  ])
   assert(h.planned().contains("~ package fettle-demo upgrade 1.0-1 -> 2.0-1"))
   h.converges()
   assertEq(h.has("fettle-demo"), "fettle-demo 2.0")
@@ -262,9 +251,7 @@ upgradeArch()
     Some(x) -> x
     None -> return
   h.without("fettle-demo fettle-upkeep fettle-before fettle-after")
-  _ = h.sh(
-    "cd /srv/fettle/old && pacman -U --noconfirm fettle-upkeep-1.0-1-any.pkg.tar.gz fettle-before-1.0-1-any.pkg.tar.gz"
-  )
+  _ = h.sh("cd /srv/fettle/old && pacman -U --noconfirm fettle-upkeep-1.0-1-any.pkg.tar.gz fettle-before-1.0-1-any.pkg.tar.gz")
   h.body(["upgrade \"safe\""])
   assertEq(h.plan(), 1)
   h.body(["upgrade \"full\""])

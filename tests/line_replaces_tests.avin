@@ -17,9 +17,7 @@ rep(file: string, line: string, pattern: string, at: int = 1) -> Node =
 noRep(file: string, line: string, pattern: string, at: int = 1) -> Node =
   lif(file, line, at, [("replaces", StrV(pattern)), ("present", BoolV(false))])
 
-@test(
-  "replaces: the first matching line becomes the line, the others go, and a second run changes nothing"
-)
+@test("replaces: the first matching line becomes the line, the others go, and a second run changes nothing")
 replacesFirstDropsRest()
   val (dir, f) = lineHost(
     "rep-first",
@@ -36,9 +34,7 @@ replacesFirstDropsRest()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "replaces: no matching line appends the line; the line there once and nothing else matching is no change"
-)
+@test("replaces: no matching line appends the line; the line there once and nothing else matching is no change")
 replacesAppendOrKeep()
   val (dir, f) = lineHost("rep-append", "a\nb\n")
   assertEq(
@@ -51,9 +47,7 @@ replacesAppendOrKeep()
   assertEq(linePlan(dir, graphOf([rep(f, "x = 1", "y = .*")])).hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "replaces: the line itself counts as matching, so repeats of it and later matches go, the first kept"
-)
+@test("replaces: the line itself counts as matching, so repeats of it and later matches go, the first kept")
 replacesRepeats()
   val (dir, f) = lineHost("rep-repeats", "x = 1\na\nx = 1\nx = 2\n")
   assertEq(edited(dir, f, [rep(f, "x = 1", "x = .*")]), "x = 1\na\n")
@@ -119,7 +113,8 @@ replacesSeveralPerPath()
   val g = graphOf(nodes)
   assertEq(
     lineShown(dir, g),
-    " ~ lineInFile /T/etc/conf \"listen 80\" 1 line replaced\n @@ -2 +2 @@\n -listen 8080\n +listen 80\n" + " ~ lineInFile /T/etc/conf \"a = 1\" 1 line replaced\n @@ -3 +3 @@\n -a = 0\n +a = 1\n"
+    " ~ lineInFile /T/etc/conf \"listen 80\" 1 line replaced\n @@ -2 +2 @@\n -listen 8080\n +listen 80\n"
+      + " ~ lineInFile /T/etc/conf \"a = 1\" 1 line replaced\n @@ -3 +3 @@\n -a = 0\n +a = 1\n"
       + " ~ lineInFile /T/etc/conf \"b = 2\" 1 line added\n @@ -3,0 +4 @@\n +b = 2\n"
       + " ~ lineInFile /T/etc/conf \"c\" 1 line removed\n @@ -1 +0,0 @@\n -c",
   )
@@ -168,12 +163,8 @@ replacesNames()
 
 @test("a line of a path an archive keeps is an error, either declared first")
 replacesArchiveConflict()
-  val archive = node(
-    "archive",
-    "/opt/app.tar.gz",
-    1,
-    [("url", StrV("https://x/y")), ("sha256", StrV("0"))],
-  )
+  val archive =
+    node("archive", "/opt/app.tar.gz", 1, [("url", StrV("https://x/y")), ("sha256", StrV("0"))])
   for lineFirst in [false, true]
     val b = GraphBuilder()
     if lineFirst then b.add(lif("/opt/app.tar.gz", "a", 2))
@@ -185,9 +176,7 @@ replacesArchiveConflict()
       "2 E0403 `lineInFile /opt/app.tar.gz \"a\"` edits a line of a path that `archive /opt/app.tar.gz` declares whole",
     )
 
-@test(
-  "two lines of a path where one's `replaces` spells the other's line are an error, in either order"
-)
+@test("two lines of a path where one's `replaces` spells the other's line are an error, in either order")
 replacesFight()
   for swap in [false, true]
     val b = GraphBuilder()
@@ -218,14 +207,12 @@ replacesFight()
     _ = quiet.finish()
     assertEq(errorsOf(quiet), "")
 
-@test(
-  "what fettle checks of a pattern without the host: one line, not empty, its brackets and escapes whole"
-)
+@test("what fettle checks of a pattern without the host: one line, not empty, its brackets and escapes whole")
 replacesPatternChecks()
   assertEq(
-    ["", "a(b", "a)b", "(a))(", "a[b", "[[:alpha:]", "[[:alpha:", "a\\", "a\nb", "[a\\]"].map(
-      p -> linePatternError(p).getOrElse("")
-    ),
+    [
+      "", "a(b", "a)b", "(a))(", "a[b", "[[:alpha:]", "[[:alpha:", "a\\", "a\nb", "[a\\]"
+    ].map(p -> linePatternError(p).getOrElse("")),
     [
       "`replaces` is empty, and an empty pattern matches only an empty line",
       "a `(` of `replaces` is never closed",
@@ -244,9 +231,7 @@ replacesPatternChecks()
     assertEq(linePatternError(p), None)
   assertEq(linePatternError("a".repeat(65537)).isDefined, true)
 
-@test(
-  "the checker refuses a line's written `replaces` fettle can see is not a whole pattern; computed ones at plan"
-)
+@test("the checker refuses a line's written `replaces` fettle can see is not a whole pattern; computed ones at plan")
 replacesChecker()
   val cases = [
     ["role r()", "  lineInFile \"/etc/conf\"", "    line = \"a\"", "    replaces = \"a(\""],
@@ -277,17 +262,13 @@ replacesHostRefuses()
   val p = LineInFileProvider()
   val n = rep("/etc/conf", "a", "a{1")
   assertEq(
-    planned(
-      deltaOf(
-        p,
-        n,
-        [
-          printed(
-            "type=pattern\nfield=replaces\n--\nawk: run time error: regular expression compile failed (missing ')')\n^(a{1)$\n"
-          ),
-        ],
-      )
-    ),
+    planned(deltaOf(
+      p,
+      n,
+      [
+        printed("type=pattern\nfield=replaces\n--\nawk: run time error: regular expression compile failed (missing ')')\n^(a{1)$\n"),
+      ],
+    )),
     "error: the host's `awk` refuses the pattern of `replaces`: awk: run time error: regular expression compile failed (missing ')')",
   )
   // The probe compiles the pattern before it looks at the file.
@@ -298,9 +279,7 @@ replacesHostRefuses()
   val g = graphOf([rep(f, "b", "a{1")])
   val shown = lineShown(dir, g)
   assertEq(
-    shown.startsWith(
-      " x lineInFile /T/etc/conf \"b\" cannot be planned: the host's `awk` refuses the pattern of `replaces`: awk: "
-    ),
+    shown.startsWith(" x lineInFile /T/etc/conf \"b\" cannot be planned: the host's `awk` refuses the pattern of `replaces`: awk: "),
     true,
   )
   assertEq(shown.contains("\n"), false)
@@ -308,9 +287,7 @@ replacesHostRefuses()
   assertEq(textAt(f), "a\n")
   _ = fs.removeDirAll(dir)
 
-@test(
-  "lines of one path in the language: two lines are two resources, the same line twice one or an error"
-)
+@test("lines of one path in the language: two lines are two resources, the same line twice one or an error")
 replacesInLanguage()
   val cases = [
     [

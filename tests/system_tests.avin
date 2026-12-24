@@ -87,12 +87,8 @@ baseProviders(dir: string) -> (string) -> Option[Provider] = k -> k match
 // The fact fixture of a stub host: Debian on systemd, or Alpine on OpenRC.
 baseFixture(systemd: bool) -> string = if systemd then "debian12" else "alpine320"
 
-private baseEngine(dir: string) -> Engine = Engine(
-  StubTransport(dir),
-  testContext(),
-  pendingIn(dir),
-  baseProviders(dir),
-)
+private baseEngine(dir: string) -> Engine =
+  Engine(StubTransport(dir), testContext(), pendingIn(dir), baseProviders(dir))
 
 // The plan's lines for `nodes` on the stub host `dir`, without its heading.
 basePlan(dir: string, systemd: bool, nodes: Vector[Node]) -> Vector[string]
@@ -118,20 +114,19 @@ baseSettled(dir: string, systemd: bool, nodes: Vector[Node]) -> bool =
   not stubPlan(baseEngine(dir), graphOf(nodes), baseFixture(systemd)).hasWork
 
 // What `p` finds `n` to need when its probe printed `text`, on Debian.
-baseNeeds(p: Provider, n: Node, text: string) -> string = planned(
-  deltaOf(p, n, stubbed(text), contextOn("debian12", graphOf([n])))
-)
+baseNeeds(p: Provider, n: Node, text: string) -> string =
+  planned(deltaOf(p, n, stubbed(text), contextOn("debian12", graphOf([n]))))
 
 // The checker's errors for a role holding `body`.
-baseDiags(body: Vector[string]) -> string = diagsOf(
-  ["role r()"] ++ body.map(l -> s"  $l") ++ [
+baseDiags(body: Vector[string]) -> string = diagsOf(["role r()"]
+  ++ body.map(l -> s"  $l")
+  ++ [
     "",
     "group web",
     "  host web1 at \"10.0.0.1\"",
     "",
     "apply web -> r()",
-  ]
-)
+  ])
 
 // A `sysctl` setting `key` to `value`, with `more` fields.
 setting(key: string, value: string, more: List[(string, Value)] = []) -> Node
@@ -169,9 +164,7 @@ baseSchemas()
       (k.name, true, false),
     )
 
-@test(
-  "a sysctl key is words of letters, digits and `_-:@+` joined by single dots, a `/` the dot of a name"
-)
+@test("a sysctl key is words of letters, digits and `_-:@+` joined by single dots, a `/` the dot of a name")
 sysctlKeys()
   for ok in [
     "net.ipv4.ip_forward",
@@ -197,22 +190,16 @@ sysctlKeys()
     assertEq((bad, sysctlKeyError(bad).isDefined), (bad, true))
   assertEq(
     sysctlKeyError("vm swappiness"),
-    Some(
-      "`vm swappiness` is not a kernel setting: a sysctl key is words joined by dots (`net.ipv4.ip_forward`), of letters, digits and `_-:@+`"
-    ),
+    Some("`vm swappiness` is not a kernel setting: a sysctl key is words joined by dots (`net.ipv4.ip_forward`), of letters, digits and `_-:@+`"),
   )
   assertEq(
     sysctlKeyError("net/ipv4/ip_forward"),
-    Some(
-      "`net/ipv4/ip_forward` is written with slashes: write a sysctl key with dots, as `sysctl -a` lists it (`net.ipv4.ip_forward`)"
-    ),
+    Some("`net/ipv4/ip_forward` is written with slashes: write a sysctl key with dots, as `sysctl -a` lists it (`net.ipv4.ip_forward`)"),
   )
   assertEq(sysctlPath("net.ipv4.ip_forward"), "net/ipv4/ip_forward")
   assertEq(sysctlPath("net.ipv4.conf.eth0/100.forwarding"), "net/ipv4/conf/eth0.100/forwarding")
 
-@test(
-  "a sysctl's value is one line, not empty; several values compare with single spaces between them"
-)
+@test("a sysctl's value is one line, not empty; several values compare with single spaces between them")
 sysctlValues()
   assertEq(sysctlValueError("1"), None)
   assertEq(sysctlValueError("4096\t87380 6291456"), None)
@@ -268,14 +255,10 @@ hostNames()
   assertEq(hostnameError(wide), Some(s"`$wide` is longer than a host name's 64 characters"))
   assertEq(
     hostnameError("web_1"),
-    Some(
-      "`web_1` is not a host name: labels of letters, digits and `-`, joined by dots, none beginning or ending with `-`"
-    ),
+    Some("`web_1` is not a host name: labels of letters, digits and `-`, joined by dots, none beginning or ending with `-`"),
   )
 
-@test(
-  "a time zone is named as under /usr/share/zoneinfo: words of letters, digits and `_-+` joined by slashes"
-)
+@test("a time zone is named as under /usr/share/zoneinfo: words of letters, digits and `_-+` joined by slashes")
 zoneNames()
   for ok in [
     "UTC",
@@ -298,9 +281,7 @@ zoneNames()
     assertEq((bad, timezoneError(bad).isDefined), (bad, true))
   assertEq(
     timezoneError("../x"),
-    Some(
-      "`../x` is not a time zone: a zone is named as under /usr/share/zoneinfo (`UTC`, `Europe/Paris`)"
-    ),
+    Some("`../x` is not a time zone: a zone is named as under /usr/share/zoneinfo (`UTC`, `Europe/Paris`)"),
   )
   assertEq(zoneOfLink("/usr/share/zoneinfo/Europe/Paris"), "Europe/Paris")
   assertEq(zoneOfLink("../usr/share/zoneinfo/Etc/UTC"), "Etc/UTC")
@@ -316,17 +297,13 @@ mountWords()
   )
   assertEq(
     mountWordError("options", "a b"),
-    Some(
-      "`options` is one word of the mount's /etc/fstab line, and `a b` holds white space or a `#`"
-    ),
+    Some("`options` is one word of the mount's /etc/fstab line, and `a b` holds white space or a `#`"),
   )
   assertEq(mountWordError("fstype", "ext4#x").isDefined, true)
   assertEq(mountPointError("/data"), None)
   assertEq(
     mountPointError("/my data"),
-    Some(
-      "`/my data` holds white space, a `#` or a `\\`, which a mount point's /etc/fstab line cannot hold as written"
-    ),
+    Some("`/my data` holds white space, a `#` or a `\\`, which a mount point's /etc/fstab line cannot hold as written"),
   )
   assertEq(mountPointError("/a\\b").isDefined, true)
   assertEq(mountNumberError("passno", 2), None)
@@ -350,41 +327,35 @@ baseChecks()
   assertEq(baseDiags(["timezone \"UTC\""]), "")
   assertEq(baseDiags(["mount \"/data\"", "  src = \"/dev/vdb\"", "  fstype = \"ext4\""]), "")
   assertEq(
-    baseDiags(
-      [
-        "mount \"/data\"", "  src = \"UUID=1234\"", "  fstype = \"ext4\"",
-        "  options = \"noatime,nofail\"", "  passno = 2", "  mounted = false"
-      ]
-    ),
+    baseDiags([
+      "mount \"/data\"", "  src = \"UUID=1234\"", "  fstype = \"ext4\"",
+      "  options = \"noatime,nofail\"", "  passno = 2", "  mounted = false"
+    ]),
     "",
   )
   assertEq(baseDiags(["mount \"/data\"", "  present = false"]), "")
   // A role's parameter may share a kind's name, as the example's `timezone` does.
   assertEq(
-    diagsOf(
-      [
-        "role base(hostname: string, timezone: string)",
-        "  hostname hostname",
-        "  timezone timezone",
-        "",
-        "group web",
-        "  host web1 at \"10.0.0.1\"",
-        "",
-        "apply web -> base(\"web1\", \"UTC\")",
-      ]
-    ),
+    diagsOf([
+      "role base(hostname: string, timezone: string)",
+      "  hostname hostname",
+      "  timezone timezone",
+      "",
+      "group web",
+      "  host web1 at \"10.0.0.1\"",
+      "",
+      "apply web -> base(\"web1\", \"UTC\")",
+    ]),
     "",
   )
   assertEq(
-    graphText(
-      ["role r()", "  sysctl \"vm.swappiness\"", "    value = \"10\"", "  hostname \"web1\""]
-    ),
+    graphText([
+      "role r()", "  sysctl \"vm.swappiness\"", "    value = \"10\"", "  hostname \"web1\""
+    ]),
     "1. sysctl \"vm.swappiness\"\n     value = \"10\"\n2. hostname \"web1\"\n",
   )
 
-@test(
-  "the checker refuses a key, value, host name, zone or mount it can see is wrong (E0299 to E0302)"
-)
+@test("the checker refuses a key, value, host name, zone or mount it can see is wrong (E0299 to E0302)")
 baseRefusals()
   assertEq(
     baseDiags(["sysctl \"vm swappiness\"", "  value = \"1\""]),
@@ -415,9 +386,9 @@ baseRefusals()
     "main.fettle:2:9 E0302 `/my data` holds white space, a `#` or a `\\`, which a mount point's /etc/fstab line cannot hold as written",
   )
   assertEq(
-    baseDiags(
-      ["mount \"/data\"", "  src = \"/dev/vdb\"", "  fstype = \"ext4\"", "  options = \"a b\""]
-    ),
+    baseDiags([
+      "mount \"/data\"", "  src = \"/dev/vdb\"", "  fstype = \"ext4\"", "  options = \"a b\""
+    ]),
     "main.fettle:5:15 E0302 `options` is one word of the mount's /etc/fstab line, and `a b` holds white space or a `#`",
   )
   assertEq(
@@ -435,9 +406,7 @@ baseRefusals()
   // A title or a value the program computes is the provider's to check.
   assertEq(baseDiags(["val k = \"vm swappiness\"", "sysctl \"${k}\"", "  value = \"1\""]), "")
 
-@test(
-  "the checker asks a sysctl for its value and a mount for its src and fstype, unless declared absent"
-)
+@test("the checker asks a sysctl for its value and a mount for its src and fstype, unless declared absent")
 baseNeedsFields()
   assertEq(
     baseDiags(["sysctl \"vm.swappiness\""]),
@@ -456,9 +425,9 @@ baseNeedsFields()
     "main.fettle:2:3 E0245 a `mount` needs the field `fstype`",
   )
   assertEq(
-    baseDiags(
-      ["hostname \"web1\"", "  name = \"x\""]
-    ).contains("E0202 `hostname` has no field `name`"),
+    baseDiags([
+      "hostname \"web1\"", "  name = \"x\""
+    ]).contains("E0202 `hostname` has no field `name`"),
     true,
   )
 
@@ -466,15 +435,13 @@ baseNeedsFields()
 baseNamesTaken()
   for k in ["sysctl", "hostname", "timezone", "mount", "locale"]
     assertEq(
-      errorsIn(
-        [
-          s"kind $k(n: string)",
-          "  probe = cmd\"true\"",
-          "  ok = true",
-          "  apply = cmd\"true\"",
-          "  show = n",
-        ]
-      ),
+      errorsIn([
+        s"kind $k(n: string)",
+        "  probe = cmd\"true\"",
+        "  ok = true",
+        "  apply = cmd\"true\"",
+        "  show = n",
+      ]),
       s"main.fettle:1:1 E0276 `$k` is a built-in resource kind, so a `kind` cannot be named so",
     )
 
@@ -484,10 +451,8 @@ readmeProgramChecks()
   val fence = "```fettle\n"
   val start = readme.indexOf(fence)
   assert(start >= 0)
-  val text = readme.slice(
-    start + fence.byteLength,
-    readme.indexOf("```\n", start + fence.byteLength),
-  )
+  val text =
+    readme.slice(start + fence.byteLength, readme.indexOf("```\n", start + fence.byteLength))
   assert(text.contains("apply web -> nginx(\"example.com\")\n"))
   assertEq(projectDiags([("main.fettle", text)]), "")
   assertEq(reformat(text), text)
@@ -495,24 +460,22 @@ readmeProgramChecks()
 @test("the custom kinds page's declared kind, `gitConfig`, checks clean")
 documentedKindChecks()
   assertEq(
-    diagsOf(
-      [
-        "kind gitConfig(key: string, value: string)",
-        "  probe = cmd\"git config --system --get $key\"",
-        "  ok = probe.stdout.trim() == value",
-        "  apply = cmd\"git config --system $key $value\"",
-        "  show = \"$key = ${probe.stdout.trim()} -> $value\"",
-        "",
-        "role tools()",
-        "  gitConfig \"init.defaultBranch\"",
-        "    value = \"main\"",
-        "",
-        "group web",
-        "  host web1 at \"10.0.0.1\"",
-        "",
-        "apply web -> tools()",
-      ]
-    ),
+    diagsOf([
+      "kind gitConfig(key: string, value: string)",
+      "  probe = cmd\"git config --system --get $key\"",
+      "  ok = probe.stdout.trim() == value",
+      "  apply = cmd\"git config --system $key $value\"",
+      "  show = \"$key = ${probe.stdout.trim()} -> $value\"",
+      "",
+      "role tools()",
+      "  gitConfig \"init.defaultBranch\"",
+      "    value = \"main\"",
+      "",
+      "group web",
+      "  host web1 at \"10.0.0.1\"",
+      "",
+      "apply web -> tools()",
+    ]),
     "",
   )
 
@@ -520,27 +483,26 @@ documentedKindChecks()
 
 @test("what is on a mounted file system comes after its mount, the deepest mount holding it")
 mountOrder()
-  val g = graphText(
-    [
-      "role r()",
-      "  file \"/data/www/index.html\"",
-      "    content = \"x\"",
-      "  directory \"/data\"",
-      "  mount \"/data/www\"",
-      "    src = \"tmpfs\"",
-      "    fstype = \"tmpfs\"",
-      "  mount \"/data\"",
-      "    src = \"/dev/vdb\"",
-      "    fstype = \"ext4\"",
-      "  file \"/database\"",
-      "    content = \"y\"",
-    ]
-  )
+  val g = graphText([
+    "role r()",
+    "  file \"/data/www/index.html\"",
+    "    content = \"x\"",
+    "  directory \"/data\"",
+    "  mount \"/data/www\"",
+    "    src = \"tmpfs\"",
+    "    fstype = \"tmpfs\"",
+    "  mount \"/data\"",
+    "    src = \"/dev/vdb\"",
+    "    fstype = \"ext4\"",
+    "  file \"/database\"",
+    "    content = \"y\"",
+  ])
   // The file on /data/www after that mount, which is after /data's; /data's own directory (the
   // file system's top) after its mount; /database, beside /data and not on it, where declared.
   assertEq(
     g.lines.filter(l -> l.startsWith("  ") and l.contains("->")).mkString("\n"),
-    "  directory /data -> file /data/www/index.html: it is in that directory\n" + "  mount /data/www -> file /data/www/index.html: it is on the file system mounted there\n"
+    "  directory /data -> file /data/www/index.html: it is in that directory\n"
+      + "  mount /data/www -> file /data/www/index.html: it is on the file system mounted there\n"
       + "  mount /data -> directory /data: it is on the file system mounted there\n"
       + "  mount /data -> mount /data/www: it is on the file system mounted there",
   )
@@ -549,12 +511,10 @@ mountOrder()
     "1. mount \"/data\"\n2. directory \"/data\"\n3. mount \"/data/www\"\n4. file \"/data/www/index.html\"\n5. file \"/database\"",
   )
   // A mount of `/` holds every path, and is not after itself.
-  val root = graphText(
-    [
-      "role r()", "  file \"/etc/x\"", "    content = \"x\"", "  mount \"/\"",
-      "    src = \"/dev/vda1\"", "    fstype = \"ext4\""
-    ]
-  )
+  val root = graphText([
+    "role r()", "  file \"/etc/x\"", "    content = \"x\"", "  mount \"/\"",
+    "    src = \"/dev/vda1\"", "    fstype = \"ext4\""
+  ])
   assertEq(root.contains("  mount / -> file /etc/x: it is on the file system mounted there"), true)
   assertEq(root.contains("mount / -> mount /"), false)
 
@@ -591,12 +551,8 @@ sysctlDeltas()
     "error: the running kernel has no setting `net.bridge.bridge-nf-call-iptables` (no /proc/sys/net/bridge/bridge-nf-call-iptables)",
   )
   val bridge = setting("net.bridge.bridge-nf-call-iptables", "1")
-  val modprobe = node(
-    "command",
-    "br_netfilter",
-    1,
-    [("run", CommandV("modprobe br_netfilter", [], None, true))],
-  )
+  val modprobe =
+    node("command", "br_netfilter", 1, [("run", CommandV("modprobe br_netfilter", [], None, true))])
   val ctx = contextOn("debian12", graphOf([modprobe, bridge]))
   ctx.toApply += modprobe.id
   assertEq(
@@ -733,14 +689,13 @@ hostnameApplies()
     assertEq(baseApply(dir, systemd, nodes), "changed")
     assertEq(
       logOf(dir),
-      if systemd then "hostnamectl set-hostname web1\nhostnamectl set-hostname web1\n" else "hostname web1\n",
+      if systemd then "hostnamectl set-hostname web1\nhostnamectl set-hostname web1\n"
+      else "hostname web1\n",
     )
     assertEq(textAt(s"$dir/hostname"), "web1\n")
     _ = fs.removeDirAll(dir)
 
-@test(
-  "hostname: on systemd with /etc/hostname a mount point (a container's), the file is written in place"
-)
+@test("hostname: on systemd with /etc/hostname a mount point (a container's), the file is written in place")
 hostnameBound()
   val dir = baseHost("hostname-bound", true)
   put(dir, "kernel-hostname", "localhost")
@@ -802,9 +757,7 @@ timezoneDeltas()
     "~ none -> Europe/Paris (tzdata is not installed yet)",
   )
 
-@test(
-  "timezone: on systemd timedatectl links the zone; elsewhere `ln -sf` does, and /etc/timezone follows"
-)
+@test("timezone: on systemd timedatectl links the zone; elsewhere `ln -sf` does, and /etc/timezone follows")
 timezoneApplies()
   for systemd in [true, false]
     val dir = baseHost(s"timezone-$systemd", systemd)
@@ -834,9 +787,7 @@ timezoneApplies()
   assertEq(baseSettled(dir, false, [node("timezone", "UTC", 1)]), true)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "timezone: with tzdata still to install, the zone waits for it, and fails saying so if it never comes"
-)
+@test("timezone: with tzdata still to install, the zone waits for it, and fails saying so if it never comes")
 timezoneWaitsForData()
   val dir = baseHost("timezone-nodata", false, zones = false)
   val pkg = node("package", "tzdata", 1)
@@ -989,9 +940,7 @@ mountApplies()
   assertEq(baseSettled(dir, true, gone), true)
   _ = fs.removeDirAll(dir)
 
-@test(
-  "mount: two lines for one mount point become one, a commented one is left, and no fstab is made"
-)
+@test("mount: two lines for one mount point become one, a commented one is left, and no fstab is made")
 mountDuplicates()
   val dir = baseHost("mount-dup", false)
   val data = s"$dir/data"

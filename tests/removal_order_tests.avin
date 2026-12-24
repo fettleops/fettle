@@ -46,30 +46,30 @@ class RecordingProvider(val log: string, val failing: Vector[string]): Provider
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] =
     val fail = if failing.contains(node.id.title) then "echo refused >&2\nexit 3\n" else ""
-    Ok(
-      [
-        Step(
-          s"${fail}printf '%s\\n' ${sq(lineOf(node))} >>${sq(log)}\n",
-          Array.empty[byte](),
-          lineOf(node),
-        ),
-      ]
-    )
+    Ok([
+      Step(
+        s"${fail}printf '%s\\n' ${sq(lineOf(node))} >>${sq(log)}\n",
+        Array.empty[byte](),
+        lineOf(node),
+      ),
+    ])
 
 // Every kind recorded into `log`, but `command`, whose actions `LoggingProvider` logs there too.
 private recording(log: string, failing: Vector[string] = []) -> (string) -> Option[Provider] =
-  k -> if k == "command" then Some(
-    LoggingProvider(log, s"$log.flag")
-  ) else Some(RecordingProvider(log, failing))
+  k -> if k == "command" then Some(LoggingProvider(
+    log,
+    s"$log.flag",
+  )) else Some(RecordingProvider(log, failing))
 
 // What applying the graph `b` builds writes to the log, one line per resource or action as it ran,
 // and the outcomes.
 private ranOf(b: GraphBuilder, failing: Vector[string] = []) -> (string, string)
   val dir = scratchDir("removal-order")
   val log = s"$dir/log"
-  val a = engineIn(dir, providers = recording(log, failing)).apply(
-    planWith(engineIn(dir, providers = recording(log)), b.finish())
-  )
+  val a = engineIn(dir, providers = recording(log, failing)).apply(planWith(
+    engineIn(dir, providers = recording(log)),
+    b.finish(),
+  ))
   val ran = textAt(log).trim.replace("\n", "; ")
   _ = fs.removeDirAll(dir)
   (ran, a.outcomes.map(o -> outcomeWord(o)).mkString(" "))
@@ -92,9 +92,12 @@ userBeforeSupplementaryGroup()
   val b = GraphBuilder()
   b.add(node("group", "admins", 1, [absent]))
   b.add(node("group", "staff", 2))
-  b.add(
-    node("user", "ana", 3, [("group", StrV("staff")), ("groups", ListV([StrV("admins")])), absent])
-  )
+  b.add(node(
+    "user",
+    "ana",
+    3,
+    [("group", StrV("staff")), ("groups", ListV([StrV("admins")])), absent],
+  ))
   assertEq(orderOf(b), "group staff, user ana, group admins")
   assertEq(ran(b), "group staff create; user ana remove; group admins remove")
 
@@ -111,9 +114,7 @@ fileBeforeParentDirectory()
     "symlink /srv/l remove; file /srv/a/x remove; directory /srv/a remove; directory /srv remove",
   )
 
-@test(
-  "a service is stopped before its package is removed, whether it is ordered after the package or not"
-)
+@test("a service is stopped before its package is removed, whether it is ordered after the package or not")
 serviceBeforePackage()
   val b = GraphBuilder()
   val pkg = b.add(node("package", "nginx", 1, [absent]))
@@ -126,9 +127,7 @@ serviceBeforePackage()
   c.add(node("service", "nginx", 2, [("running", BoolV(false))]))
   assertEq(orderOf(c), "service nginx, package nginx")
 
-@test(
-  "a cron job goes before the user it runs as, and a unit file before the package declared ahead of it"
-)
+@test("a cron job goes before the user it runs as, and a unit file before the package declared ahead of it")
 cronAndUnitFile()
   val b = GraphBuilder()
   b.add(node("user", "backup", 1, [absent]))
@@ -199,9 +198,7 @@ planInRunOrder()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "a removed source of a trigger is removed with the other removals, and the action runs after it"
-)
+@test("a removed source of a trigger is removed with the other removals, and the action runs after it")
 triggerSourceRemoved()
   val b = GraphBuilder()
   b.add(node("package", "x", 1, [absent]))
@@ -278,7 +275,8 @@ graphShowsReversed()
   val shown = showGraph(b.finish())
   assertEq(
     shown.slice(shown.indexOf("edges:"), shown.byteLength),
-    "edges:\n" + "  group staff -> user ana: the user is in that group; removed, so `group staff` goes after `user ana`\n"
+    "edges:\n"
+      + "  group staff -> user ana: the user is in that group; removed, so `group staff` goes after `user ana`\n"
       + "  group web -> user bo: the user is in that group\n",
   )
 
@@ -296,9 +294,7 @@ typeChangeRefused()
   )
   _ = fs.removeDirAll(dir)
 
-@test(
-  "lines of one path: the present ones keep their declared order, those declared absent follow in reverse, each planned against the file before it"
-)
+@test("lines of one path: the present ones keep their declared order, those declared absent follow in reverse, each planned against the file before it")
 linesOfOnePath()
   val b = GraphBuilder()
   b.add(noLine("/etc/conf", "old1", 1))
@@ -346,9 +342,7 @@ private stoppable() -> GraphBuilder
   b.add(node("file", "/etc/x", 5, [absent]))
   b
 
-@test(
-  "--stop-on-failure: a failed removal skips every resource after it in run order, and none before"
-)
+@test("--stop-on-failure: a failed removal skips every resource after it in run order, and none before")
 stoppedRemoval()
   assertEq(orderOf(stoppable()), "package git, file /etc/x, user ana, group staff, package old")
   assertEq(
@@ -367,9 +361,7 @@ stoppedRemoval()
     ("package git create", "changed failed skipped skipped skipped"),
   )
 
-@test(
-  "a removal that runs longer than its timeout skips every resource after it in run order, and none before"
-)
+@test("a removal that runs longer than its timeout skips every resource after it in run order, and none before")
 timedOutRemoval()
   val b = GraphBuilder()
   b.add(node("group", "staff", 1, [absent]))

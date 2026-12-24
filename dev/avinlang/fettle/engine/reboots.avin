@@ -44,7 +44,7 @@ sameBoot(a: string, b: string) -> bool = (seconds(a), seconds(b)) match
   _ -> a == b
 
 private seconds(boot: string) -> Option[long] =
-  if boot.startsWith("time:") then boot.drop(5).toLongOption() else None
+  if boot.startsWith("time:") then boot.drop(5).toLongOption else None
 
 // The boot of the machine fettle runs on, empty when it cannot be told.
 thisBoot() -> string = LocalTransport().run(bootProbe(), Array.empty[byte]()) match
@@ -82,9 +82,11 @@ private val inits: Vector[string] = [
 // Whether `kind` may change what makes the system ask for a restart: packages, SELinux's mode, and
 // what runs a program of the user's.
 private mayAsk(kind: string) -> bool =
-  kind == "package" or kind == "upgrade" or kind == "command" or kind == "selinux" or builtinProvider(
-    kind
-  ).isEmpty
+  kind == "package"
+    or kind == "upgrade"
+    or kind == "command"
+    or kind == "selinux"
+    or builtinProvider(kind).isEmpty
 
 // What restarts the host only if it is `names`, the resources before a `reboot` that may make the
 // system ask for it, the first of them named.
@@ -111,9 +113,8 @@ class RebootProvider(val root: string = ""): Provider
     if node.field("retries").isDefined then return Err(rebootRetriesError)
     if outputs.isEmpty then return Err("the probe gave no output")
     for o in outputs
-      if not o.succeeded then return Err(
-        s"the probe failed with status ${o.code}: ${o.stderr.trim}"
-      )
+      if not o.succeeded
+        return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(outputs.map(o -> o.stdout).mkString("\n"))
     refusal(node, p, ctx) match
       Some(e) -> return Err(e)
@@ -121,9 +122,7 @@ class RebootProvider(val root: string = ""): Provider
     val still = Ok(Delta(InSync, "", [], None, p))
     if node.id.title == rebootOnChange then return still
     if p.get("reboot-unknown").isDefined and managerOf(ctx) == Ok(Zypper)
-      return Err(
-        "this host's zypper has no `needs-rebooting` to tell whether it needs a reboot (it came with zypper 1.14)"
-      )
+      return Err("this host's zypper has no `needs-rebooting` to tell whether it needs a reboot (it came with zypper 1.14)")
     if p.get("reboot-unknown").isDefined
       val lack = Lack(
         "the host has no `needs-restarting` to tell whether it needs a reboot",
@@ -132,65 +131,54 @@ class RebootProvider(val root: string = ""): Provider
       )
       val help = s"${lack.what}: declare `package \"dnf-utils\"` (`dnf5-plugins` where dnf is version 5) before this"
       leftToEarlier(node, ctx, lack, help)?
-      return Ok(
-        Delta(
-          Reboot(true),
-          "the host may reboot; `needs-restarting`, which tells, is not installed yet",
-          [],
-          None,
-          p,
-        )
-      )
+      return Ok(Delta(
+        Reboot(true),
+        "the host may reboot; `needs-restarting`, which tells, is not installed yet",
+        [],
+        None,
+        p,
+      ))
     p.get("reboot") match
       Some(detail) ->
         if answered(p, ctx) then still
-        else Ok(
-          Delta(
+        else
+          Ok(Delta(
             Reboot(false),
             s"the host will reboot: ${rebootNote(managerOf(ctx)?, detail)}",
             [],
             None,
             p,
-          )
-        )
+          ))
       None ->
         val before = ctx.toApply.filter(id -> mayAsk(id.kind)).map(id -> id.shown).toVector
         if before.isEmpty then still else Ok(Delta(Reboot(true), ifOneAsks(before), [], None, p))
 
   // Whether fettle restarted the host for what asks now already, and it asks still.
   private answered(p: Probed, ctx: Context) -> bool =
-    ctx.rebootedFor.exists(
-      (boot, mark) -> sameBoot(boot, p.value("boot")) and mark == p.value("mark")
-    )
+    ctx.rebootedFor.exists((boot, mark) ->
+      sameBoot(boot, p.value("boot")) and mark == p.value("mark"))
 
   // Why the host whose probe found `p` is not to be restarted by a run, if it is not.
   private refusal(node: Node, p: Probed, ctx: Context) -> Option[string]
     val boot = p.value("boot")
     val first = p.value("first")
     val left = s"restart it yourself, and leave this out with `--skip '${node.id.shown}'`"
-    if not ctx.reachable then Some(
-      s"fettle runs on this host (`--local`), and a reboot would end the run: $left"
-    )
-    else if ctx.ownBoot.nonEmpty and sameBoot(ctx.ownBoot, boot) then Some(
-      s"this host is the machine fettle runs on, and a reboot would end the run: $left"
-    )
-    else if not ctx.root then Some(
-      "a reboot needs root, and the login is not root's: set `become` in the host's `connect`"
-    )
+    if not ctx.reachable
+      Some(s"fettle runs on this host (`--local`), and a reboot would end the run: $left")
+    else if ctx.ownBoot.nonEmpty and sameBoot(
+      ctx.ownBoot,
+      boot,
+    ) then Some(s"this host is the machine fettle runs on, and a reboot would end the run: $left")
+    else if not ctx.root then Some("a reboot needs root, and the login is not root's: set `become` in the host's `connect`")
     else if ctx.facts.exists(f -> f.container.isDefined) and not inits.contains(first)
       val name = ctx.facts.flatMap(f -> f.container).getOrElse("")
-      Some(
-        s"the host is a container ($name) with no init (its first process is `$first`), which only its manager can restart"
-      )
-    else if boot.isEmpty then Some(
-      "the host does not tell one boot from another, so a reboot could not be confirmed"
-    )
+      Some(s"the host is a container ($name) with no init (its first process is `$first`), which only its manager can restart")
+    else if boot.isEmpty then Some("the host does not tell one boot from another, so a reboot could not be confirmed")
     else None
 
   // The restart, as `Engine.restartHost` runs it.
-  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] = Ok(
-    [Step(restartScript(root), Array.empty[byte](), "reboot")]
-  )
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] =
+    Ok([Step(restartScript(root), Array.empty[byte](), "reboot")])
 
   override action(node: Node, action: string, ctx: Context) -> Result[Vector[Step], string] =
     if action == "restart" then Ok([Step(restartScript(root), Array.empty[byte](), "reboot")])

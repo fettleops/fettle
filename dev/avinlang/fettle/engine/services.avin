@@ -23,17 +23,14 @@ private initOf(ctx: Context) -> Result[string, string] = ctx.facts match
   Some(f) -> f.init match
     "Systemd" -> Ok("Systemd")
     "OpenRc" -> Ok("OpenRc")
-    "NoInit" -> Err(
-      "the host runs no init system (its `init` is `NoInit`), so it has no services to manage"
-    )
+    "NoInit" -> Err("the host runs no init system (its `init` is `NoInit`), so it has no services to manage")
     other -> Err(s"services under $other are not supported yet (systemd and OpenRC are)")
 
 // Whether `name` may be a service's name: not empty, not starting with `-`, and no white space or
 // control character or `/`.
 validServiceName(name: string) -> bool =
-  name.nonEmpty and not name.startsWith("-") and not name.exists(
-    c -> int(c) <= 32 or int(c) == 127 or c == '/'
-  )
+  name.nonEmpty and not name.startsWith("-") and not name.exists(c ->
+    int(c) <= 32 or int(c) == 127 or c == '/')
 
 // The user whose own manager runs the service `node`, or `None` for the system's manager.
 serviceUser(node: Node) -> Result[Option[string], string] = node.field("user") match
@@ -56,9 +53,8 @@ val userUnitDirs: Vector[string] = [
 // Whether the path `file` is a unit file, a drop-in or anything else a manager reads its units from:
 // the system's when `user` is false, the users' when it is true.
 unitFile(file: string, user: bool) -> bool =
-  if user then userUnitDirs.exists(d -> file.startsWith(d)) or file.contains(
-    "/.config/systemd/user/"
-  )
+  if user
+    userUnitDirs.exists(d -> file.startsWith(d)) or file.contains("/.config/systemd/user/")
   else systemUnitDirs.exists(d -> file.startsWith(d))
 
 // Whether the resource `id` writes, links or removes a path a manager reads units from.
@@ -204,9 +200,8 @@ serviceFieldsError(node: Node) -> Option[string]
 // Whether `delta`, the plan's change of `node`, starts a service: what a kind's `needs` waits for
 // (decision 296).
 startsService(node: Node, delta: Delta) -> bool =
-  node.id.kind == "service" and delta.changes.exists(
-    c -> c.field == "running" and c.after == "true"
-  )
+  node.id.kind == "service" and delta.changes.exists(c ->
+    c.field == "running" and c.after == "true")
 
 // The words of the plan's line that change `field` to `to`.
 private serviceWord(field: string, to: bool) -> string = (field, to) match
@@ -234,11 +229,8 @@ private class Lines(val runs: string, val shownAs: string)
     shown += s"$shownAs $args"
 
   // The one step that runs them, after `prelude`.
-  step(prelude: string) -> Step = Step(
-    s"set -e\n$prelude${script.mkString("\n")}\n",
-    Array.empty[byte](),
-    shown.mkString("; "),
-  )
+  step(prelude: string) -> Step =
+    Step(s"set -e\n$prelude${script.mkString("\n")}\n", Array.empty[byte](), shown.mkString("; "))
 
 // The lines of a service of `user` (`who` quoted), and what precedes them in a script.
 private linesFor(user: Option[string]) -> Result[(Lines, string), string] = user match
@@ -258,9 +250,8 @@ class ServiceProvider(
     val records: string = helperRecords,
 ): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    if not validServiceName(node.id.title) then return Err(
-      s"`${node.id.title}` is not a service name"
-    )
+    if not validServiceName(node.id.title)
+      return Err(s"`${node.id.title}` is not a service name")
     val s = quote(node.id.title)?
     val user = serviceUser(node)?
     initOf(ctx)? match
@@ -285,9 +276,7 @@ class ServiceProvider(
     val name = node.id.title
     if init != "Systemd"
       if user.isDefined
-        return Err(
-          s"`user` runs the service in the user's own systemd manager, and this host's init is $init"
-        )
+        return Err(s"`user` runs the service in the user's own systemd manager, and this host's init is $init")
       if masked == Some(true)
         return Err(s"`masked` is systemd's, and this host's init is $init, which has no masking")
     val changes = Buffer[FieldChange]()
@@ -330,9 +319,7 @@ class ServiceProvider(
     val state = serviceState(p)
     if masked.isEmpty and state.masked and (running == Some(true) or enabled == Some(true))
       if not state.leftover
-        return Err(
-          s"`$name` is masked, so it cannot be started or enabled; declare `masked = false` to unmask it"
-        )
+        return Err(s"`$name` is masked, so it cannot be started or enabled; declare `masked = false` to unmask it")
       // The package's install unmasks it, so the unit is judged once that has had its turn.
       leftToEarlier(
         node,
@@ -451,6 +438,9 @@ class ServiceProvider(
     val state = serviceState(delta.current)
     val unmasks = delta.changes.exists(c -> c.field == "masked")
     val settled = state.known and (not state.leftover or unmasks)
-    (action == "start" or action == "restart" or action == "reload") and settled and delta.changes.exists(
-      c -> c.field == "running" and c.after == "true"
-    ) and not delta.changes.exists(c -> c.field == "masked" and c.after == "true")
+    (action == "start"
+      or action == "restart"
+      or action
+        == "reload") and settled and delta.changes.exists(c -> c.field == "running"
+          and c.after
+            == "true") and not delta.changes.exists(c -> c.field == "masked" and c.after == "true")

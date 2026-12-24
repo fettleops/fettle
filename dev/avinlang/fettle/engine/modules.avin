@@ -43,23 +43,24 @@ moduleProbe(root: string, name: string, keys: Vector[string]) -> Result[string, 
   for k in keys
     val f = quote(s"$root/sys/module/$n/parameters/$k")?
     params.write(s"if [ -r $f ]; then printf 'param.$k=%s\\n' \"$$(cat $f)\"; fi\n")
-  Ok(
-    s"export LC_ALL=C\nr=$r\nn=$n\nl=${quote(moduleLoadFile(root, name))?}\n" + "if [ -r \"$r/proc/modules\" ]; then echo proc=yes; else echo proc=no; fi\n"
-      + "if awk -v n=\"$n\" '$1 == n { f = 1 } END { exit !f }' \"$r/proc/modules\" 2>/dev/null; then echo loaded=yes; else echo loaded=no; fi\n"
-      + "k=$(uname -r)\nprintf 'kernel=%s\\n' \"$k\"\n"
-      + "if [ -d \"$r/lib/modules/$k\" ]; then echo tree=yes; else echo tree=no; fi\n"
-      + "b=\"$r/lib/modules/$k/modules.builtin\"\n"
-      + "if [ -f \"$b\" ] && N=$n awk '{ sub(/.*\\//, \"\"); sub(/\\.ko$/, \"\"); gsub(/-/, \"_\"); if ($0 == ENVIRON[\"N\"]) f = 1 } END { exit !f }' \"$b\"; then echo builtin=yes; else echo builtin=no; fi\n"
-      + "if command -v modprobe >/dev/null 2>&1; then echo modprobe=yes; else echo modprobe=no; fi\n"
-      + "printf 'disabled=%s\\n' \"$(cat \"$r/proc/sys/kernel/modules_disabled\" 2>/dev/null)\"\n"
-      + params.text
-      + "if [ -f \"$l\" ]; then echo load=yes; echo --; cat \"$l\"; else echo load=no; fi"
-  )
+  Ok(s"export LC_ALL=C\nr=$r\nn=$n\nl=${quote(moduleLoadFile(root, name))?}\n"
+    + "if [ -r \"$r/proc/modules\" ]; then echo proc=yes; else echo proc=no; fi\n"
+    + "if awk -v n=\"$n\" '$1 == n { f = 1 } END { exit !f }' \"$r/proc/modules\" 2>/dev/null; then echo loaded=yes; else echo loaded=no; fi\n"
+    + "k=$(uname -r)\nprintf 'kernel=%s\\n' \"$k\"\n"
+    + "if [ -d \"$r/lib/modules/$k\" ]; then echo tree=yes; else echo tree=no; fi\n"
+    + "b=\"$r/lib/modules/$k/modules.builtin\"\n"
+    + "if [ -f \"$b\" ] && N=$n awk '{ sub(/.*\\//, \"\"); sub(/\\.ko$/, \"\"); gsub(/-/, \"_\"); if ($0 == ENVIRON[\"N\"]) f = 1 } END { exit !f }' \"$b\"; then echo builtin=yes; else echo builtin=no; fi\n"
+    + "if command -v modprobe >/dev/null 2>&1; then echo modprobe=yes; else echo modprobe=no; fi\n"
+    + "printf 'disabled=%s\\n' \"$(cat \"$r/proc/sys/kernel/modules_disabled\" 2>/dev/null)\"\n"
+    + params.text
+    + "if [ -f \"$l\" ]; then echo load=yes; echo --; cat \"$l\"; else echo load=no; fi")
 
 // The probe of the options file of `name`: `options=`, then the file after `--`.
-moduleOptionsProbe(root: string, name: string) -> Result[string, string] = Ok(
-  s"o=${quote(moduleOptionsFile(root, name))?}\n" + "if [ -f \"$o\" ]; then echo options=yes; echo --; cat \"$o\"; else echo options=no; fi"
-)
+moduleOptionsProbe(
+    root: string,
+    name: string,
+) -> Result[string, string] = Ok(s"o=${quote(moduleOptionsFile(root, name))?}\n"
+  + "if [ -f \"$o\" ]; then echo options=yes; echo --; cat \"$o\"; else echo options=no; fi")
 
 // The name of a `kernelModule`, checked.
 private moduleNameOf(node: Node) -> Result[string, string]
@@ -88,7 +89,10 @@ moduleParams(field: Option[Value]) -> Result[Vector[(string, string)], string]
 
 // A parameter's value as `/sys/module` shows a boolean (`Y`, `N`) and as a program declares it.
 private paramValue(v: string) -> string =
-  if v == "1" or v == "y" or v == "Y" then "Y" else if v == "0" or v == "n" or v == "N" then "N" else v
+  if v == "1" or v == "y" or v == "Y"
+    "Y"
+  else
+    if v == "0" or v == "n" or v == "N" then "N" else v
 
 // The provider of `kernelModule`; `root` is where the host's `/proc`, `/sys`, `/lib/modules` and
 // `/etc` are.
@@ -98,26 +102,22 @@ class KernelModuleProvider(val root: string = ""): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
     val name = moduleNameOf(node)?
     val params = moduleParams(node.field("params"))?
-    Ok(
-      [
-        Shell(moduleProbe(root, name, params.map((k, _) -> k))?),
-        Shell(moduleOptionsProbe(root, name)?),
-      ]
-    )
+    Ok([
+      Shell(moduleProbe(root, name, params.map((k, _) -> k))?),
+      Shell(moduleOptionsProbe(root, name)?),
+    ])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     if outputs.length != 2 then return Err("the probe gave no output")
     for o in outputs
-      if not o.succeeded then return Err(
-        s"the probe failed with status ${o.code}: ${o.stderr.trim}"
-      )
+      if not o.succeeded
+        return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(outputs(0).stdout)
     val o = readProbed(outputs(1).stdout)
     val name = moduleNameOf(node)?
     val params = moduleParams(node.field("params"))?
-    if p.value("proc") != "yes" then return Err(
-      s"this host has no $root/proc/modules, so it loads no kernel modules fettle can see"
-    )
+    if p.value("proc") != "yes"
+      return Err(s"this host has no $root/proc/modules, so it loads no kernel modules fettle can see")
     val loaded = p.value("loaded") == "yes"
     val builtin = p.value("builtin") == "yes"
     val loadFile = moduleLoadFile(root, name)
@@ -129,9 +129,8 @@ class KernelModuleProvider(val root: string = ""): Provider
       val changes = Buffer[FieldChange]()
       val words = Buffer[string]()
       if loaded
-        if p.value("modprobe") != "yes" then return Err(
-          s"`$name` is loaded, and this host has no `modprobe` to unload it"
-        )
+        if p.value("modprobe") != "yes"
+          return Err(s"`$name` is loaded, and this host has no `modprobe` to unload it")
         changes += FieldChange("loaded", "yes", "no")
         words += "unload"
       if hasLoad
@@ -144,9 +143,7 @@ class KernelModuleProvider(val root: string = ""): Provider
       return Ok(Delta(Remove, words.mkString(", "), changes.toVector, None, p))
     if builtin and params.nonEmpty
       val (k0, v0) = params(0)
-      return Err(
-        s"`$name` is built into the kernel, so its options are set on the kernel's command line (`${moduleName(name)}.$k0=$v0`), not by modprobe"
-      )
+      return Err(s"`$name` is built into the kernel, so its options are set on the kernel's command line (`${moduleName(name)}.$k0=$v0`), not by modprobe")
     val persistent = flag(node, "persistent").getOrElse(true)
     val loadOk = not persistent or hasLoad and p.rest.getOrElse("") == moduleLoadText(name)
     val optionsOk = not persistent
@@ -161,12 +158,10 @@ class KernelModuleProvider(val root: string = ""): Provider
     var note = ""
     if not up
       val k = p.value("kernel")
-      if p.value("disabled") == "1" then return Err(
-        s"`$name` is not loaded, and this host's kernel loads no more modules until it restarts (kernel.modules_disabled is 1)"
-      )
-      if p.value("tree") != "yes" then return Err(
-        s"`$name` is not loaded, and this host has no modules for its running kernel $k (no $root/lib/modules/$k): a container shares its host's kernel, so load the module on the host"
-      )
+      if p.value("disabled") == "1"
+        return Err(s"`$name` is not loaded, and this host's kernel loads no more modules until it restarts (kernel.modules_disabled is 1)")
+      if p.value("tree") != "yes"
+        return Err(s"`$name` is not loaded, and this host has no modules for its running kernel $k (no $root/lib/modules/$k): a container shares its host's kernel, so load the module on the host")
       if p.value("modprobe") != "yes"
         val lack = Lack(
           "modprobe is not installed",
@@ -182,11 +177,12 @@ class KernelModuleProvider(val root: string = ""): Provider
         note = " (modprobe is not installed yet)"
       changes += FieldChange("loaded", "no", "yes")
     if not loadOk then changes += FieldChange("boot", if hasLoad then "changed" else "no", "yes")
-    if not optionsOk then changes += FieldChange(
-      "options",
-      if hasOptions then "changed" else "none",
-      moduleParamsShown(params),
-    )
+    if not optionsOk
+      changes += FieldChange(
+        "options",
+        if hasOptions then "changed" else "none",
+        moduleParamsShown(params),
+      )
     val shown = if params.isEmpty then "" else s" ${moduleParamsShown(params)}"
     val summary = if up then s"at boot$shown" else s"load$shown$note"
     Ok(Delta(if up then Modify else Create, summary, changes.toVector, None, p))
@@ -202,9 +198,9 @@ class KernelModuleProvider(val root: string = ""): Provider
       if changed("loaded") then lines += s"modprobe -r ${moduleName(name)}"
       if changed("boot") then lines += s"rm -f $load"
       if changed("options") then lines += s"rm -f $options"
-      return Ok(
-        [Step(s"set -e\n${lines.mkString("\n")}\n", Array.empty[byte](), lines.mkString("; "))]
-      )
+      return Ok([
+        Step(s"set -e\n${lines.mkString("\n")}\n", Array.empty[byte](), lines.mkString("; ")),
+      ])
     val steps = Buffer[Step]()
     // The module is loaded first, so one that does not load is never kept for the next boot.
     if changed("loaded")
@@ -233,11 +229,7 @@ class KernelModuleProvider(val root: string = ""): Provider
     val params = moduleParams(node.field("params")) match
       Ok(ps) -> ps
       Err(_) -> return []
-    params.filter(
-      (k, v) -> found.get(s"param.$k").exists(cur -> paramValue(cur) != paramValue(v))
-    ).map(
-      (
-        k,
-        v,
-      ) -> s"`${node.id.title}` is loaded with $k=${found.value(s"param.$k")}; $k=$v takes effect when it is loaded again"
-    ).toVector
+    params.filter((k, v) -> found.get(s"param.$k").exists(cur ->
+      paramValue(cur)
+        != paramValue(v))).map((k, v) ->
+          s"`${node.id.title}` is loaded with $k=${found.value(s"param.$k")}; $k=$v takes effect when it is loaded again").toVector

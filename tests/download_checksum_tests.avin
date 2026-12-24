@@ -51,13 +51,8 @@ private class StubSums(val files: List[(string, string)])
       None -> Err(s"the checksum file $u cannot be fetched: the server answered 404 Not Found")
 
   // A context of a root login (or not, `root`) reading checksum files through this stub.
-  context(root: bool = true) -> Context = Context(
-    root,
-    f -> sourceBytes(f),
-    v -> reveal(v),
-    checksums,
-    u -> fetch(u),
-  )
+  context(root: bool = true) -> Context =
+    Context(root, f -> sourceBytes(f), v -> reveal(v), checksums, u -> fetch(u))
 
 // The probe outputs of an absent path on a host with curl.
 private val absentProbe = [printed("type=absent\n"), printed("fetcher=curl\n")]
@@ -107,9 +102,7 @@ sumsNoMatch()
   val sha512 = a + a
   assertEq(
     hashFromSums(s"$sha512  app.tar.gz\n", "app.tar.gz", sumsUrl),
-    Err(
-      s"the checksum file $sumsUrl lists `app.tar.gz` with `$sha512`, which is not a SHA-256 digest"
-    ),
+    Err(s"the checksum file $sumsUrl lists `app.tar.gz` with `$sha512`, which is not a SHA-256 digest"),
   )
 
 @test("a name listed twice with one hash is that hash; with two different hashes it is an error")
@@ -172,12 +165,8 @@ stepsUseListedHash()
   val s = StubSums([(sumsUrl, s"$h  tool\n")])
   val ctx = s.context()
   val node = checkedDownload("/usr/local/bin/tool", "https://example.com/v1/tool", sumsUrl)
-  val steps = stepsText(
-    DownloadProvider(),
-    node,
-    deltaOf(DownloadProvider(), node, absentProbe, ctx),
-    ctx,
-  )
+  val steps =
+    stepsText(DownloadProvider(), node, deltaOf(DownloadProvider(), node, absentProbe, ctx), ctx)
   assert(steps.contains(s"if [ \"$$h\" != $h ]; then"))
   assertEq(s.asked, 1)
 
@@ -214,16 +203,17 @@ fetchedOnceAtOnce()
   assertEq(failing, Err("down"))
   assertEq(sums.textOf("https://e.com/S", u -> Ok("up")), Err("down"))
 
-@test(
-  "a checksum file that cannot be fetched or lists no line stops the plan; nothing is unchecked"
-)
+@test("a checksum file that cannot be fetched or lists no line stops the plan; nothing is unchecked")
 sumsErrorsStopThePlan()
   val h = hashOf("tool")
   val s = StubSums([(sumsUrl, s"$h  other\n")])
   val missing = "https://example.com/v2/SHA256SUMS"
-  val plan = (from: string, url: string) -> planned(
-    deltaOf(DownloadProvider(), checkedDownload("/opt/tool", url, from), absentProbe, s.context())
-  )
+  val plan = (from: string, url: string) -> planned(deltaOf(
+    DownloadProvider(),
+    checkedDownload("/opt/tool", url, from),
+    absentProbe,
+    s.context(),
+  ))
   assertEq(
     plan(missing, "https://example.com/v2/tool"),
     s"error: the checksum file $missing cannot be fetched: the server answered 404 Not Found",
@@ -257,9 +247,12 @@ checkedAtPlan()
     "error: the URL `https://e.com/a b` holds a space or a control character",
   )
   assertEq(
-    plan(
-      checkedDownload("/opt/x", "https://example.com/x", sumsUrl, [("sha256", StrV(hashOf("x")))])
-    ),
+    plan(checkedDownload(
+      "/opt/x",
+      "https://example.com/x",
+      sumsUrl,
+      [("sha256", StrV(hashOf("x")))],
+    )),
     "error: a `download` takes its SHA-256 from `sha256` or from `sha256From`, not both: `sha256` pins the file itself, `sha256From` names the checksum file to read it from",
   )
   assertEq(
@@ -279,11 +272,7 @@ checkOneOf()
     "main.fettle:2:3 E0245 a `download` needs the field `sha256` or `sha256From`",
   )
   assertEq(
-    errorsIn(
-      downloadRole(
-        [s"    sha256 = \"${hashOf("x")}\"", s"    sha256From = \"$sumsUrl\""]
-      )
-    ),
+    errorsIn(downloadRole([s"    sha256 = \"${hashOf("x")}\"", s"    sha256From = \"$sumsUrl\""])),
     "main.fettle:5:18 E0442 a `download` takes its SHA-256 from `sha256` or from `sha256From`, not both: `sha256` pins the file itself, `sha256From` names the checksum file to read it from",
   )
   assertEq(errorsIn(downloadRole([s"    sha256From = \"$sumsUrl\""])), "")
@@ -291,14 +280,12 @@ checkOneOf()
   assertEq(errorsIn(downloadRole(["    sha256From = \"${\"http://\" + \"e.com/S\"}\""])), "")
   // The example of the site's `download` section.
   assertEq(
-    errorsIn(
-      [
-        "role nodejs(version: string)",
-        "  download \"/srv/dl/node-v$version-linux-x64.tar.xz\"",
-        "    url = \"https://nodejs.org/dist/v$version/node-v$version-linux-x64.tar.xz\"",
-        "    sha256From = \"https://nodejs.org/dist/v$version/SHASUMS256.txt\"",
-      ]
-    ),
+    errorsIn([
+      "role nodejs(version: string)",
+      "  download \"/srv/dl/node-v$version-linux-x64.tar.xz\"",
+      "    url = \"https://nodejs.org/dist/v$version/node-v$version-linux-x64.tar.xz\"",
+      "    sha256From = \"https://nodejs.org/dist/v$version/SHASUMS256.txt\"",
+    ]),
     "",
   )
 
@@ -328,9 +315,7 @@ private sumsServer(text: string) -> (TcpServer, string)
     Err(e) -> fail(s"no checksum server: ${e.message}")
   (s, s"http://127.0.0.1:${s.port()}")
 
-@test(
-  "this machine fetches a checksum file, following a redirect, and names the URL when it cannot"
-)
+@test("this machine fetches a checksum file, following a redirect, and names the URL when it cannot")
 fetchesOnController()
   val text = s"${hashOf("a")}  app.tar.gz\n"
   val (server, base) = sumsServer(text)
@@ -344,11 +329,8 @@ fetchesOnController()
   val slow = fetchChecksumFile(s"$base/slow", 1.seconds)
   assert(slow.err.exists(e -> e.startsWith(s"the checksum file $base/slow cannot be fetched: ")))
   val closed = closedUrl()
-  assert(
-    fetchChecksumFile(closed).err.exists(
-      e -> e.startsWith(s"the checksum file $closed cannot be fetched: ")
-    )
-  )
+  assert(fetchChecksumFile(closed).err.exists(e ->
+    e.startsWith(s"the checksum file $closed cannot be fetched: ")))
 
 @test("a download checked against its checksum file is fetched, applied, and then left alone")
 appliesWithListedHash()
@@ -358,9 +340,9 @@ appliesWithListedHash()
   val h = hashOf("#!/bin/sh\necho tool\n")
   val s = StubSums([(sumsUrl, s"${hashOf("x")}  other\n$h *tool\n")])
   val e = () -> Engine(LocalTransport(), s.context(), pendingIn(dir), k -> builtinProvider(k))
-  val g = graphOf(
-    [checkedDownload(s"$dir/bin/tool", s"file://$dir/tool", sumsUrl, [("mode", ModeV(0o755))])]
-  )
+  val g = graphOf([
+    checkedDownload(s"$dir/bin/tool", s"file://$dir/tool", sumsUrl, [("mode", ModeV(0o755))]),
+  ])
   val p = planWith(e(), g)
   assertEq(
     bodyOf(planText(p, dir)),

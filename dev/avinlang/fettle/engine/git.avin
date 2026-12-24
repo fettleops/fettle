@@ -48,54 +48,36 @@ private gitProbe(node: Node, spec: GitSpec) -> Result[Command, string]
   out.write("if command -v git >/dev/null 2>&1; then echo git=yes; else echo git=no; fi\n")
   out.write("printf 'login=%s\\n' \"$(id -un 2>/dev/null)\"\n")
   text(node, "owner") match
-    Some(o) -> out.write(
-      s"if ! id -u ${quote(o)?} >/dev/null 2>&1; then echo account=missing; fi\n"
-    )
+    Some(o) ->
+      out.write(s"if ! id -u ${quote(o)?} >/dev/null 2>&1; then echo account=missing; fi\n")
     None -> ()
   out.write("if [ -L \"$d\" ]; then echo type=link\n")
   out.write("elif [ -d \"$d\" ]; then\n")
   out.write("  if [ -e \"$d/.git\" ] || [ -L \"$d/.git\" ]; then echo type=repo\n")
   out.write("  elif [ -n \"$(ls -A \"$d\" 2>/dev/null | head -n 1)\" ]; then echo type=dir\n")
   out.write("  else echo type=empty; fi\n")
-  out.write(
-    "  printf 'owner=%s\\n' \"$(stat -c '%U:%G' \"$d\" 2>/dev/null || stat -f '%Su:%Sg' \"$d\" 2>/dev/null)\"\n"
-  )
+  out.write("  printf 'owner=%s\\n' \"$(stat -c '%U:%G' \"$d\" 2>/dev/null || stat -f '%Su:%Sg' \"$d\" 2>/dev/null)\"\n")
   out.write("elif [ -e \"$d\" ]; then echo type=file\n")
   out.write("else echo type=absent; fi\n")
-  out.write(
-    "if [ -d \"$d\" ] && [ ! -L \"$d\" ] && [ -e \"$d/.git\" ] && command -v git >/dev/null 2>&1; then\n"
-  )
-  out.write(
-    "  g() { GIT_OPTIONAL_LOCKS=0 git -c safe.directory='*' -c core.fsmonitor=false -C \"$d\" \"$@\"; }\n"
-  )
-  out.write(
-    "  if [ \"$(g rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] && [ -z \"$(g rev-parse --show-cdup 2>/dev/null)\" ]; then\n"
-  )
+  out.write("if [ -d \"$d\" ] && [ ! -L \"$d\" ] && [ -e \"$d/.git\" ] && command -v git >/dev/null 2>&1; then\n")
+  out.write("  g() { GIT_OPTIONAL_LOCKS=0 git -c safe.directory='*' -c core.fsmonitor=false -C \"$d\" \"$@\"; }\n")
+  out.write("  if [ \"$(g rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] && [ -z \"$(g rev-parse --show-cdup 2>/dev/null)\" ]; then\n")
   out.write("    echo checkout=yes\n")
-  out.write(
-    "    if [ -e \"$(g rev-parse --absolute-git-dir)/fettle-checkout\" ]; then echo cut=yes; fi\n"
-  )
+  out.write("    if [ -e \"$(g rev-parse --absolute-git-dir)/fettle-checkout\" ]; then echo cut=yes; fi\n")
   out.write("    printf 'head=%s\\n' \"$(g rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)\"\n")
   out.write("    printf 'origin=%s\\n' \"$(g config --get remote.origin.url 2>/dev/null)\"\n")
   out.write("    if s=$(g status --porcelain --untracked-files=normal 2>/dev/null); then\n")
-  out.write(
-    "      printf 'changed=%s\\n' \"$(printf '%s\\n' \"$s\" | grep -c -v -e '^??' -e '^$')\"\n"
-  )
+  out.write("      printf 'changed=%s\\n' \"$(printf '%s\\n' \"$s\" | grep -c -v -e '^??' -e '^$')\"\n")
   out.write("      printf 'untracked=%s\\n' \"$(printf '%s\\n' \"$s\" | grep -c '^??')\"\n")
   out.write("    else echo 'changed=?'; fi\n")
   out.write(s"    printf 'local=%s\\n' \"$$(g rev-list -n 1 HEAD $notHeld 2>/dev/null)\"\n")
-  out.write(
-    s"    printf 'unpushed=%s\\n' \"$$(g rev-list -n 1 --branches $notHeld 2>/dev/null)\"\n"
-  )
-  out.write(
-    "    if g rev-parse -q --verify refs/stash >/dev/null 2>&1; then echo stash=yes; else echo stash=no; fi\n"
-  )
+  out.write(s"    printf 'unpushed=%s\\n' \"$$(g rev-list -n 1 --branches $notHeld 2>/dev/null)\"\n")
+  out.write("    if g rev-parse -q --verify refs/stash >/dev/null 2>&1; then echo stash=yes; else echo stash=no; fi\n")
   out.write("  else echo checkout=no; fi\n")
   out.write("fi")
   spec.target match
-    Followed(field, name) if present(node) -> out.write(
-      "\n" + remoteLines(node, spec, field, name)?
-    )
+    Followed(field, name) if present(node) ->
+      out.write("\n" + remoteLines(node, spec, field, name)?)
     _ -> ()
   Ok(Shell(out.text))
 
@@ -118,18 +100,12 @@ private remoteLines(
   out.write(s"if command -v git >/dev/null 2>&1$guard; then\n")
   out.write(s"  o=${quote(text(node, "owner").getOrElse(""))?}\n")
   out.write("  if [ -n \"$o\" ] && [ \"$(id -un 2>/dev/null)\" != \"$o\" ]; then\n")
-  out.write(
-    s"    if [ \"$$(id -u)\" = 0 ] && id -u \"$$o\" >/dev/null 2>&1; then r=$$(su -s /bin/sh \"$$o\" -c ${quote(read)?} 2>&1); c=$$?; else r=; c=-; fi\n"
-  )
+  out.write(s"    if [ \"$$(id -u)\" = 0 ] && id -u \"$$o\" >/dev/null 2>&1; then r=$$(su -s /bin/sh \"$$o\" -c ${quote(read)?} 2>&1); c=$$?; else r=; c=-; fi\n")
   out.write(s"  else r=$$( ($read) 2>&1); c=$$?; fi\n")
   out.write("  if [ \"$c\" = 0 ]; then\n")
-  out.write(
-    s"    printf 'remote=%s\\n' \"$$(printf '%s\\n' \"$$r\" | awk -v a=${quote(r)?} -v b=${quote(peeled)?} '$$2 == a { t = $$1 } b != \"\" && $$2 == b { p = $$1 } END { print (p != \"\" ? p : t) }')\"\n"
-  )
+  out.write(s"    printf 'remote=%s\\n' \"$$(printf '%s\\n' \"$$r\" | awk -v a=${quote(r)?} -v b=${quote(peeled)?} '$$2 == a { t = $$1 } b != \"\" && $$2 == b { p = $$1 } END { print (p != \"\" ? p : t) }')\"\n")
   out.write("  elif [ \"$c\" != - ]; then\n")
-  out.write(
-    "    printf 'unread=%s\\n' \"$(printf '%s\\n' \"$r\" | grep -v '^[[:space:]]*$' | head -n 1)\"\n"
-  )
+  out.write("    printf 'unread=%s\\n' \"$(printf '%s\\n' \"$r\" | grep -v '^[[:space:]]*$' | head -n 1)\"\n")
   // Where the account's keys and git configuration are.
   out.write("    n=${o:-$(id -un)}\n")
   out.write("    " + entryLines("passwd").trim.replace("\n", "\n    ") + "\n")
@@ -147,12 +123,10 @@ private val notHeld: string = "--not --remotes --tags --glob='refs/fettle/*'"
 private repoOf(node: Node) -> Result[string, string]
   val u = text(node, "repo").getOrElse("")
   if u.isEmpty then return Err("a `gitCheckout` needs a `repo`")
-  if u.exists(c -> int(c) <= 32 or int(c) == 127) then return Err(
-    s"the repo `$u` holds a space or a control character"
-  )
-  if u.startsWith("-") then return Err(
-    s"the repo `$u` begins with `-`, which git would read as an option"
-  )
+  if u.exists(c -> int(c) <= 32 or int(c) == 127)
+    return Err(s"the repo `$u` holds a space or a control character")
+  if u.startsWith("-")
+    return Err(s"the repo `$u` begins with `-`, which git would read as an option")
   Ok(u)
 
 // The `revision` of `node`, checked as a commit's full SHA-1 and written in lower case.
@@ -178,9 +152,8 @@ private data GitTarget
 private targetOf(node: Node) -> Result[GitTarget, string]
   val set = gitTargetFields.filter(f -> node.field(f).isDefined)
   if set.isEmpty then return Err("a `gitCheckout` needs the field `revision`, `branch` or `tag`")
-  if set.length > 1 then return Err(
-    s"a `gitCheckout` checks out one commit, and this sets both `${set(0)}` and `${set(1)}`"
-  )
+  if set.length > 1
+    return Err(s"a `gitCheckout` checks out one commit, and this sets both `${set(0)}` and `${set(1)}`")
   val field = set(0)
   if field == "revision" then return Ok(Pinned(revisionOf(node)?))
   val name = text(node, field).getOrElse("")
@@ -192,14 +165,12 @@ private targetOf(node: Node) -> Result[GitTarget, string]
 private data GitSpec(repo: string, target: GitTarget, depth: Option[long], update: bool)
 
 private gitSpecOf(node: Node) -> Result[GitSpec, string] =
-  Ok(
-    GitSpec(
-      repoOf(node)?,
-      targetOf(node)?,
-      depthOf(node)?,
-      node.field("update") != Some(BoolV(false)),
-    )
-  )
+  Ok(GitSpec(
+    repoOf(node)?,
+    targetOf(node)?,
+    depthOf(node)?,
+    node.field("update") != Some(BoolV(false)),
+  ))
 
 // The first twelve digits of a commit's SHA-1, or `none` for a checkout with no commit.
 private shortCommit(c: string) -> string = if c.isEmpty then "none" else shortHash(c)
@@ -248,9 +219,8 @@ private wantedCommit(
     p.get("remote") match
       Some("") -> Err(s"${spec.repo} has no $f `$n`")
       Some(c) ->
-        if gitRevisionError(c).isDefined then return Err(
-          s"the $f `$n` of ${spec.repo} names `$c`, which is not a commit's full SHA-1"
-        )
+        if gitRevisionError(c).isDefined
+          return Err(s"the $f `$n` of ${spec.repo} names `$c`, which is not a commit's full SHA-1")
         ctx.pin(key, c.toLower)
         Ok(c.toLower)
       None -> Ok("")
@@ -296,9 +266,8 @@ private writtenPath(n: Node) -> Option[string] = n.id.kind match
 
 // The home of the user `name` as the program declares it, else the usual one.
 private declaredHome(name: string, ctx: Context) -> string =
-  ctx.graph.flatMap(
-    g -> g.nodes.find(n -> n.id == ResourceId("user", name))
-  ).map(n -> homeOf(n)).getOrElse(usualHome(name))
+  ctx.graph.flatMap(g -> g.nodes.find(n ->
+    n.id == ResourceId("user", name))).map(n -> homeOf(n)).getOrElse(usualHome(name))
 
 // Why a checkout to be made at `node`'s path, which holds nothing, will find files there: a resource
 // still to apply before it puts one in it, or is a user with keys whose home it is. Planned, the
@@ -335,9 +304,8 @@ private runAs(
     ctx: Context,
 ) -> Result[Option[string], string] = text(node, "owner") match
   Some(o) if o != login ->
-    if not ctx.root then return Err(
-      s"running git as the owner `$o` needs a root login, and the login is `$login`"
-    )
+    if not ctx.root
+      return Err(s"running git as the owner `$o` needs a root login, and the login is `$login`")
     Ok(Some(accountName(o)?))
   _ -> Ok(None)
 
@@ -377,11 +345,8 @@ class GitCheckoutProvider(): Provider
       val waits = Buffer[string]()
       if not hasGit then waits += "git is not installed yet"
       if present(node) and userMissing then waits += "user not created yet"
-      if c.isEmpty and p.get("unread").isDefined then waits += notAppliedYet(
-        node,
-        ctx,
-        credentialLack(node, p, ctx, ""),
-      )
+      if c.isEmpty and p.get("unread").isDefined
+        waits += notAppliedYet(node, ctx, credentialLack(node, p, ctx, ""))
       if waits.isEmpty then "" else s" (${waits.mkString("; ")})"
     // Without `git`, the checkout goes on only when a package still to apply comes before it.
     val gitMissing = () -> if hasGit then Ok(()) else leftToEarlier(
@@ -414,55 +379,45 @@ class GitCheckoutProvider(): Provider
         val more = if owned.isEmpty then "" else s", ${owned.mkString(", ")}"
         Ok(Delta(Create, s"from ${spec.repo} ${atText(spec, c)}$more${noteOf(c)}", [], None, p))
       "empty" ->
-        if not present(node) then return Err(
-          s"$d is an empty directory, not a checkout, and fettle removes only a checkout"
-        )
+        if not present(node)
+          return Err(s"$d is an empty directory, not a checkout, and fettle removes only a checkout")
         gitMissing()?
         ownerMissing()?
         staysEmpty()?
         val c = wanted()?
         val changes = [FieldChange("revision", "", c)] ++ ownerChanges(node, p.value("owner"))
-        Ok(
-          Delta(
-            Modify,
-            s"check out ${spec.repo} ${atText(spec, c)} into the empty directory${noteOf(c)}",
-            changes,
-            None,
-            p,
-          )
-        )
+        Ok(Delta(
+          Modify,
+          s"check out ${spec.repo} ${atText(spec, c)} into the empty directory${noteOf(c)}",
+          changes,
+          None,
+          p,
+        ))
       "repo" ->
         ownerMissing()?
-        if present(node) and not spec.update then return keptDelta(
-          node,
-          p,
-          if userMissing then " (user not created yet)" else "",
-        )
+        if present(node) and not spec.update
+          return keptDelta(node, p, if userMissing then " (user not created yet)" else "")
         if not hasGit
           gitMissing()?
-          if not present(node) then return Ok(
-            Delta(
+          if not present(node)
+            return Ok(Delta(
               Remove,
               s"at an unknown commit${noteOf("")}",
               [FieldChange("present", "true", "false")],
               None,
               p,
-            )
-          )
+            ))
           val c = wanted()?
           val changes = [FieldChange("revision", "?", c)] ++ ownerChanges(node, p.value("owner"))
-          return Ok(
-            Delta(
-              Modify,
-              s"revision ? -> ${shortWanted(c)}${followedText(spec)}${noteOf(c)}",
-              changes,
-              None,
-              p,
-            )
-          )
-        if p.value("checkout") != "yes" then return Err(
-          s"$d holds a `.git` that git does not read as the top of a checkout"
-        )
+          return Ok(Delta(
+            Modify,
+            s"revision ? -> ${shortWanted(c)}${followedText(spec)}${noteOf(c)}",
+            changes,
+            None,
+            p,
+          ))
+        if p.value("checkout") != "yes"
+          return Err(s"$d holds a `.git` that git does not read as the top of a checkout")
         val c = wanted()?
         gitRepoDelta(node, spec, c, p, if present(node) then noteOf(c) else "")
       "dir" -> Err(s"$d holds files and is not a git checkout; fettle never checks out over them")
@@ -486,12 +441,10 @@ class GitCheckoutProvider(): Provider
       // A checkout kept at its commit: only its owner and group change.
       if ownerFixed then body.write(ownerTreeLines(node, "-hR ", "\"$d\"", true)?)
       body.write(groupTreeLines(node, "\"$d\"")?)
-      return Ok(
-        [Step(script(body.text), Array.empty[byte](), s"give the checkout $q its owner and group")]
-      )
-    body.write(
-      s"if ! command -v git >/dev/null 2>&1; then printf '%s\\n' ${quote(noGitError)?} >&2; exit 1; fi\n"
-    )
+      return Ok([
+        Step(script(body.text), Array.empty[byte](), s"give the checkout $q its owner and group"),
+      ])
+    body.write(s"if ! command -v git >/dev/null 2>&1; then printf '%s\\n' ${quote(noGitError)?} >&2; exit 1; fi\n")
     if delta.op == Remove
       body.write(asAccount(user, s"w=$q\n" + safeToRemoveLines())?)
       body.write("rm -rf \"$d\"\n")
@@ -500,37 +453,33 @@ class GitCheckoutProvider(): Provider
     val at = spec.target match
       Pinned(_) -> s"at $commit"
       Followed(f, n) ->
-        if commit.isEmpty then return Err(
-          s"the $f `$n` of ${spec.repo} was not read when the host was planned"
-        )
+        if commit.isEmpty
+          return Err(s"the $f `$n` of ${spec.repo} was not read when the host was planned")
         s"$f $n at $commit"
     if kind == "absent"
       // A new checkout is made beside its path, given to its owner, and moved there once checked out.
       body.write(s"p=${quote(parentOf(d))?}\n")
-      body.write(
-        "if [ ! -d \"$p\" ]; then printf 'fettle: there is no directory %s to check out into\\n' \"$p\" >&2; exit 1; fi\n"
-      )
+      body.write("if [ ! -d \"$p\" ]; then printf 'fettle: there is no directory %s to check out into\\n' \"$p\" >&2; exit 1; fi\n")
       body.write("t=$(mktemp -d \"$p/.fettle.XXXXXX\")\n")
       body.write("trap 'rm -rf \"$t\"' EXIT\n")
       body.write("chmod \"$(umask -S)\" \"$t\"\n")
       body.write(ownerTreeLines(node, "", "\"$t\"", user.isDefined)?)
       body.write("cd \"$t\"\n")
-      body.write(
-        asAccount(user, "w=$(pwd)\ngit init -q \"$w\"\n" + checkoutLines(spec, commit, false)?)?
-      )
+      body.write(asAccount(
+        user,
+        "w=$(pwd)\ngit init -q \"$w\"\n" + checkoutLines(spec, commit, false)?,
+      )?)
       body.write("cd /\n")
       body.write(groupTreeLines(node, "\"$t\"")?)
       body.write("mv \"$t\" \"$d\"\n")
       body.write("trap - EXIT\n")
-      return Ok(
-        [
-          Step(
-            script(body.text),
-            Array.empty[byte](),
-            s"check out ${quote(spec.repo)?} $at into $q",
-          ),
-        ]
-      )
+      return Ok([
+        Step(
+          script(body.text),
+          Array.empty[byte](),
+          s"check out ${quote(spec.repo)?} $at into $q",
+        ),
+      ])
     // A checkout there, or an empty directory: given to its owner first when it is another's, then
     // moved by git as the owner.
     if ownerFixed then body.write(ownerTreeLines(node, "-hR ", "\"$d\"", true)?)
@@ -542,9 +491,8 @@ class GitCheckoutProvider(): Provider
 // What a checkout made with `update = false` needs: its owner and group alone, as it stays at its
 // commit with its own work, and `repo` is not read (decision 244). `note` ends the plan's line.
 private keptDelta(node: Node, p: Probed, note: string) -> Result[Delta, string]
-  if p.value("git") == "yes" and p.value("checkout") != "yes" then return Err(
-    s"${node.id.title} holds a `.git` that git does not read as the top of a checkout"
-  )
+  if p.value("git") == "yes" and p.value("checkout") != "yes"
+    return Err(s"${node.id.title} holds a `.git` that git does not read as the top of a checkout")
   val owned = ownerChanges(node, p.value("owner"))
   if owned.isEmpty then Ok(Delta(InSync, "", [], None, p))
   else Ok(Delta(Modify, changesText(owned) + note, owned, None, p))
@@ -566,25 +514,25 @@ private gitRepoDelta(
   if changed == "?" then return Err(s"git cannot read the state of $d")
   if changed != "0" and changed.nonEmpty then return Err(localChangesError(d))
   if not present(node)
-    if p.value("untracked") != "0" and p.value("untracked").nonEmpty then return Err(
-      s"$d holds untracked files, which removing the checkout would discard; fettle never discards them"
-    )
+    if p.value("untracked") != "0" and p.value("untracked").nonEmpty
+      return Err(s"$d holds untracked files, which removing the checkout would discard; fettle never discards them")
     if p.value("local").nonEmpty then return Err(localCommitsError(d, p.value("local")))
-    if p.value("unpushed").nonEmpty then return Err(
-      s"$d has a branch with commits (${shortHash(p.value("unpushed"))}) that no remote-tracking ref, tag or fettle's record holds, which removing the checkout would discard"
-    )
-    if p.value("stash") == "yes" then return Err(
-      s"$d has stashed changes, which removing the checkout would discard"
-    )
-    return Ok(
-      Delta(Remove, s"at ${shortCommit(head)}", [FieldChange("present", "true", "false")], None, p)
-    )
+    if p.value("unpushed").nonEmpty
+      return Err(s"$d has a branch with commits (${shortHash(p.value("unpushed"))}) that no remote-tracking ref, tag or fettle's record holds, which removing the checkout would discard")
+    if p.value("stash") == "yes"
+      return Err(s"$d has stashed changes, which removing the checkout would discard")
+    return Ok(Delta(
+      Remove,
+      s"at ${shortCommit(head)}",
+      [FieldChange("present", "true", "false")],
+      None,
+      p,
+    ))
   val changes = Buffer[FieldChange]()
   val words = Buffer[string]()
   if head != wanted or wanted.isEmpty
-    if wanted.nonEmpty and p.value("local").nonEmpty then return Err(
-      localCommitsError(d, p.value("local"))
-    )
+    if wanted.nonEmpty and p.value("local").nonEmpty
+      return Err(localCommitsError(d, p.value("local")))
     changes += FieldChange("revision", head, wanted)
     words += s"revision ${shortCommit(head)} -> ${shortWanted(wanted)}${followedText(spec)}"
   if cut
@@ -632,42 +580,26 @@ private checkoutLines(spec: GitSpec, commit: string, existing: bool) -> Result[s
   out.write("k=$(g rev-parse --absolute-git-dir)/fettle-checkout\n")
   if existing
     out.write("if [ -e \"$k\" ]; then\n")
-    out.write(
-      "  for l in index HEAD config shallow packed-refs; do rm -f \"${k%/*}/$l.lock\"; done\n"
-    )
-    out.write(
-      "  if c=$(cat \"$k\") && g cat-file -e \"$c^{commit}\" 2>/dev/null; then g reset -q --hard \"$c\"; fi\n"
-    )
+    out.write("  for l in index HEAD config shallow packed-refs; do rm -f \"${k%/*}/$l.lock\"; done\n")
+    out.write("  if c=$(cat \"$k\") && g cat-file -e \"$c^{commit}\" 2>/dev/null; then g reset -q --hard \"$c\"; fi\n")
     out.write("  rm -f \"$k\"\nfi\n")
     out.write("if [ -n \"$(g status --porcelain --untracked-files=no)\" ]; then\n")
-    out.write(
-      "  printf 'fettle: %s has local changes to tracked files, which fettle never discards: commit, stash or undo them\\n' \"$w\" >&2\n"
-    )
+    out.write("  printf 'fettle: %s has local changes to tracked files, which fettle never discards: commit, stash or undo them\\n' \"$w\" >&2\n")
     out.write("  exit 1\nfi\n")
-    out.write(
-      s"if [ \"$$(g rev-parse -q --verify 'HEAD^{commit}' || true)\" != \"$$r\" ] && [ -n \"$$(g rev-list -n 1 HEAD $notHeld 2>/dev/null || true)\" ]; then\n"
-    )
-    out.write(
-      "  printf 'fettle: %s has commits that no remote-tracking ref, tag or fettle record holds, which checking out another commit would leave behind\\n' \"$w\" >&2\n"
-    )
+    out.write(s"if [ \"$$(g rev-parse -q --verify 'HEAD^{commit}' || true)\" != \"$$r\" ] && [ -n \"$$(g rev-list -n 1 HEAD $notHeld 2>/dev/null || true)\" ]; then\n")
+    out.write("  printf 'fettle: %s has commits that no remote-tracking ref, tag or fettle record holds, which checking out another commit would leave behind\\n' \"$w\" >&2\n")
     out.write("  exit 1\nfi\n")
   out.write("printf '%s\\n' \"$r\" >\"$k\"\n")
   out.write("if [ \"$(g config --get remote.origin.url || true)\" != \"$u\" ]; then\n")
-  out.write(
-    "  if g config --get remote.origin.url >/dev/null; then g remote set-url origin \"$u\"; else g remote add origin \"$u\"; fi\n"
-  )
+  out.write("  if g config --get remote.origin.url >/dev/null; then g remote set-url origin \"$u\"; else g remote add origin \"$u\"; fi\n")
   out.write("fi\n")
   val depth = spec.depth match
     Some(n) -> s" --depth $n"
     None -> ""
   out.write("if ! g cat-file -e \"$r^{commit}\" 2>/dev/null; then\n")
   out.write(s"  if ! g fetch -q$depth origin \"$$r\" 2>/dev/null; then\n")
-  out.write(
-    "    if [ -f \"$(g rev-parse --absolute-git-dir)/shallow\" ]; then s=--unshallow; else s=; fi\n"
-  )
-  out.write(
-    "    g fetch -q $s origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'\n"
-  )
+  out.write("    if [ -f \"$(g rev-parse --absolute-git-dir)/shallow\" ]; then s=--unshallow; else s=; fi\n")
+  out.write("    g fetch -q $s origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'\n")
   out.write("  fi\n")
   out.write("  if ! g cat-file -e \"$r^{commit}\" 2>/dev/null; then\n")
   out.write("    printf 'fettle: %s has no commit %s\\n' \"$u\" \"$r\" >&2\n")
