@@ -29,10 +29,12 @@ import dev.avinlang.fettle.transport.{
 private targetFacts() -> Facts = facts("debian12")
 
 // How a test's targets are reached: `reach` is told the target, and the how manieth connection made to
-// change one this is. What the engines print goes to `heard`.
+// change one this is; `look` is the connection to one that is only read. What the engines print goes to
+// `heard`.
 private class Alone(
     dir: string,
     reach: (string, int) -> Result[Transport, TransportError],
+    look: (string) -> Transport,
     clock: Clock,
     heard: Buffer[string],
 ): Others
@@ -50,7 +52,7 @@ private class Alone(
       lent: Vector[Pending],
   ) -> Result[Engine, TransportError]
     if change then made += 1
-    val t = if change then reach(target, made)? else LocalTransport()
+    val t = if change then reach(target, made)? else look(target)
     Ok(engineNamed(
       s"web1 at $target",
       t,
@@ -94,13 +96,16 @@ private data AloneRun(plan: Plan, applied: Applied, heard: string, pauses: int, 
 private val here: (string, int) -> Result[Transport, TransportError] =
   (_, _) -> Ok(LocalTransport())
 
+private val hereToo: (string) -> Transport = _ -> LocalTransport()
+
 // The role `body`, `/T` in it written for `dir`, applied to web1, its targets lb1 and lb2 reached by
-// `reach`. The text answered has `/T` for `dir` again.
+// `reach`, and by `look` while it is planned. The text answered has `/T` for `dir` again.
 private aloneRun(
     dir: string,
     body: Vector[string],
     reach: (string, int) -> Result[Transport, TransportError] = here,
     part: Selection = Selection(),
+    look: (string) -> Transport = hereToo,
 ) -> AloneRun
   val lines = ["role r()"]
     ++ body.map(l -> "  " + l.replace("/T", dir))
@@ -120,7 +125,7 @@ private aloneRun(
   assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
   val clock = FakeClock()
   val heard = Buffer[string]()
-  val others = Alone(dir, reach, clock, heard)
+  val others = Alone(dir, reach, look, clock, heard)
   val engine = engineNamed(
     "web1",
     LocalTransport(),
@@ -133,8 +138,10 @@ private aloneRun(
   val a = engine.apply(plan)
   AloneRun(plan, a, heard.mkString("").replace(dir, "/T"), clock.pauses.length, others.shared)
 
+// The words of the log of `dir`, in one line.
 private loggedIn(dir: string) -> string = fs.readText(s"$dir/log").getOrElse("").lines.mkString(" ")
 
+// The pending record `file` of `dir`, empty where there is none.
 private pendingAt(dir: string, file: string) -> string =
   fs.readText(s"$dir/$file").getOrElse("").trim
 
@@ -326,7 +333,7 @@ atSinceThePlan()
     val dir = scratchDir("at-since")
     _ = fs.writeText(s"$dir/conf", "new")
     val heard = Buffer[string]()
-    val others = Alone(dir, here, FakeClock(), heard)
+    val others = Alone(dir, here, hereToo, FakeClock(), heard)
     val t = Renewing()
     val e =
       engineNamed("lb1", t, s"$dir/state-lb1/pending", FakeClock(), heard, others = Some(others))
