@@ -143,16 +143,14 @@ class SelinuxProvider(val root: string = ""): Provider
     if delta.changes.exists(ch -> ch.field == "mode" or ch.field == "policy")
       script.write(s"c=$c\n"
         + "[ -f \"$c\" ] || { echo \"there is no $c\" >&2; exit 1; }\n"
-        + "s=$(mktemp \"${c%/*}/.fettle.XXXXXX\")\n"
-        + "trap 'rm -f \"$s\"' EXIT\n"
+        + stageFunctions
+        + stageLines("s", "\"$c\"")
         + s"M=${quote(want)?} T=${quote(policy)?} awk 'BEGIN { m = ENVIRON[\"M\"]; t = ENVIRON[\"T\"] }\n"
         + "/^[[:space:]]*SELINUX=/ { if (!dm) print \"SELINUX=\" m; dm = 1; next }\n"
         + "/^[[:space:]]*SELINUXTYPE=/ && t != \"\" { if (!dt) print \"SELINUXTYPE=\" t; dt = 1; next }\n"
         + "{ print }\n"
         + "END { if (!dm) print \"SELINUX=\" m; if (t != \"\" && !dt) print \"SELINUXTYPE=\" t }' \"$c\" >\"$s\"\n"
-        + "chmod 0644 \"$s\"\n"
-        + "mv -f \"$s\" \"$c\"\n"
-        + "trap - EXIT\n"
+        + placeLines("s", "\"$c\"")
         + "if command -v restorecon >/dev/null 2>&1; then restorecon \"$c\" 2>/dev/null || true; fi\n")
       shown += s"write $root/etc/selinux/config"
     delta.changes.find(ch -> ch.field == "running") match

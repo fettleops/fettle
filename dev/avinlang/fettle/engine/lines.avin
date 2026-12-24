@@ -264,16 +264,14 @@ private writeStep(
   body.write(guard)
   // The owner, group and mode of the file, which the staged file is given: `uid:gid mode`.
   body.write("a=$(stat -c '%u:%g %a' \"$p\" 2>/dev/null || stat -f '%u:%g %Mp%Lp' \"$p\")\n")
-  body.write(s"t=$$(mktemp ${quote(parentOf(path) + "/.fettle.XXXXXX")?})\n")
-  body.write("trap 'rm -f \"$t\"' EXIT\n")
+  body.write(stageFunctions + stageLines("t", "\"$p\""))
   body.write(if writer == "cat" then takeInput("t") else writer + " >\"$t\"\n")
   if ctx.root then body.write("chown \"${a% *}\" \"$t\"\n")
   body.write("chmod \"${a#* }\" \"$t\"\n")
   validateLine(node)? match
-    Some(v) -> body.write(v + "\n")
+    Some(v) -> body.write(besideLines(v))
     None -> ()
-  body.write("mv -f \"$t\" \"$p\"\n")
-  body.write("trap - EXIT\n")
+  body.write(placeLines("t", "\"$p\""))
   Ok([Step(script(body.text), input, s"edit $p")])
 
 // One change the probe reported: the number of the line removed and its text, the number of the
