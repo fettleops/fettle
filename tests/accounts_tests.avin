@@ -373,10 +373,7 @@ userCreates()
   assertGolden("user-create-debian12.txt", userSteps("debian12-user-absent", "ana", fields))
   assertGolden("user-create-alpine320.txt", userSteps("alpine320-user-absent", "ana", fields))
   assertEq(userPlan("debian12-user-absent", "ana", []), "+")
-  assertEq(
-    userSteps("debian12-user-absent", "ana", []),
-    "## useradd -m ana\nset -e\nuseradd -m ana\n## input\n## end\n",
-  )
+  assertGolden("user-create-plain-debian12.txt", userSteps("debian12-user-absent", "ana", []))
 
 @test("a new user's home that a checkout is made at is left empty, without the skeleton files")
 userHomeIsCheckout()
@@ -415,22 +412,20 @@ userHomeIsCheckout()
 @test("a system user gets no home directory unless it declares one or keys")
 systemUsers()
   assertEq(userPlan("debian12-user-absent", "caddy", [("system", BoolV(true))]), "+ system")
+  // The one command that makes `caddy`, as shown and as run, after the record of what home it makes.
+  val made = (fixture: string, home: List[(string, Value)], place: string) ->
+    val steps = userSteps(fixture, "caddy", ("system", BoolV(true)) :: home)
+    val shown = steps.lines(0).stripPrefix("## ")
+    assertEq(steps.split("\n## end\n").length, 2)
+    assert(steps.contains(s"\nh=$place\n"), steps)
+    assert(steps.contains(s"\n$shown || {\n"), steps)
+    shown
+  assertEq(made("debian12-user-absent", [], ""), "useradd -r -M caddy")
   assertEq(
-    userSteps("debian12-user-absent", "caddy", [("system", BoolV(true))]),
-    "## useradd -r -M caddy\nset -e\nuseradd -r -M caddy\n## input\n## end\n",
+    made("debian12-user-absent", [("home", PathV("/var/lib/caddy"))], "/var/lib/caddy"),
+    "useradd -r -d /var/lib/caddy -m caddy",
   )
-  assertEq(
-    userSteps(
-      "debian12-user-absent",
-      "caddy",
-      [("system", BoolV(true)), ("home", PathV("/var/lib/caddy"))],
-    ),
-    "## useradd -r -d /var/lib/caddy -m caddy\nset -e\nuseradd -r -d /var/lib/caddy -m caddy\n## input\n## end\n",
-  )
-  assertEq(
-    userSteps("alpine320-user-absent", "caddy", [("system", BoolV(true))]),
-    "## adduser -D -S -H caddy\nset -e\nadduser -D -S -H caddy\n## input\n## end\n",
-  )
+  assertEq(made("alpine320-user-absent", [], ""), "adduser -D -S -H caddy")
   assertEq(userPlan("debian12-user-ana", "ana", [("system", BoolV(true))]), "=")
 
 @test("authorized keys are exclusive, compared as a set, and written 0700/0600 as the user")
