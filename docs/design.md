@@ -5702,6 +5702,44 @@ stays out too, its `rescue` having run.
     step an earlier apply left at work, whose run is named by a `by:` line in `step`. Each line gives the
     longest wait, and a new one is printed when the reason changes. The failure uses the same words.
 
+418. **A plan leaves out no step of an `at` block that the apply will run** (found 2026-12-24: the
+    load balancer's `put web1 back` was not in the plan, as its `unless` held while the server was not
+    out yet). Review with the user. Extends 260 and 398 to two hosts, and amends 398(d), 398(g) and
+    411(f) for them. (a) **One order.** A plan goes once through the host's resources in the order they
+    apply, each block in its place, and keeps what runs before each: `before` and `always` sections,
+    actions, those an earlier run left owed among them, and the steps of blocks, each with its host. A
+    block that begins a `try` is planned after that `try`'s `before`, as in the apply. So what the plan
+    foresees at one host counts at the other: a resource that changes, or may, by 260 fires into a
+    later block. (b) **What puts a resource in doubt.** In a block, everything the plan found as declared
+    is `*` after a step at the same target whose writes fettle does not know: a command, a package, a
+    service, any action, in the block itself too. A step whose writes are known does so where 260 says,
+    and where an earlier block or section writes what the resource declares. (c) **A question may be
+    about either host.** An `unless`, an `onlyIf`, a `waitFor` and the probe of a kind of the program are
+    in doubt in a block after any step at either host, and at the declaring host after any step of a
+    block. `creates` and `removes` are paths at their own host, so they follow (b). All that keeps a
+    command from running must still be in doubt (398c). (d) **Guards of other kinds** are asked again
+    when a block's turn comes, so in a block a resource they leave alone is `*` after a step before
+    the block, and so is an action on it. (e) **A block with only `*` lines** may begin its `try` and
+    may fire what follows it. (f) **`*` errs on the side of showing**: such a step may find nothing to
+    do. Nothing is in doubt where nothing runs, so a host with nothing to do still says `no changes`.
+    A command with `always = true` runs each time, so what follows it in a block is `*` each time. (g)
+    **The words**: `` its `unless` is asked again after `command take web1 out` ``, naming one step, the first
+    at the same host if there is one, and its host where that is the other. An action the declaring host
+    calls for says so, `run (file /srv/app at web1)`, where it said `pending from an earlier run`. (h)
+    **What stays unknown**: what other hosts of the run do at the target between this plan and the
+    block's turn, two names of the inventory for one machine, and a file an earlier block writes that a
+    kind with no path of its own, such as a `service`, looks at. There the apply may run what the plan
+    did not show, as in 398(d).
+
+419. **What a block lacks may be brought by an earlier step at its target** (found 2026-12-24: a guard
+    at lb1 whose program an earlier block at lb1 installs could not be planned). Review with the user.
+    Extends 229 and 411 across blocks. (a) While a run is planned, the resources that earlier blocks at
+    the same target have something to do on, or run an action on, and the steps there of the `before`
+    and `always` sections that run ahead, count as resources before those of the block: a program, a
+    user, a directory they may bring is waited for, and the plan says `not installed yet`. (b) Only what is at
+    that target counts, and only what comes before: a package at the declaring host brings nothing to
+    lb1, so a program that nothing there installs is still refused.
+
 390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
     Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
     it was refused by its `validate`, so the old one stayed, and the purge then deleted the old
@@ -6196,6 +6234,45 @@ stays out too, its `rescue` having run.
     in an `as` block now declares its resources as that user; it declared them as none, so they were
     applied as the login user. Review with the user.
 
+405. **A `package` may be installed from a file: `source`, `path` or `url`** (Review with the user).
+    `source` is a file on the operator's machine, a relative one the project's (417), `path` one on
+    the host, `url` one the host fetches;
+    a package names one of them (`E0415`). The title stays the package's name, so holds, `after`,
+    debconf answers and `host.hasPackage` read as ever, and a file holding another package is an
+    error naming it. The dependencies come from the repositories, and the lock wait, the refresh and
+    the holds are those of any package. The files are .deb with apt and .rpm with dnf and zypper; a
+    file of apk's, pacman's or pkg's is refused at check (`E0416`), and any file on such a host at
+    plan. A `package` comes after what puts its `path` there: a `file`, `download` or `symlink` at it,
+    or a `directory` above it with a `source`. The plan defers it while something before it may still
+    put the file there, and where that replaces a file already there the package is read again at its
+    turn. Each file is a transaction of its own, so one that needs another is declared after it. A
+    hold is kept as with any package: also where the install fails halfway, and also a versionlock
+    of dnf's that the program does not declare, which dnf would otherwise step over or fail on.
+
+406. **The file says the version; a newer one on the host is kept** (Review with the user). The host's
+    `dpkg-deb` or `rpm` reads the name, version and architecture. A host with that version, or a newer
+    one, plans nothing: an update of the repositories, which many vendors' packages add, is not undone.
+    `version` beside a file is exact: the file must hold it, and a newer one is replaced by it.
+    `version = "latest"` is refused (`E0419`). Rebuilding a file under the same version plans nothing.
+
+407. **What is fetched is pinned, and an .rpm's signature is checked** (Review with the user). A `url`
+    needs `sha256` or `sha256From` (`E0417`), but for an .rpm, whose signature will do. Every .rpm,
+    wherever it comes from, must be signed with a key the host's rpm trusts, which dnf does not ask of
+    a file by itself; `gpgcheck = false`, the word `rpmRepository` has, installs one unchecked, is
+    shown in the plan, and with a `url` needs the SHA-256. It reaches that file only: the
+    dependencies are checked as the repositories say. A .deb carries no signature apt checks, so
+    `gpgcheck` is refused there (`E0418`). The step checks a private copy and installs that copy. rpm 6
+    reads its keys under its database's lock and calls every key unknown while another program holds
+    that: the plan waits five seconds, then says that the signature is checked once the lock is free,
+    and the step waits as long as for any package manager's lock. No file is installed unchecked.
+
+408. **The plan fetches a URL only when the answer can change it** (Review with the user). A package not
+    installed is planned as installed from the URL, "its version is known once it is fetched". For an
+    installed one the probe fetches the file into a scratch directory it removes, unless `version` says
+    what the file holds or the host's record does: `/var/lib/fettle/packages/<name>` keeps the SHA-256
+    of the file last installed from a URL with the name, version and architecture read from it. A URL
+    without a SHA-256 may change what it holds, so it is read on every plan.
+
 410. **A package checked where it stands is held to a package's rules** (2026-12-22; changes 393b).
     Review with the user. `fettle check` in a package's own directory took it for a project, so what
     a package may not do was seen only through a program that uses it. (a) **What makes the tree at
@@ -6237,7 +6314,7 @@ stays out too, its `rescue` having run.
 417. **A relative `source` in a program names a file of the project** (found 2026-12-23: `source =
     "files/known_hosts"` was `E0220`, though the same path in a package, `local(…)` and an
     inventory's `key` were read relative to the package or the project). Review with the user. (a)
-    **The rule is the field's type**: `source` of `file` and `archive` is a local file, of
+    **The rule is the field's type**: `source` of `file`, `archive` and `package` is a local file, of
     `directory` a local tree, and such a field takes a path of the project, wherever fettle is run
     from, or an absolute one, taken as it is. It resolves as `local(…)` does, by the same code. A
     path on the host (a title, `creates`, `into`, `dir`, a declared kind's field of type `path`,

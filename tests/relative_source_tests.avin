@@ -218,6 +218,46 @@ hostPaths()
   )
   _ = fs.removeDirAll(dir)
 
+@test("a package's relative `source` is a file of the project, and no directory")
+sourceOfPackage()
+  val at = (source: string) -> ["role r()", "  package \"acme\"", s"    source = \"$source\""]
+  val dir = siteWith("source-package", at("files/acme.deb"))
+  val site = s"$dir/site"
+  lay(site, [("files/acme.deb", "a package"), ("files/tree.deb/a.txt", "a\n")])
+  assertEq(errorsAt(site), "")
+  assertEq(
+    siteGraph(site).split("\n").filter(l -> l.contains("source =")).map(l -> l.trim).mkString("; "),
+    "source = files/acme.deb",
+  )
+  for (source, why) in [
+    ("files/none.deb", "reads `files/none.deb`, which does not exist"),
+    ("files/tree.deb", "reads `files/tree.deb`, which is a directory"),
+  ]
+    lay(site, [("main.fettle", program(at(source)))])
+    assertEq(errorsAt(site), s"main.fettle:3:14 E0211 `source` $why")
+  _ = fs.removeDirAll(dir)
+
+@test("a file a package of the program's brings is read from that package")
+sourceOfPackageInPackage()
+  val dir = withPackage(
+    "source-package-in-package",
+    [
+      "where() -> string = \"acme\"",
+      "",
+      "role put()",
+      "  package where()",
+      "    source = \"files/acme.deb\"",
+    ],
+    ["role r()", "  put()"],
+  )
+  lay(dir, [("pk/files/acme.deb", "a package")])
+  assertEq(errorsAt(s"$dir/site"), "")
+  assertEq(
+    siteGraph(s"$dir/site").split("\n").filter(l -> l.contains("source =")).map(l -> l.trim).mkString("; "),
+    "source = pk@path/files/acme.deb",
+  )
+  _ = fs.removeDirAll(dir)
+
 // --- Computed paths ---------------------------------------------------------------------------
 
 @test("a computed `source` is the project's file, and one that names nothing is found on evaluation")

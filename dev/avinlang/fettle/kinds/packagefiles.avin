@@ -1,0 +1,120 @@
+module dev.avinlang.fettle.kinds
+
+// What a `package` installed from a file declares (decisions 405 to 408): the file, one of `source`
+// (in the project), `path` (on the host) and `url`, and how it is checked. The checker and the engine
+// ask the same rules here, so a field written out and a computed one are refused in the same words.
+
+// The fields that each name the file a package is installed from.
+val packageOrigins: Vector[string] = ["source", "path", "url"]
+
+// A package's fields as far as they are known: the names of those `set`, the end of the text of the
+// ones whose text, or its end, is known (`ends`), whether it is declared `present = false`, and whether
+// it is declared `gpgcheck = false`.
+data PackageFields(
+    set: Vector[string],
+    ends: Vector[(string, string)],
+    absent: bool,
+    unchecked: bool,
+)
+
+// A fault of a package's fields: its code, the field at fault, the message and the help.
+data PackageFault(code: string, field: string, message: string, help: string)
+
+// The format of the package file named `name`, a path or a URL, from its suffix: `deb`, `rpm`, or
+// `apk`, `pacman` or `pkg` for the packages of managers fettle installs no file with.
+packageFormat(name: string) -> Option[string]
+  val end = name.indexWhere(c -> c == '?' or c == '#')
+  val n = (if end < 0 then name else name.slice(0, end)).toLower
+  if n.endsWith(".deb") then Some("deb")
+  else if n.endsWith(".rpm") then Some("rpm")
+  else if n.endsWith(".apk") then Some("apk")
+  else if n.contains(".pkg.tar") then Some("pacman")
+  else if n.endsWith(".pkg") or n.endsWith(".txz") then Some("pkg")
+  else None
+
+// Why no file is installed by the manager `manager` (`apk`, `pacman` or `pkg`).
+noPackageFile(manager: string) -> string =
+  s"fettle installs a package from a .deb file (apt) or an .rpm file (dnf, zypper), and not with $manager: there, install it by name from a repository"
+
+// What is wrong with the fields `f` of a package, as far as they are known.
+packageFileFaults(f: PackageFields) -> Vector[PackageFault]
+  val out = Buffer[PackageFault]()
+  val origins = packageOrigins.filter(o -> f.set.contains(o))
+  if origins.isEmpty
+    for field in ["sha256", "sha256From", "gpgcheck"]
+      if f.set.contains(field)
+        out += PackageFault(
+          "E0418",
+          field,
+          s"`$field` checks the file a package is installed from, and this package names none",
+          "name the file with `source`, `path` or `url`, or leave the check out: the repositories' packages are checked by their manager",
+        )
+    return out.toVector
+  val origin = origins(0)
+  if origins.length > 1
+    out += PackageFault(
+      "E0415",
+      origins(1),
+      s"a package is installed from one file, and this one names ${origins.map(o -> s"`$o`").mkString(" and ")}",
+      "`source` is a file of the project, `path` one on the host, `url` one the host fetches: keep one",
+    )
+    return out.toVector
+  if f.absent
+    out += PackageFault(
+      "E0418",
+      origin,
+      s"a package declared `present = false` is removed by its name, so it takes no `$origin`",
+      s"leave `$origin` out",
+    )
+    return out.toVector
+  val format = f.ends.find((n, _) -> n == origin).flatMap((_, t) -> packageFormat(t))
+  format match
+    Some(k) if k != "deb" and k != "rpm" ->
+      out += PackageFault(
+        "E0416",
+        origin,
+        noPackageFile(k),
+        "a repository of your own serves such packages",
+      )
+      return out.toVector
+    _ -> ()
+  val hashed = f.set.contains("sha256") or f.set.contains("sha256From")
+  if format == Some("deb") and f.set.contains("gpgcheck")
+    out += PackageFault(
+      "E0418",
+      "gpgcheck",
+      "`gpgcheck` is for an .rpm file: a .deb file carries no signature that apt checks",
+      "pin the file with `sha256`",
+    )
+  if f.set.contains("sha256From") and origin != "url"
+    out += PackageFault(
+      "E0418",
+      "sha256From",
+      s"`sha256From` looks up the file of a `url`, and this package has a `$origin`",
+      "write the hash in `sha256`",
+    )
+  // The end of a computed URL may not be known yet; the plan knows it.
+  val known = f.ends.exists((n, _) -> n == "url")
+  if origin == "url" and not hashed and f.unchecked
+    out += PackageFault(
+      "E0417",
+      "url",
+      "a package fetched with `gpgcheck = false` needs `sha256` or `sha256From`: nothing else says the file is the one meant",
+      "pin the file with `sha256`",
+    )
+  else
+    if origin == "url" and not hashed and known and format != Some("rpm")
+      out += PackageFault(
+        "E0417",
+        "url",
+        "a package's `url` needs `sha256` or `sha256From`; only an .rpm file, whose signature is checked, may do without",
+        "pin the file with `sha256`",
+      )
+  if (f.ends.exists((n, t) -> n == "version" and t == "latest"))
+    out += PackageFault(
+      "E0419",
+      "version",
+      s"a package installed from a file has the file's version, so it cannot be `version = \"latest\"`",
+      "leave `version` out: a newer file upgrades the package, and a newer version on the host is kept",
+    )
+  out.toVector

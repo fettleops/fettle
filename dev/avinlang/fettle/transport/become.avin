@@ -242,14 +242,14 @@ class BecomeTransport(
     PasswordAhead -> password.map(p -> joined(joined(p, s"$marker\n".utf8), input))
 
   // `input` written to the file `in` in a new private scratch directory on the host, which is
-  // answered quoted.
+  // answered quoted. Where the input does not fit, the directory is removed at once.
   private scratchOf(input: Array[byte]) -> Result[string, TransportError]
     val made = inner.run(
-      "umask 077\nd=$(mktemp -d \"${TMPDIR:-/tmp}/fettle.XXXXXX\") || exit 1\ncat >\"$d/in\" || exit 1\nprintf '%s' \"$d\"",
+      "umask 077\nd=$(mktemp -d \"${TMPDIR:-/tmp}/fettle.XXXXXX\") || exit 1\ncat >\"$d/in\" || { rm -rf \"$d\"; exit 1; }\nprintf '%s' \"$d\"",
       input,
     )?
     if not made.succeeded
-      return Err(refused(s"cannot make a scratch directory on the host: ${made.err.trim}"))
+      return Err(refused(s"cannot keep the script's input in a scratch directory on the host: ${made.err.trim}"))
     quote(made.out).mapErr(e -> refused(e))
 
   // `script` run as the user with sudo on a terminal: its input written to a private scratch directory
