@@ -216,8 +216,17 @@ atKeepsApart()
     assertEq(filesHolding(b, own(2)), "/opt/at/input")
     // Its own account became root, and no password was refused there.
     assertEq(b.out("cat /opt/at/who"), "root\nfettlepw")
-    assertEq(b.out("grep -c 'fettlepw : .*USER=root' /var/log/sudo-at") != "0", true)
-    assertEq(b.out("grep -ci 'incorrect password' /var/log/sudo-at"), "0")
+    // The lines of that account's own calls: the log has this test's searches of it too.
+    val calls = (what: string) -> b.out(
+      s"grep -c '^[A-Za-z]* *[0-9]* [0-9:]* : fettlepw : .*$what' /var/log/sudo-at"
+    )
+    assertEq(calls("USER=root") != "0", true)
+    assertEq(calls("incorrect password"), "0")
+    // One that is refused would have been there.
+    val wrong = connectSsh(b.target with {user = Some("fettlepw")}, emptyConfig()).ok.get
+    _ = outOf(wrong, "sudo -k -S -p '' true", s"${others(0)}\n".utf8)
+    _ = wrong.close()
+    assertEq(calls("incorrect password"), "1")
     // Nothing of the environment fettle runs in, whose home is not one of the host's.
     val home = process.env("HOME").getOrElse("/nonexistent")
     assertEq((home, b.out(s"grep -cF -- '$home' /opt/at/env")), (home, "0"))
@@ -387,7 +396,7 @@ private val docker: string =
   s"docker --context ${process.env("FETTLE_DOCKER_CONTEXT").getOrElse("colima-fettle")}"
 
 // The name docker knows `b` by.
-private dockerName(b: Box) -> string = s"fettle-${b.container}"
+private dockerName(b: Box) -> string = s"fettle-target-${b.container}"
 
 @test(
     "ssh target: at: a target that is away while planning, or goes away while applying",
@@ -407,7 +416,7 @@ atAway()
   val (code, text) = p.applies(["web1", "lb1"])
   println(text)
   assertEq(code, 1)
-  assert(text.contains("an `at` block at `lb2` cannot be planned: unreachable"), text)
+  assert(text.contains("  x at lb2 ") and text.contains("cannot be planned: unreachable: "), text)
   assertEq((p.log(p.web), p.log(p.lb)), ("", "own"))
 
   // lb1 stops once web1 has begun, and is back within the tries.
@@ -417,7 +426,7 @@ atAway()
     s"    run = sh\"$docker stop -t 1 ${dockerName(p.lb)} $words\"",
     "    always = true",
   ].toVector
-  val start = s"&& (sleep 6; $docker start ${dockerName(p.lb)}) >/dev/null 2>&1 &"
+  val start = s"&& { (sleep 6; $docker start ${dockerName(p.lb)}) >/dev/null 2>&1 & }"
   p.program(docks(start) ++ ["at lb1"] ++ deeper(notes("back")) ++ notes("after"))
   val (again, said) = p.applies()
   println(said)
@@ -435,7 +444,7 @@ atAway()
   val (gone, why) = p.applies()
   println(why)
   assertEq(gone, 1, why)
-  assert(why.contains("lb1: unreachable"), why)
+  assert(why.contains("): unreachable: "), why)
   assertEq(p.log(p.web), "undo")
 
 @test(
@@ -459,7 +468,10 @@ atCutOff()
   val (code, text) = p.applies(["all", "--parallel", "1", "--host-timeout", "15s"])
   println(text)
   assertEq(code, 1)
-  assert(text.contains("it ran longer than --host-timeout, 15s, while applying command hang"), text)
+  assert(
+    text.contains("it ran longer than --host-timeout, 15s, while applying command hang at lb1 ("),
+    text,
+  )
   assertEq((p.log(p.web), p.log(p.lb)), ("", "hang own"), text)
   // The step left at work was ended before anything else ran there.
   assertEq(p.lb.out(sleeping), "0")
@@ -502,7 +514,7 @@ atReboots()
       "at lb1",
       "  val conf = file \"/opt/at/kernel.conf\"",
       "    content = \"new\\n\"",
-      "  reboot \"for the kernel\"",
+      "  reboot \"on change\"",
       "    on conf -> restart",
       "    delay = 1s",
       "    timeout = 90s",

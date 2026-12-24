@@ -5658,7 +5658,9 @@ stays out too, its `rescue` having run.
 415. **`step` says when the host's time runs out too** (2026-12-23; extends 352). Review with the user.
     With `--host-timeout`, a step is given up at the end of the host's time where that is sooner
     than the resource's, so what takes the lock next ends it. Before, a block cut off by its declaring
-    host's limit left the target's own apply waiting for a step nobody wanted, and failing.
+    host's limit left the target's own apply waiting for a step nobody wanted, and failing. The
+    ending of a host cut off in a block says where it was at work, `while applying command hang at
+    lb1 (site.fettle:4:7)`, and that the host at work was restarting, in a block or a section too.
 
 416. **`fettle graph` takes a target's facts as `--facts lb1=lb1.json`** (2026-12-23; completes 345e).
     Review with the user. It may be given for each target, and for the host itself. A value with a

@@ -152,7 +152,8 @@ private confFile(indent: string) -> Vector[string] = [
 
 @test("at: a connection to the target lost in a block is made again, and counts for the declarer")
 atLostAndBack()
-  for (ran, retried) in [(true, 0), (false, 1)]
+  // The step is found done, or run again: a try either way.
+  for ran in [true, false]
     val dir = scratchDir("at-cut")
     val r = aloneRun(
       dir,
@@ -161,7 +162,7 @@ atLostAndBack()
     )
     assertEq((textAt(s"$dir/conf"), logIn(dir)), ("new", "after"))
     assertEq((r.applied.changed, r.applied.failed), (2, 0))
-    assertEq((r.applied.reconnected, r.applied.retried), (1, retried))
+    assertEq((r.applied.reconnected, r.applied.retried), (1, 1))
     assert(
       r.heard.contains("web1 at lb1  retry   the connection was lost; connected again"),
       r.heard,
@@ -195,7 +196,8 @@ atLostForGood()
   val r = aloneRun(
     dir,
     around(confFile("    ")),
-    (_, n) -> if n == 1 then Ok(Cuts(["/conf"], false, false)) else Err(
+    // The block begins the `try`, so it is planned once more, over a second connection.
+    (_, n) -> if n <= 2 then Ok(Cuts(["/conf"], false, false)) else Err(
       TransportError("unreachable: no route to host", Unreachable)
     ),
   )
@@ -206,7 +208,7 @@ atLostForGood()
   val text = showRunApplied([Ok(r.applied)], 0)
   assert(text.contains("failed: web1 at lb1 file"), text)
   assert(text.contains("the connection could not be made again: no route to host"), text)
-  assert(text.contains("lb1: unreachable: no route to host"), text)
+  assert(text.contains("): unreachable: no route to host"), text)
   // Six tries in the block, and six for the one after it.
   assertEq(r.pauses, 12)
   assertEq(r.turns.lost("lb1"), true)
@@ -260,13 +262,15 @@ atAwayOnce()
 )
 atHung()
   val dir = scratchDir("at-hung")
-  val hung = ["    command \"hang\"", "      run = sh\"sleep 30\"", "      timeout = 1s"]
-  val r = aloneRun(dir, around(hung.toVector))
-  assertEq(logIn(dir), "undo off")
+  val hung = logs("    ", "hang", "sleep 30") ++ ["      timeout = 1s"]
+  val r = aloneRun(dir, around(hung))
+  assertEq(logIn(dir), "hang undo off")
   assertEq(r.applied.failed, 1)
   val text = showRunApplied([Ok(r.applied)], 0)
   assert(
-    text.contains("failed: web1 at lb1 command hang: it ran longer than its timeout, 1s"),
+    text.contains(
+      "timed out: web1 at lb1 command hang (main.fettle:4:7): it ran longer than its timeout, 1s"
+    ),
     text,
   )
   // Whoever goes on at lb1 connects again first.
@@ -377,38 +381,45 @@ private val drained: Vector[string] = [
   "    run = sh\"echo out >>/T/log\"",
 ]
 
-// `text` against `tests/golden/at/<name>`, which is written from it where it is missing, the test
-// failing, so a new one is reviewed before it is trusted.
-private atGolden(name: string, text: string)
-  val file = s"tests/golden/at/$name"
-  fs.readText(file) match
-    Ok(expected) -> assertEq(text, expected)
-    Err(_) ->
-      _ = fs.createDirAll("tests/golden/at")
-      _ = fs.writeText(file, text)
-      fail(s"the golden file $file was missing and has been written: review it")
+// Each of `texts` against `tests/golden/at/<name>`. Those that are missing are written, and the test
+// fails, so a new one is reviewed before it is trusted.
+private atGolden(texts: Vector[(string, string)])
+  val missing = Buffer[string]()
+  for (name, text) in texts
+    val file = s"tests/golden/at/$name"
+    fs.readText(file) match
+      Ok(expected) -> assertEq(text, expected)
+      Err(_) ->
+        _ = fs.createDirAll("tests/golden/at")
+        _ = fs.writeText(file, text)
+        missing += file
+  assertEq(missing.toVector, [], "golden files that were missing are written: review them")
 
 @test(
   "at: the exact text of a plan and an apply with blocks, one that ends well and one that fails"
 )
 atGoldenText()
+  val texts = Buffer[(string, string)]()
   for (name, put) in [("well", "rm /T/out"), ("fails", "echo no such server >&2; exit 4")]
     val dir = scratchDir("at-golden")
     val r = aloneRun(dir, drained.map(l -> l.replace("PUT", put)))
-    atGolden(s"$name-plan.txt", showRunPlan([Ok(r.plan)]).replace(dir, "/T"))
+    texts += (s"$name-plan.txt", showRunPlan([Ok(r.plan)]).replace(dir, "/T"))
     val ending = showRunApplied([Ok(r.applied)], 3).replace(dir, "/T")
-    atGolden(s"$name-apply.txt", r.heard + "\n" + ending)
+    texts += (s"$name-apply.txt", r.heard + "\n" + ending)
     _ = fs.removeDirAll(dir)
+  atGolden(texts.toVector)
 
 @test("at: the exact text of an apply whose target loses its connection, and never comes back")
 atGoldenLost()
   val body = ["at lb1"].toVector ++ confFile("  ") ++ logs("", "after")
+  val texts = Buffer[(string, string)]()
   for (name, back) in [("lost", true), ("gone", false)]
     val dir = scratchDir("at-golden-lost")
     val r = aloneRun(dir, body, (_, _) -> Ok(Cuts(["/conf"], false, back)))
     val ending = showRunApplied([Ok(r.applied)], 3).replace(dir, "/T")
-    atGolden(s"$name-apply.txt", r.heard + "\n" + ending)
+    texts += (s"$name-apply.txt", r.heard + "\n" + ending)
     _ = fs.removeDirAll(dir)
+  atGolden(texts.toVector)
 
 @test(
   "at: --only and --skip choose in a block as outside it, and what is left out keeps its action"
@@ -428,7 +439,7 @@ atPart()
     (Selection(terms("command one"), []), "one"),
     (Selection([], terms("command one")), "own two three"),
     (Selection(terms("command own"), []), "own"),
-    (Selection([], terms("command one, command two, command three")), "own"),
+    (Selection([], ["one", "two", "three"].flatMap(n -> terms(s"command $n")).toVector), "own"),
   ]
     val dir = scratchDir("at-part")
     val r = aloneRun(dir, body, part = part)
