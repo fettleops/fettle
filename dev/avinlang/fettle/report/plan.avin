@@ -355,7 +355,8 @@ private troubleWord(t: Trouble) -> string = t match
 // the plan shows, to change, that may change or that cannot be planned, and the actions it shows, that
 // will run or may; and, beyond them, each resource and action that did work the plan did not show. An
 // item skipped because of a failure is not got to. An action run in place of a planned one on the same
-// resource (a restart doing a reload's work) answers for it. Got to never exceeds the whole.
+// resource (a restart doing a reload's work) answers for it. Got to never exceeds the whole. An `at`
+// block is no item: those it holds are (decision 347).
 progress(a: Applied) -> (int, int)
   var total = 0
   var done = 0
@@ -365,7 +366,13 @@ progress(a: Applied) -> (int, int)
     if e.elsewhere
       i += 1
       continue
-    if e.changing or e.op.isEmpty or e.may
+    if e.within.isDefined or a.ran(i).isDefined
+      val (d, t) = a.ran(i) match
+        Some(b) -> progress(b.result)
+        None -> blockNotRun(e, a.outcomes(i))
+      done += d
+      total += t
+    else if e.changing or e.op.isEmpty or e.may
       total += 1
       if not skipped then done += 1
     else if not skipped and a.outcomes(i) != Unchanged
@@ -411,6 +418,16 @@ progress(a: Applied) -> (int, int)
       total += t
     )
   (done, total)
+
+// `progress` of the `at` block `e`, of which nothing was applied and which ended as `o`: all that its
+// plan shows where nothing in it was left to do, none of it where it was skipped, and where it failed,
+// as when its target was not reached, the failure alone.
+private blockNotRun(e: Entry, o: Outcome) -> (int, int)
+  val items =
+    e.within.map(p -> progress(Applied(p, p.entries.map(_ -> Unchanged), [])).1).getOrElse(0)
+  if o.skipped then (0, items)
+  else if o == Unchanged then (items, items)
+  else (1, items.max(1))
 
 // The lines of a failure `f`, headed by `head`: the reason, the command, how it ended, its errors.
 private failureText(head: string, f: Failure) -> string
