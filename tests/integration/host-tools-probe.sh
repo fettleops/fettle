@@ -301,6 +301,7 @@ if have dnf; then
   rec dnf.versions - "dnf -q repoquery --whatprovides tar $o"
   rec dnf.upgrade-safe - 'dnf -q check-update --setopt=obsoletes=False'
   rec dnf.upgrade-full - 'dnf -q check-update --setopt=obsoletes=True'
+  if ! have needs-restarting; then dnf -y -q install dnf-utils >/dev/null 2>&1; fi
   rec needs-restarting.r needs-restarting 'needs-restarting -r'
   rec dnf.needs-restarting-help - 'dnf needs-restarting --help'
   l="dnf -q -C '--disablerepo=*' versionlock list"
@@ -406,6 +407,8 @@ rec files.locale - 'cat /etc/default/locale 2>/dev/null || cat /etc/locale.conf'
 rec files.supported - 'grep "^en_[CU]" /usr/share/i18n/SUPPORTED'
 rec locale.a locale 'locale -a'
 rec files.localtime - 'readlink /etc/localtime'
+if have dnf; then dnf -y -q install policycoreutils-python-utils selinux-policy-targeted >/dev/null 2>&1; fi
+rec files.selinux-installed - 'grep "^SELINUX" /etc/selinux/config'
 rec semanage.local semanage "semanage fcontext -a -t httpd_sys_content_t '/srv/fettleprobe(/.*)?'; semanage fcontext -l -C; semanage fcontext -d '/srv/fettleprobe(/.*)?'"
 section "sudo's and doas's refusals"
 if have su; then
@@ -420,6 +423,8 @@ if have su; then
     as sudo.wrong-password "echo wrong-word | sudo -k -S -p '' $r"
     as sudo.no-password "sudo -k -S -p '' $r"
     as sudo.no-terminal "sudo -k $r"
+    # Arch locks an account after three wrong passwords.
+    if have faillock; then faillock --user $U --reset; fi
     as sudo.right-password "echo right-word | sudo -k -S -p '' $r"
     printf '%s ALL=(root) NOPASSWD: /bin/true\n' $U >$s
     as sudo.other-command "sudo -n $r"
