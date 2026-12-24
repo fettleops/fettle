@@ -8,12 +8,13 @@ import avin.time
 import dev.avinlang.fettle.cli.{appliedWithin}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Boots, Context, Dnf, Engine, Failed, Failure, Pending, Plan, Provider, Reboot,
-  RebootProvider, bootProbe, readBoots, readPending, readProbed, rebootNeedLines, rebootNote,
+  Applied, Boots, Context, Dnf, Engine, Failed, Failure, Others, Pending, Plan, Provider, Reboot,
+  RebootProvider, Turns, bootProbe, readBoots, readPending, readProbed, rebootNeedLines, rebootNote,
   sameBoot
 }
 
-import dev.avinlang.fettle.facts.{factsScript}
+import dev.avinlang.fettle.eval.{evaluate}
+import dev.avinlang.fettle.facts.{Facts, factsScript}
 
 import dev.avinlang.fettle.graph.{
   BoolV, DurationV, Graph, GraphBuilder, IntV, Node, ResourceId, StrV, TryBlock, Value
@@ -825,6 +826,70 @@ hostTimeoutEndsTriggeredWait()
   )
   assertEq(restarts(dir), 1)
   _ = fs.removeDirAll(dir)
+
+// The targets of a host's blocks, each the stub host `dir`, which never answers after its restart.
+private class NeverBack(dir: string): Others
+  val shared: Turns = Turns()
+
+  override turns -> Turns = shared
+  override who -> int = 0
+  override facts(target: string) -> Result[Facts, string] = Ok(neverBackFacts())
+
+  override engine(
+      target: string,
+      change: bool,
+      faulted: Option[string],
+      lent: Vector[Pending],
+  ) -> Result[Engine, TransportError] = Ok(neverBackEngine(dir))
+
+private neverBackFacts() -> Facts = facts("debian12")
+
+private neverBackEngine(dir: string, others: Option[Others] = None) -> Engine = Engine(
+  Restarting(dir, _ -> noAnswer()),
+  rootContext(),
+  pendingIn(dir),
+  rebootKinds(dir),
+  others = others,
+)
+
+@test("--host-timeout in a reboot of a `try`, an `at` block, or both: the wait and where it is")
+hostTimeoutEndsNestedWait()
+  for (body, where) in [
+    (
+      ["try", "  reboot \"if needed\"", "always", "  command \"x\"", "    run = \"true\""],
+      "(main.fettle:3:5)",
+    ),
+    (["at lb1", "  reboot \"if needed\""], "at lb1 (main.fettle:3:5)"),
+    (
+      [
+        "try", "  at lb1", "    reboot \"if needed\"", "always", "  command \"x\"",
+        "    run = \"true\""
+      ],
+      "at lb1 (main.fettle:4:7)",
+    ),
+  ]
+    val dir = restartable("rb-host-timeout-nested")
+    asksForReboot(dir)
+    val lines = ["role r()"]
+      ++ body.map(l -> s"  $l")
+      ++ [
+        "",
+        "group lb",
+        "  host lb1 at \"203.0.113.10\"",
+        "group web",
+        "  host web1 at \"203.0.113.11\"",
+        "",
+        "apply web -> r()",
+      ]
+    val p = projectOf([("main.fettle", src(lines))])
+    val g = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates).graph
+    val e = neverBackEngine(dir, Some(NeverBack(dir)))
+    val ended = appliedWithin(e, planOf(e, g), Some(4000.millis))
+    assertEq(
+      ended.err.map(u -> u.why),
+      Some(s"it ran longer than --host-timeout, 4s, while applying reboot if needed $where, waiting for the host to come back"),
+    )
+    _ = fs.removeDirAll(dir)
 
 // --- Several hosts ---------------------------------------------------------------------------------
 

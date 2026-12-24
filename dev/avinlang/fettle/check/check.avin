@@ -34,7 +34,7 @@ import dev.avinlang.fettle.shell.{Bare, EscapedBare, EscapedDouble, InSingle}
 
 import dev.avinlang.fettle.syntax.{
   ActionS, AfterS, AltP, ApplyD, Arg, AscribeE, AsS, AssertS, BinaryE, BindP, BoolE, CallE, CallS,
-  CmdE, ConnectD, commandWords, DataD, DataDecl, Decl, FnDecl, GroupDecl, HostDecl, RoleDecl,
+  AtS, CmdE, ConnectD, commandWords, DataD, DataDecl, Decl, FnDecl, GroupDecl, HostDecl, RoleDecl,
   ValDecl, Diagnostic, DurationE, Expr, ExprP, LineP, FailE, FieldE, FieldS, FnD, ForE, ForS,
   GroupD, GroupS, IfE, IfS, Import, IntE, IsE, KindD, KindDecl, LambdaE, ListE, LitP, MapE, MatchE,
   MatchS, ModeE, NameE, NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param,
@@ -209,8 +209,8 @@ class Module(val name: string)
 data Ended(name: string, word: string, block: Span, group: string)
 
 // What a statement may hold where it stands: the role around it, the kind of the resource whose block
-// it is in (empty for none), and whether a `once` block is written around it.
-data Where(role: string, inKind: string, inOnce: bool = false)
+// it is in (empty for none), and whether a `once` and an `at` block are written around it.
+data Where(role: string, inKind: string, inOnce: bool = false, inAt: bool = false)
 
 class Checker(
     val files: List[SourceFile],
@@ -563,6 +563,14 @@ class Checker(
             s"`$name` is a built-in resource kind, so a `kind` cannot be named so",
             x.span,
             "built-in kind",
+            "give the kind a name of its own",
+          )
+        else if name == "at"
+          error(
+            "E0505",
+            "a `kind` cannot be named `at`, which begins a block of another host's resources",
+            x.span,
+            "the word of a block",
             "give the kind a name of its own",
           )
         else if not m.ownKinds.contains(name) then m.ownKinds(name) = x
@@ -1387,6 +1395,7 @@ class Checker(
     MatchS(_, _, x) -> x
     AsS(_, _, x) -> x
     OnceS(_, _, x) -> x
+    AtS(_, _, _, _, x) -> x
     GroupS(_, _, x) -> x
     OnS(_, _, x) -> x
     AfterS(_, x) -> x
@@ -1422,6 +1431,16 @@ class Checker(
       block(stmts, env, where).filter(l -> l.ty is RefTy(_) or l.ty == GroupTy).map(l -> l.name)
     val deeper = ended.filter(e -> covers(at, e.block)).map(e -> e.name)
     ended = (own ++ deeper).distinct.map(n -> Ended(n, word, at, "")) ++ ended
+
+  // Notes that `name` is bound to the group of what the block written at `at` declares.
+  private grouped(name: string, at: Span) =
+    ended = ended.map(e -> if e.block == at then e with {group = name} else e)
+
+  // What a `once` or an `at` block written at `at` binds: the group `name`, where it is not empty.
+  private groupBound(name: string, at: Span) -> List[Local]
+    if name.isEmpty then return []
+    grouped(name, at)
+    [Local(name, GroupTy, at, true)]
 
   // Whether `outer` holds the whole of `s`.
   private covers(outer: Span, s: Span) -> bool = outer.file == s.file
@@ -1493,13 +1512,23 @@ class Checker(
           "inside a `once` block",
           "drop the inner `once`: one host does the whole of the outer block already",
         )
+      if where.inAt then nestedInAt("once", sp)
       inner(body, env, where with {inOnce = true}, "once", sp)
-      if name.isEmpty then [] else [Local(name, GroupTy, sp, true)]
+      groupBound(name, sp)
+    AtS(target, alias, body, name, sp) ->
+      if not where.inKind.isEmpty
+        error("E0234", "an `at` block cannot stand in a resource's block", sp, "inside a resource")
+      if where.inAt then nestedInAt("at", sp)
+      atTarget(target, env)
+      val there =
+        if alias.isEmpty then env else scoped([Local(alias, HostTy(DataTy("")), sp, false)], env)
+      inner(body, there, where with {inAt = true}, "at", sp)
+      groupBound(name, sp)
     GroupS(p, of, sp) ->
       stmt(of, env, where)
       p match
         BindP(n, _) ->
-          ended = ended.map(e -> if e.block == of.extent then e with {group = n} else e)
+          grouped(n, of.extent)
           [Local(n, GroupTy, sp, true)]
         WildP(_) -> []
         _ ->
@@ -2824,6 +2853,39 @@ class Checker(
       or find(n, m -> m.vals.get(n)).isDefined
       or findRole(n).isDefined
       or findFn(n).isDefined
+
+  // Reports the block `word` written in an `at` block at `sp` (decision 340).
+  private nestedInAt(word: string, sp: Span) = error(
+    "E0473",
+    s"${if word == "at" then "an `at`" else "a `once`"} block cannot stand inside an `at` block",
+    sp,
+    "inside an `at` block",
+    if word == "at" then "write the two blocks one after the other"
+    else "write the `at` inside the `once`: one host of the run then does it",
+  )
+
+  // The target of an `at` block (decision 340): a bare name that no value in scope has, or a string
+  // written out, is a host or a group of the inventory, `all`, or `localhost`; anything else is a
+  // string holding one, known when the program is evaluated.
+  private atTarget(target: Expr, env: List[Local]) = target match
+    NameE(n, s) if lookupLocal(n, env).isEmpty and find(n, m -> m.vals.get(n)).isEmpty ->
+      atNamed(n, s)
+    StrE([TextP(n)], _, s) -> atNamed(n, s)
+    _ -> mismatch(expr(target, env, Some(StrTy)), StrTy, target, "`at`")
+
+  // Reports `name`, the target of an `at` block, where the inventory has no such host or group.
+  private atNamed(name: string, s: Span)
+    val known = modules.valuesIterator().toVector.flatMap(m ->
+      m.hosts.keysIterator().toVector ++ m.groups.keysIterator().toVector)
+      ++ ["all", "localhost"]
+    if not known.contains(name)
+      error(
+        "E0472",
+        s"the inventory has no host or group `$name`",
+        s,
+        "unknown host",
+        didYouMean(name, known),
+      )
 
   // How `what` names what the block of `x` declares, whose own names end with it (decision 401).
   private endedHelp(x: Ended, what: string) -> string

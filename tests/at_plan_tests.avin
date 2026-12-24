@@ -1,0 +1,430 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Caller, Claim, Delta, Earlier, Entry, GuardedOff, InSync, Plan, PlannedAction, Probed, Unsure,
+  Way, follow,
+}
+
+import dev.avinlang.fettle.graph.{ResourceId}
+import dev.avinlang.fettle.report.{showHostPlan}
+
+// What a plan says of `at` blocks (decisions 418 and 419): it leaves out no step the apply then runs,
+// marks with `*` what an earlier step puts in doubt, and says `no changes` of a host that has nothing to do.
+
+private planText(dir: string, r: AloneRun) -> string =
+  squeeze(showHostPlan(r.plan).replace(dir, "/T"))
+
+// The lines of the plan of `r` marked `*`, without what is in doubt about a `rescue`.
+private doubted(dir: string, r: AloneRun) -> Vector[string] =
+  planText(dir, r).lines.map(l -> l.trim).filter(l ->
+    l.startsWith("* ") and not l.contains("only if")).toVector
+
+// What the apply of `r` changed that no line of its plan names.
+private leftOut(dir: string, r: AloneRun) -> Vector[string]
+  val lines = planText(dir, r).lines
+  r.heard.lines.filter(l -> l.contains("  changed ")).map(l ->
+    l.split("  changed ").last.split(": ")(0).trim).filter(what ->
+      not lines.exists(l -> l.contains(what))).toVector
+
+// The program `body` applied at `dir`: nothing fails, and the plan left nothing out.
+private honest(dir: string, body: Vector[string]) -> AloneRun
+  val r = aloneRun(dir, body)
+  assertEq((r.plan.errors, r.applied.failed), (0, 0), planText(dir, r) + r.heard)
+  assertEq(leftOut(dir, r), [], planText(dir, r) + r.heard)
+  r
+
+// The program `body` planned once more at `dir`: there is nothing to do, and nothing is done.
+private cleanAfter(dir: string, body: Vector[string])
+  val r = aloneRun(dir, body)
+  assertEq(planText(dir, r).lines.drop(1).toVector, [" no changes"], planText(dir, r))
+  assertEq(r.applied.changed, 0)
+
+// `lines` moved in by `by`.
+private inBy(by: string, lines: Vector[string]) -> Vector[string] = lines.map(l -> by + l).toVector
+
+// A command `name` that runs `run` where `guard` lets it.
+private step(name: string, run: string, guard: string) -> Vector[string] = [
+  s"command \"$name\"",
+  s"  run = sh\"$run\"",
+  s"  $guard",
+]
+
+private fileOf(name: string, text: string) -> Vector[string] = [
+  s"file \"/T/$name\"",
+  s"  content = \"$text\"",
+]
+
+private blockAt(target: string, body: Vector[string]) -> Vector[string] =
+  [s"at $target"].toVector ++ inBy("  ", body)
+
+// Takes web1 out at the target, and puts it back where it is out.
+private val out: Vector[string] =
+  step("take out", "touch /T/out", "creates = \"/T/out\"")
+
+private val back: Vector[string] =
+  step("put back", "rm /T/out", "unless = sh\"test ! -e /T/out\"")
+
+@test("at plan: what `before` drained is put back, and the plan says so where it is not out yet")
+atPlanDrained()
+  // The block that puts it back begins the `try` itself, or comes after what does.
+  for last in [fileOf("pool", "in"), []]
+    val dir = scratchDir("at-plan-drained")
+    val body = ["before"].toVector
+      ++ inBy("  ", blockAt("lb1", out))
+      ++ ["try"]
+      ++ inBy(
+        "  ",
+        (if last.isEmpty then fileOf("app", "v2") else []) ++ blockAt("lb1", last ++ back),
+      )
+    val r = honest(dir, body)
+    assertEq(
+      doubted(dir, r),
+      ["* command put back may run: its `unless` is asked again after `command take out`"],
+    )
+    assertEq((r.plan.mayChange, fs.exists(s"$dir/out")), (1, false))
+    cleanAfter(dir, body)
+    _ = fs.removeDirAll(dir)
+
+@test("at plan: a resource that changes or may by what is before it fires into a later block")
+atPlanFollowed()
+  val dir = scratchDir("at-plan-followed")
+  _ = fs.writeText(s"$dir/app", "v1")
+  _ = fs.writeText(s"$dir/built", "v1")
+  val body = fileOf("app", "v2")
+    ++ ["val built = command \"build\"", "  run = sh\"cp /T/app /T/built\""]
+    ++ ["  unless = sh\"cmp -s /T/app /T/built\""]
+    ++ blockAt(
+      "lb1",
+      ["command \"reload\"", "  run = sh\"echo reload >>/T/log\"", "  on built -> run"],
+    )
+  val r = honest(dir, body)
+  assertEq(
+    doubted(dir, r),
+    [
+      "* command build may run: its `unless` reads /T/app, which `file /T/app` changes first",
+      "* command reload run if command build at web1 changes",
+    ],
+  )
+  cleanAfter(dir, body)
+  _ = fs.removeDirAll(dir)
+  // One whose only guard an earlier resource undoes runs for certain, and so does what it calls for.
+  val sure = scratchDir("at-plan-followed-sure")
+  val s = honest(
+    sure,
+    fileOf("new", "x")
+      ++ ["val built = command \"build\"", "  run = sh\"true\"", "  removes = \"/T/new\""]
+      ++ blockAt("lb1", ["command \"reload\"", "  run = sh\"true\"", "  on built -> run"]),
+  )
+  assertEq(doubted(sure, s), [])
+  assert(
+    planText(sure, s).contains("> command reload run (command build at web1)"),
+    planText(sure, s),
+  )
+  _ = fs.removeDirAll(sure)
+
+@test("at plan: a block with nothing but what is in doubt may begin its `try`")
+atPlanMayBegin()
+  val dir = scratchDir("at-plan-may-begin")
+  _ = fs.writeText(s"$dir/log", "")
+  val body = fileOf("app", "v2")
+    ++ ["before"]
+    ++ inBy("  ", step("warn", "echo warn >>/T/log", "always = true"))
+    ++ ["try"]
+    ++ inBy(
+      "  ",
+      ["val seen = at lb1"].toVector
+        ++ inBy("  ", step("look", "cp /T/app /T/seen", "unless = sh\"cmp -s /T/app /T/seen\"")),
+    )
+    ++ ["  command \"tell\"", "    run = sh\"true\"", "    on seen -> run"]
+  _ = fs.writeText(s"$dir/app", "v1")
+  _ = fs.writeText(s"$dir/seen", "v1")
+  val r = honest(dir, body)
+  val text = planText(dir, r)
+  assert(
+    text.contains("* command look may run: its `unless` is asked again after `file /T/app` at web1"),
+    text,
+  )
+  assert(text.contains("* command warn"), text)
+  assert(text.contains("* command tell run if at lb1 changes"), text)
+  cleanAfter(dir, body)
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: what one block declares another way than a later one at the target may change there")
+atPlanTwice()
+  val dir = scratchDir("at-plan-twice")
+  _ = fs.writeText(s"$dir/map", "in")
+  val r = honest(dir, blockAt("lb1", fileOf("map", "out")) ++ blockAt("lb1", fileOf("map", "in")))
+  assertEq(
+    doubted(dir, r),
+    ["* file /T/map may change: it is looked at again after `file /T/map`"],
+  )
+  assertEq(textAt(s"$dir/map"), "in")
+  // Another target's file of that name is another file.
+  _ = fs.writeText(s"$dir/map", "in")
+  val other =
+    aloneRun(dir, blockAt("lb1", fileOf("map", "out")) ++ blockAt("lb2", fileOf("map", "in")))
+  assertEq(doubted(dir, other), [])
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: after a command at the target everything there is in doubt, what guards hold too")
+atPlanAfterCommand()
+  val dir = scratchDir("at-plan-after")
+  _ = fs.writeText(s"$dir/conf", "new")
+  _ = fs.writeText(s"$dir/stamp", "")
+  val body = blockAt(
+    "lb1",
+    step(
+      "mess",
+      "touch /T/messed /T/out; rm /T/stamp; echo old >/T/conf",
+      "creates = \"/T/messed\"",
+    ),
+  )
+    ++ blockAt(
+      "lb1",
+      fileOf("conf", "new")
+        ++ fileOf("held", "x")
+        ++ ["  unless = sh\"test ! -e /T/out\""]
+        ++ step("again", "touch /T/stamp", "creates = \"/T/stamp\""),
+    )
+  val r = honest(dir, body)
+  assertEq(
+    doubted(dir, r),
+    [
+      "* file /T/conf may change: it is looked at again after `command mess`",
+      "* file /T/held may change: its guards are asked again after `command mess`",
+      "* command again may run: its `creates` is looked for again after `command mess`",
+    ],
+  )
+  assertEq((textAt(s"$dir/conf"), textAt(s"$dir/held")), ("new", "x"))
+  cleanAfter(dir, body)
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: a step after one in the same block is in doubt as well")
+atPlanWithin()
+  val dir = scratchDir("at-plan-within")
+  val body =
+    blockAt("lb1", step("mark", "touch /T/out /T/marked", "creates = \"/T/marked\"") ++ back)
+  val r = honest(dir, body)
+  assertEq(
+    doubted(dir, r),
+    ["* command put back may run: its `unless` is asked again after `command mark`"],
+  )
+  cleanAfter(dir, body)
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: a guard at the host that declares a block may ask about the target")
+atPlanOuterGuard()
+  val dir = scratchDir("at-plan-outer")
+  val body = fileOf("own", "x")
+    ++ blockAt("lb1", step("mark", "touch /T/out /T/marked", "creates = \"/T/marked\""))
+    ++ back
+    ++ fileOf("later", "x")
+  _ = fs.writeText(s"$dir/later", "x")
+  val r = honest(dir, body)
+  assertEq(
+    doubted(dir, r),
+    ["* command put back may run: its `unless` is asked again after `command mark` at lb1"],
+  )
+  cleanAfter(dir, body)
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: a guard asked again though nothing changed at the host itself")
+atPlanOuterUntouched()
+  val dir = scratchDir("at-plan-untouched")
+  val body = blockAt("lb1", step("mark", "touch /T/out /T/marked", "creates = \"/T/marked\""))
+    ++ back
+  _ = honest(dir, body)
+  assertEq(fs.exists(s"$dir/out"), false)
+  cleanAfter(dir, body)
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: a change at the declaring host puts only what asks in doubt, not a file elsewhere")
+atPlanFarFile()
+  val dir = scratchDir("at-plan-far")
+  _ = fs.writeText(s"$dir/pool", "in")
+  _ = fs.writeText(s"$dir/there", "")
+  _ = fs.writeText(s"$dir/up", "")
+  val body = fileOf("app", "v2")
+    ++ blockAt(
+      "lb1",
+      fileOf("pool", "in")
+        ++ step("made", "true", "creates = \"/T/there\"")
+        ++ ["waitFor \"/T/up\""]
+        ++ back,
+    )
+  assertEq(
+    doubted(dir, honest(dir, body)),
+    [
+      "* waitFor /T/up may wait: it is looked at again after `file /T/app` at web1",
+      "* command put back may run: its `unless` is asked again after `file /T/app` at web1",
+    ],
+  )
+  cleanAfter(dir, body)
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: a command that another of its guards keeps from running is not in doubt")
+atPlanSettled()
+  val dir = scratchDir("at-plan-settled")
+  _ = fs.writeText(s"$dir/there", "")
+  val held = step("held", "true", "unless = sh\"true\"") ++ ["  creates = \"/T/there\""]
+  assertEq(doubted(dir, honest(dir, fileOf("app", "v2") ++ blockAt("lb1", held))), [])
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: the `always` of a `try` counts for what follows it, and so does one still owed")
+atPlanAlways()
+  val dir = scratchDir("at-plan-always")
+  // The first apply is stopped by its `always`, which stays owed.
+  val body = (ending: string, app: string) -> ["try"].toVector
+    ++ inBy("  ", fileOf("app", app))
+    ++ ["always"]
+    ++ inBy("  ", blockAt("lb1", step("off", s"touch /T/out; $ending", "always = true")))
+    ++ blockAt("lb1", back)
+  val broken = aloneRun(dir, body("false", "v1"))
+  assertEq(broken.applied.failed > 0, true)
+  assert(pendingAt(dir, "state-web1/pending").contains("\"always\""))
+  _ = fs.remove(s"$dir/out")
+  val r = honest(dir, body("true", "v1"))
+  assertEq(
+    doubted(dir, r),
+    ["* command put back may run: its `unless` is asked again after `command off`"],
+  )
+  cleanAfter(dir, body("true", "v1"))
+  assertEq(doubted(dir, honest(dir, body("true", "v2"))).length, 1)
+  cleanAfter(dir, body("true", "v2"))
+  _ = fs.removeDirAll(dir)
+
+@test("at plan: an action an earlier run left owed begins its `try`, whose `before` counts")
+atPlanOwedAction()
+  val dir = scratchDir("at-plan-owed")
+  val body = ["val app = file \"/T/app\"", "  content = \"v2\"", "before"].toVector
+    ++ inBy("  ", blockAt("lb1", out))
+    ++ ["try", "  command \"restart\"", "    run = sh\"test -e /T/ok && echo restart >>/T/log\""]
+    ++ ["    on app -> run"]
+    ++ inBy("  ", blockAt("lb1", back))
+  // The restart fails, so it stays owed, and web1 is left out.
+  _ = aloneRun(dir, body)
+  assert(pendingAt(dir, "state-web1/pending").contains("restart"))
+  _ = fs.remove(s"$dir/out")
+  _ = fs.writeText(s"$dir/ok", "")
+  val r = honest(dir, body)
+  assertEq(
+    doubted(dir, r),
+    ["* command put back may run: its `unless` is asked again after `command take out`"],
+  )
+  assertEq((fs.exists(s"$dir/out"), textAt(s"$dir/log").trim), (false, "restart"))
+  _ = fs.removeDirAll(dir)
+
+private val nothing: Delta = Delta(InSync, "", [], None, Probed([], None))
+
+@test("at plan: an action on a resource its guards leave alone may run where they are asked again")
+atPlanGuardedAction()
+  val web = node("service", "web", 9)
+  val held = Entry(web, Ok(nothing), guarded = GuardedOff)
+  val before = Buffer[Earlier]()
+  before += Earlier(node("command", "drain", 4), "lb1", Unsure, true)
+  // In a block they are asked again after what ran before it; elsewhere they are not.
+  val asked = follow([held], graphOf([web]), Way("lb1", true, before))(0)
+  assertEq((asked.may, asked.letBe), (true, false))
+  val kept = follow([held], graphOf([web]), Way("lb1", false, before))(0)
+  assertEq((kept.may, kept.letBe), (false, true))
+  val called =
+    PlannedAction(0, "reload", [], false, 0, true, [Caller(ResourceId("file", "/srv/app"), "web1")])
+  val p = Plan(
+    "web1 at lb1",
+    facts("debian12"),
+    graphOf([web]),
+    [asked],
+    [],
+    [],
+    [],
+    mayActions = [called],
+  )
+  assertEq(
+    squeeze(showHostPlan(p)).lines.drop(1).map(l -> l.trim).toVector,
+    [
+      "* service web may change: its guards are asked again after `command drain`",
+      "* service web reload (file /srv/app at web1), if its guards then let it",
+    ],
+  )
+
+@test("at plan: what another host does at the target in a `once` block counts as a step there")
+atPlanOnceElsewhere()
+  val drain = node("command", "drain", 4)
+  val there = node("at", "lb1", 3) with {block = Some(graphOf([drain])), once = "main.fettle:2"}
+  val asks = command("back", [("run", shc("true")), ("unless", shc("true"))])
+  val held = Entry(asks, Ok(nothing with {current = Probed([("held", "unless")], None)}))
+  for (works, may) in [(true, true), (false, false)]
+    val done = Entry(
+      there,
+      Ok(nothing),
+      probed = false,
+      claim = Some(Claim("web1", works)),
+      elsewhere = true,
+    )
+    val out = follow([done, held], graphOf([there, asks]), Way("web2"))
+    assertEq(out(1).may, may)
+    if may
+      assertEq(out(1).follows(0).why, "its `unless` is asked again after `command drain` at lb1")
+
+// The program `use` at the target, whose guard is the program /T/tool.
+private val use: Vector[string] = step("use", "touch /T/used", "unless = sh\"/T/tool\"")
+
+private val toolStep: Vector[string] = step(
+  "install the tool",
+  "echo 'test -e /T/used' >/T/tool; chmod +x /T/tool",
+  "creates = \"/T/tool\"",
+)
+
+@test("at plan: a guard waits for the program an earlier block at its target installs")
+atPlanProgram()
+  val asked = "> command use (/T/tool is not installed yet)"
+  // Brought by an earlier block, by the `before` of its own `try`, and by that of an earlier one.
+  for body in [
+    blockAt("lb1", toolStep) ++ blockAt("lb1", use),
+    ["before"].toVector
+      ++ inBy("  ", blockAt("lb1", toolStep))
+      ++ ["try"]
+      ++ inBy("  ", blockAt("lb1", use)),
+    ["before"].toVector
+      ++ inBy("  ", blockAt("lb1", toolStep))
+      ++ ["try"]
+      ++ inBy("  ", blockAt("lb1", step("first", "touch /T/first", "creates = \"/T/first\"")))
+      ++ blockAt("lb1", use),
+  ]
+    val dir = scratchDir("at-plan-program")
+    val r = honest(dir, body)
+    assert(planText(dir, r).contains(asked), planText(dir, r))
+    assertEq(fs.exists(s"$dir/used"), true)
+    cleanAfter(dir, body)
+    _ = fs.removeDirAll(dir)
+
+@test("at plan: a program that nothing at the target may install is still refused")
+atPlanNoProgram()
+  for (body, brought) in [
+    (blockAt("lb1", use), false),
+    (blockAt("lb2", toolStep) ++ blockAt("lb1", use), false),
+    (toolStep ++ blockAt("lb1", use), false),
+    (blockAt("lb1", fileOf("app", "x")) ++ blockAt("lb1", use), false),
+    (blockAt("lb1", use) ++ blockAt("lb1", toolStep), false),
+    (blockAt("lb1", fileOf("app", "x") ++ toolStep) ++ blockAt("lb1", use), true),
+  ]
+    val dir = scratchDir("at-plan-no-program")
+    val r = aloneRun(dir, body)
+    assertEq(r.plan.errors, if brought then 0 else 1, planText(dir, r))
+    if not brought
+      assert(
+        planText(dir, r).contains("the `unless` command could not be run"),
+        planText(dir, r),
+      )
+    _ = fs.removeDirAll(dir)
+
+@test("at plan: a file waits for the directory an earlier block at its target makes")
+atPlanDirectory()
+  val dir = scratchDir("at-plan-directory")
+  val body = blockAt("lb1", ["directory \"/T/d\""]) ++ blockAt("lb1", fileOf("d/f", "x"))
+  _ = honest(dir, body)
+  assertEq(textAt(s"$dir/d/f"), "x")
+  cleanAfter(dir, body)
+  _ = fs.removeDirAll(dir)

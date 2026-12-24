@@ -1,0 +1,194 @@
+module dev.avinlang.fettle.cli
+
+import avin.collections.mutable.{Map as Table}
+import avin.threads.{Mutex}
+import avin.time.{Duration, seconds}
+
+import dev.avinlang.ssh
+
+import dev.avinlang.fettle.engine.{
+  Checksums, Engine, Others, Pending, Turns, applyLockAt, lockWait, pendingRecordFor, providersWith,
+  stateDirAt, stepFileBeside, thisBoot, thisRun, underLock, waitingLine
+}
+
+import dev.avinlang.fettle.facts.{Facts, gather, readFiles}
+import dev.avinlang.fettle.graph.{NoOwnKinds, OwnKinds}
+import dev.avinlang.fettle.hosts.{reachOf as inventoryReach}
+import dev.avinlang.fettle.project.{Project, under}
+
+import dev.avinlang.fettle.report.{
+  progressLine, rebootLine, reconnectedLine, retryLine, sectionLine
+}
+
+import dev.avinlang.fettle.runner.{Out}
+import dev.avinlang.fettle.terminal.{eprintln}
+import dev.avinlang.fettle.transport.{LockRefused, LoginRefused, Transport, TransportError}
+import dev.avinlang.fettle.vault.{Vaults}
+
+// What the hosts of a run share for their `at` blocks: the turns, and each target's facts, or why it
+// has none, once one host has asked for them (decision 341).
+class Shared(): Sendable
+  val turns = Turns()
+  // What the run writes in each lock it takes (`lockedFor`).
+  val run = thisRun()
+  private val known: Mutex[Table[string, Result[Facts, string]]] =
+    Mutex(Table[string, Result[Facts, string]]())
+
+  // The facts of `target`, from `gather` where no host of the run has them yet. Two hosts may gather
+  // them at one moment, and then the first to end is the one believed.
+  facts(target: string, gather: () -> Result[Facts, string]) -> Result[Facts, string]
+    known.with(t -> t.get(target)) match
+      Some(f) -> return f
+      None -> ()
+    val found = gather()
+    known.with(t ->
+      if not t.contains(target) then t(target) = found
+      t(target)
+    )
+
+// What an `at` block at a host needs of the run it is in, as `hostWork` knows it.
+data Reaching(
+    p: Project,
+    vaults: Vaults,
+    config: Option[ssh.SshConfig],
+    a: RunArgs,
+    checksums: Checksums,
+    shared: Shared,
+)
+
+// The targets of the `at` blocks of the host `name`, at `place` in the run's order: each reached by its
+// own `connect` and `become`, with its own passwords, over a connection made for one use (decision
+// 341). `out` is where the host's lines go. With `--local` no other host is reached (decision 348).
+class Reached(
+    private val r: Reaching,
+    private val name: string,
+    private val place: int,
+    private val out: Out,
+): Others
+  // The kinds the program declares, as a block at the target given asks them; known once the program
+  // is evaluated for the host.
+  var kinds: (string) -> OwnKinds = _ -> NoOwnKinds
+
+  // The connection open now, if one is.
+  private var opened: Option[Transport] = None
+
+  override turns -> Turns = r.shared.turns
+  override who -> int = place
+
+  // `target` as a run reaches it, or why it cannot be.
+  private target(target: string) -> Result[Target, string]
+    val listed = inventoryHosts(r.p).contains(target)
+    if target == "localhost" and not listed then return Ok(Target(target, None))
+    if r.a.local then return Err("`--local` reaches no other host")
+    val reach = inventoryReach(
+      r.p.files,
+      target,
+      (file, secret) -> r.vaults.secret(file, secret),
+      x -> under(r.p.root, x),
+    )?
+    Ok(Target(
+      target,
+      Some(reach with {
+        target = reach.target with {
+          knownHosts = r.a.knownHosts.orElse(reach.target.knownHosts),
+          acceptNew = r.a.acceptNew or reach.target.acceptNew,
+        },
+      }),
+    ))
+
+  // A connection to the host `name`, or why there is none. What is wrong with its settings is no failure
+  // that passes, so it is said as a refusal is.
+  private open(name: string) -> Result[Transport, TransportError]
+    val at = target(name).mapErr(why -> TransportError(why, LoginRefused))?
+    val t = transportTo(at, r.config).mapErr(e -> TransportError(reachWhy(e), e.failure))?
+    opened = Some(t)
+    Ok(t)
+
+  // Closes the connection a block that was cut off left open.
+  close()
+    opened.foreach(t -> _ = t.close())
+    opened = None
+
+  override facts(target: string) -> Result[Facts, string] = r.shared.facts(
+    target,
+    () -> open(target).mapErr(e -> e.reason).flatMap(t ->
+      val f = gather(t).mapErr(e -> s"its facts could not be gathered: $e")
+      close()
+      f
+    ),
+    )
+
+  // `known`, the facts of the targets the program has asked for so far, with what it asks for in
+  // `wanted` too: a target's facts, or the files `host.file(…)` names there.
+  more(
+      known: List[(string, Facts)],
+      wanted: Vector[(string, string)],
+  ) -> Result[List[(string, Facts)], string]
+    var out = known
+    for t in wanted.map(w -> w.0).distinct
+      val had = out.find(k -> k.0 == t).map(k -> k.1)
+      val paths = wanted.filter(w -> w.0 == t and w.1.nonEmpty).map(w -> w.1).toList
+      val named = (e: string) -> s"an `at` block at `$t` cannot be planned: $e"
+      val f = had match
+        Some(x) -> x
+        None -> facts(t).mapErr(named)?
+      val read = if paths.isEmpty then [] else
+        val files = open(t).mapErr(e -> e.reason).flatMap(x -> readFiles(x, paths))
+        close()
+        files.mapErr(named)?
+      out = (t, f with {files = f.files ++ read}) :: out.filter(k -> k.0 != t)
+    Ok(out)
+
+  override engine(
+      target: string,
+      change: bool,
+      faulted: Option[string],
+      lent: Vector[Pending],
+  ) -> Result[Engine, TransportError]
+    val f = facts(target).mapErr(why -> TransportError(why, LoginRefused))?
+    val t = open(target)?
+    val lockFile = applyLockAt(t, f.root)
+    val reached = if not change then t
+    else if turns.locked(target)
+      // The target's own part of the run holds the lock.
+      val x = underLock(
+        t,
+        lockFile,
+        holderFor(r.shared.run, target),
+        lockWait(r.a.hostTimeout),
+        holder -> eprintln(waitingLine(target, holder)),
+        held -> if held then turns.changed(target, true),
+      )
+      opened = Some(x)
+      x
+    else
+      // A lock another run kept through one whole wait is not waited for as long again.
+      val limit: Option[Duration] =
+        if turns.refused(target) then Some(4.seconds) else r.a.hostTimeout
+      val locked = lockedFor(target, t, f.root, limit, r.shared.run, turns)
+      turns.setRefused(target, locked.isErr)
+      locked match
+        Ok(x) ->
+          opened = Some(x)
+          x
+        Err(e) ->
+          close()
+          return Err(TransportError(e, LockRefused))
+    // Both hosts stand in each line, the one that declares the block first.
+    val shown = s"$name at $target"
+    Ok(Engine(
+      reached,
+      contextOf(r.p, r.vaults, f.root, r.checksums),
+      pendingRecordFor(stateDirAt(reached, f.root), name),
+      providersWith(kinds(target)),
+      listener = (node, action, outcome) -> out.out(progressLine(shown, node, action, outcome)),
+      stopOnFailure = r.a.stopOnFailure,
+      onRetry = x -> out.out(retryLine(shown, x)),
+      onReconnect = () -> out.out(reconnectedLine(shown)),
+      onReboot = (node, limit) -> out.out(rebootLine(shown, node, limit)),
+      ownBoot = () -> thisBoot(),
+      onSection = (b, word, why) -> out.out(sectionLine(shown, b, word, why)),
+      faulted = faulted,
+      lent = lent,
+      stepFile = Some(stepFileBeside(lockFile)),
+    ))
