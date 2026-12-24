@@ -379,6 +379,52 @@ val behaviours: Vector[Behaviour] = [
     on = s -> s.usesDnf,
     packages = true,
   ),
+  Behaviour(
+    "venvLife",
+    "a venv, as its directory's owner: made, moved, mended, removed",
+    400,
+    s -> venvFor(s),
+    on = s -> s.python,
+    packages = true,
+  ),
+  Behaviour(
+    "npmLife",
+    "nodeModules and npmPackage: installed as owner and root, moved, finished, removed",
+    900,
+    s -> npmOn(s.alias, if s.init == "OpenRc" then "apk del -q npm >/dev/null 2>&1; true" else ""),
+    on = s -> s.usesApt or s.init == "OpenRc",
+  ),
+  Behaviour(
+    "debconf",
+    "package extras: a debconf answer applied and replanned clean",
+    300,
+    s -> debconfOn(s.alias),
+    on = s -> s.usesApt,
+  ),
+  Behaviour(
+    "heldByApt",
+    "package extras: a package installed held and released, and hasPackage",
+    300,
+    s -> holdAptOn(s.alias),
+    on = s -> s.usesApt,
+  ),
+  Behaviour(
+    "heldByDnf",
+    "package extras: held with versionlock, kept from upgrade, released",
+    300,
+    s -> holdDnfOn(
+      s.alias,
+      if s.distro == "Fedora" then None else Some("python3-dnf-plugin-versionlock"),
+    ),
+    on = s -> s.usesDnf,
+    packages = true,
+  ),
+  Behaviour(
+    "hasPackage",
+    "package extras: hasPackage reads the installed packages",
+    60,
+    s -> hasPackageOn(s.alias),
+  ),
 ]
 
 // The behaviour `name` tested on the system `on`, where the run has it: `FETTLE_SYSTEMS`, which
@@ -436,6 +482,16 @@ private packageLockOn(s: System) =
   )
   else waitsForLock(s.alias, "exec 9>>/lib/apk/db/lock; flock -x 9; touch \"$1\"; sleep 8")
 
+// Python's `venv` is a package of its own with apt, taken away first, and comes with `python3` elsewhere.
+private venvFor(s: System) =
+  if s.usesApt
+    venvOn(
+      s.alias,
+      "python3-venv",
+      "apt-get remove -y -q python3-venv $(dpkg-query -W -f '${Package} ' 'python3.*-venv' 2>/dev/null) >/dev/null 2>&1; true",
+    )
+  else venvOn(s.alias, "python3", "")
+
 private localeFor(s: System) =
   if s.usesDnf then langpackOn(s.alias) else localeOn(s.alias, s.init == "OpenRc")
 
@@ -460,6 +516,7 @@ limitsOn(alias: string)
   val slow = [
     "command \"slow\"",
     s"  run = sh\"echo x >>$at/slow; sleep 120; echo x >>$at/slow\"",
+    "  always = true",
     "  timeout = 3s",
     "command \"later\"",
     s"  run = sh\"touch $at/later\"",

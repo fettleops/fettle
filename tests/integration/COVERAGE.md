@@ -5,14 +5,14 @@ Written from the tests by `tests/coverage_tests.avin`, which fails where this fi
 on the system, `n/a` that the system has no such thing, **gap** that nothing tests it there. A number
 says that a test exists, not that it passes: `tests/integration/run.zsh` says that.
 
-Gaps: 123.
+Gaps: 151.
 
 ## Kinds
 
 | Kind | debian12 | ubuntu2404 | ubuntu2604 | alpine3 | fedora44 | rocky9 | leap16 | arch | debian13 | ubuntu2204 | fedora43 | rocky10 | rocky8 | alma10 | alma9 | alma8 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| package | 6 | 3 | 3 | 4 | 7 | 8 | 5 | 4 | 3 | 3 | 6 | 6 | 6 | 3 | 3 | 3 |
-| upgrade | **gap** | **gap** | **gap** | **gap** | 2 | 2 | 1 | 2 | **gap** | **gap** | 1 | 1 | 1 | 1 | 1 | 1 |
+| package | 7 | 6 | 6 | 5 | 8 | 8 | 6 | 5 | 6 | 6 | 8 | 8 | 8 | 3 | 3 | 3 |
+| upgrade | **gap** | **gap** | **gap** | **gap** | 2 | 2 | 1 | 2 | **gap** | **gap** | 2 | 2 | 2 | 1 | 1 | 1 |
 | reboot | 1 | **gap** | **gap** | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
 | service | 3 | 2 | 2 | 1 | 3 | 3 | 1 | 1 | 2 | 2 | 3 | 3 | 3 | 2 | 2 | 2 |
 | user | 3 | 3 | 3 | 4 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 2 | 2 | 2 |
@@ -43,6 +43,11 @@ Gaps: 123.
 | kernelModule | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | selinux | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | seboolean | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| sefcontext | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| venv | 1 | 1 | 1 | 1 | **gap** | 1 | **gap** | **gap** | 1 | 1 | **gap** | 1 | **gap** | **gap** | **gap** | **gap** |
+| nodeModules | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** | **gap** | 1 | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
+| npmPackage | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** | **gap** | 1 | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
+| debconf | 1 | 1 | 1 | n/a | n/a | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a | n/a | n/a | n/a |
 
 ## Engine and transport
 

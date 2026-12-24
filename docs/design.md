@@ -6208,3 +6208,7 @@ stays out too, its `rescue` having run.
 422. **Systems beyond the shared ones run two at a time, for their tests only** (2026-12-24). Review with
     the user. The targets' virtual machine has 4 GiB and is shared, so `run.zsh --on` starts what is not
     up and removes it after. A test of a system the run does not have is counted as not run.
+
+423. **Oracle Linux and CloudLinux are `Rhel`** (2026-12-24). Review with the user. Both rebuild RHEL and
+    install with dnf, and their `ID` (`ol`, `cloudlinux`) made them `Other`. Neither has a target here:
+    no test has run fettle on one. Amazon Linux stays `Other`, as its versions are not RHEL's.
