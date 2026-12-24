@@ -1,0 +1,35 @@
+module tests
+
+import avin.fs
+import avin.process
+
+import dev.avinlang.fettle.kinds.{builtinKinds}
+
+@test("the coverage table has one line for each kind")
+everyKindHasItsLine()
+  assertEq(
+    kindRows.map(r -> r.name).sorted.mkString(" "),
+    builtinKinds.map(k -> k.name).toVector.sorted.mkString(" "),
+  )
+
+@test("every line of the coverage table names tests that exist, but for the known gaps")
+everyTitleIsATests()
+  val unused = (kindRows ++ engineRows).filter(r ->
+    not r.titles.exists(t -> covering.exists(c -> c.title.contains(t)))).map(r -> r.name)
+  assertEq(unused.mkString(", "), "iniSetting, timeout of a change, retries")
+
+@test("every integration test runs on a system the table has")
+everyTestHasASystem()
+  assertEq(
+    covering.filter(c ->
+      c.on.isEmpty
+        and not c.title.contains("four targets")
+        and not c.title.contains("every name a run creates")).map(c -> c.title).mkString("\n"),
+    "",
+  )
+
+@test("the coverage table is what the tests cover")
+coverageTableIsTrue()
+  val file = "tests/integration/COVERAGE.md"
+  if process.env("FETTLE_WRITE") == Some("1") then _ = fs.writeText(file, coverageText())
+  assertEq(fs.readText(file).getOrElse(""), coverageText())

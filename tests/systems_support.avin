@@ -1,0 +1,57 @@
+module tests
+
+import avin.fs
+
+// The systems of `tests/integration/systems.tsv`, which holds all that differs between them.
+
+class System(
+    val name: string,
+    val shared: bool,
+    val distro: string,
+    val version: string,
+    val init: string,
+    val codename: Option[string],
+    val cron: Option[string],
+    val crond: Option[string],
+    val pam: Option[string],
+    val archives: Vector[string],
+    val untooled: Vector[string],
+)
+  // Its name in the targets' SSH configuration, and that of its user whose sudo wants a password.
+  alias -> string = s"fettle-$name"
+
+  withPassword -> string = s"fettle-$name-pw"
+
+  usesDnf -> bool = ["Fedora", "Rhel"].contains(distro)
+
+private systemOf(columns: Vector[string], line: string) -> System
+  val fields = line.split('\t')
+  val field = (name: string) -> fields(columns.indexOf(name))
+  val some = (name: string) -> if field(name) == "-" then None else Some(field(name))
+  val many = (name: string) -> some(name) match
+    Some(x) -> x.split(',')
+    None -> []
+  System(
+    field("name"),
+    field("shared") == "yes",
+    field("distro"),
+    some("version").getOrElse(""),
+    field("init"),
+    some("codename"),
+    some("cron"),
+    some("crond"),
+    some("pam"),
+    many("archives"),
+    many("untooled"),
+  )
+
+// Every system, in the file's order.
+val targetSystems: Vector[System] =
+  val lines = fs.readText("tests/integration/systems.tsv").getOrElse("").split('\n').filter(l ->
+    l.nonEmpty and not l.startsWith("#"))
+  val columns = lines(0).split('\t')
+  lines.drop(1).map(l -> systemOf(columns, l))
+
+system(name: string) -> System = targetSystems.find(s -> s.name == name) match
+  Some(s) -> s
+  None -> fail(s"no system is called $name")
