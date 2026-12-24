@@ -1,0 +1,148 @@
+module tests
+
+// A host that goes silent without closing its connections, as one does that loses its power or its
+// network, or restarts at once. The tests reach a target through a relay on 127.0.0.1, which stops
+// passing anything on and closes nothing, so that all the client learns is that no answer comes.
+import avin.net.{TcpListener, TcpStream}
+import avin.threads.{Atomic, scope, sleep}
+import avin.time.{millis}
+
+// What a relay does with the next connection it takes: passes it on; takes it and never answers it; or
+// passes on the handshake and loses what the client sends after it, the login.
+val Passed = 0
+
+val Unanswered = 1
+
+val LoginLost = 2
+
+// A relay listening at `port`.
+class Relay(val port: int, target: int)
+  // The port on 127.0.0.1 a new connection is passed on to.
+  val to = Atomic[int](target)
+  // How many connections it has taken.
+  val taken = Atomic[int](0)
+  // What becomes of the next one (`Passed` and its like); the one after that is passed on again.
+  val next = Atomic[int](Passed)
+  // How many bytes the clients, and the host, may still send before the relay goes silent, each
+  // counted from when it is set.
+  val upLeft = Atomic[long](Endless)
+  val downLeft = Atomic[long](Endless)
+  // Whether the end of a connection on the host's side is kept from the client, as by a host that
+  // restarts at once.
+  val hidesEnds = Atomic[bool](false)
+  // The connections numbered below this have gone silent.
+  private val quiet = Atomic[int](0)
+  private val finished = Atomic[bool](false)
+
+  // Goes silent on every connection open now, closing none; later ones are passed on.
+  silence() = quiet.store(taken.load())
+
+  // Whether the connection `n` has gone silent.
+  isSilent(n: int) -> bool = n < quiet.load()
+
+  // Whether the test is over.
+  isOver -> bool = finished.load()
+
+  over() = finished.store(true)
+
+  // Notes `count` bytes passed on, `up` to the host, going silent where they were the last allowed.
+  passed(count: int, up: bool)
+    val left = if up then upLeft else downLeft
+    left.add(-long(count))
+    if left.load() <= 0
+      left.store(Endless)
+      silence()
+
+private val Endless: long = (1: long) << 60
+
+// Holds a connection open with nothing said on it until `r` is over.
+private heldOpen(r: Relay)
+  while not r.isOver do sleep(20.millis)
+
+// Where the packet in `bytes` ends by which a client says that all after it is encrypted (`NEWKEYS`:
+// twelve bytes long, ten of them padding, of type 21), or -1 where it is not there.
+private newKeysEnd(bytes: Array[byte]) -> int
+  val head = [0, 0, 0, 12, 10, 21]
+  for i in 0..(bytes.length - 16)
+    if (0..<6).forall(k -> bytes(i + k) == byte(head(k))) then return i + 16
+  -1
+
+// Passes on what `from` gives to `to`, on the connection `n` of `r`, until it ends or goes silent; with
+// `losesLogin`, nothing after the handshake.
+private carried(
+    r: Relay,
+    n: int,
+    from: () -> Array[byte],
+    to: (Array[byte]) -> bool,
+    up: bool,
+    losesLogin: bool,
+)
+  var losing = false
+  loop
+    val bytes = from()
+    if r.isSilent(n) or (bytes.isEmpty and not up and r.hidesEnds.load())
+      heldOpen(r)
+      return
+    if bytes.isEmpty then return
+    val end = if losesLogin and up and not losing then newKeysEnd(bytes) else -1
+    if not losing and not to(if end >= 0 then bytes.slice(0, end) else bytes) then return
+    if end >= 0 then losing = true
+    r.passed(bytes.length, up)
+
+// Joins `near`, the connection `n` of `r`, to the port the relay passes on to.
+private joined(r: Relay, n: int, near: TcpStream, losesLogin: bool)
+  val far = TcpStream.connect("127.0.0.1", r.to.load()) match
+    Ok(s) -> s
+    Err(_) ->
+      if r.hidesEnds.load() then heldOpen(r)
+      _ = near.close()
+      return
+  val (nearIn, nearOut) = near.split()
+  val (farIn, farOut) = far.split()
+  scope(both ->
+    _ = both.spawn(() ->
+      carried(
+        r,
+        n,
+        () -> nearIn.read(65536).getOrElse(Array.empty[byte]()),
+        b -> farOut.write(b).isOk,
+        true,
+        losesLogin,
+      )
+      _ = nearIn.close()
+      _ = farOut.close())
+    carried(
+      r,
+      n,
+      () -> farIn.read(65536).getOrElse(Array.empty[byte]()),
+      b -> nearOut.write(b).isOk,
+      false,
+      losesLogin,
+    )
+    _ = farIn.close()
+    _ = nearOut.close())
+
+// Runs `body` with a relay to the port `target` on 127.0.0.1.
+throughRelay(target: int, body: (Relay) -> unit)
+  val listener = TcpListener.bind("127.0.0.1", 0).ok.get
+  val r = Relay(listener.port(), target)
+  scope(sc ->
+    _ = sc.spawn(() -> scope(conns ->
+      loop
+        listener.accept() match
+          Ok(near) ->
+            val n = r.taken.load()
+            val how = r.next.load()
+            r.next.store(Passed)
+            r.taken.add(1)
+            _ = conns.spawn(() ->
+              if how == Unanswered
+                heldOpen(r)
+                _ = near.close()
+              else joined(r, n, near, how == LoginLost))
+          Err(_) -> break))
+    body(r)
+    r.over()
+    // Time for each connection to close what it holds.
+    sleep(100.millis)
+    sc.cancel())

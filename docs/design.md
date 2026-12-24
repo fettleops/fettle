@@ -923,7 +923,8 @@ reaches a root-owned path through the same channel (4.3), so no SFTP permission 
 - **Host keys** are strict by default against `~/.ssh/known_hosts`. `hostKey = "SHA256:…"` pins one
   in the inventory. `fettle trust <targets>` connects, prints each fingerprint and adds it on
   confirmation; `--accept-new` does that during a run, for throwaway machines.
-- One session per host per run, with keepalives; every command is an exec on it.
+- One session per host per run, with keepalives, by which a host that vanished is noticed (decision
+  438); every command is an exec on it.
 
 ---
 
@@ -6384,3 +6385,28 @@ stays out too, its `rescue` having run.
     something nearly no file there has. The note comes with each apply that replaces a file; a host with the
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
+
+438. **A host that says nothing for three keepalive intervals of 30 seconds is lost** (2026-12-24). Review
+    with the user. A host that restarts at once, or whose network goes, closes no connection, and a step
+    waited for it until the step's own timeout, a plan for ever. (a) **The bound**: while fettle waits,
+    it asks the host for an answer every `ServerAliveInterval` of the SSH configuration, else 30 seconds.
+    After `ServerAliveCountMax` of these intervals together, else 3, in which not one byte came, the
+    connection is lost. The interval under way when the host went does not count, so by default a
+    lost host is noticed after 90 to 120 seconds; while input is sent to it a few intervals later, as this
+    machine's own buffers go on taking bytes for a while. Any byte begins the count again, and sshd
+    answers whatever the command does, so a living host's silent command runs for as long as its
+    timeout allows. (b) **What follows** is what follows any lost connection (351): it is made again, the
+    step's resource probed, and the ending says `reconnected 1`. As there, a loss while a run first
+    connects, gathers facts or takes the lock ends the host's run with its reason, now within the bound.
+    (c) **Reaching a host** keeps its own limit, `ConnectTimeout` or ten seconds, for the connection and
+    the handshake; the bound ends a handshake only where that limit is longer. (d) **The login** has no
+    limit but the bound, as nothing may be asked of a host before it is over: a host that takes longer
+    than all the intervals together, 90 seconds by default, to answer one question of the login is given
+    up. sshd itself closes a login that is not over in 120 seconds, and a loaded host or a slow directory
+    service answers well within 90. But a `ServerAliveInterval` of 5 leaves such a host 15 seconds, where `ssh`,
+    which does not count before the login, would go on waiting. Raising the user's figures behind their back would
+    make the bound they asked for untrue, and the package has one count for the whole session. (e) A
+    host that goes silent in the handshake or the login of a connection made again is one that cannot be
+    reached, which is tried again as 351 says, and not a refused login. A host key that changed
+    meanwhile, or a login refused, still ends the host's run at once. (f) There is no option of fettle's own: the SSH
+    configuration has both figures already, for every program that reads it.
