@@ -9,7 +9,17 @@ import dev.avinlang.fettle.syntax.{
 }
 
 import dev.avinlang.fettle.check.{Unopened, VaultNames, check, leavesPackage, packageNote}
-import dev.avinlang.fettle.localfile.{notRegular, readText as readLocal, whyNotFile}
+
+import dev.avinlang.fettle.localfile.{
+  Lack,
+  TreeEntry,
+  notRegular,
+  readText as readLocal,
+  sourceBytes,
+  walkTree,
+  whyNotFile,
+  whyNotTree,
+}
 
 import dev.avinlang.fettle.pkg.{
   About, Package, defaultCache, manifestFile, projectPackages, readManifest, vendorDir
@@ -41,15 +51,26 @@ impl Project
   // The text of the file at `path`, relative to the root.
   textOf(path: string) -> string = texts.find((p, _) -> p == path).map((_, t) -> t).getOrElse("")
 
-  // Why `path`, relative to the root, is no file to read, as `whyNotFile` words it (`does not exist`,
-  // `is a FIFO, not a regular file`); `None` for a regular file or a link that resolves to one. A path
-  // in a package is read inside it, and one that leaves it is no file.
-  lacks(path: string) -> Option[string] = located(path) match
-    Ok(at) -> whyNotFile(at)
-    Err(why) -> Some(why)
+  // Why `path` is no file to read, or with `tree` no directory, as `whyNotFile` and `whyNotTree` word
+  // it (`does not exist`, `is a FIFO, not a regular file`), and where it was looked for; `None` for
+  // one that is there or a link that resolves to one. A path in a package is read inside it, and one
+  // that leaves it is no file.
+  lack(path: string, tree: bool) -> Option[Lack] = located(path) match
+    Ok(at) -> (if tree then whyNotTree(at) else whyNotFile(at)).map(why -> Lack(why, whole(at)))
+    Err(why) -> Some(Lack(why, ""))
 
-  // Reads the file at `path`, relative to the root.
+  // Reads the file at `path`.
   read(path: string) -> Option[string] = located(path).ok.flatMap(at -> readLocal(at).ok)
+
+  // The bytes of the file at `path`, or the sentence saying why they cannot be read, which gives the
+  // whole path: how a run reads what a `source` names.
+  bytes(path: string) -> Result[Array[byte], string] =
+    located(path).mapErr(why -> s"it $why").flatMap(at -> sourceBytes(whole(at)))
+
+  // The tree at `path`, a directory, or the sentence saying why it cannot be copied, as `walkTree`
+  // gives them.
+  tree(path: string) -> Result[Vector[TreeEntry], string] =
+    located(path).mapErr(why -> s"it $why").flatMap(at -> walkTree(whole(at)))
 
   // The link that a `source` naming `path`, a path in a package, would follow out of the package, as
   // the package names it.
@@ -64,9 +85,10 @@ impl Project
   // The packages' prefixes, each with the directory it is read from.
   mounts -> List[(string, string)] = packages.map(p -> (p.prefix, p.dir))
 
-  // Where the file system has the file at `path`: under the root, or for a path in a package, in the
-  // package's directory, where a link that leads out of it is refused, as it is under the root of a
-  // project that is itself a package.
+  // Where the file system has the local file or directory that the project knows as `path`, whatever
+  // names it (`local(…)`, a `source`): a relative path under the root, an absolute one where it says,
+  // and a path in a package in the package's directory, where a link that leads out of it is refused,
+  // as it is under the root of a project that is itself a package.
   private located(path: string) -> Result[string, string] =
     packages.find(p -> path.startsWith(s"${p.prefix}/")) match
       None -> if isPackage then inside(under(root, ""), path) else Ok(under(root, path))
@@ -107,6 +129,11 @@ under(root: string, rel: string) -> string =
   if rel.isEmpty then if root.isEmpty then "." else root
   else if root == "." or root.isEmpty then rel
   else fs.join(root, rel)
+
+// `at` from the root of the file system, a relative path read against the current directory, with
+// nothing else of it changed.
+private whole(at: string) -> string =
+  if at.startsWith("/") then at else fs.absolute(".").map(here -> fs.join(here, at)).getOrElse(at)
 
 // `root` as a message names it: the current directory by its absolute path.
 private named(root: string) -> string =
@@ -377,7 +404,7 @@ checkProject(p: Project, vaults: (string) -> VaultNames = _ -> Unopened) -> Vect
   out ++= p.diagnostics
   out ++= check(
     p.files,
-    f -> p.lacks(f),
+    (f, tree) -> p.lack(f, tree),
     p.templates,
     vaults,
     p.packageRoots,

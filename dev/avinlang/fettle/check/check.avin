@@ -7,19 +7,19 @@ import dev.avinlang.fettle.kinds.{
   debconfQuestionError, debconfTypeError, debconfValueError, holdAbsent, holdLatest,
   cronVariableNameError, cronVariableValueError, declaredKey, failTextEmpty, gitRefNameError,
   gitRevisionError, gitTargetFields, hostnameError, iniFieldCode, iniFieldError, keyOptionsError,
-  keyPathError, kindNamed, linePatternError, localeBuiltin, localeBuiltinAbsent,
-  localeDefaultAbsent, localeError, mountNumberError, mountPointError, mountWordError, noRemove,
-  mountedAbsent, normalAbsolute, npmNameError, npmVersionError, npmVersionHelp, okStatusError,
-  PathWait, pythonError, rebootOnChange, rebootRetriesError, rebootWhenError, recurseFileModeError,
-  recurseModeError, recurseNothing, refusedPurge, refusedRecurse, RegexT, ReplacementT,
-  requirementError, requirementName, requirementTwice, retriesError, serviceMaskedConflict,
-  sha256BothError, sha256Error, sha256FromError, sysctlKeyError, sysctlValueError, timezoneError,
-  upgradeModeError, waitAddressError, waitContainsError, waitFieldError, waitStatusEmpty,
-  waitStatusError, waitTargetOf, declaredHostKeys, knownHostError, knownHostName,
-  knownHostPortError, kernelModuleError, moduleParamError, sebooleanError, sefcontextNoRoot,
-  sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError, setypeError,
-  variableNameError, commandGuards, nestedTry, outsideSection, packageFileFaults, PackageFields,
-  sectionOnce, sectionReboot
+  keyPathError, kindNamed, linePatternError, localeBuiltin, localeBuiltinAbsent, LocalFileT,
+  LocalTreeT, localeDefaultAbsent, localeError, mountNumberError, mountPointError, mountWordError,
+  noRemove, mountedAbsent, normalAbsolute, npmNameError, npmVersionError, npmVersionHelp,
+  okStatusError, PathWait, pythonError, rebootOnChange, rebootRetriesError, rebootWhenError,
+  recurseFileModeError, recurseModeError, recurseNothing, refusedPurge, refusedRecurse, RegexT,
+  ReplacementT, requirementError, requirementName, requirementTwice, retriesError,
+  serviceMaskedConflict, sha256BothError, sha256Error, sha256FromError, sysctlKeyError,
+  sysctlValueError, timezoneError, upgradeModeError, waitAddressError, waitContainsError,
+  waitFieldError, waitStatusEmpty, waitStatusError, waitTargetOf, declaredHostKeys, knownHostError,
+  knownHostName, knownHostPortError, kernelModuleError, moduleParamError, sebooleanError,
+  sefcontextNoRoot, sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError,
+  setypeError, variableNameError, commandGuards, nestedTry, outsideSection, packageFileFaults,
+  PackageFields, sectionOnce, sectionReboot
 }
 
 import dev.avinlang.fettle.fmt.{showExpr}
@@ -29,6 +29,7 @@ import dev.avinlang.fettle.graph.{
   ownKeyResource, versionError, versionHelp
 }
 
+import dev.avinlang.fettle.localfile.{Lack}
 import dev.avinlang.fettle.shell.{Bare, EscapedBare, EscapedDouble, InSingle}
 
 import dev.avinlang.fettle.syntax.{
@@ -39,7 +40,7 @@ import dev.avinlang.fettle.syntax.{
   MatchS, ModeE, NameE, NamedT, ListOfT, MapOfT, NeedsS, NoneE, OnS, OnceS, OptionalT, Param,
   Pattern, ReE, RefT, ResourceDecl, ResourceS, RoleD, ShE, SizeE, SourceFile, Span, Stmt, StrE,
   StrPart, subExprs, Template, TextP, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValS,
-  Variant, VariantP, WildP, WithE, ValE, resultOf, lambdaNames, mentions, patternNames,
+  Variant, VariantP, WildP, WithE, ValE, resultOf, resultsOf, lambdaNames, mentions, patternNames,
   ProgramKinds, ProgramTypes, Scopes, qualified, shellHoles, shownType, Section, TryS
 }
 
@@ -65,10 +66,10 @@ data VaultNames
 // read relative to the file's directory, as a template is.
 vaultPath(from: string, file: string) -> string = templatePath(from, file)
 
-// Checks `files` and `templates`, answering every diagnostic in the order found. `missing` says why
-// a file next to the program cannot be read, for `local(…)` and `secret.vault(…)`, in words that
-// follow "which" (`does not exist`, `is a directory`), and `None` for a file that can; `vaults` what
-// a vault holds, by its path relative to the project. `packages` are the prefixes of the packages'
+// Checks `files` and `templates`, answering every diagnostic in the order found. `lack` says why
+// a local file cannot be read, for `local(…)`, `secret.vault(…)` and a `source`, or a directory where
+// its second argument is true, and `None` for one that can; `vaults` what a vault holds, by its path
+// relative to the project. `packages` are the prefixes of the packages'
 // files (`ufw@v1.2.0`): a file in a package reads `local(…)` and `source` inside the package, may not
 // name a path that leaves it, and reads no secret of the operator's: `secret.vault`, `secret.command`,
 // `secret.file` and `secret.env` are the project's. `linkOut` answers, for a path in a package, the
@@ -76,14 +77,14 @@ vaultPath(from: string, file: string) -> string = templatePath(from, file)
 // is itself a package checked where it stands, and its own files are held to the same.
 check(
     files: List[SourceFile],
-    missing: (string) -> Option[string] = _ -> None,
+    lack: (string, bool) -> Option[Lack] = (_, _) -> None,
     templates: List[Template] = [],
     vaults: (string) -> VaultNames = _ -> Unopened,
     packages: List[string] = [],
     linkOut: (string) -> Option[string] = _ -> None,
     isPackage: bool = false,
 ) -> Vector[Diagnostic]
-  val c = Checker(files, missing, templates, vaults, packages, linkOut, isPackage)
+  val c = Checker(files, lack, templates, vaults, packages, linkOut, isPackage)
   c.run()
   c.diagnostics.toVector
 
@@ -141,11 +142,31 @@ templatePath(from: string, name: string) -> string
 // Whether the path `rel`, read in a package, would leave it: an absolute path, or one with a `..`.
 leavesPackage(rel: string) -> bool = rel.startsWith("/") or rel.split("/").contains("..")
 
-// What is wrong with a `source` in a package that names `rel`, where `link`, a path in the package too,
-// is a link out of it: `rel` itself, or a file of the tree it names.
-linkOutText(rel: string, link: string) -> string =
-  if link == rel then s"`source` in a package names `$rel`, a link that leads out of the package"
-  else s"`source` in a package names `$rel`, which holds `$link`, a link that leads out of the package"
+// What is wrong with a field `field` in a package that names the local file or tree `rel`, where `link`,
+// a path in the package too, is a link out of it: `rel` itself, or a file of the tree it names.
+linkOutText(field: string, rel: string, link: string) -> string =
+  if link == rel then s"`$field` in a package names `$rel`, a link that leads out of the package"
+  else s"`$field` in a package names `$rel`, which holds `$link`, a link that leads out of the package"
+
+// The local file or directory `given`, written in the package with the prefix `pkg` or, where that is
+// empty, in the project, as the project knows it: with no empty part or `.`, so `./site/` is `site`.
+localName(pkg: string, given: string) -> string
+  val parts = given.split("/").filter(x -> x.nonEmpty and x != ".").mkString("/")
+  if given.startsWith("/") then s"/$parts"
+  else if pkg.isEmpty then (if parts.isEmpty then "." else parts)
+  else if parts.isEmpty then pkg
+  else s"$pkg/$parts"
+
+// What is wrong with the local file or directory `file`, as the project knows it, that `what` (`local`,
+// or a field) names.
+lackText(what: string, file: string, l: Lack) -> string = s"`$what` reads `$file`, which ${l.why}"
+
+// Where what is lacking was looked for, as a diagnostic's notes.
+lackNotes(l: Lack) -> List[string] =
+  if l.at.isEmpty then [] else [s"it was looked for at `${l.at}`"]
+
+// What is wrong with an empty path given to `what`.
+emptyLocal(what: string) -> string = s"`$what` is given an empty path, which names nothing to read"
 
 // The package whose files hold `path`, of the packages' prefixes `roots` (`ufw@v1.2.0`).
 packageOf(
@@ -192,7 +213,7 @@ data Where(role: string, inKind: string, inOnce: bool = false)
 
 class Checker(
     val files: List[SourceFile],
-    val missing: (string) -> Option[string],
+    val lack: (string, bool) -> Option[Lack],
     val templates: List[Template],
     val vaults: (string) -> VaultNames,
     val packages: List[string] = [],
@@ -265,16 +286,12 @@ class Checker(
   private packageHere() -> Option[string] =
     packageOf(currentFile, packages).orElse(if isPackage then Some("") else None)
 
-  // `file` of the package with the prefix `pkg`, as the project names it.
-  private inPackage(pkg: string, file: string) -> string =
-    if pkg.isEmpty then file else s"$pkg/$file"
-
   // Reports a rule of packages broken in the file being checked.
   private packageError(code: string, message: string, span: Span, label: string, help: string)
     val notes: List[string] = if packageHere() == Some("") then [packageNote] else []
     error(code, message, span, label, help, notes)
 
-  // `what` (`local`, `render`, `source`) in a package names `file`, which would leave the package.
+  // `what` (`local`, `render`, a field) in a package names `file`, which would leave the package.
   private outside(what: string, file: string, s: Span)
     packageError(
       "E0282",
@@ -284,29 +301,78 @@ class Checker(
       "a package's files are read inside it: write a path relative to the package, without `..`",
     )
 
-  // A `source` in a package: a path relative to the package, as a string, which may not leave it.
-  private packageSource(value: Expr, env: List[Local])
-    mismatch(
-      expr(value, env, Some(StrTy)),
-      StrTy,
+  // The field `field` of a resource of the kind `kind`, which names a local file, or with `tree` a
+  // directory. Each path written out that `value` may come to is looked for, but an absolute one of
+  // the project's own, which is for the machine the plan is made on.
+  private localField(kind: string, field: string, tree: bool, value: Expr, env: List[Local])
+    val t = expr(value, env, Some(StrTy))
+    if t == SecretTy
+      secretField(kind, field, value)
+      return
+    fieldMismatch(
+      t,
+      PathTy,
       value,
-      "a package's `source`, a path relative to the package",
+      kind,
+      field,
+      "a local file is named by a string: a path relative to the project, or an absolute one",
     )
-    value match
-      StrE(parts, _, s) -> literalText(parts) match
-        Some(t) if leavesPackage(t) -> outside("source", t, s)
-        Some(t) ->
-          linkOut(inPackage(packageHere().getOrElse(""), t)) match
-            Some(link) -> packageError(
-              "E0282",
-              linkOutText(t, link),
-              s,
-              "leads out of the package",
-              "a package's files are its own: put the file in the package, not a link to it",
-            )
-            None -> ()
+    for e in resultsOf(value)
+      e match
+        StrE(parts, _, s) ->
+          literalText(parts).filter(
+            given -> packageHere().isDefined or not given.startsWith("/")
+          ).foreach(given -> localNamed(field, given, tree, s))
+        _ -> ()
+
+  // The local file, or with `tree` the directory, that `what` (`local`, or a field) names as `given`:
+  // in a package one of the package, which it may not leave by its spelling or, for a field, through a
+  // link, and otherwise one relative to the project. It has to be there.
+  private localNamed(what: string, given: string, tree: bool, s: Span)
+    val pkg = packageHere()
+    if pkg.isDefined and leavesPackage(given)
+      outside(what, given, s)
+      return
+    if given.isEmpty
+      error("E0211", emptyLocal(what), s, "empty")
+      return
+    val file = localName(pkg.getOrElse(""), given)
+    if pkg.isDefined and what != "local"
+      linkOut(file) match
+        Some(link) ->
+          packageError(
+            "E0282",
+            linkOutText(what, given, link),
+            s,
+            "leads out of the package",
+            "a package's files are its own: put the file in the package, not a link to it",
+          )
+          return
         None -> ()
-      _ -> ()
+    lack(file, tree) match
+      Some(l) ->
+        val label =
+          if l.why == "does not exist" then (if tree then "no such directory" else "no such file")
+          else if tree then "not a directory"
+          else "not a regular file"
+        val help =
+          if given.startsWith(
+            "~"
+          ) then "`~` is a name like any other here, not your home directory: write the whole path, or one relative to the project"
+          else if pkg.isDefined then "a package's local files are read relative to the package"
+          else "local files are read relative to the project"
+        error("E0211", lackText(what, file, l), s, label, help, lackNotes(l))
+      None -> ()
+
+  // Refuses a secret as the field `field` of a resource of the kind `kind`, which may hold none.
+  private secretField(kind: string, field: string, value: Expr)
+    error(
+      "E0209",
+      s"a secret cannot be the field `$field` of `$kind`",
+      value.extent,
+      "a secret",
+      "only a field that may hold a secret, such as `file.content`, takes one",
+    )
 
   // Refuses `secret.command`, `secret.file` or `secret.env`, `fn`, in a package: each would run a
   // command or read a file or a variable on the operator's machine. Where it is written decides, so
@@ -342,13 +408,13 @@ class Checker(
     args match
       [Arg("", StrE([TextP(file)], _, fs), _), Arg("", StrE([TextP(name)], _, _), _)] ->
         val path = vaultPath(currentFile, file)
-        missing(path) match
-          Some(why) ->
+        lack(path, false) match
+          Some(l) ->
             error(
               "E0250",
-              s"`secret.vault` reads `$path`, which $why",
+              s"`secret.vault` reads `$path`, which ${l.why}",
               fs,
-              if why == "does not exist" then "no such vault" else "not a regular file",
+              if l.why == "does not exist" then "no such vault" else "not a regular file",
               "a vault is read relative to the file that names it; `fettle vault create` makes one",
             )
             return
@@ -1604,8 +1670,8 @@ class Checker(
               "unknown field",
               didYouMean(name, spec.allFields.map(f -> f.name)),
             )
-            Some(f) if name == "source" and fieldTy(f.kind) == PathTy and packageHere().isDefined ->
-              packageSource(value, env)
+            Some(f) if f.kind == LocalFileT or f.kind == LocalTreeT ->
+              localField(r.kind, name, f.kind == LocalTreeT, value, env)
             // `replaceFields` checks a pattern and a replacement, which read each other.
             Some(f) if f.kind == RegexT or f.kind == ReplacementT -> ()
             Some(f) ->
@@ -1618,13 +1684,7 @@ class Checker(
               ) :: env else env
               val t = expr(value, inner, Some(wanted))
               if t == SecretTy and not f.secret
-                error(
-                  "E0209",
-                  s"a secret cannot be the field `$name` of `${r.kind}`",
-                  value.extent,
-                  "a secret",
-                  "only a field that may hold a secret, such as `file.content`, takes one",
-                )
+                secretField(r.kind, name, value)
               else
                 fieldMismatch(t, wanted, value, r.kind, name)
         OnS(sources, action, sp) ->
@@ -3332,13 +3392,20 @@ class Checker(
     if actual.shown != expected.shown then ""
     else s"fettle has a `${actual.shown}` of its own, and the program declares another: give the program's another name"
 
-  private fieldMismatch(actual: Ty, expected: Ty, given: Expr, kind: string, field: string)
+  private fieldMismatch(
+      actual: Ty,
+      expected: Ty,
+      given: Expr,
+      kind: string,
+      field: string,
+      pathHelp: string = "a path is written as a string literal beginning with `/`",
+  )
     if fits(actual, expected) then return
     val e = resultOf(given)
     val help = (expected, e) match
       (ModeTy, StrE(_, _, _)) -> "a mode is written as an octal literal: `mode = 0o600`"
       (ModeTy, IntE(v, _)) -> s"a mode is written in octal: `0o…`"
-      (PathTy, _) -> "a path is written as a string literal beginning with `/`"
+      (PathTy, _) -> pathHelp
       _ -> oneName(actual, expected)
     error(
       "E0207",
@@ -4032,20 +4099,7 @@ class Checker(
     NameE("local", _) ->
       args match
         [Arg(_, StrE([TextP(file)], _, fs), _)] ->
-          val pkg = packageHere()
-          if pkg.isDefined and leavesPackage(file)
-            outside("local", file, fs)
-          else
-            val path = pkg.map(p -> inPackage(p, file)).getOrElse(file)
-            missing(path) match
-              Some(why) -> error(
-                "E0211",
-                s"`local` reads `$path`, which $why",
-                fs,
-                if why == "does not exist" then "no such file" else "not a regular file",
-                if pkg.isDefined then "a package's local files are read relative to the package" else "local files are read relative to the project",
-              )
-              None -> ()
+          localNamed("local", file, false, fs)
         _ -> for a in args
           mismatch(expr(a.value, env, Some(StrTy)), StrTy, a.value, "`local`'s file")
       StrTy

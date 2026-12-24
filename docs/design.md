@@ -504,7 +504,8 @@ For each host, in this order:
 3. **Evaluate** the program for each host, with `host` bound to its facts and vars. Evaluation is
    **pure and deterministic**: no clock, no randomness, no environment variables, no network. The
    only inputs are the source files, files read with `local(…)` (read relative to the project, at
-   check time, so they are part of the program), the inventory and the facts. Secrets are handles,
+   check time, so they are part of the program), the names in a tree a `source` copies (relative to
+   the project too, decision 417), the inventory and the facts. Secrets are handles,
    resolved only by the engine when it needs the bytes.
 4. The result is a **desired-state graph** of typed resources and trigger edges. It is checked:
    duplicate titles with conflicting fields, ordering cycles (reported with the cycle's path through
@@ -2325,7 +2326,7 @@ user.
 163. **A directory tree is copied by a `directory`'s `source`, a local directory, and each of its
     entries becomes a resource of its own when the program is evaluated** (Ansible's `copy` of a
     directory). `source` is a field and not a kind, as `file` already has one: `directory
-    "/srv/site" { source = "/home/me/site" }` is the directory, and evaluation adds, right after it
+    "/srv/site" { source = "files/site" }` is the directory, and evaluation adds, right after it
     in declaration order, a `directory` for every subdirectory and a `file` (whose `source` is the
     local file) for every file of the tree, titled by its path on the host. Each plans, applies, is
     identified and is ordered as if written out (a path after its parent `directory`, an owner
@@ -6090,7 +6091,8 @@ stays out too, its `rescue` having run.
     applied as the login user. Review with the user.
 
 405. **A `package` may be installed from a file: `source`, `path` or `url`** (Review with the user).
-    `source` is a file on the operator's machine, `path` one on the host, `url` one the host fetches;
+    `source` is a file on the operator's machine, a relative one the project's (417), `path` one on
+    the host, `url` one the host fetches;
     a package names one of them (`E0415`). The title stays the package's name, so holds, `after`,
     debconf answers and `host.hasPackage` read as ever, and a file holding another package is an
     error naming it. The dependencies come from the repositories, and the lock wait, the refresh and
@@ -6165,6 +6167,31 @@ stays out too, its `rescue` having run.
     change or an action. Where nothing does, `before` does not run and the answer stands. A step's
     change is always `may change first`. An action left pending by an earlier run is not foreseen here,
     though it begins a block too.
+417. **A relative `source` in a program names a file of the project** (found 2026-12-23: `source =
+    "files/known_hosts"` was `E0220`, though the same path in a package, `local(…)` and an
+    inventory's `key` were read relative to the package or the project). Review with the user. (a)
+    **The rule is the field's type**: `source` of `file`, `archive` and `package` is a local file, of
+    `directory` a local tree, and such a field takes a path of the project, wherever fettle is run
+    from, or an absolute one, taken as it is. It resolves as `local(…)` does, by the same code. A
+    path on the host (a title, `creates`, `into`, `dir`, a declared kind's field of type `path`,
+    `source` by name or not) stays absolute (`E0220`, `E0313`). (b) **Where the field is written
+    says whose file it is**, as in 393b, not where the path was made: a package's role given
+    `"files/x"` by the program reads the package's `files/x`, and the program given it by a
+    package's function reads its own. A package's `source` may still not leave the package (393c, 410);
+    a project's may, by `..` or a link, as its `local(…)` may. A relative path is passed to a role as
+    a `string`, since a `path` is absolute. (c) **What is not there is found as early as it is
+    known**: a path written out, in each branch of an `if` or a `match` too, by the check (`E0211`),
+    a computed one when the host is evaluated (`E0318`); so is a directory where a file is read, or
+    the reverse. Both name the path, and a note gives the whole path it was looked for at, for
+    `local(…)` too. A package's missing `source`, found only by the plan until now, is the same
+    error. An absolute path of the project's is still looked for by the plan alone, as the check may
+    run on another machine. An empty path is refused: it would be the whole project. (d) **The graph
+    has the name the project knows the file by**, `files/motd` or `ufw@v1.2.0/files/motd`, so
+    `fettle graph` prints the same text in every checkout; the run finds the file by it, and holds a
+    package's to the package again as it reads. The plan's errors give that name and the whole path.
+    (e) `~` is not expanded, as in `local(…)`; the help says so. Nothing holds back a tree that has
+    the project's vault in it, `source = "."` say: the vault goes to the host encrypted, as before
+    with its absolute path.
 
 412. **The making of an account is recorded, and one cut off is finished** (2026-12-23). Review with
     the user. `useradd` and `adduser` write the account first and make its home after, so one killed

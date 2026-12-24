@@ -8,6 +8,7 @@ import dev.avinlang.fettle.syntax.{
 }
 
 import dev.avinlang.fettle.check.{check, distance, nearest}
+import dev.avinlang.fettle.localfile.{Lack}
 
 // `data Site(domain: string, root: path = "/srv/www", port: int = 443)`.
 siteData() -> Decl = record(
@@ -308,13 +309,22 @@ localFiles()
     source([valD("cert", call("local", [str("certs/a.crt", 2)], 2), 2)]),
   ]
   assertEq(
-    check(files, f -> Some("does not exist")).map(
+    check(files, (f, _) -> Some(Lack("does not exist", s"/site/$f"))).map(
       d -> s"${d.span.start.line} ${d.code} ${d.message}"
     ).mkString("; "),
     "2 E0211 `local` reads `certs/a.crt`, which does not exist",
   )
-  assertEq(check(files, f -> if f == "certs/a.crt" then None else Some("does not exist")).length, 0)
-  val piped = check(files, f -> Some("is a FIFO, not a regular file"))
+  assertEq(
+    check(
+      files,
+      (f, tree) -> if f == "certs/a.crt" and not tree then None else Some(
+        Lack("does not exist", "")
+      ),
+    ).length,
+    0,
+  )
+  val piped = check(files, (_, _) -> Some(Lack("is a FIFO, not a regular file", "/site/a")))
+  assertEq(piped.flatMap(d -> d.notes.toVector), ["it was looked for at `/site/a`"])
   assertEq(
     piped.map(d -> s"${d.code} ${d.message} (${d.label})").mkString("; "),
     "E0211 `local` reads `certs/a.crt`, which is a FIFO, not a regular file (not a regular file)",
