@@ -6096,9 +6096,12 @@ stays out too, its `rescue` having run.
     error naming it. The dependencies come from the repositories, and the lock wait, the refresh and
     the holds are those of any package. The files are .deb with apt and .rpm with dnf and zypper; a
     file of apk's, pacman's or pkg's is refused at check (`E0416`), and any file on such a host at
-    plan. A `package` comes after the `file`, `download` or `symlink` at its `path`, and the plan
-    defers it while something before it may still put the file there. Each file is a transaction of
-    its own, so one that needs another is declared after it.
+    plan. A `package` comes after what puts its `path` there: a `file`, `download` or `symlink` at it,
+    or a `directory` above it with a `source`. The plan defers it while something before it may still
+    put the file there, and where that replaces a file already there the package is read again at its
+    turn. Each file is a transaction of its own, so one that needs another is declared after it. A
+    hold is kept as with any package: also where the install fails halfway, and also a versionlock
+    of dnf's that the program does not declare, which dnf would otherwise step over or fail on.
 
 406. **The file says the version; a newer one on the host is kept** (Review with the user). The host's
     `dpkg-deb` or `rpm` reads the name, version and architecture. A host with that version, or a newer
@@ -6112,7 +6115,10 @@ stays out too, its `rescue` having run.
     a file by itself; `gpgcheck = false`, the word `rpmRepository` has, installs one unchecked, is
     shown in the plan, and with a `url` needs the SHA-256. It reaches that file only: the
     dependencies are checked as the repositories say. A .deb carries no signature apt checks, so
-    `gpgcheck` is refused there (`E0418`). The step checks a private copy and installs that copy.
+    `gpgcheck` is refused there (`E0418`). The step checks a private copy and installs that copy. rpm 6
+    reads its keys under its database's lock and calls every key unknown while another program holds
+    that: the plan waits five seconds, then says that the signature is checked once the lock is free,
+    and the step waits as long as for any package manager's lock. No file is installed unchecked.
 
 408. **The plan fetches a URL only when the answer can change it** (Review with the user). A package not
     installed is planned as installed from the URL, "its version is known once it is fetched". For an
