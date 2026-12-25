@@ -422,6 +422,59 @@ stepAtWork()
   )
   _ = fs.removeDirAll(dir)
 
+@test("a step is known to be at work whatever the time zone and locale of the host or the login are by then")
+stepAtWorkInAnotherZone()
+  val dir = pollHost("step-zone")
+  val f = sq(s"$dir/step")
+  val under = (zone: string, locale: string) -> s"TZ=$zone LC_ALL=$locale\nexport TZ LC_ALL\n"
+  val step = under("America/New_York", "fr_FR.UTF-8") + stepScript(Running(f, "a"), "sleep 9")
+  _ = shOut(s"( exec sh -c ${sq(step)} ) >/dev/null 2>&1 &\nsleep 1")
+  for (zone, locale) in [
+    ("America/New_York", "fr_FR.UTF-8"),
+    ("Asia/Tokyo", "fr_FR.UTF-8"),
+    ("America/New_York", "C"),
+    ("Asia/Kolkata", "ja_JP.UTF-8"),
+    ("UTC0", "C"),
+  ]
+    assertEq(
+      (
+        zone,
+        locale,
+        shOut(under(zone, locale) + s"$runningFunction\nfettle_running $f && echo yes").trim,
+      ),
+      (zone, locale, "yes"),
+    )
+  // So the next apply waits for it, and runs nothing beside it.
+  assertEq(
+    shOut(under("Asia/Tokyo", "C")
+      + "n=20\n"
+      + leftoverLines(f, "echo busy", "echo held; exit 4")
+      + "\necho on"),
+    "busy\non\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+// FreeBSD 15's `ps` for one process: the lines it printed on a host in New York's time, with
+// `TZ=Asia/Tokyo` and in French, and the same instant in UTC.
+private val freeBsdPs: string = raw"""
+  ps() {
+    case "$$*" in *stat=*) echo Is; return ;; esac
+    case "$${TZ-}/$${LC_ALL-}" in
+      /) echo 'Thu Dec 24 21:13:32 2026' ;;
+      Asia/Tokyo/) echo 'Fri Dec 25 11:13:32 2026' ;;
+      /fr_FR.UTF-8) echo 'jeu. 24 déc. 21:13:32 2026' ;;
+      UTC0/C) echo 'Fri Dec 25 02:13:32 2026' ;;
+    esac
+  }
+  """
+
+@test("the start of a process on FreeBSD is one text in every time zone and locale")
+startOnFreeBsd()
+  // No system has a process of this number, so `/proc` is not read on Linux either.
+  val since = (setting: string) -> shOut(s"unset TZ LC_ALL\n$setting\n$freeBsdPs\n$runningFunction\nfettle_since 99999999")
+  for setting in ["", "TZ=Asia/Tokyo; export TZ", "LC_ALL=fr_FR.UTF-8; export LC_ALL"]
+    assertEq((setting, since(setting)), (setting, "Fri_Dec_25_02:13:32_2026"))
+
 // The processes running `sleep <seconds>` that `dir` started, `seconds` being the test's own.
 private asleep(seconds: string) -> int =
   shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
