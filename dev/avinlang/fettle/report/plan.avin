@@ -5,7 +5,7 @@ import avin.diff.{diffLines, renderUnified}
 import dev.avinlang.fettle.engine.{
   Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Failure, Held, Kept, Modify, Needed,
   NotDone, NotTried, Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Retry, Run, Skipped,
-  Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, tryPlans
+  Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, isBlock, tryPlans
 }
 
 import dev.avinlang.fettle.facts.{Facts}
@@ -65,18 +65,24 @@ diffHunks(before: string, after: string) -> Vector[string] =
   renderUnified(diffLines(before, after), "", "", 0).lines.drop(2)
 
 // What an action line says: the action and why it runs; for one that may run (decision 260), the
-// resources that may change that would start it.
+// resources that may change that would start it, or that the guards of its own resource may let it run
+// (decision 418). A resource of the host that declares an `at` block is named with that host.
 private actionText(p: Plan, a: PlannedAction) -> string
-  if a.may
-    return s"${a.action} if ${a.sources.map(s -> resourceLabel(p.graph.nodes(s).id)).mkString(" or ")} changes"
+  val sources = a.callers.map(c -> s"${resourceLabel(c.id)} at ${c.host}")
+    ++ a.sources.map(s -> resourceLabel(p.graph.nodes(s).id))
+  val guarded = p.entries(a.target).guardedOff
+  if a.may and not guarded then return s"${a.action} if ${sources.mkString(" or ")} changes"
   val why = Buffer[string]()
-  if not a.sources.isEmpty
-    why += a.sources.map(s -> resourceLabel(p.graph.nodes(s).id)).mkString(", ")
+  if not sources.isEmpty then why += sources.mkString(", ")
   if a.pending then why += "pending from an earlier run"
-  s"${a.action} (${why.mkString("; ")})"
+  s"${a.action} (${why.mkString("; ")})${if guarded then ", if its guards then let it" else ""}"
 
-// What a resource that may change by what is applied before it may do: run, for a command.
-private mayWord(id: ResourceId) -> string = if id.kind == "command" then "may run" else "may change"
+// What a resource that may change by what is applied before it may do: run, for a command; wait, for a
+// `waitFor`.
+private mayWord(id: ResourceId) -> string = id.kind match
+  "command" -> "may run"
+  "waitFor" -> "may wait"
+  _ -> "may change"
 
 // What applying a resource would do, as the line of one that is not selected says it.
 private wouldDo(op: Op) -> string = op match
@@ -118,8 +124,13 @@ private withHost(e: Entry, text: string) -> string = e.claim match
 // no mark, where that host has something to do for it. Last, a warning of each file that holds a secret
 // and that everyone on the host can read, in sync or not (decision 394).
 showHostPlan(p: Plan) -> string
+  val (lines, rest) = planBody(p)
+  hostHeading(p.host, p.facts) + "\n" + (if lines.isEmpty then "  no changes\n" else lines) + rest
+
+// The lines of the plan `p` that say what is done, and those after them. An `at` block with something
+// to do stands at its place in the order, under `at` and its target (decision 349).
+private planBody(p: Plan) -> (string, string)
   val out = StringWriter()
-  out.write(hostHeading(p.host, p.facts) + "\n")
   var lines = 0
   var i = 0
   if tryPlans(p).exists(t -> t.shows) then lines += 1
@@ -128,6 +139,12 @@ showHostPlan(p: Plan) -> string
     out.write(beforeLines(p, i))
     e.delta match
       _ if not e.selected -> ()
+      _ if e.within.isDefined and not e.elsewhere ->
+        val (inner, rest) = planBody(e.within.get)
+        if (inner + rest).nonEmpty
+          out.write(s"  ${withHost(e, resourceLabel(e.node.id))}\n")
+          out.write((inner + rest).lines.map(l -> s"  $l\n").mkString(""))
+          lines += 1
       _ if e.elsewhere ->
         if e.claim.exists(c -> c.works)
           out.write(planLine(" ", e.node.id, withHost(e, "")))
@@ -181,15 +198,16 @@ showHostPlan(p: Plan) -> string
   for d in p.dropped
     out.write(planLine(">", d.id, s"${d.action} (pending, but no longer declared: dropped)"))
     lines += 1
-  if lines == 0 then out.write("  no changes\n")
+  val done = if lines == 0 then "" else out.text
+  val rest = StringWriter()
   for a in p.asides
-    out.write(asideLine(p, a))
+    rest.write(asideLine(p, a))
   for e in p.entries
     if e.selected and not e.elsewhere
       e.delta.toOption.flatMap(d -> exposedSecret(e.node, d.current)).foreach(why ->
-        out.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n"))
-  out.write(leftLines(p))
-  out.text
+        rest.write(s"  warning: ${resourceLabel(e.node.id)}: $why\n"))
+  rest.write(leftLines(p))
+  (done, rest.text)
 
 // `n` and a noun, plural unless `n` is 1.
 counted(n: int, noun: string) -> string = if n == 1 then s"1 $noun" else s"$n ${noun}s"
@@ -230,7 +248,7 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   val creates = plans.map(p -> p.count(Create)).sum
   val changes = plans.map(p -> p.count(Modify)).sum
   val removes = plans.map(p -> p.count(Remove)).sum
-  val actions = plans.map(p -> p.actions.length + p.commandRuns).sum
+  val actions = plans.map(p -> p.parts.map(x -> x.actions.length).sum + p.commandRuns).sum
   val errors = plans.map(p -> p.errors).sum
   val unreachable = troubled(hosts, Unreached)
   val unplanned = troubled(hosts, NotPlanned)
@@ -241,15 +259,15 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   if waits > 0 then out.write(s" ${counted(waits, "condition")} to wait for.")
   // What may change or run by what is applied before it (decision 260), counted apart from the rest.
   val mayChange = plans.map(p -> p.mayChange).sum
-  val mayRun = plans.map(p -> p.mayActions.length).sum
+  val mayRun = plans.flatMap(p -> p.parts).map(p -> p.mayActions.length).sum
   val maybe = Buffer[string]()
   if mayChange > 0 then maybe += s"${counted(mayChange, "resource")} may change"
   if mayRun > 0 then maybe += s"${counted(mayRun, "action")} may run"
   if not maybe.isEmpty then out.write(s" ${maybe.mkString(", ")}.")
-  out.write(trySummary(plans))
-  val will = plans.count(p -> p.willReboot)
+  out.write(trySummary(plans.flatMap(p -> p.parts)))
+  val will = plans.flatMap(p -> p.parts).count(p -> p.willReboot)
   if will > 0 then out.write(s" ${counted(will, "host")} will reboot.")
-  val may = plans.count(p -> p.mayReboot)
+  val may = plans.flatMap(p -> p.parts).count(p -> p.mayReboot)
   if may > 0 then out.write(s" ${counted(may, "host")} may reboot.")
   if errors > 0 then out.write(s" ${counted(errors, "resource")} cannot be planned.")
   val unselected = plans.map(p -> p.unselected).sum
@@ -325,6 +343,8 @@ private outcomeColumn(o: Outcome) -> string
 // did, whose own line says so.
 progressLine(host: string, node: Node, action: string, o: Outcome) -> string = o match
   Unchanged | Elsewhere(_) -> ""
+  // What a block changed has had its own lines.
+  Changed if isBlock(node) -> ""
   _ ->
     val what = if action.nonEmpty then s": $action" else ""
     val allowed = if o.tolerated then " (`mayFail`)" else ""
@@ -341,7 +361,8 @@ private troubleWord(t: Trouble) -> string = t match
 // the plan shows, to change, that may change or that cannot be planned, and the actions it shows, that
 // will run or may; and, beyond them, each resource and action that did work the plan did not show. An
 // item skipped because of a failure is not got to. An action run in place of a planned one on the same
-// resource (a restart doing a reload's work) answers for it. Got to never exceeds the whole.
+// resource (a restart doing a reload's work) answers for it. Got to never exceeds the whole. An `at`
+// block is no item: those it holds are (decision 347).
 progress(a: Applied) -> (int, int)
   var total = 0
   var done = 0
@@ -351,7 +372,13 @@ progress(a: Applied) -> (int, int)
     if e.elsewhere
       i += 1
       continue
-    if e.changing or e.op.isEmpty or e.may
+    if e.within.isDefined or a.ran(i).isDefined
+      val (d, t) = a.ran(i) match
+        Some(b) -> progress(b.result)
+        None -> blockNotRun(e, a.outcomes(i))
+      done += d
+      total += t
+    else if e.changing or e.op.isEmpty or e.may
       total += 1
       if not skipped then done += 1
     else if not skipped and a.outcomes(i) != Unchanged
@@ -398,6 +425,16 @@ progress(a: Applied) -> (int, int)
     )
   (done, total)
 
+// `progress` of the `at` block `e`, of which nothing was applied and which ended as `o`: all that its
+// plan shows where nothing in it was left to do, none of it where it was skipped, and where it failed,
+// as when its target was not reached, the failure alone.
+private blockNotRun(e: Entry, o: Outcome) -> (int, int)
+  val items =
+    e.within.map(p -> progress(Applied(p, p.entries.map(_ -> Unchanged), [])).1).getOrElse(0)
+  if o.skipped then (0, items)
+  else if o == Unchanged then (items, items)
+  else (1, items.max(1))
+
 // The lines of a failure `f`, headed by `head`: the reason, the command, how it ended, its errors.
 private failureText(head: string, f: Failure) -> string
   val out = StringWriter()
@@ -415,7 +452,10 @@ private unapplied(a: Applied) -> string
   var i = 0
   for o in a.outcomes
     val node = a.plan.graph.nodes(i)
+    val inner = a.ran(i)
+    inner.foreach(b -> out.write(unapplied(b.result)))
     o match
+      Failed(_) if inner.exists(b -> b.result.failed > 0) -> ()
       Failed(f) ->
         out.write(failureText(
           s"${outcomeWord(o)}: ${a.plan.host} ${resourceLabel(node.id)} (${declaredAt(node)})",
@@ -477,7 +517,8 @@ applyTimedOut(limit: long, work: Option[Working], restarting: bool) -> string
       val others = if w.others > 0 then s" and ${counted(w.others, "other")}" else ""
       val action = if w.action.nonEmpty then s": ${w.action}" else ""
       val waiting = if restarting then ", waiting for the host to come back" else ""
-      s"$head ${resourceLabel(w.node.id)}$others$action (${declaredAt(w.node)})$waiting"
+      val where = if w.target.nonEmpty then s" at ${w.target}" else ""
+      s"$head ${resourceLabel(w.node.id)}$others$action$where (${declaredAt(w.node)})$waiting"
 
 // The apply's ending: one line per host, in the order given, with its counts, or saying that it was
 // not reached or not applied; the summary line, naming every host; then, host by host, why one timed
@@ -523,7 +564,7 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
       Err(u) if u.trouble == TimedOut ->
         out.write(s"\n${troubleWord(TimedOut)}: ${u.host}: ${u.why}\n")
       Err(_) -> ()
-  for a in results
+  for a in results.flatMap(x -> [x] ++ x.blocks.map(b -> b.result))
     for (k, n) in a.notes
       out.write(s"\nnote: ${a.plan.host} ${resourceLabel(a.plan.graph.nodes(k).id)}: $n\n")
     for x in a.plan.asides

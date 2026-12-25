@@ -1,0 +1,220 @@
+module tests
+
+// Replacing a file (decisions 432 and 433): what is kept of the file replaced, and what is left when
+// the replacing fails. The scripts run here under `sh`; the access control lists are those of a Mac,
+// as Linux's are tested on containers (`staging_integration_tests.avin`).
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  AptRepositoryProvider, Delta, Modify, Probed, Provider, RpmRepositoryProvider, ownLines,
+  placeLines, stageFunctions, stageLines, unseenMark, unseenNote
+}
+
+import dev.avinlang.fettle.graph.{BoolV, CommandV, ListV, ModeV, Node, StrV}
+import dev.avinlang.fettle.transport.{ExitCode, KilledBy, Ran, Transport, TransportError}
+
+private val onMac: bool = shOut("uname").trim == "Darwin"
+
+// Gives `file` the mode 0640, an access control list and an extended attribute.
+private marked(file: string) = _ = shOut(s"f=${sq(file)}\nchmod 640 \"$$f\"\n"
+  + "if [ \"$(uname)\" = Darwin ]; then chmod +a 'everyone allow execute' \"$f\"; xattr -w user.fettle 'a b' \"$f\"; fi")
+
+// The mode of `file`, and its list and attribute where `marked` gave them.
+private marksOf(file: string) -> string = shOut(s"f=${sq(file)}\nstat -c %a \"$$f\" 2>/dev/null || stat -f %Lp \"$$f\"\n"
+  + "if [ \"$(uname)\" = Darwin ]; then ls -le \"$f\" | tail -n +2; xattr -p user.fettle \"$f\"; fi").trim
+
+private val macMarks: string = if onMac then "\n 0: group:everyone allow execute\na b" else ""
+
+private data EditCase(name: string, node: string -> Node, mode: string)
+
+@test("a file replaced whole or edited keeps its mode, list and attributes, and nothing is left beside it")
+keepsMarks()
+  val cases: Vector[EditCase] = [
+    EditCase("file", f -> resourceOf("file", f, [("content", StrV("new\n"))]), "640"),
+    EditCase(
+      "file with a mode",
+      f -> resourceOf("file", f, [("content", StrV("new\n")), ("mode", ModeV(0o600))]),
+      "600",
+    ),
+    EditCase(
+      "file with a check",
+      f -> resourceOf(
+        "file",
+        f,
+        [
+          ("content", StrV("new\n")),
+          // The staged file's neighbours are the file's own, as an `include` beside it needs.
+          ("validate", CommandV("test -f \"$(dirname %s)/beside\"", [], None, true)),
+        ],
+      ),
+      "640",
+    ),
+    EditCase("lineInFile", f -> resourceOf("lineInFile", f, [("line", StrV("k = 1"))]), "640"),
+    EditCase(
+      "blockInFile",
+      f -> resourceOf("blockInFile", f, [("name", StrV("x")), ("block", StrV("k = 1"))]),
+      "640",
+    ),
+  ]
+  for c in cases
+    val dir = scratchDir("staging")
+    val f = s"$dir/conf"
+    _ = fs.writeText(f, "old\n")
+    _ = fs.writeText(s"$dir/beside", "")
+    marked(f)
+    val a = applyWith(engineIn(dir), graphOf([c.node(f)]))
+    assertEq((c.name, outcomesOf(a)), (c.name, "changed"))
+    assertEq((c.name, textAt(f) == "old\n"), (c.name, false))
+    assertEq((c.name, marksOf(f)), (c.name, c.mode + macMarks))
+    assertEq((c.name, entriesOf(dir)), (c.name, "beside\nconf\n"))
+    _ = fs.removeDirAll(dir)
+
+private codeOf(r: Ran) -> int = r.ending match
+  ExitCode(c) -> c
+  KilledBy(_) -> -1
+
+// The first step of `p` for `node` found as `found`, run here.
+private runFirst(p: Provider, node: Node, found: Probed)
+  val steps = p.steps(node, Delta(Modify, "", [], None, found), testContext()).ok.get
+  val r = local(steps(0).script)
+  assertEq((codeOf(r), r.err), (0, ""))
+
+@test("a repository's file is fettle's own: its mode is 0644 again, its list and attributes stay")
+repositoryMarks()
+  val dir = scratchDir("staging-repos")
+  _ = shOut(s"mkdir -p ${sq(dir)}/apt/sources.list.d ${sq(dir)}/yum")
+  val sources = s"$dir/apt/sources.list.d/demo.sources"
+  val repo = s"$dir/yum/demo.repo"
+  for f in [sources, repo]
+    _ = fs.writeText(f, "old\n")
+    marked(f)
+  val pin = "ab".repeat(32)
+  runFirst(
+    AptRepositoryProvider(s"$dir/apt"),
+    resourceOf(
+      "aptRepository",
+      "demo",
+      [
+        ("uris", ListV([StrV("https://e.com/deb")])),
+        ("suites", ListV([StrV("stable")])),
+        ("components", ListV([StrV("main")])),
+        ("key", StrV("https://e.com/key")),
+        ("keySha256", StrV(pin)),
+      ],
+    ),
+    Probed([("asc", pin)], None),
+  )
+  runFirst(
+    RpmRepositoryProvider(s"$dir/yum", s"$dir/keys"),
+    resourceOf(
+      "rpmRepository",
+      "demo",
+      [("baseurl", StrV("file:///srv/repo")), ("gpgcheck", BoolV(false))],
+    ),
+    Probed([], None),
+  )
+  for f in [sources, repo]
+    assertEq(textAt(f) == "old\n", false)
+    assertEq(marksOf(f), "644" + macMarks)
+  assertEq(
+    entriesOf(s"$dir/apt/sources.list.d") + entriesOf(s"$dir/yum"),
+    "demo.sources\ndemo.repo\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+// What is in `dir` after `script` stages and places `dir/conf`, `cut` standing between the two.
+private staged(dir: string, cut: string) -> (int, string)
+  val f = sq(s"$dir/conf")
+  val r = local("set -e\n"
+    + stageFunctions
+    + stageLines("t", f)
+    + "echo new >\"$t\"\n"
+    + cut
+    + ownLines("t")
+    + placeLines("t", f))
+  (codeOf(r), entriesOf(dir) + textAt(s"$dir/conf"))
+
+@test("a replacement that fails leaves the old file, or none, and nothing beside it")
+failsClean()
+  val dir = scratchDir("staging-fail")
+  assertEq(staged(dir, "false\n"), (1, "(missing)"))
+  assertEq(staged(dir, "fettle_beside\nt=$fettle_new\nexit 3\n"), (3, "(missing)"))
+  assertEq(staged(dir, ""), (0, "conf\nnew\n"))
+  _ = fs.writeText(s"$dir/conf", "old\n")
+  assertEq(staged(dir, "false\n"), (1, "conf\nold\n"))
+  assertEq(staged(dir, "fettle_beside\nt=$fettle_new\nexit 3\n"), (3, "conf\nold\n"))
+  // An input cut short, as by a connection lost.
+  assertEq(
+    staged(dir, "fettle_input=9\ncat </dev/null >\"$t\"\n[ $(wc -c <\"$t\") -eq 9 ]\n"),
+    (1, "conf\nold\n"),
+  )
+  assertEq(staged(dir, ""), (0, "conf\nnew\n"))
+  // A directory that takes no new file.
+  _ = shOut(s"chmod 555 ${sq(dir)}")
+  val (closed, _) = staged(dir, "")
+  assertEq(closed == 0, shOut("id -u").trim == "0")
+  _ = shOut(s"chmod 755 ${sq(dir)}")
+  if onMac
+    // A file that cannot be replaced: the flag is not copied to the staged one, so that one goes.
+    _ = fs.writeText(s"$dir/conf", "old\n")
+    _ = shOut(s"chflags uchg ${sq(dir)}/conf")
+    assertEq(staged(dir, ""), (1, "conf\nold\n"))
+    _ = shOut(s"chflags 0 ${sq(dir)}/conf")
+  _ = fs.removeDirAll(dir)
+
+@test("what is staged for a file others may read is in a directory they cannot enter; a read-only file is replaced")
+stagedApart()
+  val dir = scratchDir("staging-apart")
+  _ = fs.writeText(s"$dir/conf", "old\n")
+  _ = shOut(s"chmod 444 ${sq(dir)}/conf")
+  assertEq(
+    staged(dir, "[ \"$t\" = \"$fettle_in/new\" ]\nls -ld \"$fettle_in\" | grep -q '^drwx------'\n"),
+    (0, "conf\nnew\n"),
+  )
+  _ = fs.remove(s"$dir/conf")
+  assertEq(staged(dir, "ls -l \"$t\" | grep -q '^-rw-------'\n"), (0, "conf\nnew\n"))
+  // A link is replaced, what it leads to stays, and the new file has nothing of it.
+  _ = shOut(s"cd ${sq(dir)}; echo far >far; chmod 600 far; rm conf; ln -s far conf")
+  assertEq(staged(dir, "[ -z \"$fettle_in\" ]\n"), (0, "conf\nfar\nnew\n"))
+  assertEq(textAt(s"$dir/far"), "far\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a link's target ending in a newline is read with it, and the plan shows it on one line")
+linkNewline()
+  val dir = scratchDir("staging-link")
+  _ = shOut(s"cd ${sq(dir)}; ln -s 'a\n' one; ln -s a two")
+  val g = graphOf([
+    resourceOf("symlink", s"$dir/one", [("target", StrV("a"))]),
+    resourceOf("symlink", s"$dir/two", [("target", StrV("a"))]),
+  ])
+  val e = engineIn(dir)
+  val p = planWith(e, g)
+  assertEq(
+    planText(p, dir).lines.filter(l -> l.contains("symlink")).toVector,
+    [" ~ symlink /T/one target \"a\\n\" -> a"],
+  )
+  assertEq(outcomesOf(e.apply(p)), "changed ok")
+  assertEq(planWith(engineIn(dir), g).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+// A host that says of every file it writes that it could not read the old one's attributes.
+private class Blind(): Transport
+  private val inner = Recording()
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
+    inner.run(script, input).map(r ->
+      if script.contains("fettle_stage") then r with {stdout = (r.out + unseenMark + "\n").utf8} else r)
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+@test("a host that cannot read what a replaced file had is said to be so once an apply")
+blindNote()
+  val dir = scratchDir("staging-blind")
+  val g = graphOf([
+    resourceOf("file", s"$dir/a", [("content", StrV("1\n"))]),
+    resourceOf("file", s"$dir/b", [("content", StrV("1\n"))]),
+  ])
+  val e = engineIn(dir, Blind())
+  assertEq(applyWith(e, g).notes, [(0, unseenNote)])
+  assertEq(applyWith(e, g).notes, [])
+  _ = fs.removeDirAll(dir)

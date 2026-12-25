@@ -45,6 +45,7 @@ private val lockWords: Vector[string] = [
   "lock was locked by another process",
   "cannot lock /etc/",
   "unable to lock directory /var/lib/apt",
+  "can't create transaction lock on",
 ]
 
 // What curl, wget, apt, dnf, apk, git, pip and npm say of a connection that was not made or did not
@@ -312,12 +313,12 @@ leftoverLines(file: string, busy: string, held: string) -> string =
 takeInput(name: string) -> string =
   s"cat >\"$$$name\"\nif [ $$(wc -c <\"$$$name\") -ne \"$${fettle_input:-$$(wc -c <\"$$$name\")}\" ]; then echo 'fettle: the input was cut short' >&2; exit 1; fi\n"
 
-// The command that fetches `url`, a shell word, into the file `"$t"` with `fetcher`. A server that
-// stops sending is given up on after a minute, so it is tried again and not waited for until the
-// resource's timeout. GNU wget says nothing under `-q`, so its status for a network failure is put in
-// words.
-fetchLine(fetcher: string, url: string) -> string =
+// The command that fetches `url`, a shell word, into the file in the shell variable `into` with
+// `fetcher`, `curl` or another for `wget`. A server that stops sending is given up on after a minute,
+// so it is tried again and not waited for until the resource's timeout. GNU wget says nothing under
+// `-q`, so its statuses for a network failure and for an error of the server's are put in words.
+fetchLine(fetcher: string, url: string, into: string = "t") -> string =
   if fetcher == "curl"
-    s"curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 -o \"$$t\" $url"
+    s"curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 -o \"$$$into\" $url"
   else
-    s"wget -q -T 60 -O \"$$t\" $url || { r=$$?; if [ $$r = 4 ]; then echo 'wget: network failure' >&2; fi; exit $$r; }"
+    s"wget -q -T 60 -O \"$$$into\" $url || { r=$$?; if [ $$r = 4 ]; then echo 'wget: network failure' >&2; elif [ $$r = 8 ]; then echo 'wget: the server answered with an error' >&2; fi; exit $$r; }"

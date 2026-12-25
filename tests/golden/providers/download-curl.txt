@@ -1,7 +1,50 @@
 ## fetch 'https://example.com/caddy?os=linux&arch=amd64' to /usr/local/bin/caddy
 set -e
-t=$(mktemp /usr/local/bin/.fettle.XXXXXX)
-trap 'rm -f "$t"' EXIT
+fettle_drop() {
+  if [ -n "$fettle_in" ]; then rm -rf "$fettle_in"; fi
+  if [ -n "$fettle_new" ] && [ -e "$fettle_new" ]; then rm -f "$fettle_new"; fi
+}
+fettle_list() {
+  if command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1; then
+    fettle_a=$(getfacl -np "$1")
+    printf '%s\n' "$fettle_a" | setfacl --set-file=- "$fettle_new"
+  else fettle_unseen=1; fi
+}
+fettle_carry() {
+  fettle_list "$1"
+  if command -v getfattr >/dev/null 2>&1 && command -v setfattr >/dev/null 2>&1; then
+    if [ "$(id -u)" = 0 ]; then fettle_a=-; else fettle_a='^user\.'; fi
+    fettle_a=$(getfattr -d -m "$fettle_a" -e hex --absolute-names "$1")
+    fettle_a=$(printf '%s\n' "$fettle_a" | awk '/^#/ || /^$/ || /^system\./ || /^security\.(capability|ima|evm)=/ { next } { print }')
+    if [ -n "$fettle_a" ]; then printf '# file: new\n%s\n' "$fettle_a" | ( cd "$fettle_in" && setfattr --restore=- ); fi
+  else fettle_unseen=1; fi
+  if [ -n "$fettle_unseen" ]; then echo 'fettle: unseen attributes'; fi
+}
+fettle_stage() {
+  fettle_in=; fettle_new=; fettle_unseen=; fettle_at=${1%/*}
+  trap fettle_drop EXIT
+  if [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ]; then
+    fettle_in=$(mktemp -d "$fettle_at/.fettle.XXXXXX")
+    fettle_new=$fettle_in/new
+    if ! cp --attributes-only --preserve=all "$1" "$fettle_new" 2>/dev/null; then
+      rm -f "$fettle_new"
+      cp -p "$1" "$fettle_new"
+      if command -v chflags >/dev/null 2>&1; then chflags 0 "$fettle_new"; fi
+      if [ -r /proc/self/stat ]; then fettle_carry "$1"; fi
+    else case $(ls -ld "$fettle_in") in ??????????+*) fettle_list "$1" ;; esac; fi
+    if [ ! -w "$fettle_new" ]; then chmod u+w "$fettle_new"; fi
+  else fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX"); fi
+}
+fettle_beside() {
+  if [ -n "$fettle_in" ]; then
+    fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
+    mv -f "$fettle_in/new" "$fettle_new"
+    rmdir "$fettle_in"
+    fettle_in=
+  fi
+}
+fettle_stage /usr/local/bin/caddy
+t=$fettle_new
 curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$t" 'https://example.com/caddy?os=linux&arch=amd64'
 if command -v sha256sum >/dev/null 2>&1; then h=$(cat "$t" | sha256sum)
 elif command -v shasum >/dev/null 2>&1; then h=$(cat "$t" | shasum -a 256)
@@ -14,6 +57,7 @@ fi
 chown root:root "$t"
 chmod 0755 "$t"
 mv -f "$t" /usr/local/bin/caddy
+fettle_drop
 trap - EXIT
 ## input
 ## end

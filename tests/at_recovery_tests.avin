@@ -1,0 +1,487 @@
+module tests
+
+import avin.fs
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+
+import dev.avinlang.fettle.engine.{
+  Applied, Clock, Engine, Others, Pending, Plan, Turns, builtinProvider
+}
+
+import dev.avinlang.fettle.eval.{evaluate}
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.graph.{StrV}
+import dev.avinlang.fettle.project.{checkProject}
+
+import dev.avinlang.fettle.report.{
+  progressLine, reconnectedLine, retryLine, sectionLine, showRunApplied, showRunPlan
+}
+
+import dev.avinlang.fettle.select.{Selection, termsOf}
+
+import dev.avinlang.fettle.transport.{
+  HostKeyRefused, LocalTransport, Ran, Transport, TransportError, Unreachable
+}
+
+// `at` blocks when their target is in trouble (decisions 341, 347, 350 and 351), and the exact text of
+// a plan and an apply with blocks (decision 349): one host, web1, applied on this thread, each target a
+// connection of the test's own.
+
+private targetFacts() -> Facts = facts("debian12")
+
+// How a test's targets are reached: `reach` is told the target, and the how manieth connection made to
+// change one this is; `look` is the connection to one that is only read. What the engines print goes to
+// `heard`.
+private class Alone(
+    dir: string,
+    reach: (string, int) -> Result[Transport, TransportError],
+    look: (string) -> Transport,
+    clock: Clock,
+    heard: Buffer[string],
+): Others
+  val shared: Turns = Turns()
+  private var made = 0
+
+  override turns -> Turns = shared
+  override who -> int = 0
+  override facts(target: string) -> Result[Facts, string] = Ok(targetFacts())
+
+  override engine(
+      target: string,
+      change: bool,
+      faulted: Option[string],
+      lent: Vector[Pending],
+  ) -> Result[Engine, TransportError]
+    if change then made += 1
+    val t = if change then reach(target, made)? else look(target)
+    Ok(engineNamed(
+      s"web1 at $target",
+      t,
+      s"$dir/state-$target/pending-for/web1",
+      clock,
+      heard,
+      faulted = faulted,
+      lent = lent,
+      stepFile = Some(s"$dir/state-$target/step"),
+    ))
+
+// An engine whose lines name the host `name`.
+private engineNamed(
+    name: string,
+    t: Transport,
+    pending: string,
+    clock: Clock,
+    heard: Buffer[string],
+    others: Option[Others] = None,
+    faulted: Option[string] = None,
+    lent: Vector[Pending] = [],
+    stepFile: Option[string] = None,
+) -> Engine = Engine(
+  t,
+  testContext(),
+  pending,
+  k -> builtinProvider(k),
+  listener = (n, a, o) -> heard += progressLine(name, n, a, o),
+  onRetry = r -> heard += retryLine(name, r),
+  onReconnect = () -> heard += reconnectedLine(name),
+  clock = clock,
+  onSection = (b, word, why) -> heard += sectionLine(name, b, word, why),
+  others = others,
+  faulted = faulted,
+  lent = lent,
+  stepFile = stepFile,
+)
+
+data AloneRun(plan: Plan, applied: Applied, heard: string, pauses: int, turns: Turns)
+
+private val here: (string, int) -> Result[Transport, TransportError] =
+  (_, _) -> Ok(LocalTransport())
+
+private val hereToo: (string) -> Transport = _ -> LocalTransport()
+
+// The role `body`, `/T` in it written for `dir`, applied to web1, its targets lb1 and lb2 reached by
+// `reach`, and by `look` while it is planned. The text answered has `/T` for `dir` again.
+aloneRun(
+    dir: string,
+    body: Vector[string],
+    reach: (string, int) -> Result[Transport, TransportError] = here,
+    part: Selection = Selection(),
+    look: (string) -> Transport = hereToo,
+) -> AloneRun
+  val lines = ["role r()"]
+    ++ body.map(l -> "  " + l.replace("/T", dir))
+    ++ [
+      "",
+      "group lb",
+      "  host lb1 at \"203.0.113.10\"",
+      "  host lb2 at \"203.0.113.12\"",
+      "group web",
+      "  host web1 at \"203.0.113.11\"",
+      "",
+      "apply web -> r()",
+    ]
+  val p = projectOf([("main.fettle", src(lines))])
+  assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
+  val e = evaluate(p.files, "web1", targetFacts(), x -> p.read(x), p.templates)
+  assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
+  val clock = FakeClock()
+  val heard = Buffer[string]()
+  val others = Alone(dir, reach, look, clock, heard)
+  val engine = engineNamed(
+    "web1",
+    LocalTransport(),
+    s"$dir/state-web1/pending",
+    clock,
+    heard,
+    others = Some(others),
+  )
+  val plan = engine.plan("web1", targetFacts(), e.graph, part).ok.get
+  val a = engine.apply(plan)
+  AloneRun(plan, a, heard.mkString("").replace(dir, "/T"), clock.pauses.length, others.shared)
+
+// The words of the log of `dir`, in one line.
+private loggedIn(dir: string) -> string = fs.readText(s"$dir/log").getOrElse("").lines.mkString(" ")
+
+// The pending record `file` of `dir`, empty where there is none.
+pendingAt(dir: string, file: string) -> string =
+  fs.readText(s"$dir/$file").getOrElse("").trim
+
+// A command `name` that logs its name and then runs `then_`, each time.
+private logs(indent: string, name: string, then_: string = "true") -> Vector[string] = [
+  s"${indent}command \"$name\"",
+  s"$indent  run = sh\"echo $name >>/T/log; $then_\"",
+  s"$indent  always = true",
+]
+
+private confFile(indent: string) -> Vector[string] = [
+  s"${indent}file \"/T/conf\"",
+  s"$indent  content = \"new\"",
+]
+
+@test("at: a connection to the target lost in a block is made again, and counts for the declarer")
+atLostAndBack()
+  // The step is found done, or run again: a try either way.
+  for ran in [true, false]
+    val dir = scratchDir("at-cut")
+    val r = aloneRun(
+      dir,
+      ["at lb1"].toVector ++ confFile("  ") ++ logs("", "after"),
+      (_, _) -> Ok(Cuts(["/conf"], ran)),
+    )
+    assertEq((textAt(s"$dir/conf"), loggedIn(dir)), ("new", "after"))
+    assertEq((r.applied.changed, r.applied.failed), (2, 0))
+    assertEq((r.applied.reconnected, r.applied.retried), (1, 1))
+    assert(
+      r.heard.contains("web1 at lb1  retry   the connection was lost; connected again"),
+      r.heard,
+    )
+    assert(not r.heard.contains("web1  retry"), r.heard)
+    assert(showRunApplied([Ok(r.applied)], 0).contains("reconnected 1"))
+    _ = fs.removeDirAll(dir)
+
+@test("at: a connection lost in a block of a section counts once")
+atLostInSection()
+  val dir = scratchDir("at-cut-section")
+  val r = aloneRun(
+    dir,
+    ["try"].toVector ++ logs("  ", "bad", "exit 1") ++ ["rescue", "  at lb1"] ++ confFile("    "),
+    (_, _) -> Ok(Cuts(["/conf"], false)),
+  )
+  assertEq(textAt(s"$dir/conf"), "new")
+  assertEq((r.applied.failed, r.applied.reconnected, r.applied.retried), (1, 1, 1))
+  _ = fs.removeDirAll(dir)
+
+// What a program does around a block that goes wrong at lb1: its own rescue, and an `always` there.
+private around(broken: Vector[string]) -> Vector[string] = ["try", "  at lb1"].toVector ++ broken
+  ++ ["rescue"] ++ logs("  ", "undo") ++ ["always", "  at lb1"] ++ logs("    ", "off")
+  ++ logs("", "next")
+
+@test("at: a target lost for good fails the block and stops the declarer, whose own connection holds")
+atLostForGood()
+  val dir = scratchDir("at-gone")
+  val r = aloneRun(
+    dir,
+    around(confFile("    ")),
+    // The block begins the `try`, so it is planned once more, over a second connection.
+    (_, n) -> if n <= 2 then Ok(Cuts(["/conf"], false, false)) else Err(
+      TransportError("unreachable: no route to host", Unreachable)
+    ),
+  )
+  // The rescue is web1's own, so it runs; the target's part of `always` stays owed.
+  assertEq(loggedIn(dir), "undo")
+  assertEq((r.applied.severed, r.applied.failed), (false, 2))
+  assert(pendingAt(dir, "state-web1/pending").contains("\"always\""))
+  val text = showRunApplied([Ok(r.applied)], 0)
+  assert(text.contains("failed: web1 at lb1 file"), text)
+  assert(text.contains("the connection could not be made again: no route to host"), text)
+  assert(text.contains("): unreachable: no route to host"), text)
+  // Six tries in the block, and six for the one after it.
+  assertEq(r.pauses, 12)
+  assertEq(r.turns.lost("lb1"), true)
+  _ = aloneRun(dir, around(confFile("    ")))
+  assertEq((textAt(s"$dir/conf"), loggedIn(dir)), ("new", "undo off next"))
+  assertEq(pendingAt(dir, "state-web1/pending"), "")
+  _ = fs.removeDirAll(dir)
+
+@test("at: a target away when its block's turn comes is connected to again; a refusal is not")
+atAwayAtTurn()
+  val dir = scratchDir("at-away")
+  val body = ["at lb1"].toVector ++ logs("  ", "back")
+  val r = aloneRun(
+    dir,
+    body,
+    (_, n) -> if n <= 2 then Err(TransportError("unreachable: refused", Unreachable))
+      else Ok(LocalTransport()),
+  )
+  assertEq((loggedIn(dir), r.pauses, r.applied.reconnected), ("back", 2, 1))
+  assert(r.heard.contains("web1 at lb1  retry   the connection was lost; connected again"), r.heard)
+  assertEq(r.turns.lost("lb1"), false)
+  _ = fs.removeDirAll(dir)
+  val no = scratchDir("at-refused")
+  val q = aloneRun(
+    no,
+    body ++ ["at lb1"] ++ logs("  ", "more"),
+    (_, _) -> Err(TransportError("its host key is not trusted: changed", HostKeyRefused)),
+  )
+  assertEq((loggedIn(no), q.pauses, q.applied.failed, q.applied.skipped), ("", 0, 1, 1))
+  _ = fs.removeDirAll(no)
+
+@test("at: once a target stayed away for all the tries, the blocks after it try once")
+atAwayOnce()
+  val dir = scratchDir("at-away-once")
+  val r = aloneRun(
+    dir,
+    ["try", "  at lb1"].toVector
+      ++ logs("    ", "a")
+      ++ [
+        "rescue",
+        "  at lb1",
+      ]
+      ++ logs("    ", "b")
+      ++ ["always", "  at lb2"]
+      ++ logs("    ", "c"),
+    (target, _) -> if target
+        == "lb1" then Err(TransportError("unreachable: no route to host", Unreachable))
+      else Ok(LocalTransport()),
+  )
+  assertEq((r.pauses, loggedIn(dir)), (6, "c"))
+  _ = fs.removeDirAll(dir)
+
+@test("at: a step that hangs at the target ends the block and the declarer's part, not its sections")
+atHung()
+  val dir = scratchDir("at-hung")
+  val hung = logs("    ", "hang", "sleep 30") ++ ["      timeout = 1s"]
+  val r = aloneRun(dir, around(hung))
+  assertEq(loggedIn(dir), "hang undo off")
+  assertEq(r.applied.failed, 1)
+  val text = showRunApplied([Ok(r.applied)], 0)
+  assert(
+    text.contains("timed out: web1 at lb1 command hang (main.fettle:4:7): it ran longer than its timeout, 1s"),
+    text,
+  )
+  // Whoever goes on at lb1 connects again first.
+  assertEq(r.turns.seen("lb1").1, 1)
+  _ = fs.removeDirAll(dir)
+
+@test("at: a failure that passes is tried again at the target, and counts for the declarer")
+atPasses()
+  val dir = pollHost("at-passes")
+  _ = fs.writeText(s"$dir/bin/curl", passingCurl)
+  _ = fs.writeText(s"$dir/fails", "2\n")
+  val r = aloneRun(
+    dir,
+    [
+      "at lb1",
+      "  download \"/T/app\"",
+      "    url = \"https://app.example.com/app\"",
+      "    sha256 = \"98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4\"",
+    ],
+    (_, _) -> Ok(StubTransport(dir)),
+  )
+  assertEq((r.applied.failed, r.applied.retried, r.applied.reconnected), (0, 2, 0))
+  assert(r.heard.contains("web1 at lb1  retry   download /T/app: the server answered 503"), r.heard)
+  _ = fs.removeDirAll(dir)
+
+@test("at: a block's step is named in the target's own state, where the next holder looks for it")
+atStepFile()
+  val dir = scratchDir("at-step")
+  _ = fs.createDirAll(s"$dir/state-lb1/pending-for")
+  _ = aloneRun(
+    dir,
+    ["at lb1"].toVector ++ logs("  ", "a", "cp /T/state-lb1/step /T/seen"),
+  )
+  assert(fs.exists(s"$dir/seen"))
+  assertEq(fs.exists(s"$dir/state-lb1/pending-for/step"), false)
+  _ = fs.removeDirAll(dir)
+
+// This machine, over a connection that can be made again, counting how often it was.
+private class Renewing(): Transport
+  private val inner = LocalTransport()
+  var renewed = 0
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
+    inner.run(script, input)
+  override close() -> Result[unit, TransportError] = inner.close()
+  override renewable -> bool = true
+
+  override renew() -> Result[unit, TransportError]
+    renewed += 1
+    Ok(())
+
+@test("at: a host changed by blocks since its plan is probed again, and one they unsettled renews")
+atSinceThePlan()
+  for (unsettled, times) in [(false, 0), (true, 1)]
+    val dir = scratchDir("at-since")
+    _ = fs.writeText(s"$dir/conf", "new")
+    val heard = Buffer[string]()
+    val others = Alone(dir, here, hereToo, FakeClock(), heard)
+    val t = Renewing()
+    val e =
+      engineNamed("lb1", t, s"$dir/state-lb1/pending", FakeClock(), heard, others = Some(others))
+    val conf = resourceOf("file", s"$dir/conf", [("content", StrV("new"))])
+    val p = e.plan("lb1", targetFacts(), graphOf([conf])).ok.get
+    assertEq(p.hasWork, false)
+    // A block of another host has been at work before lb1's own turn.
+    _ = fs.writeText(s"$dir/conf", "theirs")
+    others.shared.changed("lb1", unsettled)
+    val a = e.apply(p)
+    assertEq((a.changed, textAt(s"$dir/conf"), t.renewed), (1, "new", times))
+    _ = fs.removeDirAll(dir)
+
+@test("turns: a block that unsettles a host leaves its lock to whoever comes next")
+turnsUnsettled()
+  val t = Turns()
+  t.setLocked("lb1", true)
+  t.changed("lb1", false)
+  assertEq((t.locked("lb1"), t.seen("lb1")), (true, (1, 0)))
+  t.changed("lb1", true)
+  assertEq((t.locked("lb1"), t.seen("lb1")), (false, (2, 1)))
+
+// The drain of decision 339's example, in commands and files of the scratch directory.
+private val drained: Vector[string] = [
+  "before",
+  "  at lb1",
+  "    command \"take ${host.name} out\"",
+  "      run = sh\"touch /T/out\"",
+  "      creates = \"/T/out\"",
+  "try",
+  "  val app = file \"/T/app\"",
+  "    content = \"v2\\n\"",
+  "  command \"restart the app\"",
+  "    run = sh\"echo restarted >>/T/log\"",
+  "    on app -> run",
+  "  at lb1",
+  "    file \"/T/pool\"",
+  "      content = \"${host.name}\\n\"",
+  "    command \"put ${host.name} back\"",
+  "      run = sh\"PUT\"",
+  "      unless = sh\"test ! -e /T/out\"",
+  "rescue",
+  "  command \"say that it is out\"",
+  "    run = sh\"echo out >>/T/log\"",
+]
+
+// Each of `texts` against `tests/golden/at/<name>`. Those that are missing are written, and the test
+// fails, so a new one is reviewed before it is trusted.
+private atGolden(texts: Vector[(string, string)])
+  val missing = Buffer[string]()
+  for (name, text) in texts
+    val file = s"tests/golden/at/$name"
+    fs.readText(file) match
+      Ok(expected) -> assertEq(text, expected)
+      Err(_) ->
+        _ = fs.createDirAll("tests/golden/at")
+        _ = fs.writeText(file, text)
+        missing += file
+  assertEq(missing.toVector, [], "golden files that were missing are written: review them")
+
+@test("at: the exact text of a plan and an apply with blocks, one that ends well and one that fails")
+atGoldenText()
+  val texts = Buffer[(string, string)]()
+  for (name, put) in [("well", "rm /T/out"), ("fails", "echo no such server >&2; exit 4")]
+    val dir = scratchDir("at-golden")
+    val r = aloneRun(dir, drained.map(l -> l.replace("PUT", put)))
+    texts += (s"$name-plan.txt", showRunPlan([Ok(r.plan)]).replace(dir, "/T"))
+    val ending = showRunApplied([Ok(r.applied)], 3).replace(dir, "/T")
+    texts += (s"$name-apply.txt", r.heard + "\n" + ending)
+    _ = fs.removeDirAll(dir)
+  atGolden(texts.toVector)
+
+@test("at: the exact text of an apply whose target loses its connection, and never comes back")
+atGoldenLost()
+  val body = ["at lb1"].toVector ++ confFile("  ") ++ logs("", "after")
+  val texts = Buffer[(string, string)]()
+  for (name, back) in [("lost", true), ("gone", false)]
+    val dir = scratchDir("at-golden-lost")
+    val r = aloneRun(dir, body, (_, _) -> Ok(Cuts(["/conf"], false, back)))
+    val ending = showRunApplied([Ok(r.applied)], 3).replace(dir, "/T")
+    texts += (s"$name-apply.txt", r.heard + "\n" + ending)
+    _ = fs.removeDirAll(dir)
+  atGolden(texts.toVector)
+
+@test("at: --only and --skip choose in a block as outside it, and what is left out keeps its action")
+atPart()
+  val terms = (v: string) -> termsOf(v).getOrElse([])
+  val body = logs("", "own")
+    ++ [
+      "val app = file \"/T/app\"",
+      "  content = \"v2\"",
+      "at lb1",
+    ]
+    ++ logs("  ", "one")
+    ++ logs("  ", "two")
+    ++ [
+      "  command \"three\"",
+      "    run = sh\"echo three >>/T/log\"",
+      "    on app -> run",
+    ]
+  for (part, ran) in [
+    (Selection(terms("command one"), []), "one"),
+    (Selection([], terms("command one")), "own two three"),
+    (Selection(terms("command own"), []), "own"),
+    (Selection([], ["one", "two", "three"].flatMap(n -> terms(s"command $n")).toVector), "own"),
+  ]
+    val dir = scratchDir("at-part")
+    val r = aloneRun(dir, body, part = part)
+    assertEq((ran, loggedIn(dir), r.applied.failed), (ran, ran, 0))
+    // An action the change called for at lb1 and the part leaves out is owed, and the whole pays it.
+    val owes = fs.exists(s"$dir/app") and not ran.contains("three")
+    assertEq((ran, pendingAt(dir, "state-web1/pending").contains("three")), (ran, owes))
+    if owes
+      _ = aloneRun(dir, body)
+      assertEq(loggedIn(dir), "own own one two three")
+      assertEq(pendingAt(dir, "state-web1/pending"), "")
+    _ = fs.removeDirAll(dir)
+
+@test("at: with --local a block at this machine is done, and one at another host is refused, naming it")
+atLocal()
+  val dir = scratchDir("at-local")
+  val writes = (target: string) -> fs.writeText(
+    s"$dir/main.fettle",
+    src([
+      "role r()",
+      s"  file \"$dir/one\"",
+      "    content = \"1\"",
+      s"  at $target",
+      s"    file \"$dir/two\"",
+      "      content = \"2\"",
+      "",
+      "group it",
+      "  host lb1 at \"203.0.113.10\"",
+      "  host web1 at \"203.0.113.11\"",
+      "",
+      "apply web1 -> r()",
+    ]),
+  )
+  val args: Vector[string] = ["--local", "--host", "web1", dir]
+  _ = writes("localhost")
+  // The machine is under one lock for the whole run, which the block does not wait for.
+  assertEq(applyCommand(["--yes", "--host-timeout", "20s"].toVector ++ args), 0)
+  assertEq((textAt(s"$dir/one"), textAt(s"$dir/two")), ("1", "2"))
+  assertEq(planCommand(args), 0)
+  for f in ["one", "two"]
+    _ = fs.remove(s"$dir/$f")
+  _ = writes("lb1")
+  assertEq(planCommand(args), 1)
+  assertEq(applyCommand(["--yes"].toVector ++ args), 1)
+  assertEq((fs.exists(s"$dir/one"), fs.exists(s"$dir/two")), (false, false))
+  _ = fs.removeDirAll(dir)

@@ -26,10 +26,10 @@ import dev.avinlang.fettle.kinds.{
 import dev.avinlang.fettle.localfile.{Lack, TreeEntry, walkTree}
 
 import dev.avinlang.fettle.graph.{
-  After, BoolV, CommandV, Differs, DurationV, FunctionV, Graph, GraphBuilder, GroupV, Holds, IntV,
-  identityOf, Judged, ListV, MapV, Missing, Unwanted, ModeV, Node, NoneV, NoOwnKinds, OwnKinds,
-  ownKeyResource, PathV, RecordV, RefV, Reference, ResourceId, SecretV, SetV, SizeV, StrV, Value,
-  VariantV, Version, VersionV, compareVersions, versionError
+  actionLine, atKind, After, BoolV, Calls, CommandV, Differs, DurationV, FunctionV, Graph,
+  GraphBuilder, GroupV, Holds, IntV, identityOf, Judged, ListV, MapV, Missing, Unwanted, ModeV,
+  Node, NoneV, NoOwnKinds, OwnKinds, ownKeyResource, PathV, RecordV, RefV, Reference, ResourceId,
+  SecretV, SetV, SizeV, StrV, Value, VariantV, Version, VersionV, compareVersions, versionError
 }
 
 import dev.avinlang.fettle.project.{linkOut}
@@ -43,7 +43,7 @@ import dev.avinlang.fettle.syntax.{
   ResourceDecl, ResourceS, RoleD, RoleDecl, Scopes, Section, ShE, SizeE, SourceFile, Span, Stmt,
   StrE, StrPart, Template, TextP, TryS, TupleE, TupleOfT, TupleP, TypeExpr, UnaryE, ValD, ValDecl,
   ValS, Variant, VariantP, WildP, WithE, ValE, lambdaNames, mentions, patternNames, qualified,
-  ProgramKinds, ProgramTypes, shellHoles
+  ProgramKinds, ProgramTypes, shellHoles, AtS
 }
 
 // The evaluator: a checked program, the inventory in it and one host's facts, into that host's
@@ -53,17 +53,55 @@ import dev.avinlang.fettle.syntax.{
 // What evaluating for one host gave: the graph, every error (evaluation's and the graph's), and the
 // kinds the program declares, which applying the graph asks.
 // `unread` lists the paths `host.file(…)` asked for that the facts given do not hold, each once, in
-// the order asked (decision 302): a run reads them from the host and evaluates again.
+// the order asked (decision 302): a run reads them from the host and evaluates again. `wanted` lists
+// what it asked for of the targets of `at` blocks that `targets` does not hold: each target, with the
+// path read there, or with the empty path for its facts. `there` answers the program's kinds as the
+// resources of a block at the target given ask them, `host` being that target.
 data Evaluated(
     graph: Graph,
     diagnostics: Vector[Diagnostic],
     kinds: OwnKinds = NoOwnKinds,
     unread: Vector[string] = [],
+    wanted: Vector[(string, string)] = [],
+    there: (string) -> OwnKinds = _ -> NoOwnKinds,
 )
 
 // A trigger, of `action` on the resource at `target` and written at `span`, that names a value bound
 // after it: the resources its sources name so far, and the names not yet bound.
-data LaterOn(found: List[ResourceId], names: List[string], target: int, action: string, span: Span)
+// `at` is the place in `Evaluator.graphs` of the graph `target` is in, 0 for the host's own.
+data LaterOn(
+    found: List[Ref],
+    names: List[string],
+    target: int,
+    action: string,
+    span: Span,
+    at: int = 0,
+)
+
+// A resource as a value names it: its identity, and the graph it is in, as `LaterOn.at`.
+data Ref(id: ResourceId, at: int)
+
+// An `at` block: the place of its graph, the host it is for, the place of the graph it stands in, the
+// host's own or a section's, and the index of its node there.
+private data Block(at: int, target: string, home: int, node: int)
+
+// The kinds a program declares, as the resources of an `at` block at `target` ask them: `host` in
+// their bodies is that target.
+private class KindsThere(e: Evaluator, target: string): OwnKinds
+  override declares(kind: string) -> bool = e.declares(kind)
+  override offers(kind: string, name: string) -> bool = e.offers(kind, name)
+  override probe(node: Node) -> Result[Value, string] = e.on(target, () -> e.probe(node))
+
+  override judge(node: Node, stdout: string, stderr: string, exit: int) -> Result[Judged, string] =
+    e.on(target, () -> e.judge(node, stdout, stderr, exit))
+
+  override action(node: Node, name: string) -> Result[Value, string] =
+    e.on(target, () -> e.action(node, name))
+
+  override makes(node: Node) -> Result[Option[Vector[string]], string] =
+    e.on(target, () -> e.makes(node))
+
+  override needs(node: Node) -> Result[Vector[string], string] = e.on(target, () -> e.needs(node))
 
 // Evaluates `files` for the host `hostName` of the inventory, with `facts`; `readLocal` reads a file
 // next to the program for `local(…)`; `vaults` what a vault holds, by its path relative to the project,
@@ -74,7 +112,9 @@ data LaterOn(found: List[ResourceId], names: List[string], target: int, action: 
 // or a directory where its second argument is true, is none to read. A relative path that `local(…)` or
 // a `source` names is the project's, or where it is written in a package, the package's; every
 // function here, and the graph's `source` fields, have it as the project knows it: `files/motd`,
-// `ufw@v1.2.0/files/motd`.
+// `ufw@v1.2.0/files/motd`. `targets` holds the facts of the targets of `at` blocks, by name, for what
+// reads them: `at lb1 as lb`, and the `host` of a role called in a block. `here` says that the host is
+// the machine fettle runs on (`--local`), so that `at localhost` is the host itself.
 evaluate(
     files: List[SourceFile],
     hostName: string,
@@ -87,9 +127,11 @@ evaluate(
     packages: List[(string, string)] = [],
     offline: bool = true,
     lack: (string, bool) -> Option[Lack] = (_, _) -> None,
+    targets: List[(string, Facts)] = [],
+    here: bool = false,
 ) -> Evaluated
   val e = Evaluator(files, readLocal, templates, vaults, listTree, packages, lack)
-  e.run(hostName, facts, login, offline)
+  e.run(hostName, facts, login, offline, targets, here)
 
 private val maxLong: long = 9223372036854775807
 
@@ -108,10 +150,29 @@ class Evaluator(
     val lack: (string, bool) -> Option[Lack] = (_, _) -> None,
 ): OwnKinds
   private val diagnostics = Buffer[Diagnostic]()
-  // The graph being built: the host's, or that of the section of a `try` being evaluated, `around`
-  // being those it stands in, whose resources its values may still read.
-  private var builder = GraphBuilder()
-  private var around: List[GraphBuilder] = []
+  // The graphs being built: the host's own, first, then those of the `at` blocks and of the sections of
+  // a `try`, each known by its place here.
+  private val graphs = Buffer(GraphBuilder())
+  // The graph resources are being declared in, and the place of it.
+  private var builder = graphs(0)
+  private var at = 0
+  // The graph of the host itself they belong to: the same one, or in an `at` block that around it.
+  private var home = 0
+  // The graphs around the section of a `try` being evaluated, innermost first, whose resources its
+  // values may still read.
+  private var around: List[int] = []
+  private val blocks = Buffer[Block]()
+  // Whether an `at` block is being run, one at the host itself too.
+  private var inAt = false
+  // The host the `at` block being run is for, where that is another one.
+  private var atTarget: Option[string] = None
+  // The host evaluated for, and whether it is the machine fettle runs on.
+  private var thisHost = ""
+  private var onThisMachine = false
+  private val targetFacts = Table[string, Facts]()
+  private val wanted = Buffer[(string, string)]()
+  // Each target's `host`, made once.
+  private val targetValues = Table[string, Value]()
   // The roles, functions and values the program declares, by their qualified names (`ufw.allow`), as
   // two modules may each declare one of the same name.
   private val scopes = Scopes(files, templates)
@@ -131,12 +192,13 @@ class Evaluator(
   private var steps = 0
   // What `host.file(…)` reads: the files the facts hold, by path, and those they lack (decision 302).
   // Offline (`readsHost` false), a path the facts lack is E0420; a run reads it and evaluates again.
-  private val hostFiles = Table[string, FileRead]()
+  // An `at` block's target has its own, under its name; the host's are under the empty one.
+  private val hostFiles = Table[(string, string), FileRead]()
   private val unread = Buffer[string]()
   private var readsHost = false
   private var hostValue: Value = NoneV
   // The resources a field's expression read through references, to order after them.
-  private val touched = Buffer[ResourceId]()
+  private val touched = Buffer[Ref]()
   // The resources the role being called has declared, for `after` and `val g = role(…)`.
   private var made = Buffer[ResourceId]()
   // The user of the `as` around the statement being run, empty outside one: a role called inside an
@@ -155,10 +217,18 @@ class Evaluator(
       facts: Facts,
       login: Option[string] = None,
       offline: bool = true,
+      targets: List[(string, Facts)] = [],
+      here: bool = false,
   ) -> Evaluated
     declare()
+    thisHost = hostName
+    onThisMachine = here
     for r in facts.files
-      hostFiles(r.path) = r
+      hostFiles(("", r.path)) = r
+    for (t, f) in targets
+      targetFacts(t) = f
+      for r in f.files
+        hostFiles((t, r.path)) = r
     readsHost = not offline
     val memberships = groups.filter(g -> g.hosts.exists(h -> h.name == hostName))
     if memberships.isEmpty
@@ -185,10 +255,15 @@ class Evaluator(
               for c in a.calls
                 callStatement(c, env, "")
           _ -> ()
-    if not stopped then builder.expandTrees(listTree)
-    val g = builder.finish()
-    diagnostics ++= builder.diagnostics
-    Evaluated(g, diagnostics.toVector, self, unread.toVector)
+    val g = finished(0)
+    Evaluated(
+      g,
+      diagnostics.toVector,
+      self,
+      unread.toVector,
+      wanted.toVector,
+      t -> KindsThere(self, t),
+    )
 
   // --- The kinds the program declares, as applying asks them ----------------------------------
 
@@ -443,6 +518,16 @@ class Evaluator(
         )),
       )
       None -> RecordV("", [])
+    hostRecord(name, expr(h.address, []), vars, facts, login)
+
+  // The host value of `name`, reached at `address`, with the facts `facts`.
+  private hostRecord(
+      name: string,
+      address: Value,
+      vars: Value,
+      facts: Facts,
+      login: string,
+  ) -> Value
     val version: Value = facts.distro match
       "Debian" | "Fedora" | "Rhel" -> IntV(facts.version.toLongOption.getOrElse(0))
       _ -> StrV(facts.version)
@@ -454,7 +539,7 @@ class Evaluator(
       "Host",
       [
         ("name", StrV(name)),
-        ("address", expr(h.address, [])),
+        ("address", address),
         ("vars", vars),
         ("os", VariantV("Os", facts.os, [])),
         ("distro", distro),
@@ -526,12 +611,15 @@ class Evaluator(
   // `host.file(p)`: the `HostFile` the facts hold for the path, made absolute and normal (decision
   // 302). A path they lack is noted as unread, and offline is E0420; a path the login may not look
   // at is E0421; a secret is E0422, since the path would travel on the read's command line.
-  private hostFile(p: Value, s: Span) -> Value
+  private hostFile(host: Value, p: Value, s: Span) -> Value
     if p is SecretV(_, _)
       error("E0422", "`host.file` takes a path, not a secret", s, "secret path")
       return NoneV
     val path = normalAbsolute(text(p))
-    hostFiles.get(path) match
+    // A host named as a target is the declaring host only where the value is its own.
+    val named = text(fieldOf(host, "name", s))
+    val of = if named == thisHost then "" else named
+    hostFiles.get((of, path)) match
       Some(r) if r.state == "denied" ->
         error(
           "E0421",
@@ -542,7 +630,8 @@ class Evaluator(
         NoneV
       Some(r) -> fileValue(r)
       None ->
-        if not unread.contains(path) then unread += path
+        if of.nonEmpty then want(of, path)
+        else if not unread.contains(path) then unread += path
         if not readsHost
           error(
             "E0420",
@@ -636,7 +725,11 @@ class Evaluator(
           val bound = bindArgs(r.params, args, env)
           val callers = calling
           calling = callers ++ [q]
-          block(r.body, bound, user)
+          // A role called in an `at` block is applied to its target.
+          val declaring = hostValue
+          atTarget.foreach(x -> hostValue = targetHost(x, s))
+          if not stopped then block(r.body, bound, user)
+          hostValue = declaring
           calling = callers)
       None ->
         error("E0311", s"there is no role `$n`", s)
@@ -719,15 +812,14 @@ class Evaluator(
       if stopped then break
       env = stmt(s, env, user)
     for o in laterOns.remove(laterOns.length - 1)
-      val bound = Buffer[ResourceId]()
+      val bound = Buffer[Ref]()
       for n in o.names
         env.find((k, _) -> k == n) match
           Some((_, v)) -> bound ++= refsOf(v)
           None -> ()
       val left = o.names.filter(n -> not env.exists((k, _) -> k == n))
       val found = o.found ++ bound.toList
-      if left.isEmpty
-        builder.trigger(found.flatMap(x -> builder.find(x).toList), o.target, o.action, o.span)
+      if left.isEmpty then wire(found, o.at, o.target, o.action, o.span)
       else if not laterOns.isEmpty then laterOns.last += o with {found = found, names = left}
     acting = before
 
@@ -740,16 +832,48 @@ class Evaluator(
       action: string,
       span: Span,
   )
-    val now = Buffer[ResourceId]()
+    val now = Buffer[Ref]()
     val later = Buffer[string]()
     for x in sources
       x match
         NameE(n, ns) if not laterOns.isEmpty and not visible(n, ns, env) -> later += n
         _ -> now ++= refsOf(expr(x, env))
     inSection(now.toList, "on", span)
-    if later.isEmpty
-      builder.trigger(now.toList.flatMap(x -> builder.find(x).toList), target, action, span)
-    else laterOns.last += LaterOn(now.toList, later.toList, target, action, span)
+    if later.isEmpty then wire(now.toList, at, target, action, span)
+    else laterOns.last += LaterOn(now.toList, later.toList, target, action, span, at)
+
+  // Makes the trigger of `action` on the resource at `target` of the graph `at` from the resources
+  // `sources`. In an `at` block a source of the declaring host's is a trigger of the block there, whose
+  // action names the resource's (`actionLine`), and comes before the block (decision 342).
+  private wire(sources: List[Ref], at: int, target: int, action: string, span: Span)
+    val b = graphs(at)
+    val inside = blocks.find(k -> k.at == at)
+    val near =
+      sources.filter(r -> inside.forall(k -> r.at != k.home)).flatMap(r -> found(r, at).toList)
+    val far = inside.toList.flatMap(k ->
+      sources.filter(r -> r.at == k.home).flatMap(r -> graphs(k.home).find(r.id).toList))
+    if far.isEmpty or not near.isEmpty then b.trigger(near, target, action, span)
+    if far.isEmpty then return
+    val (own, node) = (graphs(inside.get.home), inside.get.node)
+    if far.contains(node)
+      error(
+        "E0405",
+        "an `at` block triggers an action of its own as a whole",
+        span,
+        "a trigger on itself",
+      )
+      return
+    own.trigger(far, node, actionLine(b.nodeAt(target).id, action), span)
+    for f in far
+      own.order(f, node, Calls, span)
+
+  // The resources of `refs` that are in the graph being built: one of another host orders nothing.
+  private placed(refs: List[Ref]) -> List[int] = refs.flatMap(r -> found(r, at).toList)
+
+  // The index in the graph `at` of the resource `r` names. A section of a `try` may declare again what
+  // is declared around it, and then a name of that one stands for the section's own.
+  private found(r: Ref, at: int) -> Option[int] =
+    if r.at == at or around.contains(r.at) then graphs(at).find(r.id) else None
 
   // Whether the name `n`, written at `at`, has a value in `env`, as `name` finds it.
   private visible(n: string, at: Span, env: List[(string, Value)]) -> bool =
@@ -762,7 +886,7 @@ class Evaluator(
   private stmt(s: Stmt, env: List[(string, Value)], user: string) -> List[(string, Value)] = s match
     ResourceS(r, name, _) ->
       val id = resource(r, env, user)
-      if name.isEmpty then env else (name, RefV(id)) :: env
+      if name.isEmpty then env else (name, RefV(id, at)) :: env
     ValS(p, t, value, sp) ->
       val v = declaredAs(expr(value, env), t)
       matchPattern(p, v) match
@@ -774,14 +898,10 @@ class Evaluator(
       val ids = callStatement(call, env, user)
       for a in after
         inSection(refsOf(expr(a, env)), "after", sp)
-        for target in refsOf(expr(a, env))
-          builder.find(target) match
-            Some(from) -> for id in ids
-              builder.find(id) match
-                Some(to) -> builder.order(from, to, After, sp)
-                None -> ()
-            None -> ()
-      if name.isEmpty then env else (name, GroupV(ids)) :: env
+        for from in placed(refsOf(expr(a, env)))
+          for id in ids
+            builder.find(id).foreach(to -> builder.order(from, to, After, sp))
+      if name.isEmpty then env else (name, GroupV(ids, at)) :: env
     IfS(c, t, e, _) ->
       if truth(expr(c, env)) then block(t, env, user) else block(e, env, user)
       env
@@ -811,13 +931,21 @@ class Evaluator(
     OnceS(body, name, sp) ->
       if not around.isEmpty then error("E0495", sectionOnce, sp, "a `once` block in a section")
       val ids = onceBlock(body, env, user, sp)
-      if name.isEmpty then env else (name, GroupV(ids)) :: env
+      if name.isEmpty then env else (name, GroupV(ids, at)) :: env
+    AtS(target, alias, body, name, sp) ->
+      if inAt
+        nestedInAt("at", sp)
+        return env
+      val ids = Buffer[ResourceId]()
+      for t in targetsOf(target, env)
+        if not stopped then ids ++= atBlock(t, alias, body, env, user, sp)
+      if name.isEmpty then env else (name, GroupV(ids.toList, at)) :: env
     GroupS(p, of, _) ->
       val ids = declaredBy(() ->
         stmt(of, env, user)
         ())
       p match
-        BindP(n, _) -> (n, GroupV(ids)) :: env
+        BindP(n, _) -> (n, GroupV(ids, at)) :: env
         _ -> env
     TryS(sections, sp) ->
       if not around.isEmpty then error("E0494", nestedTry, sp, "a `try` in a section")
@@ -826,9 +954,9 @@ class Evaluator(
       // The sections stand in the order they run, but `try` declares what the others go around.
       for s in sections
         if s.word == "try" then block(s.body, env, user)
-      val graphs = ["before", "rescue", "always"].map(w -> sections.find(s -> s.word == w).map(s ->
+      val sides = ["before", "rescue", "always"].map(w -> sections.find(s -> s.word == w).map(s ->
         section(s, env, user)).getOrElse(Graph([], [], [])))
-      builder.closeTry(graphs(0), graphs(1), graphs(2))
+      builder.closeTry(sides(0), sides(1), sides(2))
       env
     AssertS(c, message, sp) ->
       // A condition or a message that stops on its own (`fail`, an overflow) has reported already.
@@ -847,11 +975,162 @@ class Evaluator(
       user: string,
       span: Span,
   ) -> List[ResourceId]
+    if inAt
+      nestedInAt("once", span)
+      return []
     val around = once
     if once.isEmpty then once = span.place
+    val mine = fenced(body, env, user, span)
+    once = around
+    mine
+
+  // Reports the block `word`, which a role called in an `at` block holds (decision 340).
+  private nestedInAt(word: string, span: Span) = error(
+    "E0473",
+    s"a role called in an `at` block holds ${if word == "at" then "an `at`" else "a `once`"} block, and blocks at a host do not nest",
+    span,
+    "reached from an `at` block",
+  )
+
+  // The hosts the target of an `at` block names, in the inventory's order (decision 340).
+  private targetsOf(target: Expr, env: List[(string, Value)]) -> List[string]
+    val name = target match
+      NameE(n, ns) if not env.exists((k, _) -> k == n) and valAt(n, ns).isEmpty -> n
+      _ -> text(expr(target, env))
+    if stopped then return []
+    if groups.exists(g -> g.hosts.exists(h -> h.name == name)) or name == "localhost"
+      return [name]
+    val hosts = groups.toList.filter(g ->
+      g.name == name or name == "all").flatMap(g -> g.hosts.map(h -> h.name)).distinct
+    if hosts.isEmpty and name != "all" and not groups.exists(g -> g.name == name)
+      error("E0472", s"the inventory has no host or group `$name`", target.extent, "unknown host")
+    hosts
+
+  // Runs the `at` block written at `span` for the host `target`; answers what stands for it in the
+  // graph around it. One at the declaring host is a barrier of the host's own resources; in a `once`
+  // block it is a block of that host all the same, so that every host of the run knows it by one name.
+  private atBlock(
+      target: string,
+      alias: string,
+      body: List[Stmt],
+      env: List[(string, Value)],
+      user: string,
+      span: Span,
+  ) -> List[ResourceId]
+    val onMe = target == thisHost
+      or onThisMachine and target == "localhost" and not groups.exists(g ->
+        g.hosts.exists(h -> h.name == target))
+    val inline = onMe and (once.isEmpty or onThisMachine)
+    val named = if alias.isEmpty then env else (
+      alias,
+      if onMe then hostValue else targetHost(target, span),
+    )
+      :: env
+    if stopped then return []
+    inAt = true
+    if inline
+      val mine = fenced(body, named, user, span)
+      inAt = false
+      return mine
+    // Blocks at one target are told apart by their order, those of a `once` block within it.
+    val before = blocks.count(b ->
+      b.home == home and b.target == target and builder.nodeAt(b.node).once == once)
+    val key = Buffer[string]()
+    if not once.isEmpty then key += once
+    // One in a section is told apart from those around the section, which are other steps.
+    if home > 0 then key += s"in $home"
+    if before > 0 then key += s"#${before + 1}"
+    val id = ResourceId(
+      atKind,
+      target,
+      if key.isEmpty then None else Some(key.mkString(" ")),
+      if before > 0 then Some(s"#${before + 1}") else Some(""),
+    )
+    val own = builder
+    val node = own.add(Node(id, [], span, user, calls = [calling], once = once))
+    val (outer, outerOnce) = (made, once)
+    made = Buffer[ResourceId]()
+    once = ""
+    enter()
+    blocks += Block(at, target, home, node)
+    atTarget = Some(target)
+    block(body, named, user)
+    atTarget = None
+    builder = own
+    at = home
+    once = outerOnce
+    made = outer
+    made += id
+    inAt = false
+    own.barrier(node, [node], span)
+    [id]
+
+  // Starts a graph, in which what is evaluated next is declared.
+  private enter()
+    builder = GraphBuilder()
+    at = graphs.length
+    graphs += builder
+
+  // The graph at the place `at`, with those of the `at` blocks that stand in it.
+  private finished(at: int) -> Graph
+    val b = graphs(at)
+    for k in blocks
+      if k.home == at then b.fill(k.node, finished(k.at))
+    if not stopped then b.expandTrees(listTree)
+    val g = b.finish()
+    diagnostics ++= b.diagnostics
+    g
+
+  // The `host` of the target `name` of an `at` block, with no vars, as `apply all` sees one. Where its
+  // facts are not given it is noted as wanted and evaluation stops, to be done again with them;
+  // offline that is E0506.
+  private targetHost(name: string, span: Span) -> Value
+    if name == thisHost then return hostValue
+    targetValues.get(name) match
+      Some(v) -> return v
+      None -> ()
+    targetFacts.get(name) match
+      None ->
+        if readsHost
+          want(name, "")
+          stopped = true
+        else
+          error(
+            "E0506",
+            s"the facts of `$name` are not given, and this block at it reads them: add `--facts $name=<file>`",
+            span,
+            "at this host",
+          )
+        NoneV
+      Some(f) ->
+        val v = groups.find(g -> g.hosts.exists(h -> h.name == name)) match
+          Some(g) -> hostOf(g, name, f, f.user, true)
+          None -> hostRecord(name, StrV("localhost"), RecordV("", []), f, f.user)
+        targetValues(name) = v
+        v
+
+  private want(host: string, path: string)
+    if not wanted.contains((host, path)) then wanted += (host, path)
+
+  // Answers what `body` does with `host` the target `name`, as a resource of a block there asks its
+  // kind.
+  on[T](name: string, body: () -> T) -> T
+    val declaring = hostValue
+    if name != thisHost and targetFacts.contains(name)
+      hostValue = targetHost(name, Span("", builtinPos, builtinPos))
+    val done = body()
+    hostValue = declaring
+    done
+
+  // Runs `body`, whose resources are a barrier (decision 340); answers those it declared.
+  private fenced(
+      body: List[Stmt],
+      env: List[(string, Value)],
+      user: string,
+      span: Span,
+  ) -> List[ResourceId]
     val start = builder.count
     val mine = declaredBy(() -> block(body, env, user))
-    once = around
     builder.barrier(start, mine.flatMap(id -> builder.find(id).toList).toVector.distinct, span)
     mine
 
@@ -859,34 +1138,32 @@ class Evaluator(
   // of no `once` block: the host that runs the section applies them.
   private section(s: Section, env: List[(string, Value)], user: string) -> Graph
     val (outer, outerAround, outerOns, outerMade) = (builder, around, laterOns, made)
-    val outerOnce = once
+    val (outerOnce, outerAt, outerHome) = (once, at, home)
     once = ""
-    around = outer :: around
-    builder = GraphBuilder()
+    around = at :: around
+    enter()
+    home = at
     laterOns = Buffer[Buffer[LaterOn]]()
     made = Buffer[ResourceId]()
     block(s.body, env, user)
-    if not stopped then builder.expandTrees(listTree)
-    val g = builder.finish()
-    diagnostics ++= builder.diagnostics
+    val g = finished(at)
     builder = outer
+    at = outerAt
+    home = outerHome
     around = outerAround
     laterOns = outerOns
     made = outerMade
     once = outerOnce
-    g.nodes.find(n -> n.id.kind == "reboot").foreach(n ->
-      error("E0494", sectionReboot(s.word), n.span, "a `reboot` in a section"))
+    g.nodes.flatMap(n ->
+      n
+        :: n.block.map(b -> b.nodes.toList).getOrElse([])).find(n -> n.id.kind == "reboot").foreach(n -> error("E0494", sectionReboot(s.word), n.span, "a `reboot` in a section"))
     g
 
-  // The field `f` of the resource `id`, of the graph being built or of one around it.
-  private fieldOf(id: ResourceId, f: string) -> Option[Value] = (builder :: around).flatMap(b ->
-    b.find(id).map(i -> (b, i)).toList).headOption.flatMap((b, i) -> b.nodeAt(i).field(f))
-
-  // Reports a resource among `ids`, which `what` of a section names, that is declared outside it.
-  private inSection(ids: List[ResourceId], what: string, at: Span)
+  // Reports a resource among `refs`, which `what` of a section names, that is declared outside it.
+  private inSection(refs: List[Ref], what: string, span: Span)
     if not around.isEmpty
-      ids.find(x -> builder.find(x).isEmpty).foreach(x ->
-        error("E0493", outsideSection(what, x.shown), at, "declared outside the section"))
+      refs.find(r -> r.at != home and found(r, at).isEmpty).foreach(r ->
+        error("E0493", outsideSection(what, r.id.shown), span, "declared outside the section"))
 
   // Declares a resource: its title and fields evaluated, its references, triggers and `after`s made
   // edges. Answers its identity.
@@ -899,9 +1176,9 @@ class Evaluator(
     val titleRefs = touched.toList
     val title =
       if spec.title == PathT then normalPath(text(titleValue), r.title.extent) else text(titleValue)
-    val given = Table[string, (Value, List[ResourceId])]()
+    val given = Table[string, (Value, List[Ref])]()
     val ons = Buffer[(List[Expr], string, Span)]()
-    val afters = Buffer[(List[ResourceId], Span)]()
+    val afters = Buffer[(List[Ref], Span)]()
     for s in r.body
       s match
         FieldS(n, v, sp) ->
@@ -932,18 +1209,17 @@ class Evaluator(
     val id = identityOf(r.kind, title, fields)
     val index = builder.add(Node(id, fields, r.span, user, calls = [calling], once = once))
     made += id
-    for t in titleRefs
-      builder.find(t).foreach(from -> builder.order(from, index, Reference("title"), r.span))
+    for from in placed(titleRefs)
+      builder.order(from, index, Reference("title"), r.span)
     for f in spec.fields
-      val refs: List[ResourceId] = given.get(f.name).map((_, rs) -> rs).getOrElse([])
-      for t in refs
-        builder.find(t).foreach(from -> builder.order(from, index, Reference(f.name), r.span))
+      for from in placed(given.get(f.name).map((_, rs) -> rs).getOrElse([]))
+        builder.order(from, index, Reference(f.name), r.span)
     for (sources, action, sp) in ons
       trigger(sources, env, index, action, sp)
     for (refs, sp) in afters
       inSection(refs, "after", sp)
-      for t in refs
-        builder.find(t).foreach(from -> builder.order(from, index, After, sp))
+      for from in placed(refs)
+        builder.order(from, index, After, sp)
     id
 
   // The text a `replacement` function makes (decision 239), as its parts in order: a `string` for its
@@ -1006,14 +1282,14 @@ class Evaluator(
     val titleParam = k.params.head
     touched.clear()
     val titleValue = conform(expr(r.title, env), titleParam.declared)
-    val refs = Buffer[(string, ResourceId)]()
+    val refs = Buffer[(string, Ref)]()
     for t in touched
       refs += ("title", t)
     val isPath = isPathType(titleParam.declared)
     val title = if isPath then normalPath(text(titleValue), r.title.extent) else text(titleValue)
     val given = Table[string, Value]()
     val ons = Buffer[(List[Expr], string, Span)]()
-    val afters = Buffer[(List[ResourceId], Span)]()
+    val afters = Buffer[(List[Ref], Span)]()
     for s in r.body
       s match
         FieldS(n, v, _) ->
@@ -1053,7 +1329,8 @@ class Evaluator(
     val index = builder.add(Node(id, fields, r.span, user, calls = [calling], once = once))
     made += id
     for (field, t) in refs
-      builder.find(t).foreach(from -> builder.order(from, index, Reference(field), r.span))
+      for from in placed([t])
+        builder.order(from, index, Reference(field), r.span)
     // A parameter of a type `ref K` names resources of the kind `K` by title, wherever they are
     // declared, so the graph orders them once every resource is known (decision 276).
     for p in k.params
@@ -1072,8 +1349,8 @@ class Evaluator(
       trigger(sources, env, index, action, sp)
     for (list, sp) in afters
       inSection(list, "after", sp)
-      for t in list
-        builder.find(t).foreach(from -> builder.order(from, index, After, sp))
+      for from in placed(list)
+        builder.order(from, index, After, sp)
     // The services the kind's probe needs running order it after them, once every resource is known
     // (decision 296). A `needs` that stops orders nothing here; the plan says why.
     val counted = steps
@@ -1103,9 +1380,9 @@ class Evaluator(
     _ -> false
 
   // The resources a reference or a group names.
-  private refsOf(v: Value) -> List[ResourceId] = v match
-    RefV(id) -> [id]
-    GroupV(ids) -> ids
+  private refsOf(v: Value) -> List[Ref] = v match
+    RefV(id, b) -> [Ref(id, b)]
+    GroupV(ids, b) -> ids.map(id -> Ref(id, b))
     _ -> []
 
   // The value of a field `field` that names a local file, or with `tree` a directory: an absolute path
@@ -1306,16 +1583,19 @@ class Evaluator(
         NoneV
     RecordV(_, fs) -> fs.find((k, _) -> k == f).map((_, v) -> v).getOrElse(NoneV)
     VariantV(_, _, fs) -> fs.find((k, _) -> k == f).map((_, v) -> v).getOrElse(NoneV)
-    RefV(id) ->
-      touched += id
+    RefV(id, b) ->
+      touched += Ref(id, b)
+      val holder = graphs(b)
       // A declared kind's resource holds every parameter, its title's too, as a field, and
       // `present` where it is set, `true` where it is not (decision 277).
       val spec = kindNamed(id.kind) match
         Some(k) -> k
-        None -> return fieldOf(id, f).getOrElse(if f == "present" then BoolV(true) else NoneV)
+        None -> return holder.find(id).flatMap(i -> holder.nodeAt(i).field(f)).getOrElse(if f
+            == "present" then BoolV(true)
+          else NoneV)
       val titleName = if spec.title == PathT then "path" else "name"
       if f == titleName then (if spec.title == PathT then PathV(id.title) else StrV(id.title))
-      else fieldOf(id, f).getOrElse(NoneV)
+      else holder.find(id).flatMap(i -> holder.nodeAt(i).field(f)).getOrElse(NoneV)
     _ -> NoneV
 
   // A value written into text: a string as it is, a path, a number, a mode in octal.
@@ -1527,7 +1807,7 @@ class Evaluator(
           return expr(f.body, bindArgs(f.params, args, env))
         None -> ()
       if roleAt(n, ns).isDefined
-        return GroupV(callStatement(CallE(callee, args, s), env, acting))
+        return GroupV(callStatement(CallE(callee, args, s), env, acting), at)
       val record = typeAt(n, ns)
       variantAt(n, ns, record.isDefined) match
         Some((owner, v)) -> return VariantV(owner, n, bindArgs(v.params, args, env).reverse)
@@ -1730,7 +2010,7 @@ class Evaluator(
       SetV(xs) -> BoolV(xs.contains(StrV(argText(args, 0, env))))
       _ -> NoneV
     // The file at a path as it was before the apply, read in one batch per round (decision 302).
-    (RecordV("Host", _), "file") -> hostFile(arg(args, 0, env), s)
+    (RecordV("Host", _), "file") -> hostFile(target, arg(args, 0, env), s)
     (NoneV, "orElse") -> arg(args, 0, env)
     (_, "orElse") -> target
     (_, "toString") -> StrV(text(target))
