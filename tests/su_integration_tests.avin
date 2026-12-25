@@ -1,0 +1,226 @@
+module tests
+
+// Becoming root through `su`, and logging in to accounts whose shell is not a POSIX one, on containers
+// of this run's own (`restartableOf`), as the tests set root's password, shell and PAM rules. Debian
+// has util-linux's su, Alpine busybox's; FreeBSD's has no container.
+import avin.fs
+import avin.time.{now}
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+
+import dev.avinlang.fettle.transport.{
+  BecomeRefused, BecomeTransport, ExitCode, SshTarget, Su, SuPassword, Sudo, SudoPassword,
+  Transport, connectSsh
+}
+
+private val rootPassword: string = named("root-password")
+
+// `script` as `root`, which must end well.
+private does(root: Transport, script: string, input: string = "") =
+  assertEq(root.run(script, input.utf8).map(r -> if r.succeeded then "" else r.err), Ok(""))
+
+// Why `t` could not run a script given `input`, within the time a su that refuses takes.
+private refusedBy(t: Transport) -> string
+  val before = now().epochMillis
+  val said = t.run("cat", "not-for-su\n".utf8) match
+    Ok(r) -> s"ran: ${r.out}"
+    Err(e) ->
+      assertEq(e.failure, BecomeRefused)
+      e.reason
+  assert(now().epochMillis - before < 20000)
+  said
+
+// Every process's arguments and environment, while the script that reads them runs.
+private val processes: string =
+  "cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
+
+// Runs, held scripts and an apply as root by the password, exactly, the password left nowhere.
+private worksWithPassword(target: SshTarget, root: Transport, name: string)
+  val t = connectSsh(target, emptyConfig()).ok.get
+  val by = BecomeTransport(t, SuPassword(rootPassword))
+  assertEq(outOf(by, "id -un; echo $HOME; umask"), "root\n/root\n0022\n")
+  assertEq(
+    by.run("cat >/dev/null; echo e >&2; exit 5", mebibyte()).map(r -> (r.ending, r.err)),
+    Ok((ExitCode(5), "e\n")),
+  )
+  writesExactly(by, root)
+  assertEq(outOf(by, processes).contains(rootPassword), false)
+  // What a script that was let go leaves behind goes once it has ended.
+  assertEq(
+    outOf(
+      root,
+      "for i in 1 2 3 4 5; do ls -d /tmp/fettle.* >/dev/null 2>&1 || exit 0; sleep 1; done; ls -d /tmp/fettle.*",
+    ),
+    "",
+  )
+  appliesExactly(target, s"SuPassword(secret.literal(\"$rootPassword\"))", root, name)
+  assertEq(filesWith(root, rootPassword), "")
+  _ = t.close()
+
+private suOn(image: string, prepare: string)
+  val (scratch, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(scratch)
+  val (target, name) = restartableOf(image, kh, "su") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val admin = connectSsh(target, emptyConfig()).ok.get
+  val root = BecomeTransport(admin, Sudo)
+  does(root, prepare)
+  does(root, "chpasswd", s"root:$rootPassword\n")
+  val login = target with {user = Some("fettlepw")}
+  val t = connectSsh(login, emptyConfig()).ok.get
+
+  worksWithPassword(login, root, "su-asked")
+  assertEq(
+    refusedBy(BecomeTransport(
+      t,
+      Su,
+    )).startsWith("become root: su does not run as `root` without a password"),
+    true,
+  )
+  assertEq(
+    refusedBy(BecomeTransport(
+      t,
+      SuPassword("not-it"),
+    )).startsWith("become root: su refused the password"),
+    true,
+  )
+
+  // Root's login shell a csh, which closes the descriptor the input comes on and prints a line of its own.
+  does(
+    root,
+    "echo 'echo a word from cshrc' >/root/.cshrc; cp /etc/passwd /root/passwd; sed -i '/^root:/s,:[^:]*$,:/bin/tcsh,' /etc/passwd",
+  )
+  assertEq(outOf(root, "getent passwd root | cut -d: -f7").trim, "/bin/tcsh")
+  worksWithPassword(login, root, "su-csh")
+  does(root, "cat /root/passwd >/etc/passwd; rm /root/.cshrc")
+
+  if image == "debian12"
+    // A rule that lets only the members of a group use su.
+    does(
+      root,
+      "cp /etc/pam.d/su /root/su; sed -i '1i auth required pam_wheel.so group=staff' /etc/pam.d/su",
+    )
+    for how in [Su, SuPassword(rootPassword)]
+      assertEq(
+        refusedBy(BecomeTransport(
+          t,
+          how,
+        )).startsWith("become root: the login user may not use su to run as `root`"),
+        true,
+      )
+    // The same rule letting them do so without a password.
+    does(
+      root,
+      "{ echo 'auth sufficient pam_wheel.so trust group=staff'; cat /root/su; } >/etc/pam.d/su; usermod -aG staff fettlepw",
+    )
+    freely(login, root, "su-trusted")
+    // Root without a password.
+    does(root, "cat /root/su >/etc/pam.d/su; passwd -d root >/dev/null")
+    freely(login, root, "su-empty")
+  // A locked root refuses every password.
+  does(root, "echo 'root:!' | chpasswd -e")
+  assertEq(refusedBy(BecomeTransport(t, SuPassword(rootPassword))).contains("is locked"), true)
+  _ = t.close()
+  _ = admin.close()
+
+// `Su`, and `SuPassword` whose password nobody asks for, on a host that lets the login user be root.
+private freely(login: SshTarget, root: Transport, name: string)
+  // The groups of an account are read as it logs in.
+  val t = connectSsh(login, emptyConfig()).ok.get
+  writesExactly(BecomeTransport(t, Su), root)
+  assertEq(
+    outOf(BecomeTransport(t, SuPassword(rootPassword)), "id -un; cat", "in\n".utf8),
+    "root\nin\n",
+  )
+  _ = t.close()
+  appliesExactly(login, "Su", root, name)
+
+@test(
+    "ssh target: su: with root's password, without one, refused in each way, on debian12",
+    timeout: 900,
+)
+suDebian() = suOn(
+  "debian12",
+  "apt-get update >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcsh >/dev/null 2>&1; command -v tcsh",
+)
+
+@test("ssh target: su: with root's password, refused in each way, on alpine3", timeout: 900)
+suAlpine() =
+  suOn("alpine3", "apk add --no-cache busybox-suid tcsh >/dev/null 2>&1; command -v tcsh")
+
+@test(
+    "ssh target: login shells: sh, bash, zsh, fish, tcsh and csh accounts run scripts and become root, on debian12",
+    timeout: 900,
+)
+loginShellsDebian()
+  val (scratch, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(scratch)
+  val (target, name) = restartableOf("debian12", kh, "shells") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val admin = connectSsh(target, emptyConfig()).ok.get
+  val root = BecomeTransport(admin, Sudo)
+  does(
+    root,
+    "apt-get update >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcsh csh fish zsh >/dev/null 2>&1; command -v tcsh && command -v bsd-csh && command -v fish && command -v zsh",
+  )
+  does(root, "chpasswd", s"root:$rootPassword\n")
+  val lengthy = "# it's long!\n".repeat(4000) + "cat; exit 3"
+  for shell in ["dash", "bash", "zsh", "fish", "tcsh", "bsd-csh"]
+    val user = s"with$shell"
+    does(
+      root,
+      s"set -e\nuseradd -m -s $$(command -v $shell) $user\ninstall -d -m 700 -o $user -g $user /home/$user/.ssh\ninstall -o $user -g $user -m 600 /home/fettle/.ssh/authorized_keys /home/$user/.ssh/\necho '$user ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/$user\nchmod 0440 /etc/sudoers.d/$user",
+    )
+    val login = target with {user = Some(user)}
+    val t = connectSsh(login, emptyConfig()).ok.get
+    // Without `become`: scripts of several lines, with every character that some shell takes for its own.
+    assertEq(
+      outOf(
+        t,
+        "printf '%s\\n' \"it's\" '!! !x' 'a\\\\b' \"é $(id -un)\" '~ {a,b} *'\ncat",
+        "in\n".utf8,
+      ),
+      s"it's\n!! !x\na\\\\b\né $user\n~ {a,b} *\nin\n",
+    )
+    for script in ["cat; exit 3", lengthy]
+      val r = t.run(script, allBytes()).ok.get
+      assertEq(
+        (shell, r.stdout.toVector == allBytes().toVector, r.ending),
+        (shell, true, ExitCode(3)),
+      )
+    val onTerminal = t.runOnTerminal("test -t 0\necho \"it's $?\"", Array.empty[byte]()).ok.get
+    assertEq((shell, onTerminal.out.trim), (shell, "it's 0"))
+    for how in [Sudo, SudoPassword("unused"), SuPassword(rootPassword)]
+      val by = BecomeTransport(t, how)
+      assertEq(outOf(by, "id -un\ncat", "in\n".utf8), "root\nin\n")
+      assertEq(
+        by.run(lengthy, allBytes()).map(r -> (r.stdout.toVector == allBytes().toVector, r.ending)),
+        Ok((true, ExitCode(3))),
+      )
+      writesExactly(by, root)
+    appliesExactly(login, "Sudo", root, user)
+    // A project with no `become`, applied as the login user.
+    val (dir, known) = scratchKnownHosts()
+    writeProject(dir, login, "NoBecome", [s"file \"/home/$user/own\"", "  content = \"it's\\n\""])
+    assertEq(applyCommand(boxArgs(dir, known) ++ ["--yes"]), 0)
+    assertEq(planCommand(boxArgs(dir, known)), 0)
+    _ = fs.removeDirAll(dir)
+    _ = t.close()
+  // Sudo that is not there is said not to be, whichever shell looks for it.
+  val shells = ["bash", "fish", "tcsh"].map(s ->
+    connectSsh(target with {user = Some(s"with$s")}, emptyConfig()).ok.get)
+  does(root, "mv /usr/bin/sudo /usr/bin/sudo.away")
+  for t in shells
+    assertEq(
+      refusedBy(BecomeTransport(
+        t,
+        Sudo,
+      )).startsWith("become root: sudo is not installed on the host"),
+      true,
+    )
+    _ = t.close()
+  _ = admin.close()

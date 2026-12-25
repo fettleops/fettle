@@ -1,0 +1,105 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{Engine, Failed, Plan, builtinProvider}
+import dev.avinlang.fettle.facts.{gather}
+import dev.avinlang.fettle.graph.{BoolV, IntV, ListV, Node, PathV, StrV, Value}
+import dev.avinlang.fettle.transport.{BecomeTransport, Sudo, Transport}
+
+// Commands and guards run as another user by the hosts' own `su` (decision 454): util-linux's on
+// Debian and Rocky, busybox's on Alpine.
+
+// `nodes` planned over `t`, with its pending record in a directory of this run's.
+private planOver(t: Transport, dir: string, nodes: Vector[Node]) -> (Engine, Plan)
+  val e = Engine(t, rootContext(), s"$dir/state/pending", k -> builtinProvider(k))
+  (e, e.plan("box", gather(t).ok.get, graphOf(nodes)).ok.get)
+
+private okTo(codes: List[long]) -> (string, Value) = ("okStatus", ListV(codes.map(c -> IntV(c))))
+
+// The life of a command run as `who`, an account the same plan makes with no shell to log in with; and
+// where `expires`, the host's `su` refusing it once it has expired.
+private runsAs(alias: string, expires: bool)
+  val ssh = onTarget(alias) match
+    Some(t) -> t
+    None -> return
+  val root = BecomeTransport(ssh, Sudo)
+  val who = account("fettleas")
+  val dir = named("/srv/fettle-as")
+  defer
+    _ = outOf(
+      root,
+      s"rm -rf $dir; userdel -r $who 2>/dev/null || deluser --remove-home $who 2>/dev/null; true",
+    )
+    _ = ssh.close()
+  val nologin = outOf(root, "command -v nologin || echo /sbin/nologin").trim
+  val user = resourceOf("user", who, [("shell", StrV(nologin))])
+  val place = resourceOf("directory", dir, [("owner", StrV(who))])
+  val first = command(
+    named("whoami"),
+    [
+      ("run", shc("echo \"$(id -un) $HOME $USER it's\" >who; exit 1")),
+      ("creates", PathV(s"$dir/who")),
+      ("dir", PathV(dir)),
+      ("user", StrV(who)),
+      okTo([0, 1]),
+    ],
+  )
+  // Its guard is asked as the user too, once there is one.
+  val guarded = resourceOf(
+    "file",
+    s"$dir/note",
+    [("content", StrV("x\n")), ("onlyIf", shc(s"test -O $dir/who"))],
+    who,
+  )
+  val all = [user, place, first, guarded]
+  val (e, p) = planOver(root, dir, all)
+  assertEq(outcomesOf(e.apply(p)), "changed changed changed changed", alias)
+  assertEq(outOf(root, s"cat $dir/who"), s"$who /home/$who $who it's\n")
+  assertEq(outOf(root, s"stat -c %U $dir/who"), s"$who\n")
+  assertEq(planOver(root, dir, all).1.hasWork, false, alias)
+
+  // A user nothing makes: no status the command accepts hides that nothing ran.
+  val none = command(
+    named("nobody"),
+    [
+      ("run", shc("true")),
+      ("always", BoolV(true)),
+      ("user", StrV(account("fettlenone"))),
+      okTo([0, 1]),
+    ],
+  )
+  val refusedBy = (n: Node) ->
+    val (e, p) = planOver(root, dir, [n])
+    p.entries(0).delta match
+      Err(why) -> why
+      Ok(_) -> e.apply(p).outcomes(0) match
+        Failed(f) -> f.reason
+        _ -> fail(s"$alias: it did not fail")
+  assertEq(refusedBy(none), s"there is no user `${account("fettlenone")}` on the host")
+
+  if expires
+    assertEq(outOf(root, s"chage -E 0 $who; echo $$?"), "0\n")
+    val marks = command(
+      named("expired"),
+      [
+        ("run", shc(s"touch $dir/ran")),
+        ("always", BoolV(true)),
+        ("user", StrV(who)),
+        okTo([0, 1, 126]),
+      ],
+    )
+    val why = s"`su` on the host did not become `$who` ("
+    assert(refusedBy(marks).startsWith(why), refusedBy(marks))
+    assertEq(outOf(root, s"ls $dir/ran 2>/dev/null"), "")
+    val asks = resourceOf("file", s"$dir/other", [("onlyIf", shc("false"))], who)
+    assert(refusedBy(asks).contains(why), refusedBy(asks))
+
+@test("ssh target: a command runs as a user the plan makes, and one not become is not its status, on debian12")
+runsAsDebian() = runsAs("fettle-debian12", true)
+
+@test("ssh target: a command runs as a user the plan makes, on alpine3 with busybox's su")
+runsAsAlpine() = runsAs("fettle-alpine3", false)
+
+@test("ssh target: a command runs as a user the plan makes, on rocky9")
+runsAsRocky() = runsAs("fettle-rocky9", false)

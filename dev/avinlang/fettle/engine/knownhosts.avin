@@ -240,8 +240,9 @@ class KnownHostProvider(): Provider
 // file still has the checksum `sum` (empty: while it is absent). A user's `~/.ssh` is made if missing
 // and, as that directory, owned by the user and its primary group, mode 0700, the file staged beside
 // its place given that owner and mode 0600. The host's `/etc/ssh` is made 0755 if missing, and the
-// file given the owner, group and mode `attrs` the probe found (`<mode> <owner> <group>`), or root's
-// and 0644 for a new one. Then the staged file is moved over the file.
+// file given the owner, group and mode `attrs` the probe found (`<mode> <owner> <group>`), or for a new
+// one 0644 and user and group 0, by number, as the group of that number is `wheel` on FreeBSD and
+// macOS. Then the staged file is moved over the file.
 private hostsWrite(user: string, sum: string, attrs: string) -> Result[string, string]
   val out = StringWriter()
   out.write(s"n=${quote(user)?}\n")
@@ -270,7 +271,7 @@ private hostsWrite(user: string, sum: string, attrs: string) -> Result[string, s
   else
     val words = attrs.split(' ').filter(w -> w.nonEmpty).toVector
     val (mode, own, grp) =
-      if words.length == 3 then (words(0), words(1), words(2)) else ("644", "root", "root")
+      if words.length == 3 then (words(0), words(1), words(2)) else ("644", "0", "0")
     if hasName(own) and hasName(grp)
       out.write(s"chown ${quote(own)?}:${quote(grp)?} \"$$t\"\n")
     out.write(s"chmod ${quote("0" + mode)?} \"$$t\"\n")

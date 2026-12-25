@@ -127,7 +127,8 @@ private reportLine(spec: VenvSpec) -> Result[string, string]
 // (the path's `user:group`), `above=` (the owner of the directory it is in), `file=` (whether the
 // requirements file is there), `tool=` (the version of the declared interpreter, none without it)
 // and `ensure=` (whether it can make an environment), and of an environment `made=` (the version it
-// was made with), `state=` (fettle's record) and what `venvReport` prints.
+// was made with), `state=` (fettle's record) and what `venvReport` prints, run as the environment's
+// account, or `refused=` (why the host did not let the login become that account).
 private venvProbe(node: Node, spec: VenvSpec) -> Result[Command, string]
   val d = quote(node.id.title)?
   val report = s"cd / && d=$d && ${reportLine(spec)?}"
@@ -145,6 +146,7 @@ private venvProbe(node: Node, spec: VenvSpec) -> Result[Command, string]
   out.write("else echo type=absent; fi\n")
   out.write(s"a=$$(who ${quote(parentOf(node.id.title))?})\nprintf 'above=%s\\n' \"$${a%%:*}\"\n")
   if present(node)
+    out.write(runAsFunction)
     out.write("if [ -n \"$r\" ]; then if [ -f \"$r\" ]; then echo file=yes; else echo file=no; fi; fi\n")
     out.write("if command -v \"$w\" >/dev/null 2>&1; then\n")
     out.write("  printf 'tool=%s\\n' \"$(\"$w\" -I -B -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])' 2>/dev/null)\"\n")
@@ -155,7 +157,9 @@ private venvProbe(node: Node, spec: VenvSpec) -> Result[Command, string]
     out.write("  printf 'state=%s\\n' \"$(head -n 1 \"$d/.fettle\" 2>/dev/null)\"\n")
     out.write("  if [ -x \"$d/bin/python\" ]; then\n")
     out.write(s"    o=$$(who \"$$d\")\n    o=$${o%%:*}\n    c=${quote(report)?}\n")
-    out.write("    if [ \"$(id -u)\" = 0 ] && [ \"$o\" != \"$me\" ]; then su -s /bin/sh \"$o\" -c \"$c\" 2>/dev/null\n")
+    out.write("    if [ \"$(id -u)\" = 0 ] && [ \"$o\" != \"$me\" ]; then\n")
+    out.write("      if id -u \"$o\" >/dev/null 2>&1; then\n        fettle_as \"$o\" \"$c\" 2>/dev/null\n")
+    out.write("        if [ -n \"$fettle_no\" ]; then printf 'refused=%s\\n' \"$fettle_no\"; fi\n      fi\n")
     out.write("    else sh -c \"$c\" 2>/dev/null; fi\n  fi\nfi\n")
   out.write(":")
   Ok(Shell(out.text))
@@ -233,7 +237,8 @@ private installAs(
   val who = text(node, "owner").getOrElse(found)
   if who.isEmpty or who == login or not ctx.root and text(node, "owner").isEmpty
     return Ok(None)
-  if who == "UNKNOWN"
+  // GNU's and busybox's `stat` name an account that is not there so; BSD's prints its number.
+  if who == "UNKNOWN" or who.forall(c -> '0' <= c <= '9')
     return Err(s"${node.id.title} belongs to an account the host does not have: declare its `owner`")
   if not ctx.root
     return Err(s"installing as `$who` needs a root login, and the login is `$login`")
@@ -254,12 +259,12 @@ private val realHome: string = "ours() { [ -d \"${HOME:-}\" ] && [ -O \"$HOME\" 
 private val ownHome: string = realHome
   + "ours || { HOME=$(mktemp -d); trap 'rm -rf \"$HOME\"' EXIT; }\n"
 
-// The lines `body` run as `user` (through `su`), or as the login in a subshell, in `/`, stopping at
+// The lines `body` run as `user` (`runas.avin`), or as the login in a subshell, in `/`, stopping at
 // the first that fails.
 private asInstaller(user: Option[string], body: string) -> Result[string, string]
   val inner = "set -e\ncd /\n" + ownHome + body
   user match
-    Some(u) -> Ok(s"su -s /bin/sh ${quote(u)?} -c ${quote(inner)?}\n")
+    Some(u) -> Ok(s"$runAsFunction${asUser(u, inner)?}\n")
     None -> Ok(s"(\n$inner)\n")
 
 // Why a `venv` is made anew, if it is: it was never finished, its Python is gone or another version
@@ -300,6 +305,13 @@ class VenvProvider(): Provider
         return Err(s"$d is an empty directory, not a virtual environment, and fettle removes only an environment")
       return Ok(Delta(Remove, "", [FieldChange("present", "true", "false")], None, p))
     _ = installAs(node, venvAccount(p), p, ctx)?
+    // What an environment holds is not known where its account could not be asked.
+    p.get("refused") match
+      Some(why) ->
+        val who = venvAccount(p)
+        leftToEarlier(node, ctx, becomeLack(who, why), s"$d cannot be read as `$who`: $why")?
+        return Ok(Delta(Modify, becomeNote(who), [], None, p))
+      None -> ()
     val rebuild = if kind == "venv" then rebuildWhy(spec, p) else None
     var note = ""
     if kind != "venv" or rebuild.isDefined
@@ -378,6 +390,7 @@ class VenvProvider(): Provider
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
     val spec = venvSpecOf(node)?
     val p = delta.current
+    if p.get("refused").isDefined then return Err(p.value("refused"))
     val d = node.id.title
     val q = quote(d)?
     if delta.op == Remove

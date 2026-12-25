@@ -1,0 +1,432 @@
+module tests
+
+// A host that goes silent without closing its connection (decision 438), reached through a relay
+// (`throughRelay`): each wait for it ends within the bound its keepalives set, and the connection lost so
+// is made again as any other is (decision 351). The SSH configuration here asks for an answer every
+// second and gives a host up after two, so the bound is two to three seconds, a few more while input is
+// sent, in place of the 90 to 120 of a run that sets nothing.
+import avin.fs
+import avin.threads.{scope, sleep, withTimeout}
+import avin.time
+import avin.time.{Duration, millis, seconds}
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+import dev.avinlang.fettle.engine.{applyLock, stateDir}
+import dev.avinlang.fettle.facts.{gather}
+
+import dev.avinlang.fettle.transport.{
+  BecomeTransport, Broken, RenewableTransport, SshTarget, Sudo, Transport, TransportError,
+  TransportFailure, Unreachable, connectSsh
+}
+
+import dev.avinlang.ssh
+
+private val alive = "Host *\n  ServerAliveInterval 1\n  ServerAliveCountMax 2\n"
+
+// How soon a silent host must be noticed here, with room for a busy machine.
+private val Bound: Duration = 15.seconds
+
+// Longer than any wait here may take: a test that reaches it fails.
+private val Most: Duration = 60.seconds
+
+private aliveConfig() -> ssh.SshConfig = ssh.SshConfig.parse(alive).ok.get
+
+// A connection to `target` under `config`, as any transport.
+private reachedAt(target: SshTarget, config: ssh.SshConfig) -> Result[Transport, TransportError] =
+  Ok(connectSsh(target, config)?)
+
+private repliedOn(t: Transport, script: string, input: Array[byte] = Array.empty[byte]()) -> Result[
+  string,
+  TransportError,
+] = t.run(script, input).map(r -> r.out)
+
+// The shared target `alias` through a relay, as `body` is given it: the relay, the target at the relay's
+// port, and a connection to it that can be made again.
+private withRelayed(alias: string, body: (Relay, SshTarget, Transport) -> unit)
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  onTarget(alias) match
+    Some(t) -> _ = t.close()
+    None -> return
+  val host = direct(alias, kh).get with {acceptNew = true}
+  throughRelay(host.port.get, r ->
+    val near = host with {port = Some(r.port)}
+    val open = () -> reachedAt(near, aliveConfig())
+    val first = open() match
+      Ok(t) -> t
+      Err(e) -> fail(e.reason)
+    val t = RenewableTransport(first, open)
+    body(r, near, t)
+    _ = t.close())
+
+// What `work` answers, and how long it took, failing once it has taken `Most`.
+private soon[T](what: string, work: () -> T) -> (T, Duration)
+  val began = time.monotonic()
+  val got = withTimeout(Most, _ -> work()).getOrElse(fail(s"$what: still waiting after $Most"))
+  (got, time.monotonic() - began)
+
+// Whether `work` ends as a connection lost, of the kind `kind`, within the bound, `t` then closing the
+// lost connection at once and working once it is made again. The reason holds `why`.
+private foundLost(
+    what: string,
+    t: Transport,
+    kind: TransportFailure,
+    work: () -> Result[string, TransportError],
+    why: string = "the connection was lost: nothing came from the host",
+)
+  val (got, took) = soon(what, work)
+  got match
+    Ok(out) -> fail(s"$what: it answered ${out.slice(0, out.byteLength.min(80))}")
+    Err(e) ->
+      assertEq((what, e.failure), (what, kind), e.reason)
+      assert(e.reason.contains(why), s"$what: ${e.reason}")
+  assert(took >= 1.seconds and took < Bound, s"$what: it took $took")
+  val (again, back) = soon(s"$what: connecting again", () -> t.renew())
+  assertEq((what, again.err.map(e -> e.reason)), (what, None))
+  assert(back < 5.seconds, s"$what: connecting again took $back")
+  assertEq((what, repliedOn(t, "echo back")), (what, Ok("back\n")))
+
+// Runs `body` while `r` goes silent after `after`.
+private silentAfter[T](r: Relay, after: Duration, body: () -> T) -> T
+  var out: Option[T] = None
+  scope(sc ->
+    _ = sc.spawn(() ->
+      sleep(after)
+      r.silence())
+    out = Some(body())
+    sc.cancel())
+  out.get
+
+@test(
+    "ssh target: a host silent while a command prints nothing is given up within its bound",
+    timeout: 120,
+)
+silentCommandHost() = withRelayed("fettle-debian12", (r, _, t) ->
+  foundLost("a silent command", t, Broken, () ->
+    silentAfter(r, 1.seconds, () -> repliedOn(t, "sleep 20; echo done"))))
+
+@test("ssh target: a host silent while a command prints is given up within its bound", timeout: 120)
+silentPrintingHost() = withRelayed("fettle-debian12", (r, _, t) ->
+  r.downLeft.store(2000000)
+  foundLost("output", t, Broken, () -> repliedOn(t, "dd if=/dev/zero bs=1000 count=20000 2>/dev/null")))
+
+@test(
+    "ssh target: a host silent while input is sent to it is given up within its bound",
+    timeout: 120,
+)
+silentReadingHost() = withRelayed("fettle-debian12", (r, _, t) ->
+  r.upLeft.store(2000000)
+  foundLost("input", t, Broken, () -> repliedOn(t, "cat >/dev/null", Array.fill(20000000, byte(65)))))
+
+@test(
+    "ssh target: a host silent as a command is started is given up within its bound",
+    timeout: 120,
+)
+silentOpeningHost() = withRelayed("fettle-debian12", (r, _, t) ->
+  assertEq(repliedOn(t, "echo here"), Ok("here\n"))
+  r.silence()
+  foundLost("opening", t, Broken, () -> repliedOn(t, "echo there")))
+
+@test(
+    "ssh target: a host silent in the login, or before it, as it is connected to again is not reached, and tried again",
+    timeout: 120,
+)
+silentLoginHost() = withRelayed("fettle-debian12", (r, _, t) ->
+  r.next.store(LoginLost)
+  foundLost("the login", t, Unreachable, () -> t.renew().map(_ -> "logged in"))
+  // The handshake gives up before the five seconds a connection may take.
+  r.next.store(Unanswered)
+  foundLost(
+    "the handshake",
+    t,
+    Unreachable,
+    () -> t.renew().map(_ -> "shaken hands"),
+    "the SSH handshake failed: nothing came from the host",
+  ))
+
+@test("ssh target: a living host's silent command runs longer than the bound", timeout: 120)
+livingSilentHost() = withRelayed("fettle-debian12", (r, _, t) ->
+  assertEq(soon("living", () -> repliedOn(t, "sleep 12; echo done")).0, Ok("done\n"))
+  assertEq(r.taken.load(), 1))
+
+@test("ssh target: facts are not waited for from a host that went silent", timeout: 120)
+silentFactsHost() = withRelayed("fettle-debian12", (r, _, t) ->
+  r.silence()
+  val (got, took) = soon("facts", () -> gather(t).map(_ -> ()))
+  assert(got.err.exists(e -> e.contains("nothing came from the host")), s"$got")
+  assert(took < Bound, s"it took $took"))
+
+@test(
+    "ssh target: a jump host that went silent is given up, and the host behind it reached again",
+    timeout: 120,
+)
+silentJumpHost()
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  onTarget("fettle-debian12") match
+    Some(t) -> _ = t.close()
+    None -> return
+  val host = direct("fettle-debian12", kh).get
+  throughRelay(host.port.get, r ->
+    val own = (name: string, port: int, more: string) ->
+      s"Host $name\n  HostName 127.0.0.1\n  Port $port\n  User ${host.user.get}\n  IdentityFile ${host.keys(0)}\n"
+        + s"  IdentitiesOnly yes\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile $kh\n$more"
+    // The host behind the jump host is the jump host itself, at its own port 22.
+    val file = s"$dir/ssh_config"
+    _ = fs.writeText(file, own("jump", r.port, "") + own("inner", 22, "  ProxyJump jump\n") + alive)
+    val config = ssh.SshConfig.read(file).ok.get
+    val open = () -> reachedAt(SshTarget("inner"), config)
+    val t = RenewableTransport(open() match
+      Ok(x) -> x
+      Err(e) -> fail(e.reason), open)
+    foundLost(
+      "behind a jump host",
+      t,
+      Broken,
+      () -> silentAfter(r, 1.seconds, () -> repliedOn(t, "sleep 20; echo done")),
+      "the connection was lost",
+    )
+    _ = t.close())
+
+// --- Whole runs ------------------------------------------------------------------------------------
+
+// Runs `body` while `r` goes silent as soon as the file `mark` is on `host`, which is asked over a
+// connection of its own.
+private silentAt[T](r: Relay, host: SshTarget, mark: string, body: () -> T) -> T
+  var out: Option[T] = None
+  scope(sc ->
+    _ = sc.spawn(() ->
+      val t = BecomeTransport(connectSsh(host, emptyConfig()).ok.get, Sudo)
+      while outOf(t, s"[ -e $mark ] && echo there || echo absent") != "there\n" do sleep(100.millis)
+      r.silence()
+      _ = t.close())
+    out = Some(body())
+    sc.cancel())
+  out.get
+
+// A run through a relay: the host itself, the relay, the project's directory, and the run's arguments.
+private class Away(
+    val r: Relay,
+    val host: SshTarget,
+    val dir: string,
+    val args: Vector[string],
+    val mark: string,
+)
+  val root: Transport = BecomeTransport(connectSsh(host, emptyConfig()).ok.get, Sudo)
+
+  // Writes the project whose role is `body`.
+  role(body: Vector[string]) =
+    writeProject(dir, host with {port = Some(r.port)}, "Sudo", body)
+
+  out(script: string) -> string = outOf(root, script)
+
+  // The exit status of an apply, the host going silent once `mark` is there, and how long it took.
+  applied() -> (int, Duration)
+    val began = time.monotonic()
+    val code = silentAt(r, host, mark, () -> applyCommand(args ++ ["--yes"]))
+    (code, time.monotonic() - began)
+
+// Runs `body` with a run against `host`, whose scratch directory there, `<base>`, is removed after.
+private awayOn(host: SshTarget, dir: string, kh: string, base: string, body: (Away) -> unit)
+  val config = s"$dir/ssh_config"
+  _ = fs.writeText(config, alive)
+  throughRelay(host.port.get, r ->
+    val a = Away(
+      r,
+      host,
+      dir,
+      ["box", "--dir", dir, "--ssh-config", config, "--known-hosts", kh, "--accept-new"],
+      s"$base/began",
+    )
+    _ = a.out(s"rm -rf $base; mkdir -p $base")
+    body(a)
+    _ = a.out(s"rm -rf $base")
+    _ = a.root.close())
+
+// `awayOn` a shared target.
+private awayFrom(alias: string, base: string, body: (Away) -> unit)
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  onTarget(alias) match
+    Some(t) -> _ = t.close()
+    None -> return
+  awayOn(direct(alias, kh).get with {acceptNew = true}, dir, kh, base, body)
+
+@test(
+    "ssh target: a command goes on while its host is silent, is waited for and not run twice",
+    timeout: 180,
+)
+silentHostCommand()
+  val d = named("/opt/fettle-silent-cmd")
+  awayFrom("fettle-debian12", d, a ->
+    a.role([
+      "command \"long\"",
+      s"  run = sh\"echo ran >>$d/ran; touch $d/began; sleep 8; touch $d/done\"",
+      s"  creates = \"$d/done\"",
+    ])
+    val (code, took) = a.applied()
+    assertEq((code, a.r.taken.load(), a.out(s"cat $d/ran")), (0, 2, "ran\n"))
+    assert(took < Most, s"it took $took"))
+
+// The host lets the first upload go, as one that restarted has: one that waits for the rest of it, which
+// only a network that went away leaves, would have the step that reads it waited for (decision 352).
+@test("ssh target: a file cut off by a silent host in its upload arrives whole", timeout: 300)
+silentHostUpload()
+  val d = named("/opt/fettle-silent-up")
+  awayFrom("fettle-debian12", d, a ->
+    val text = "0123456789abcde\n".repeat(1000000)
+    _ = fs.writeText(s"${a.dir}/big", text)
+    a.role([s"file \"$d/big\"", "  source = \"big\""])
+    a.r.endsAtHost.store(true)
+    a.r.upLeft.store(4000000)
+    val (code, took) = a.applied()
+    assertEq((code, a.r.taken.load(), a.out(s"wc -c <$d/big").trim), (0, 2, s"${text.byteLength}"))
+    assertEq(a.out(s"ls -A $d"), "big\n")
+    assert(took < Most, s"it took $took"))
+
+@test("ssh target: a guard whose host goes silent under a plan is asked again", timeout: 180)
+silentHostProbe()
+  val d = named("/opt/fettle-silent-ask")
+  awayFrom("fettle-debian12", d, a ->
+    a.role([
+      "command \"guarded\"",
+      s"  run = sh\"true\"",
+      s"  onlyIf = sh\"touch $d/began; sleep 5\"",
+    ])
+    assertEq(silentAt(a.r, a.host, a.mark, () -> planCommand(a.args)), 2)
+    assertEq(a.r.taken.load(), 2))
+
+@test("ssh target: a wait for the apply lock ends once the host is silent", timeout: 180)
+silentHostLock()
+  val d = named("/opt/fettle-silent-lock")
+  awayFrom("fettle-debian12", d, a ->
+    a.role([s"file \"$d/x\"", "  content = \"x\\n\""])
+    val lock = applyLock(true)
+    _ = a.out(s"mkdir -p ${stateDir(true)}; "
+      + s"setsid sh -c 'exec 9>>$lock; flock 9; touch $d/held; sleep 40' >/dev/null 2>&1 </dev/null & "
+      + s"until [ -e $d/held ]; do sleep 0.1; done")
+    val began = time.monotonic()
+    val code = silentAfter(a.r, 6.seconds, () -> applyCommand(a.args ++ ["--yes"]))
+    val took = time.monotonic() - began
+    _ = a.out("pkill -f 'sleep 40'")
+    assertEq((code, a.out(s"ls -A $d")), (1, "held\n"))
+    assert(took < 6.seconds + Bound, s"it took $took"))
+
+@test(
+    "ssh target: a host that answers with another key once it was silent ends the run at once",
+    timeout: 180,
+)
+silentHostChanged()
+  val d = named("/opt/fettle-silent-key")
+  val other = targetConfig().flatMap(c -> c.host("fettle-alpine3").ok) match
+    Some(h) -> h.port
+    None -> return
+  awayFrom("fettle-debian12", d, a ->
+    a.role([
+      "command \"long\"",
+      s"  run = sh\"touch $d/began; sleep 5; touch $d/done\"",
+      s"  creates = \"$d/done\"",
+    ])
+    val r = a.r
+    val moved = silentAt(a.r, a.host, a.mark, () ->
+      scope(sc ->
+        _ = sc.spawn(() ->
+          while not r.isSilent(0) do sleep(20.millis)
+          r.to.store(other))
+        val began = time.monotonic()
+        assertEq(applyCommand(a.args ++ ["--yes"]), 1)
+        time.monotonic() - began))
+    // Not tried for the minute an unreachable host is.
+    assertEq(a.r.taken.load(), 2)
+    assert(moved < 30.seconds, s"it took $moved"))
+
+@test("ssh target: a package whose host goes silent under its install is installed", timeout: 300)
+silentHostPackage()
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val (target, name) = restartableOf("arch", kh, "silent") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  awayOn(target, dir, kh, "/opt/it", a ->
+    a.role(["package \"fettle-slow\""])
+    val began = time.monotonic()
+    val code = silentAt(a.r, a.host, "/run/fettle-slow", () -> applyCommand(a.args ++ ["--yes"]))
+    val took = time.monotonic() - began
+    assertEq(
+      (code, a.r.taken.load(), a.out("pacman -Q fettle-slow")),
+      (0, 2, "fettle-slow 1.0-1\n"),
+    )
+    assert(took < Most, s"it took $took"))
+
+@test(
+    "ssh target: a host that restarts without closing its connection is waited for by its reboot",
+    timeout: 300,
+)
+silentHostReboot()
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val (target, name) = restartableOf("debian12", kh, "silent") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  awayOn(target, dir, kh, "/opt/it", a ->
+    a.r.hidesEnds.store(true)
+    a.role([
+      "val conf = file \"/etc/fettle-boot.conf\"",
+      "  content = \"a = 1\\n\"",
+      "reboot \"on change\"",
+      "  on conf -> restart",
+      "  delay = 1s",
+      "  timeout = 2m",
+      "command \"after\"",
+      "  run = sh\"cut -d ' ' -f 22 /proc/1/stat >/etc/fettle-after\"",
+      "  creates = \"/etc/fettle-after\"",
+      "  after conf",
+    ])
+    val started = "cut -d ' ' -f 22 /proc/1/stat"
+    val before = a.out(started)
+    assertEq(applyCommand(a.args ++ ["--yes"]), 0)
+    val now = asRoot(target, started)
+    assertEq((now == before, asRoot(target, "cat /etc/fettle-after")), (false, now)))
+
+@test(
+    "ssh target: the other host of an `at` block going silent is connected to again",
+    timeout: 300,
+)
+silentOtherHost()
+  val d = named("/opt/fettle-silent-at")
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  for alias in ["fettle-debian12", "fettle-alpine3"]
+    onTarget(alias) match
+      Some(t) -> _ = t.close()
+      None -> return
+  val web = direct("fettle-debian12", kh).get
+  val lb = direct("fettle-alpine3", kh).get with {acceptNew = true}
+  awayOn(lb, dir, kh, d, a ->
+    val host = (name: string, port: int) -> [
+      s"group $name",
+      s"  host ${name}1 at \"127.0.0.1\"",
+      s"    port = $port",
+      s"    user = \"${web.user.get}\"",
+      s"    key = \"${web.keys(0)}\"",
+      "    become = Sudo",
+      "",
+    ].toVector
+    val lines = [
+      "role r()",
+      "  at lb1",
+      "    command \"long\"",
+      s"      run = sh\"echo ran >>$d/ran; touch $d/began; sleep 8; touch $d/done\"",
+      s"      creates = \"$d/done\"",
+      "",
+    ].toVector
+      ++ host("web", web.port.get)
+      ++ host("lb", a.r.port)
+      ++ ["apply web -> r()", ""]
+    _ = fs.writeText(s"$dir/main.fettle", lines.mkString("\n"))
+    val args = ["web1"].toVector ++ a.args.drop(1) ++ ["--yes"]
+    assertEq(silentAt(a.r, lb, a.mark, () -> applyCommand(args)), 0)
+    assertEq(a.out(s"cat $d/ran"), "ran\n")
+    assert(a.r.taken.load() >= 2))
