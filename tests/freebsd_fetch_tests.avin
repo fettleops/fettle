@@ -1,0 +1,470 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Applied, ArchiveProvider, DownloadProvider, Engine, Failed, Provider, Wait, WaitForProvider,
+  builtinProvider, fetchLine, passingOf
+}
+
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.graph.{BoolV, DurationV, Graph, IntV, ListV, Node, StrV, Value}
+import dev.avinlang.fettle.shell.{Output}
+import dev.avinlang.fettle.transport.{LocalTransport, Ran, Transport, TransportError}
+
+// Fetching with FreeBSD's `fetch` where there is neither `curl` nor `wget` (decision 481). fettle's own
+// scripts run on a host whose programs are this machine's without those three, and with a stub `fetch`
+// that prints what FreeBSD's does. `Not Found` and its status 1 are as FreeBSD 15.0 and 14.5 printed
+// them; the other lines are as their sources write them: `usr.bin/fetch/fetch.c`, and `http.errors`,
+// `common.c` and `http.c` of `lib/libfetch`, `releng/15.0` and `releng/14.5`.
+
+// The stub `fetch`. It notes its arguments and proxy in `fetch/asked`, writes `fetch/body` to its
+// standard output, and where `fetch/say` exists prints that as its errors, `URL` standing for the one
+// asked for, and exits 1.
+private val fetchStub: string = """
+  #!/bin/sh
+  for u; do :; done
+  echo "$* proxy=${HTTP_PROXY-}" >>"$STUB/fetch/asked"
+  if [ -f "$STUB/fetch/body" ]; then cat "$STUB/fetch/body"; fi
+  [ -f "$STUB/fetch/say" ] || exit 0
+  while IFS= read -r l; do
+    case $l in *URL*) l=${l%%URL*}$u${l#*URL} ;; esac
+    printf '%s\\n' "$l" >&2
+  done <"$STUB/fetch/say"
+  exit 1
+  """
+
+// The stub `timeout SECONDS COMMAND…`, which ends the command at once where `fetch/late` exists.
+private val timeoutStub: string = """
+  #!/bin/sh
+  echo "timeout $1" >>"$STUB/fetch/limits"
+  shift
+  if [ -f "$STUB/fetch/late" ]; then exit 124; fi
+  exec "$@"
+  """
+
+// This machine with `dir/bin` as its whole `PATH`.
+private class BareTransport(val dir: string): Transport
+  private val inner = LocalTransport()
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
+    inner.run(s"PATH=${sq(dir)}/bin\nexport PATH\nSTUB=${sq(dir)}\nexport STUB\n" + script, input)
+
+  override close() -> Result[unit, TransportError] = inner.close()
+
+// A host with this machine's programs but `curl` and `wget`, and the stub `fetch`.
+private fetchHost(name: string) -> string
+  val dir = scratchDir(name)
+  for d in ["bin", "fetch", "srv"]
+    _ = fs.createDirAll(s"$dir/$d")
+  _ = shOut(s"cd ${sq(dir)}/bin && ln -s /bin/* /usr/bin/* . 2>/dev/null; rm -f curl wget fetch timeout")
+  _ = fs.writeText(s"$dir/bin/fetch", fetchStub)
+  _ = fs.writeText(s"$dir/bin/timeout", timeoutStub)
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/fetch ${sq(dir)}/bin/timeout")
+  dir
+
+private fetchFacts() -> Facts =
+  facts("debian12") with {os = "FreeBsd", distro = "Other", init = "BsdRc"}
+
+private fetchEngine(dir: string, clock: FakeClock = FakeClock()) -> Engine =
+  Engine(BareTransport(dir), testContext(), pendingIn(dir), k -> builtinProvider(k), clock = clock)
+
+private fetchApply(dir: string, g: Graph, clock: FakeClock = FakeClock()) -> Applied
+  val e = fetchEngine(dir, clock)
+  e.plan("web1", fetchFacts(), g) match
+    Ok(p) -> e.apply(p)
+    Err(m) -> fail(s"the plan failed: $m")
+
+private fetchPlan(dir: string, g: Graph, host: Facts = fetchFacts()) -> string =
+  fetchEngine(dir).plan("web1", host, g) match
+    Ok(p) -> bodyOf(planText(p, dir)).trim
+    Err(m) -> fail(s"the plan failed: $m")
+
+// The status, and what is printed as errors, of fetching `url` with `fetch` on `dir`, `before` run first.
+private fetchedAs(
+    dir: string,
+    url: string,
+    before: string = "",
+    change: (string) -> string = s -> s,
+) -> (bool, string)
+  val script = s"set -e\n${before}t=${sq(dir)}/got\n"
+    + change(fetchLine("fetch", sq(url)))
+    + "\necho went on\n"
+  BareTransport(dir).run(script, Array.empty[byte]()) match
+    Ok(r) -> (r.succeeded, string.fromUtf8Lossy(r.stderr).trim)
+    Err(_) -> fail("the script did not run")
+
+private val appUrl: string = "https://app.example.com/a%20b?x=1&y=$HOME;z='q'"
+
+@test("a download is fetched with FreeBSD's fetch where there is neither curl nor wget, then left alone")
+fetchDownloads()
+  val dir = fetchHost("bsd-fetch")
+  put(dir, "fetch/body", "tool")
+  val g = graphOf([download(s"$dir/srv/tool", appUrl, sha("tool\n"))])
+  assertEq(fetchPlan(dir, g), s"+ download /T/srv/tool from $appUrl")
+  assertEq(outcomesOf(fetchApply(dir, g)), "changed")
+  assertEq(textAt(s"$dir/srv/tool"), "tool\n")
+  assertEq(modeOf(s"$dir/srv/tool"), "644")
+  assertEq(entriesOf(s"$dir/srv"), "tool\n")
+  assertEq(textAt(s"$dir/fetch/asked"), s"-q -T 60 -o - $appUrl proxy=\n")
+  assertEq(outcomesOf(fetchApply(dir, g)), "ok")
+  _ = fs.removeDirAll(dir)
+
+@test("an archive is fetched with FreeBSD's fetch and unpacked")
+fetchArchives()
+  val dir = fetchHost("bsd-fetch-archive")
+  _ = fs.createDirAll(s"$dir/tree")
+  _ = fs.writeText(s"$dir/tree/a", "one\n")
+  _ = shOut(s"COPYFILE_DISABLE=1 tar --format ustar -cf ${sq(dir)}/fetch/body -C ${sq(dir)}/tree a")
+  val sum =
+    shOut(s"cat ${sq(dir)}/fetch/body | (sha256sum 2>/dev/null || shasum -a 256)").slice(0, 64)
+  val g = graphOf([
+    archive(s"$dir/srv/a.tar", "https://app.example.com/a.tar", sum, s"$dir/srv/a"),
+  ])
+  assertEq(outcomesOf(fetchApply(dir, g)), "changed")
+  assertEq(textAt(s"$dir/srv/a/a"), "one\n")
+  _ = fs.removeDirAll(dir)
+
+@test("what FreeBSD's fetch says of a failure is put in the words of the others, without the URL")
+fetchFailures()
+  val dir = fetchHost("bsd-fetch-words")
+  val said = (lines: string) ->
+    put(dir, "fetch/say", lines)
+    val (ok, text) = fetchedAs(dir, appUrl)
+    assertEq(ok, false)
+    text
+  val network = Some("the network failed")
+  for (lines, words, passes) in [
+    (
+      "fetch: URL: Not Found",
+      "The requested URL returned error: 404 Not Found",
+      None,
+    ),
+    ("fetch: URL: Forbidden", "The requested URL returned error: 403 Forbidden", None),
+    ("fetch: URL: Unauthorized", "The requested URL returned error: 401 Unauthorized", None),
+    ("fetch: URL: No Content", "The requested URL returned error: 204 No Content", None),
+    (
+      "fetch: URL: Moved Temporarily",
+      "The requested URL returned error: 302 Moved Temporarily",
+      None,
+    ),
+    (
+      "fetch: URL: Request Time-out",
+      "The requested URL returned error: 408 Request Time-out",
+      Some("the server answered 408"),
+    ),
+    (
+      "fetch: URL: Internal Server Error",
+      "The requested URL returned error: 500 Internal Server Error",
+      Some("the server answered 500"),
+    ),
+    (
+      "fetch: URL: Bad Gateway",
+      "The requested URL returned error: 502 Bad Gateway",
+      Some("the server answered 502"),
+    ),
+    (
+      "fetch: URL: Service Unavailable",
+      "The requested URL returned error: 503 Service Unavailable",
+      Some("the server answered 503"),
+    ),
+    (
+      "fetch: URL: Gateway Time-out",
+      "The requested URL returned error: 504 Gateway Time-out",
+      Some("the server answered 504"),
+    ),
+    (
+      "fetch: URL: Unknown HTTP error",
+      "the server answered with a status that it has no name for",
+      None,
+    ),
+    ("fetch: URL: Connection refused", "network failure: Connection refused", network),
+    ("fetch: URL: Host does not resolve", "network failure: Host does not resolve", network),
+    (
+      "fetch: URL: Transient resolver failure",
+      "network failure: Transient resolver failure",
+      network,
+    ),
+    ("fetch: URL: Operation timed out", "network failure: Operation timed out", network),
+    ("fetch: URL: No error: 0", "network failure: the server closed the connection", network),
+    ("fetch: transfer timed out", "network failure: transfer timed out", network),
+    (
+      "fetch: - appears to be truncated: 5/10 bytes",
+      "network failure: the file was cut short, 5/10 bytes",
+      network,
+    ),
+    (
+      "fetch: transfer timed out\nfetch: - appears to be truncated: 5/10 bytes",
+      "network failure: transfer timed out",
+      network,
+    ),
+    (
+      "00000000:error:0A000126:SSL routines::unexpected eof while reading\nfetch: URL: Authentication error",
+      "network failure: no TLS connection was made: 00000000:error:0A000126:SSL routines::unexpected eof while reading",
+      network,
+    ),
+    (
+      "SSL certificate subject doesn't match host app.example.com\nfetch: URL: Authentication error",
+      "the server's certificate is for another host",
+      None,
+    ),
+    // FreeBSD 14.5's words for the same.
+    (
+      "SSL certificate subject does not match host app.example.com\nfetch: URL: Authentication error",
+      "the server's certificate is for another host",
+      None,
+    ),
+    ("fetch: URL: ", "it cannot read the address the server sends it on to", None),
+    ("fetch: -: No space left on device", "No space left on device", None),
+    ("fetch: URL: parse error", "parse error", None),
+  ]
+    val text = said(lines)
+    assertEq(text, s"fetch: $words")
+    assertEq(passingOf(text).map(p -> p.why), passes)
+  _ = fs.removeDirAll(dir)
+
+@test("a certificate FreeBSD's fetch does not trust is named, and a host without root certificates is told of")
+fetchCertificates()
+  val dir = fetchHost("bsd-fetch-roots")
+  put(
+    dir,
+    "fetch/say",
+    "Certificate verification failed for /CN=app.example.com\n00000000:error:0A000086:SSL routines::certificate verify failed\nfetch: URL: Authentication error",
+  )
+  _ = fs.createDirAll(s"$dir/ssl/certs")
+  val here = (s: string) -> s.replace("/etc/ssl/", s"$dir/ssl/")
+  val none =
+    "fetch: the host has no root certificates in /etc/ssl to check the server with (`certctl rehash` puts them there)"
+  assertEq(fetchedAs(dir, appUrl, change = here), (false, none))
+  assert(passingOf(none).isEmpty)
+  val untrusted = "fetch: the server's certificate is not one this host trusts: /CN=app.example.com"
+  put(dir, "ssl/certs/8d33f237.0", "x")
+  assertEq(fetchedAs(dir, appUrl, change = here), (false, untrusted))
+  _ = shOut(s"rm ${sq(dir)}/ssl/certs/*")
+  put(dir, "ssl/cert.pem", "x")
+  assertEq(fetchedAs(dir, appUrl, change = here), (false, untrusted))
+  _ = fs.removeDirAll(dir)
+
+@test("FreeBSD's fetch is given https_proxy, which it does not read, for an https URL alone")
+fetchProxies()
+  val dir = fetchHost("bsd-fetch-proxy")
+  val clear = "unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy\n"
+  val asked = (url: string, set: string) ->
+    val (ok, _) = fetchedAs(dir, url, clear + set)
+    assert(ok)
+    textAt(s"$dir/fetch/asked").lines.last.split(" ").last
+  val https = "https://app.example.com/a"
+  assertEq(asked(https, ""), "proxy=")
+  assertEq(asked(https, "export https_proxy=http://p:1\n"), "proxy=http://p:1")
+  assertEq(
+    asked(https, "export HTTPS_PROXY=http://p:2 HTTP_PROXY=http://p:3\n"),
+    "proxy=http://p:2",
+  )
+  assertEq(asked(https, "export HTTP_PROXY=http://p:3\n"), "proxy=http://p:3")
+  assertEq(asked("http://app.example.com/a", "export https_proxy=http://p:1\n"), "proxy=")
+  _ = fs.removeDirAll(dir)
+
+@test("a download FreeBSD's fetch is answered 503 for is fetched again, and a 404 is not")
+fetchTriesAgain()
+  val dir = fetchHost("bsd-fetch-again")
+  put(dir, "fetch/say", "fetch: URL: Service Unavailable")
+  put(dir, "fetch/body", "tool")
+  val g = graphOf([download(s"$dir/srv/tool", appUrl, sha("tool\n"))])
+  val clock = FakeClock(n -> onNth(n, 2, s"rm ${sq(dir)}/fetch/say"))
+  assertEq(outcomesOf(fetchApply(dir, g, clock)), "changed")
+  assertEq(clock.pauses.toVector, [2000, 8000])
+  _ = shOut(s"rm ${sq(dir)}/srv/tool")
+  put(dir, "fetch/say", "fetch: URL: Not Found")
+  val gone = FakeClock()
+  val a = fetchApply(dir, g, gone)
+  a.outcomes(0) match
+    Failed(f) -> assertEq(f.stderr, ["fetch: The requested URL returned error: 404 Not Found"])
+    _ -> fail("the download did not fail")
+  assert(gone.pauses.isEmpty)
+  assertEq(entriesOf(s"$dir/srv"), "")
+  _ = fs.removeDirAll(dir)
+
+private val fetchSoon: List[(string, Value)] = [("timeout", DurationV(1000))]
+
+@test("a URL is waited for with FreeBSD's fetch, by its status and its text")
+fetchWaits()
+  val dir = fetchHost("bsd-fetch-wait")
+  val url = "http://[::1]:8000/health?full"
+  val plan = (fields: List[(string, Value)]) -> fetchPlan(dir, graphOf([waitFor(url, fields)]))
+  val reason = (fields: List[(string, Value)]) ->
+    reasonAt(fetchApply(dir, graphOf([waitFor(url, fetchSoon ++ fields)])), 0, dir)
+  put(dir, "fetch/body", "{\"status\": \"ok\"}")
+  assertEq(plan([]), "no changes")
+  assertEq(textAt(s"$dir/fetch/asked").lines.last, s"-q -T 10 -o - $url proxy=")
+  assertEq(textAt(s"$dir/fetch/limits").lines.last, "timeout 10")
+  assertEq(plan([("contains", StrV("\"ok\""))]), "no changes")
+  assertEq(
+    reason([("contains", StrV("ready"))]),
+    "it did not hold within 1s: status 200, without ready",
+  )
+  put(dir, "fetch/say", "fetch: URL: Connection refused")
+  assertEq(
+    reason([]),
+    "it did not hold within 1s: no answer: fetch: network failure: Connection refused",
+  )
+  put(dir, "fetch/say", "fetch: URL: Service Unavailable")
+  assertEq(reason([]), "it did not hold within 1s: status 503")
+  assertEq(plan([("status", ListV([IntV(200), IntV(503)]))]), "no changes")
+  put(dir, "fetch/say", "fetch: URL: No Content")
+  assertEq(plan([]), "no changes")
+  assertEq(reason([("status", IntV(200))]), "it did not hold within 1s: status 204")
+  put(dir, "fetch/say", "fetch: URL: Unknown HTTP error")
+  assertEq(reason([]), "it did not hold within 1s: status (one that fetch has no name for)")
+  put(dir, "fetch/late", "")
+  assertEq(
+    reason([]),
+    "it did not hold within 1s: no answer: fetch: network failure: transfer timed out",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("`insecure` has FreeBSD's fetch check neither the certificate nor its host")
+fetchInsecure()
+  val dir = fetchHost("bsd-fetch-insecure")
+  val url = "https://127.0.0.1:8443/"
+  assertEq(fetchPlan(dir, graphOf([waitFor(url)])), "no changes")
+  assertEq(textAt(s"$dir/fetch/asked").contains("--no-verify"), false)
+  assertEq(fetchPlan(dir, graphOf([waitFor(url, [("insecure", BoolV(true))])])), "no changes")
+  assertEq(
+    textAt(s"$dir/fetch/asked").lines.last,
+    s"-q -T 10 --no-verify-peer --no-verify-hostname -o - $url proxy=",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a URL FreeBSD's fetch would show a password of, or read otherwise, cannot be planned")
+fetchRefuses()
+  val ctx = contextOn("debian12", graphOf([]))
+  ctx.facts = Some(fetchFacts())
+  val probes = [printed("type=absent\n"), printed("fetcher=fetch\n")]
+  val plan = (url: string) ->
+    planned(deltaOf(DownloadProvider(), download("/srv/x", url, sha("x")), probes, ctx))
+  val only = "error: the host has neither `curl` nor `wget`, and "
+  val secret = only
+    + "a URL with a user name or a password in it is not given to FreeBSD's `fetch`, which would show them in the process list and in its messages"
+  for url in ["https://ed:pw@e.com/x", "http://ed@e.com", "ftp://ed:p%40w@e.com/x"]
+    assertEq(plan(url), secret)
+  for url in ["ftp://e.com/a%20b", "file:///srv/a#b"]
+    assertEq(
+      plan(url),
+      only
+        + "FreeBSD's `fetch` takes a `%` or a `#` in an ftp or file URL as a part of the file's name",
+    )
+  for host in ["é.example", "[fe80::1%25em0]:80", "[::1", "e.com:http"]
+    assertEq(
+      plan(s"https://$host/x"),
+      only + s"FreeBSD's `fetch` cannot read the host `$host` of the URL",
+    )
+  assertEq(
+    plan("https://e.com?x=1"),
+    only + "FreeBSD's `fetch` needs a `/` after the host of the URL",
+  )
+  for url in [
+    "https://e.com",
+    "https://e.com:8443/a@b?c=d%20e#f",
+    "http://[2001:db8::1]:80/x",
+    "ftp://e.com/x",
+    "file:///srv/x",
+  ]
+    assertEq(plan(url), s"+ from $url")
+  // `curl` is given each of them as before.
+  val curl = [printed("type=absent\n"), printed("fetcher=curl\n")]
+  assertEq(
+    planned(deltaOf(
+      DownloadProvider(),
+      download("/srv/x", "https://ed@e.com/x", sha("x")),
+      curl,
+      ctx,
+    )),
+    "+ from https://ed@e.com/x",
+  )
+  val kept = [printed("type=absent\n"), printed("into=dir\nmissing=\n"), printed("fetcher=fetch\n")]
+  assertEq(
+    planned(deltaOf(
+      ArchiveProvider(),
+      archive("/srv/a.tar", "https://ed:pw@e.com/a.tar", sha("x"), "/srv/a"),
+      kept,
+      ctx,
+    )),
+    secret,
+  )
+
+@test("a waitFor FreeBSD's fetch cannot tell the answer of cannot be planned, unless curl may still come")
+fetchWaitRefused()
+  val dir = fetchHost("bsd-fetch-refused")
+  val url = "http://localhost:8000/"
+  val plan = (
+      at: string,
+      fields: List[(string, Value)],
+  ) -> fetchPlan(dir, graphOf([waitFor(at, fields)]))
+  val only = s"x waitFor $url cannot be planned: the host has neither `curl` nor `wget`, and "
+  assertEq(
+    plan(url, [("status", IntV(429))]),
+    only + "FreeBSD's `fetch` does not tell the status 429 from others",
+  )
+  assertEq(
+    plan(url, [("status", IntV(503)), ("contains", StrV("busy"))]),
+    only
+      + "FreeBSD's `fetch` keeps the body of an answer with the status 200 alone, so `contains` cannot be told with the status 503",
+  )
+  assert(plan("http://ed:pw@localhost/", []).contains("a user name or a password"))
+  assertEq(textAt(s"$dir/fetch/asked"), "(missing)")
+  _ = fs.removeDirAll(dir)
+  val node = waitFor(url, [("status", IntV(429))])
+  val pkg = resourceOf("package", "curl")
+  val ctx = contextOn("debian12", graphOf([pkg, node]))
+  ctx.facts = Some(fetchFacts())
+  ctx.toApply += pkg.id
+  assertEq(
+    WaitForProvider().delta(
+      node,
+      [Output(0, "state=refused\n", "")],
+      ctx,
+    ).map(d -> (d.op == Wait, d.summary)),
+    Ok((true, "(curl or wget is not installed yet; wait up to 5m)")),
+  )
+
+@test("a FreeBSD host with none of the three is told so, and no other host is asked for fetch")
+fetchNone()
+  val dir = fetchHost("bsd-fetch-none")
+  val url = "https://app.example.com/a"
+  val g = graphOf([download(s"$dir/srv/a", url, sha("x"))])
+  val w = graphOf([waitFor(url)])
+  // With `fetch` there, a host of another system is as it was.
+  val linux = facts("debian12")
+  assertEq(
+    fetchPlan(dir, g, linux),
+    "x download /T/srv/a cannot be planned: the host has neither `curl` nor `wget` to fetch with",
+  )
+  assertEq(
+    fetchPlan(dir, w, linux),
+    s"x waitFor $url cannot be planned: the host has neither `curl` nor `wget` to fetch a URL with",
+  )
+  val ctx = contextOn("debian12", graphOf([]))
+  ctx.facts = Some(linux)
+  for (p, n) in [
+    (DownloadProvider(): Provider, download("/srv/a", url, sha("x"))),
+    (WaitForProvider(): Provider, waitFor(url)),
+  ]
+    assertEq(probeText(p, n, ctx).contains("command -v fetch"), false)
+  _ = shOut(s"rm ${sq(dir)}/bin/fetch")
+  assertEq(
+    fetchPlan(dir, g),
+    "x download /T/srv/a cannot be planned: the host has none of `curl`, `wget` and `fetch` to fetch with",
+  )
+  assertEq(
+    fetchPlan(dir, w),
+    s"x waitFor $url cannot be planned: the host has none of `curl`, `wget` and `fetch` to fetch a URL with",
+  )
+  // `curl`, then `wget`, come before it.
+  _ = fs.writeText(s"$dir/bin/fetch", fetchStub)
+  for tool in ["wget", "curl"]
+    _ = fs.writeText(s"$dir/bin/$tool", s"#!/bin/sh\necho $tool >>\"$$STUB/used\"\nexit 7\n")
+    _ = shOut(s"chmod +x ${sq(dir)}/bin/fetch ${sq(dir)}/bin/$tool")
+    _ = fetchApply(dir, graphOf([download(s"$dir/srv/a", url, sha("x"))]))
+    assertEq(textAt(s"$dir/used").lines.last, tool)
+  assertEq(textAt(s"$dir/fetch/asked"), "(missing)")
+  _ = fs.removeDirAll(dir)

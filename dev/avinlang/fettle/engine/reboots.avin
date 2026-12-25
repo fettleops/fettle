@@ -19,23 +19,47 @@ import dev.avinlang.fettle.transport.{LocalTransport}
 // knows that a restart happened: a host that answers may be one still going down.
 
 // The probe of the boot a host is running, its `/proc` under `root`: `boot=`, different after every
-// restart; `first=`, the program running as process 1; and `state=starting` while systemd is still
-// starting the host's services.
+// restart; `first=`, the program running as process 1; and `state=starting` while systemd, or
+// FreeBSD's `/etc/rc`, is still starting the host's services.
 //
 // The boot is Linux's boot id, with the time process 1 started at, since a container's kernel goes on
-// running when the container restarts; on macOS its boot session's id; and where there is neither the
-// time the host started, `time:<seconds>`.
+// running when the container restarts; on macOS its boot session's id; on FreeBSD what `bsdBootLines`
+// reads; and where there is none of them the time the host started, `time:<seconds>`.
 bootProbe(root: string = "") -> string =
   s"p=$root/proc\n"
     + "b=$(cat \"$p/sys/kernel/random/boot_id\" 2>/dev/null)\n"
     + "if [ -n \"$b\" ]; then echo \"boot=$b/$(sed 's/.*) //' \"$p/1/stat\" 2>/dev/null | cut -d ' ' -f 20)\"\n"
     + "elif b=$(sysctl -n kern.bootsessionuuid 2>/dev/null) && [ -n \"$b\" ]; then echo \"boot=$b\"\n"
+    + "elif b=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \\([0-9]*\\),.*/\\1/p') && [ -n \"$b\" ]; then\n"
+    + bsdBootLines
     + "elif b=$(awk '$1 == \"btime\" { print $2 }' \"$p/stat\" 2>/dev/null) && [ -n \"$b\" ]; then echo \"boot=time:$b\"; fi\n"
     + "echo \"first=$(cat \"$p/1/comm\" 2>/dev/null)\"\n"
     + s"if [ -d $root/run/systemd/system ]; then\n"
     + "  case $(systemctl is-system-running 2>/dev/null) in initializing|starting) echo state=starting ;; esac\n"
     + "fi\n"
     + "exit 0"
+
+// The lines of `bootProbe` for a FreeBSD host, `$b` the second `kern.boottime` gives (decision 469).
+//
+// The kernel has no id for a boot, and `kern.boottime` is the clock less the time the host has been up,
+// so setting the clock moves it. What stays is the change time of the directory `/dev`: `devfs` is
+// mounted before the clock is set, the kernel puts the boot's time there, to the microsecond, once it
+// is, and nothing changes it before the host restarts. It is `dev:<seconds>.<fraction>`; where `/dev` is
+// no `devfs`, whose time could outlive a restart, `kern.boottime` tells, as `time:<seconds>`.
+//
+// `/etc/rc` starts the services, some of them after sshd: it is the child of process 1 that leads its
+// process group, which what it leaves in the background does not.
+private val bsdBootLines: string = [
+  "  d=",
+  "  if mount -p 2>/dev/null | awk '$2 == \"/dev\" && $3 == \"devfs\" { f = 1 } END { exit !f }'; then",
+  "    d=$(stat -f %Fc /dev 2>/dev/null)",
+  "  fi",
+  "  case $d in [1-9]*.*) echo \"boot=dev:$d\" ;; *) echo \"boot=time:$b\" ;; esac",
+  "  if ps -axo ppid=,pid=,pgid=,args= 2>/dev/null |",
+  "    awk '$1 == 1 && $2 == $3 && / \\/etc\\/rc autoboot/ { f = 1 } END { exit !f }'",
+  "  then echo state=starting; fi",
+  "",
+].mkString("\n")
 
 // Whether `a` and `b`, two answers of `bootProbe`, are one boot. A start time is worked out from the
 // clock, which may be set while the host runs, so two of them a few seconds apart are the same.
@@ -67,10 +91,13 @@ rebootNeedProbe(m: Manager, root: string) -> string
     + s"case $$n in reboot=*) echo \"mark=$$($mark 2>/dev/null | tr -s ' \\n' ' ')\" ;; esac\n"
     + "exit 0"
 
-// The command that restarts the host: what its init takes, or BusyBox's and sysvinit's `reboot`.
+// The command that restarts the host: what its init takes, or BusyBox's and sysvinit's `reboot`. On
+// FreeBSD it is `shutdown -r now`, as `reboot` there kills the services without running `/etc/rc.shutdown`,
+// which stops them.
 private restartScript(root: string) -> string =
   s"if [ -d $root/run/systemd/system ]; then exec systemctl reboot; fi\n"
     + s"if [ \"$$(cat $root/proc/1/comm 2>/dev/null)\" = openrc-init ]; then exec openrc-shutdown -r now; fi\n"
+    + "if [ \"$(uname -s)\" = FreeBSD ]; then exec shutdown -r now; fi\n"
     + "command -v reboot >/dev/null 2>&1 || { echo 'the host has no program `reboot`' >&2; exit 1; }\n"
     + "exec reboot"
 
@@ -172,7 +199,9 @@ class RebootProvider(val root: string = ""): Provider
     else if not ctx.root then Some("a reboot needs root, and the login is not root's: set `become` in the host's `connect`")
     else if ctx.facts.exists(f -> f.container.isDefined) and not inits.contains(first)
       val name = ctx.facts.flatMap(f -> f.container).getOrElse("")
-      Some(s"the host is a container ($name) with no init (its first process is `$first`), which only its manager can restart")
+      // A FreeBSD jail does not see process 1.
+      val runs = if first.isEmpty then "" else s" (its first process is `$first`)"
+      Some(s"the host is a container ($name) with no init$runs, which only its manager can restart")
     else if boot.isEmpty then Some("the host does not tell one boot from another, so a reboot could not be confirmed")
     else None
 

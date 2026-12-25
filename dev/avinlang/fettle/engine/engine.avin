@@ -869,7 +869,7 @@ class Engine(
           None,
           Probed([], None),
         ))
-        (Ok(at), _, _) -> providers(node.id.kind).get.delta(node, at.map(k -> outputs(k)), ctx)
+        (Ok(at), _, _) -> needOf(providers(node.id.kind).get, node, at.map(k -> outputs(k)))
         (Err(e), _, _) -> Err(e)
       if standings(i) != Selected
         val e = Entry(node, delta, [], standings(i), guarded = guarded)
@@ -1366,7 +1366,22 @@ class Engine(
         val o = runProbes(commands)?
         probed(key) = o
         o
-    p.delta(node, outputs, ctx)
+    needOf(p, node, outputs)
+
+  // What `node` needs, from what its probe printed and, where its provider asks further, from a
+  // second probe. That one is answered from an earlier run of the same commands on the same input
+  // since the host last changed, if there is one.
+  private needOf(p: Provider, node: Node, outputs: Vector[Output]) -> Result[Delta, string]
+    val more = p.further(node, outputs, ctx)?
+    if more.isEmpty then return p.delta(node, outputs, ctx)
+    val key = keyOf(more)
+    val found = probed.get(key) match
+      Some(o) -> o
+      None ->
+        val o = runProbes(more)?
+        probed(key) = o
+        o
+    p.delta(node, outputs ++ found, ctx)
 
   // What tells the probe `commands` apart from others: their text, and a `Fed` command's input too, so
   // one command given two inputs is two probes. It is kept in memory only.
@@ -1391,7 +1406,7 @@ class Engine(
       None if commands.isEmpty -> []
       None -> probeFrom(plan, i, commands, key)?
     probed(key) = outputs
-    p.delta(node, outputs, ctx)
+    needOf(p, node, outputs)
 
   // Runs `commands`, the probe of the resource at `i`, known by `key`, and in the same script the
   // probes of the steady resources after it that have no answer yet, up to `span` resources in all
@@ -1607,6 +1622,7 @@ class Engine(
             readLost(r)).getOrElse(LostUnknown)
           underway = None
           told match
+            LostEnded(r) if inputUnsure(step, r) -> return Some(f)
             LostEnded(r) -> return judged(step, r, not step.withheld, of)
             LostOver ->
               return Some(f with {
@@ -1617,6 +1633,15 @@ class Engine(
             LostNotBegun if sent < 3 -> ()
             _ -> return Some(f)
     None
+
+  // Whether `step`, which ended as `r` says after its connection was lost, may have had only part of its
+  // input, which ends with the connection as it does with its last byte. A step that looks
+  // (`takeInput`) fails then and has changed nothing; its words are not kept where it handles a secret.
+  // Of any other step with an input nobody knows, a command that ended well among them.
+  private inputUnsure(step: Step, r: Ran) -> bool =
+    step.input.length > 0
+      and (if not step.script.contains(inputCutShort) then true
+        else not r.succeeded and (step.withheld or r.err.contains(inputCutShort)))
 
   // A name for the next step, which no other step of this run or another's has.
   private nextStepId() -> string
