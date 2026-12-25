@@ -127,17 +127,25 @@ secondTry()
   for first in ["running\nauto-restart", "auto-restart\nauto-restart"]
     val dir = appHost("loop-second")
     put(dir, "units/caddy.service.first", first)
-    put(dir, "bin/sleep", "#!/bin/sh\nrm -f \"$STUB/units/caddy.service.subs\"")
+    put(
+      dir,
+      "bin/sleep",
+      s"#!/bin/sh\n[ \"$$1\" = 2 ] || exec /bin/sleep \"$$@\"\nrm -f \"$$STUB/units/caddy.service.subs\"",
+    )
     _ = shOut(s"chmod +x ${sq(dir)}/bin/sleep")
     converges(dir, up)
     _ = fs.removeDirAll(dir)
 
 @test("only a service systemd calls started at once, and starts again, is waited for")
 loopWaits()
-  // `sleep` leaves a mark, so a wait shows.
+  // A `sleep` of the two seconds leaves a mark; the time limit of a step sleeps too.
   val waited = (kind: string, restart: string) ->
     val dir = appHost("loop-waits")
-    put(dir, "bin/sleep", "#!/bin/sh\necho nap >>\"$STUB/naps\"")
+    put(
+      dir,
+      "bin/sleep",
+      s"#!/bin/sh\n[ \"$$1\" = 2 ] || exec /bin/sleep \"$$@\"\necho nap >>\"$$STUB/naps\"",
+    )
     _ = shOut(s"chmod +x ${sq(dir)}/bin/sleep")
     put(dir, "units/caddy.service.type", kind)
     put(dir, "units/caddy.service.restart", restart)

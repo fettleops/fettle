@@ -514,7 +514,8 @@ realApkAsked()
       assertEq((system, lines.length, lines(0), missed(out)), (system, ups, first, []))
 
 // A `systemctl` that answers for the unit it is asked about from the lines `<unit> load=… enabled=…
-// active=… reload=… id=…` recorded in `section`; `sshd.service` is `sshd`.
+// active=… sub=… reload=… id=…` recorded in `section`; `sshd.service` is `sshd`. The servers'
+// lines have no `sub=`.
 private systemctlOf(section: string) -> Vector[(string, Vector[(string, string)])]
   val field = (key: string, asked: string) ->
     s"!u=$asked; said $section | awk -v u=\"$${u%.service}\" '$$1 == u { for (i = 2; i <= NF; i++) if (sub(/^$key=/, \"\", $$i)) print $$i }'"
@@ -523,6 +524,7 @@ private systemctlOf(section: string) -> Vector[(string, Vector[(string, string)]
       "systemctl",
       [
         ("'show -p LoadState --value '*", field("load", "$5")),
+        ("'show -p SubState --value '*", field("sub", "$5")),
         ("'show -p NeedDaemonReload --value '*", field("reload", "$5")),
         ("'show -p Id --value '*", field("id", "$5")),
         ("'is-enabled '*", field("enabled", "$2")),
@@ -552,6 +554,16 @@ realUnits()
     ]
       val said = replayed(system, systemdProbe(service, "/T/root"), systemctlOf("systemctl.units"))
       assertEq((system, service, serviceState(readProbed(said))), (system, service, wanted))
+      assertEq((system, missed(said)), (system, []))
+    // A slow start, a service waiting for its next try, and one systemd gave up on.
+    for (service, runs, loops) in [
+      ("starting", true, false),
+      ("looping", false, true),
+      ("given-up", false, false),
+    ]
+      val said = replayed(system, systemdProbe(service, "/T/root"), systemctlOf("systemctl.units"))
+      val s = serviceState(readProbed(said))
+      assertEq((system, service, s.running, s.looping), (system, service, runs, loops))
       assertEq((system, missed(said)), (system, []))
 
 @test("systemd: ssh by its two names, on real servers", timeout: 300)
