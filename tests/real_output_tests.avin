@@ -3,11 +3,17 @@ module tests
 import avin.fs
 
 import dev.avinlang.fettle.engine.{
-  Apk, Apt, Dnf, Full, GroupEntry, PackageState, PasswdEntry, Safe, ServiceState, Zypper, apkProbe,
-  apkUpgradeProbe, aptProbe, aptUpgradeProbe, dnfLocks, dnfProbe, dnfUpgradeProbe, groupEntry,
-  heldOn, openrcProbe, packageState, passwdEntry, readProbed, rebootNeedLines, sefcontextProbe,
-  serviceState, systemdProbe, zypperProbe, zypperUpgradeProbe
+  Apk, Apt, Dnf, Full, Generated, GroupEntry, KernelModuleProvider, Langpack, LocaleProvider,
+  MountProvider, PackageState, Pacman, PasswdEntry, Safe, ServiceState, SysctlProvider,
+  TimezoneProvider, Zypper, apkProbe, apkUpgradeProbe, aptProbe, aptUpgradeProbe, dnfLocks,
+  dnfProbe, dnfUpgradeProbe, groupEntry, heldOn, localeListed, localeLoose, localeProbe,
+  moduleProbe, mountProbe, openrcProbe, packageState, pacmanProbe, pacmanUpgradeProbe, passwdEntry,
+  readProbed, rebootNeedLines, seboolProbe, sefcontextProbe, serviceState, sysctlProbe,
+  systemdProbe, timezoneProbe, zypperProbe, zypperUpgradeProbe
 }
+
+import dev.avinlang.fettle.facts.{Facts, factsScript, parseFacts}
+import dev.avinlang.fettle.graph.{BoolV, StrV}
 
 import dev.avinlang.fettle.transport.{
   ExitCode, LocalTransport, NeedsPassword, NeedsTerminal, NotPermitted, OtherRefusal, Ran,
@@ -413,9 +419,12 @@ realDnfReboot()
     ("alma8", "reboot="),
     ("rocky9", ""),
     ("fedora44", ""),
+    ("cloud-cloudlinux9", ""),
   ]
     val said = replayed(system, rebootNeedLines(Dnf, "/T/root"), programs)
     assertEq((system, said.trim), (system, reboot))
+  // CloudLinux's recording of `check-update` was cut by its time limit, so it has no upgrade row.
+  assertEq(replayed("cloud-cloudlinux9", dnfLocks, dnfPrograms).trim, "versionlock=missing")
 
 @test("semanage: a rule of the host's own, from each EL and Fedora that lists it", timeout: 120)
 realSemanage()
@@ -586,6 +595,7 @@ realSsh()
     ("cloud-alma10", none, on),
     ("cloud-fedora43", none, on),
     ("cloud-fedora44", none, on),
+    ("cloud-cloudlinux9", none, on),
   ]
     for (service, wanted) in [("ssh", ssh), ("sshd", sshd), ("nosuchunit", none)]
       val said = replayed(system, systemdProbe(service, "/T/root"), systemctlOf("systemctl.show"))
@@ -638,3 +648,420 @@ realSudo()
       val err = recorded(system, section, "stderr").mkString("\n").utf8
       val why = refusalOf(Ran(ExitCode(1), Array.empty[byte](), err))
       assertEq((system, section, why), (system, section, wanted))
+
+// `factsScript` on `system`, its answers read by `parseFacts`. Every file it reads is under
+// `/T/root`, made of the recording, and every program it asks answers from the recording. Its
+// memory, user and processors are stand-ins no table asserts. `detects` is whether the system has
+// `systemd-detect-virt`; where it has none, the script reads the firmware's names.
+private factsOn(system: string, detects: bool) -> Result[Facts, string]
+  val script = factsScript
+    .replace("/proc/", "/T/root/proc/")
+    .replace("/sys/class/", "/T/root/sys/class/")
+    .replace("/run/", "/T/root/run/")
+    .replace("/.dockerenv", "/T/root/.dockerenv")
+    .replace("/etc/os-release", "/T/root/etc/os-release")
+    .replace("/usr/lib/os-release", "/T/root/usr/lib/os-release")
+    .replace("/lib/apk/", "/T/root/lib/apk/")
+    .replace("systemd-detect-virt", if detects then "systemd-detect-virt" else "no-detect-virt")
+  // The recordings made before the probe kept a zero destination have the default route's replaced
+  // like any other. A route whose mask is zero has no other destination, so it is put back.
+  val made = "awk 'BEGIN { FS = OFS = \"\\t\" } $8 == \"00000000\" { $2 = \"00000000\" } { print }' /T/root/proc/net/recorded >/T/root/proc/net/route\n"
+    + "mkdir -p /T/root/proc/self /T/root/sys/class/dmi/id\n: >/T/root/proc/self/mounts\n"
+    + (if detects then ""
+      else
+        "said facts.virt-dmi | sed -n 1p >/T/root/sys/class/dmi/id/sys_vendor\n"
+          + "said facts.virt-dmi | sed -n 2p >/T/root/sys/class/dmi/id/product_name\n")
+  val programs = [
+    ("uname", [("'-s -n -r -m'", "!said system.uname | awk '{ print $1, \"web1\", $2, $3 }'")]),
+    ("id", [("-un", "!echo root"), ("-u", "!echo 0")]),
+    ("getconf", [("_NPROCESSORS_ONLN", "!echo 1")]),
+    ("sysctl", [("*", "!echo 1073741824")]),
+    ("ip", [("'-o -4 addr show'", "!said facts.addresses | grep ' inet '")]),
+  ]
+  val virt = [
+    (
+      "systemd-detect-virt",
+      [("--container", "!said facts.virt | sed -n 1p"), ("--vm", "!said facts.virt | sed -n 2p")],
+    ),
+  ]
+  parseFacts(replayed(
+    system,
+    made + script,
+    if detects then programs ++ virt else programs,
+    [("etc/os-release", "system.os-release"), ("proc/net/recorded", "facts.route")],
+  ))
+
+// The addresses of each interface of `f`, as `<name> <address>/<prefix>`.
+private addressesOf(f: Facts) -> Vector[string] =
+  f.interfaces.toVector.flatMap(i ->
+    i.ipv4.toVector.map(a -> s"${i.name} ${a.ip}/${a.prefix}").toVector)
+
+@test(
+    "facts: the distribution, the kernel, the network and the virtualization, from each system",
+    timeout: 900,
+)
+realFacts()
+  // The containers are arm64 and share their machine's kernel; the servers are x86_64. alpine320 has
+  // no recording of these.
+  val vm = "6.8.0-117-generic"
+  for (system, release, distro, version, codename, iface, prefix, hypervisor, container) in [
+    ("debian12", vm, "Debian", "12", "bookworm", "eth0", 16, "apple", "docker"),
+    ("debian13", vm, "Debian", "13", "trixie", "eth0", 16, "apple", "docker"),
+    ("ubuntu2204", vm, "Ubuntu", "22.04", "jammy", "eth0", 16, "vm-other", "docker"),
+    ("ubuntu2404", vm, "Ubuntu", "24.04", "noble", "eth0", 16, "apple", "docker"),
+    ("ubuntu2604", vm, "Ubuntu", "26.04", "resolute", "eth0", 16, "apple", "docker"),
+    ("fedora43", vm, "Fedora", "43", "", "eth0", 16, "apple", "docker"),
+    ("fedora44", vm, "Fedora", "44", "", "eth0", 16, "apple", "docker"),
+    // What a container's manager leaves to mark it is not recorded: where `systemd-detect-virt`
+    // says `none`, these have nothing else to go by.
+    ("rocky8", vm, "Rhel", "8", "", "eth0", 16, "vm-other", ""),
+    ("rocky9", vm, "Rhel", "9", "", "eth0", 16, "apple", "container-other"),
+    ("rocky10", vm, "Rhel", "10", "", "eth0", 16, "apple", "docker"),
+    ("alma8", vm, "Rhel", "8", "", "eth0", 16, "vm-other", ""),
+    ("alma9", vm, "Rhel", "9", "", "eth0", 16, "apple", "docker"),
+    ("alma10", vm, "Rhel", "10", "", "eth0", 16, "apple", "docker"),
+    ("leap16", vm, "Suse", "16.0", "", "eth0", 16, "apple", "docker"),
+    ("arch", vm, "Arch", "", "", "eth0", 16, "apple", "docker"),
+    ("alpine322", vm, "Alpine", "3.22", "", "eth0", 16, "apple", ""),
+    ("cloud-debian12", "6.1.0-51-cloud-amd64", "Debian", "12", "bookworm", "ens3", 32, "kvm", ""),
+    ("cloud-debian13", "6.12.100+deb13-cloud-amd64", "Debian", "13", "trixie", "ens3", 32, "kvm", ""),
+    ("cloud-ubuntu2204", "5.15.0-186-generic", "Ubuntu", "22.04", "jammy", "ens3", 32, "kvm", ""),
+    ("cloud-ubuntu2404", "6.8.0-136-generic", "Ubuntu", "24.04", "noble", "ens3", 32, "kvm", ""),
+    ("cloud-ubuntu2604", "7.0.0-28-generic", "Ubuntu", "26.04", "resolute", "ens3", 32, "kvm", ""),
+    ("cloud-fedora43", "7.1.5-101.fc43.x86_64", "Fedora", "43", "", "ens3", 32, "kvm", ""),
+    ("cloud-fedora44", "7.1.5-201.fc44.x86_64", "Fedora", "44", "", "ens3", 32, "kvm", ""),
+    ("cloud-rocky8", "4.18.0-553.150.1.el8_10.x86_64", "Rhel", "8", "", "eth0", 32, "kvm", ""),
+    ("cloud-rocky9", "5.14.0-687.31.1.el9_8.x86_64", "Rhel", "9", "", "eth0", 32, "kvm", ""),
+    ("cloud-rocky10", "6.12.0-211.40.1.el10_2.x86_64", "Rhel", "10", "", "ens3", 32, "kvm", ""),
+    ("cloud-alma8", "4.18.0-553.148.1.el8_10.x86_64", "Rhel", "8", "", "eth0", 32, "kvm", ""),
+    ("cloud-alma9", "5.14.0-687.30.1.el9_8.x86_64", "Rhel", "9", "", "eth0", 32, "kvm", ""),
+    ("cloud-alma10", "6.12.0-211.39.1.el10_2.x86_64", "Rhel", "10", "", "eth0", 32, "kvm", ""),
+    ("cloud-cloudlinux9", "5.14.0-611.55.1.el9_7.x86_64", "Other", "cloudlinux", "", "eth0", 32, "kvm", ""),
+  ]
+    factsOn(system, system != "alpine322") match
+      Err(e) -> fail(s"$system: $e")
+      Ok(f) ->
+        val arch = if system.startsWith("cloud-") then "Amd64" else "Arm64"
+        assertEq((system, f.os, f.arch, f.kernel), (system, "Linux", arch, release))
+        assertEq((system, f.distro, f.version), (system, distro, version))
+        // CloudLinux is a distribution of its own, managed with the tools of RHEL.
+        assertEq((system, f.like), (system, if system == "cloud-cloudlinux9" then "Rhel" else ""))
+        assertEq((system, f.codename.getOrElse("")), (system, codename))
+        assertEq(
+          (system, f.defaultInterface, f.ipv4),
+          (system, Some(iface), Some("203.0.113.10")),
+        )
+        assertEq(
+          (system, addressesOf(f)),
+          (system, [s"$iface 203.0.113.10/$prefix", "lo 127.0.0.1/8"].sorted),
+        )
+        assertEq(
+          (system, f.vm, f.container.getOrElse("")),
+          (system, Some(hypervisor), container),
+        )
+
+// The systems whose recordings have the files of a host.
+private val hostSystems: Vector[string] = systemdSystems ++ ["alpine320", "alpine322"]
+
+@test("mount: what is mounted at a path and what fstab holds, from each system", timeout: 600)
+realMounts()
+  for system in hostSystems
+    // These have no /etc/fstab: the recorded `cat` of it failed.
+    val none = [
+      "rocky8", "rocky9", "rocky10", "alma8", "alma9", "alma10", "leap16"
+    ].contains(system)
+    val files = [("proc/mounts", "files.mounts")]
+      ++ (if none then [] else [("etc/fstab", "files.fstab")])
+    for (point, wanted) in [
+      ("/dev/shm", ["mounted=yes", "source=shm", "type=tmpfs"]),
+      ("/proc", ["mounted=yes", "source=proc", "type=proc"]),
+      ("/nosuchmount", ["mounted=no"]),
+    ]
+      val probe = mountProbe(point, "/T/root/etc/fstab", "/T/root/proc/mounts")
+      val said = replayed(system, probe, [], files).lines.toVector
+      // Whether the path is a directory is asked of the machine running the test, not recorded.
+      assertEq(
+        (system, point, said.filter(l -> not l.startsWith("dir=")).toVector),
+        (system, point, ["lines=0", "table=yes"] ++ wanted),
+      )
+
+@test("mount: Alpine's own fstab line is in sync when declared as it is written", timeout: 120)
+realAlpineFstab()
+  val node = resourceOf(
+    "mount",
+    "/media/cdrom",
+    [
+      ("src", StrV("/dev/cdrom")),
+      ("fstype", StrV("iso9660")),
+      ("options", StrV("noauto,ro")),
+      ("mounted", BoolV(false)),
+    ],
+  )
+  for system in ["alpine320", "alpine322"]
+    val probe = mountProbe("/media/cdrom", "/T/root/etc/fstab", "/T/root/proc/mounts")
+    val said =
+      replayed(system, probe, [], [("proc/mounts", "files.mounts"), ("etc/fstab", "files.fstab")])
+    assertEq((system, linesWith(said, "lines=")), (system, ["lines=1"]))
+    assertEq(
+      (system, planned(deltaOf(MountProvider(), node, [printed(said)]))),
+      (system, "="),
+    )
+
+@test("sysctl: a running value the kernel writes with a tab, from each system", timeout: 300)
+realSysctl()
+  val key = "net.ipv4.ip_local_port_range"
+  val node = resourceOf("sysctl", key, [("value", StrV("32768 60999"))])
+  for system in hostSystems
+    val probe = sysctlProbe(
+      "/T/root/proc/sys",
+      "/T/root/proc/sys/net/ipv4/ip_local_port_range",
+      "/T/root/etc/sysctl.d/90-fettle.conf",
+    )
+    val said =
+      replayed(system, probe, [], [("proc/sys/net/ipv4/ip_local_port_range", "files.port-range")])
+    assertEq((system, linesWith(said, "running=")), (system, ["running=32768 60999 "]))
+    // Only the drop-in is missing: the running value is the declared one.
+    val changes = deltaOf(SysctlProvider(), node, [printed(said)]).map(d ->
+      d.changes.map(c -> c.field).toVector)
+    assertEq((system, changes), (system, Ok(["file"])))
+
+@test(
+    "timezone: the zone `/etc/localtime` links to, from each system that has a link",
+    timeout: 300,
+)
+realTimezones()
+  // alpine320, alpine322, arch and ubuntu2204 recorded no link, so they have no row.
+  for (system, zone) in [
+    ("debian12", "Etc/UTC"),
+    ("debian13", "Etc/UTC"),
+    ("ubuntu2404", "Etc/UTC"),
+    ("ubuntu2604", "Etc/UTC"),
+    ("fedora43", "Etc/UTC"),
+    ("fedora44", "Etc/UTC"),
+    ("rocky8", "UTC"),
+    ("rocky9", "Etc/UTC"),
+    ("rocky10", "Etc/UTC"),
+    ("alma8", "UTC"),
+    ("alma9", "UTC"),
+    ("alma10", "UTC"),
+    ("leap16", "Etc/UTC"),
+  ]
+    val made = s"mkdir -p /T/root/etc /T/root/zoneinfo/Etc\n: >/T/root/zoneinfo/$zone\n"
+      + "ln -s \"$(said files.localtime)\" /T/root/etc/localtime\n"
+    val probe =
+      timezoneProbe(zone, "/T/root/zoneinfo", "/T/root/etc/localtime", "/T/root/etc/timezone")
+    val said = replayed(system, made + probe, [])
+    assertEq((system, linesWith(said, "zone=")), (system, ["zone=yes"]))
+    val node = resourceOf("timezone", zone)
+    assertEq(
+      (system, planned(deltaOf(TimezoneProvider(), node, [printed(said)]))),
+      (system, "="),
+    )
+
+@test("locale: what `locale -a` lists and the default `LANG`, from each system", timeout: 600)
+realLocales()
+  // `lang` is empty where neither /etc/default/locale nor /etc/locale.conf is there. `english` is
+  // an English locale asked for, and whether it is listed: the list of rocky8 and of alma8 is cut
+  // after 40 lines, so only one it shows is asked of them. Alpine has no `locale` recorded, and
+  // fettle manages no locales on Arch or openSUSE.
+  for (system, family, lang, english, listed) in [
+    ("debian12", Generated, "", "en_US.UTF-8", false),
+    ("debian13", Generated, "", "en_US.UTF-8", false),
+    ("ubuntu2204", Generated, "", "en_US.UTF-8", false),
+    ("ubuntu2404", Generated, "C.UTF-8", "en_US.UTF-8", false),
+    ("ubuntu2604", Generated, "", "en_US.UTF-8", false),
+    ("fedora43", Langpack, "C.UTF-8", "en_US.UTF-8", false),
+    ("fedora44", Langpack, "C.UTF-8", "en_US.UTF-8", false),
+    ("rocky8", Langpack, "C.UTF-8", "en_AU.UTF-8", true),
+    ("rocky9", Langpack, "C.UTF-8", "en_US.UTF-8", false),
+    ("rocky10", Langpack, "C.UTF-8", "en_US.UTF-8", false),
+    ("alma8", Langpack, "C.utf8", "en_AU.UTF-8", true),
+    ("alma9", Langpack, "C.utf8", "en_US.UTF-8", false),
+    ("alma10", Langpack, "C.utf8", "en_US.UTF-8", false),
+  ]
+    val file = if family == Generated then "etc/default/locale" else "etc/locale.conf"
+    val files = if lang.isEmpty then [] else [(file, "files.locale")]
+    for (name, there) in [("C.UTF-8", true), (english, listed)]
+      val probe = localeProbe(
+        family,
+        name,
+        localeListed(name),
+        localeLoose(name),
+        "/T/root/etc/locale.gen",
+        "/T/root/usr/share/i18n/SUPPORTED",
+        s"/T/root/$file",
+      )
+      val said = replayed(system, probe, [("locale", [("-a", "locale.a")])], files)
+      val available = if there then "available=yes" else "available=no"
+      assertEq((system, name, linesWith(said, "available=")), (system, name, [available]))
+      assertEq((system, name, missed(said)), (system, name, []))
+      if name == "C.UTF-8"
+        val node = resourceOf("locale", name, [("default", BoolV(true))])
+        val fixture = if family == Generated then "debian12" else "rocky93"
+        val delta =
+          deltaOf(LocaleProvider(), node, [printed(said)], contextOn(fixture, graphOf([node])))
+        val changes = delta.map(d -> d.changes.map(c -> s"${c.field} ${c.before}").toVector)
+        assertEq((system, changes), (system, Ok(if lang.isEmpty then ["LANG none"] else [])))
+
+@test(
+    "kernelModule: a loaded module in the first lines of /proc/modules, from each system",
+    timeout: 600,
+)
+realModules()
+  for system in hostSystems
+    for (name, loaded) in [
+      ("nft_masq", true),
+      ("nft-masq", true),
+      // Its line goes on to name the module that uses it.
+      ("nft_fib_ipv4", true),
+      ("nosuchmodule", false),
+    ]
+      val probe = moduleProbe("/T/root", name, []).getOrElse("exit 1")
+      val said = replayed(
+        system,
+        probe,
+        [("uname", [("-r", "!said system.uname | awk '{ print $2 }'")])],
+        [("proc/modules", "files.modules")],
+      )
+      val wanted = if loaded then "loaded=yes" else "loaded=no"
+      assertEq((system, name, linesWith(said, "loaded=")), (system, name, [wanted]))
+      assertEq((system, name, missed(said)), (system, name, []))
+      if loaded
+        val node = resourceOf("kernelModule", name, [("persistent", BoolV(false))])
+        val outputs = [printed(said), printed("options=no\n")]
+        assertEq(
+          (system, name, planned(deltaOf(KernelModuleProvider("/T/root"), node, outputs))),
+          (system, name, "="),
+        )
+
+@test("seboolean: the value `getsebool` prints, from each server with SELinux on", timeout: 300)
+realBooleans()
+  for (system, event) in [
+    ("cloud-rocky8", "off"),
+    ("cloud-rocky9", "off"),
+    ("cloud-rocky10", "on"),
+    ("cloud-alma8", "off"),
+    ("cloud-alma9", "off"),
+    ("cloud-alma10", "on"),
+    ("cloud-fedora43", "on"),
+    ("cloud-fedora44", "on"),
+  ]
+    for (name, value) in [("abrt_anon_write", "off"), ("abrt_handle_event", event)]
+      val said = replayed(
+        system,
+        seboolProbe("/T/root", name).getOrElse("exit 1"),
+        [
+          ("getenforce", [("''", "!said selinux | sed -n 1p")]),
+          (
+            "getsebool",
+            [("abrt_anon_write|abrt_handle_event", "!said selinux | grep \"^$1 \"")],
+          ),
+        ],
+      )
+      assertEq(
+        (system, name, linesWith(said, "running="), linesWith(said, "bool=")),
+        (system, name, ["running=Enforcing"], [s"bool=$value"]),
+      )
+      assertEq((system, name, missed(said)), (system, name, []))
+
+// pacman asked what `pacmanProbe` and the upgrade probe ask, answered from the recording of Arch.
+private pacmanPrograms(ignored: string) -> Vector[(string, Vector[(string, string)])] = [
+  (
+    "pacman",
+    [
+      ("'-Q bash'", "pacman.q.bash"),
+      ("'-Q sh'", "pacman.q.sh"),
+      ("'-Q tree'", "pacman.q.tree"),
+      ("'-Q nosuchpackage'", "pacman.q.nosuchpackage"),
+      ("'-Qu bash'", "pacman.qu.bash"),
+      ("'-Si tree nosuchpackage'", "pacman.si"),
+      ("'-Sg nosuchpackage'", "pacman.sg.nosuchpackage"),
+      (
+        "'-Sddp --noconfirm --print-format target %v nosuchpackage'",
+        "pacman.target.nosuchpackage",
+      ),
+      ("'-Sup --noconfirm --print-format target %n %v %R'", "pacman.su"),
+      ("-Q", "pacman.all"),
+    ],
+  ),
+  ("pacman-conf", [("--repo-list", "pacman.repos"), ("IgnorePkg", ignored)]),
+  ("uname", [("-r", "!said system.uname | awk '{ print $2 }'")]),
+]
+
+private val pacmanIndex: Vector[(string, string)] = [
+  ("var/lib/pacman/sync/fettle-base.db", "pacman.repos"),
+]
+
+@test("pacman: what is installed, the versions there are and what is held, from Arch", timeout: 300)
+realPacman()
+  val probe = pacmanProbe(
+    [("bash", "latest"), ("sh", "present"), ("tree", "present"), ("nosuchpackage", "present")],
+    "/T/root",
+  )
+  val said = replayed("arch", probe, pacmanPrograms("pacman.ignored-none"), pacmanIndex)
+  val p = readProbed(said)
+  val bash = Some("5.3.20-1")
+  assertEq(packageState(Pacman, "bash", p), PackageState(bash, None))
+  // `sh` is provided by bash, which `pacman -Q sh` answers with.
+  assertEq(packageState(Pacman, "sh", p), PackageState(bash, None))
+  assertEq(linesWith(said, "provider:sh="), ["provider:sh=bash"])
+  assertEq(packageState(Pacman, "tree", p), PackageState(None, Some("2.1.0-1")))
+  assertEq(packageState(Pacman, "nosuchpackage", p), PackageState(None, None))
+  assertEq(linesWith(said, "group:"), [])
+  assertEq(linesWith(said, "index=missing"), [])
+  assertEq(linesWith(said, "held:"), [])
+  assertEq(missed(said), [])
+  val held = replayed("arch", probe, pacmanPrograms("pacman.ignored"), pacmanIndex)
+  assertEq(linesWith(held, "held:"), ["held:bash=bash"])
+  assertEq(heldOn(Pacman, "bash", readProbed(held)), true)
+  assertEq(missed(held), [])
+  // A version pinned that is the one installed is not looked up in the index.
+  val pinned = replayed(
+    "arch",
+    pacmanProbe([("bash", "=5.3.20")], "/T/root"),
+    pacmanPrograms("pacman.ignored-none"),
+    pacmanIndex,
+  )
+  assertEq((linesWith(pinned, "candidate:"), missed(pinned)), ([], []))
+
+@test("pacman: an index that is up to date plans no upgrade and no reboot, from Arch", timeout: 120)
+realPacmanUpgrade()
+  val said =
+    replayed(
+      "arch",
+      pacmanUpgradeProbe("/T/root"),
+      pacmanPrograms("pacman.ignored-none"),
+      pacmanIndex,
+    )
+  for kind in ["upgrade:", "install:", "remove:", "reboot", "index=missing"]
+    assertEq((kind, linesWith(said, kind)), (kind, []))
+  assertEq(missed(said), [])
+
+@test("the probe of a recording keeps the zero destination and gateway of a route", timeout: 120)
+routesNeutralised()
+  val probe = fs.readText("tests/integration/host-tools-probe.sh").getOrElse("")
+  val lines = probe.lines.toVector
+  val from = lines.indexWhere(l -> l.contains("# /proc/net/route's destination and gateway"))
+  val to = lines.indexWhere(l -> l.contains("# The routes' names end here."))
+  assertEq((from >= 0, to > from), (true, true))
+  val program = lines.slice(from, to).mkString("\n")
+  val row = (dest: string, gateway: string, mask: string) ->
+    s"| br-0a.1\t$dest\t$gateway\t0003\t0\t0\t0\t$mask\t0\t0\t0"
+  val rows = [
+    row("00000000", "010011AC", "00000000"),
+    row("000011AC", "00000000", "0000FFFF"),
+    row("010011AC", "010011AC", "FFFFFFFF"),
+    row("00000000", "00000000", "00000000"),
+  ]
+  val script = "{\n" + program + "\n} >/T/program\nsed -f /T/program <<'END'\n"
+    + rows.mkString("\n") + "\nEND"
+  val said = replayed("arch", script, [])
+  assertEq(
+    said.lines.toVector,
+    [
+      row("00000000", "0171CB00", "00000000"),
+      row("0071CB00", "00000000", "0000FFFF"),
+      row("0071CB00", "0171CB00", "FFFFFFFF"),
+      row("00000000", "00000000", "00000000"),
+    ],
+  )

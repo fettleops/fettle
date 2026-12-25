@@ -86,6 +86,15 @@ inside such a container, with the scripts in `package-files/`: `make-deb.sh` and
 sign them, and `serve.sh` serves them there over HTTP. They install the build tools and the packages'
 dependencies from the distribution's repositories, so they need the network.
 
+## Hosts that go silent
+
+A host that restarts at once, or whose network goes, closes no connection. A test shows that by reaching
+a target through `throughRelay` (`tests/relay_support.avin`), a relay in the test's own process that stops
+passing anything on and closes nothing: at a moment the test chooses, after a number of bytes, or in
+the login of the next connection. `tests/silent_host_integration_tests.avin` uses it, with an SSH
+configuration whose `ServerAliveInterval 1` and `ServerAliveCountMax 2` make fettle notice in seconds. A
+dropped packet is not needed for it, so neither is a firewall in the targets.
+
 ## How tests use them
 
 The keypair, the known_hosts file and the generated config live in the state directory, which
