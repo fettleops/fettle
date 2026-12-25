@@ -3,7 +3,7 @@ module dev.avinlang.fettle.engine
 import dev.avinlang.fettle.graph.{BoolV, Node}
 
 import dev.avinlang.fettle.kinds.{
-  blockLimit, blockLines, blockMarkerError, blockMarkers, linePatternError
+  blockLimit, blockLines, blockMarkerError, blockMarkers, portablePattern
 }
 
 import dev.avinlang.fettle.shell.{Command, Output, quote}
@@ -101,14 +101,9 @@ private blockOf(node: Node, markers: (string, string)) -> Result[Vector[string],
 // patterns of `insertAfter` and `insertBefore`, each empty when unset, and whether `atStart`; at
 // most one of them is given (decisions 159 and 239).
 private placementOf(node: Node) -> Result[(string, string, bool), string]
-  val after = text(node, "insertAfter").getOrElse("")
-  val before = text(node, "insertBefore").getOrElse("")
+  val after = placementText(node, "insertAfter")?
+  val before = placementText(node, "insertBefore")?
   val top = node.field("atStart") == Some(BoolV(true))
-  for (field, pattern) in [("insertAfter", after), ("insertBefore", before)]
-    if node.field(field).isDefined
-      linePatternError(pattern, field) match
-        Some(e) -> return Err(e)
-        None -> ()
   val given = [
     node.field("insertAfter").isDefined,
     node.field("insertBefore").isDefined,
@@ -117,6 +112,12 @@ private placementOf(node: Node) -> Result[(string, string, bool), string]
   if given > 1
     return Err(s"a `${node.id.kind}` is placed by one of `insertAfter`, `insertBefore` and `atStart`, not several")
   Ok((after, before, top))
+
+// The pattern of `node`'s placement field `field` as every host's `awk` reads it alike, empty when it
+// is unset.
+private placementText(node: Node, field: string) -> Result[string, string] =
+  if node.field(field).isEmpty then Ok("")
+  else portablePattern(text(node, field).getOrElse(""), field)
 
 // The pattern the host's `awk` is to compile before the file is read: the one placement pattern
 // given, or none; and the field it is.
