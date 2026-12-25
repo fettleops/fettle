@@ -72,6 +72,9 @@ private data AheadRun(applied: Applied, heard: string, probed: string, scripts: 
 
 impl AheadRun
   outcomes -> string = outcomesOf(applied)
+
+  // Its round trips. An apply that ran a step makes one more at its end, which has the host forget
+  // the record of the last step.
   trips -> int = scripts.length
 
 // `g` planned in `dir`, then applied, only what the apply did being counted.
@@ -146,8 +149,8 @@ twoChanges()
   val r = runOf(dir, many(20))
   val alone = runOf(one, many(20), alone = true)
   // Each change is a step and its verifying probe; 3 to 5 are probed together, and 6 to 19.
-  assertEq(r.trips, 6)
-  assertEq(alone.trips, 21)
+  assertEq(r.trips, 7)
+  assertEq(alone.trips, 22)
   assertEq(r.outcomes, alone.outcomes)
   assertEq(r.heard, alone.heard)
   assertEq(r.applied.changed, 2)
@@ -161,7 +164,7 @@ allChange()
   val r = runOf(dir, many(15))
   val alone = runOf(one, many(15), alone = true)
   // A step and its verifying probe each, and before all but the first a probe.
-  assertEq((r.trips, alone.trips), (44, 44))
+  assertEq((r.trips, alone.trips), (45, 45))
   assertEq(r.probed, alone.probed)
   assertEq(r.applied.changed, 15)
   _ = fs.removeDirAll(dir)
@@ -188,7 +191,7 @@ cascade()
   val alone = runOf(one, many(15, breaks), alone = true)
   assertEq(r.applied.changed, 15)
   assertEq(r.heard, alone.heard)
-  assertEq((r.trips, alone.trips), (44, 44))
+  assertEq((r.trips, alone.trips), (45, 45))
   // The first script's 13 probes ahead are the only ones run in vain.
   assertEq(r.probed.split(" ").length - alone.probed.split(" ").length, 13)
   _ = fs.removeDirAll(dir)
@@ -203,8 +206,8 @@ growth()
   val g = many(20, k -> alsoWhen(k == 0, "echo bad >m1"))
   val r = runOf(dir, g)
   assertEq(r.applied.changed, 2)
-  // Two round trips for `m0`; the probe that finds `m1` broken, and its two; then 1, 2, 4, 8 and 3.
-  assertEq(r.trips, 10)
+  // Two round trips for `m0`; the probe that finds `m1` broken, and its two; then 1, 2, 4, 8 and 3; and the last.
+  assertEq(r.trips, 11)
   _ = fs.removeDirAll(dir)
 
 @test("a step drops every answer held: what it broke is found and put right", timeout: 300)
@@ -308,7 +311,7 @@ unguarded()
   val dir = marked("ahead-always", ["b"])
   val always = (n: string) -> node("command", n, 2, [("run", shc("true")), ("always", BoolV(true))])
   val r = runOf(dir, graphOf([always("x"), always("y"), always("z"), mark("b")]))
-  assertEq((r.outcomes, r.trips), ("changed changed changed ok", 4))
+  assertEq((r.outcomes, r.trips), ("changed changed changed ok", 5))
   _ = fs.removeDirAll(dir)
 
 @test(
@@ -325,7 +328,7 @@ liveAtTurn()
     val l: Node = node(kind, "l", 2, fields)
     val r = runOf(dir, graphOf([mark("a"), mark("b"), l, mark("c"), mark("d")]))
     assertEq(r.probed, "a b c d l")
-    assertEq(r.trips, 4)
+    assertEq(r.trips, 5)
     assertEq(r.outcomes, "changed ok ok ok ok")
     _ = fs.removeDirAll(dir)
 
@@ -384,7 +387,7 @@ waitEnds()
   val w = node("waitFor", s"$dir/up", 2)
   val r = runOf(dir, graphOf([mark("a"), mark("b"), w, mark("c")]))
   assertEq(r.outcomes, "changed ok ok ok")
-  assertEq(r.trips, 5)
+  assertEq(r.trips, 6)
   _ = fs.removeDirAll(dir)
   // What the wait was for changes `c` too: `c` is probed after the wait.
   val late = marked("ahead-wait-late", ["b", "c"])
@@ -433,7 +436,7 @@ hangsOnce()
   assertEq(r.outcomes, "changed changed ok ok ok")
   // After `b`: `x` alone, then `c`, with which `d` is not run.
   assertEq(r.probed, "a b x c d b x c d")
-  assertEq(r.trips, 8)
+  assertEq(r.trips, 9)
   _ = fs.removeDirAll(dir)
 
 @test("a probe that fails ahead of its turn fails only its own resource, at its turn", timeout: 300)
@@ -477,7 +480,7 @@ brokenAhead()
   assertEq(r.outcomes, "changed ok ok ok ok ok ok ok")
   assertEq(t.broken, 1)
   // The step, its verifying probe, the script broken off, and each of the seven alone.
-  assertEq(r.trips, 10)
+  assertEq(r.trips, 11)
   _ = fs.removeDirAll(dir)
 
 @test("the resources --skip leaves as they are are not probed ahead")
@@ -576,6 +579,6 @@ packagesAhead()
   t.scripts.clear()
   assertEq(outcomesOf(e.apply(p)), "changed ok ok ok ok")
   // The step, its verifying probe, and one script for the packages' probe and the two files'.
-  assertEq(t.scripts.length, 3)
+  assertEq(t.scripts.length, 4)
   assertEq(t.scripts(2).split("dpkg-query -W").length, 2)
   _ = fs.removeDirAll(dir)
