@@ -8,7 +8,7 @@ module tests
 import avin.fs
 import avin.process
 import avin.regex.{Regex}
-import avin.threads.{Mutex}
+import avin.threads.{Mutex, sleep}
 import avin.time.{Duration, now, seconds}
 
 import dev.avinlang.fettle.cli.{
@@ -36,7 +36,13 @@ import dev.avinlang.fettle.transport.{
 }
 
 import dev.avinlang.ssh
-import dev.avinlang.fettle.engine.{applyLock, lockHeldText, pendingRecord, stateDir, takeLock}
+
+import dev.avinlang.fettle.engine.{
+  Blocker, OtherApply, Running, SilentApply, applyLock, fenceOpens, lockHeldText, lockLost,
+  lockScript, pendingRecord, stateDir, stepScript, takeLock
+}
+
+import dev.avinlang.fettle.shell.{quote}
 
 // The directory `tests/integration/targets.zsh` keeps its keypair and `ssh_config` in: the one
 // `FETTLE_INTEGRATION_STATE` names, or `fettle-integration` under the repository's common git
@@ -608,9 +614,20 @@ requirettyLock()
     val plain = BecomeTransport(other, Sudo)
     assertEq(
       takeLock(plain, file, "other", 1.seconds, _ -> ()).map(_ -> ()),
-      Err(lockHeldText(s"tty $user", 1.seconds)),
+      Err(lockHeldText(OtherApply(s"tty $user"), 1.seconds)),
     )
     held.foreach(l -> l.release())
+    // What is said to a script on a terminal reaches it, through sudo's pipe too: the lease goes on.
+    val leased = root.hold(lockScript(file, "leased", 5, 4).ok.get, Array.empty[byte]()).ok.get
+    while leased.line().ok.get.exists(l -> not l.contains("fettle-lock: taken")) do ()
+    for _ in 1..7
+      assertEq(leased.say("\n"), Ok(()))
+      sleep(1.seconds)
+    assertEq(
+      takeLock(plain, file, "other", 0.seconds, _ -> ()).map(_ -> ()),
+      Err(lockHeldText(OtherApply("leased"), 0.seconds)),
+    )
+    leased.close()
     val again = takeLock(plain, file, "other", 5.seconds, _ -> ())
     assertEq(again.isOk, true)
     again.foreach(l -> l.release())
@@ -1168,12 +1185,12 @@ applyLockOn(alias: string)
   val out = named("/opt/fettle-it-lock")
   val first = takeLock(ra, file, "first holder", 5.seconds, _ -> ()).ok.get
   assertEq(outOf(rb, s"head -n 1 $file"), "first holder\n")
-  val waits = Buffer[string]()
+  val waits = Buffer[Blocker]()
   assertEq(
     takeLock(rb, file, "second", 2.seconds, w -> waits += w).map(_ -> ()),
-    Err(lockHeldText("first holder", 2.seconds)),
+    Err(lockHeldText(OtherApply("first holder"), 2.seconds)),
   )
-  assertEq(waits.toVector, [" first holder"])
+  assertEq(waits.toVector, [OtherApply("first holder")])
   val (dir, kh) = scratchKnownHosts()
   writeProject(dir, direct(alias, kh).get, "Sudo", [s"file \"$out\"", "  content = \"x\\n\""])
   val args = boxArgs(dir, kh)
@@ -1323,6 +1340,70 @@ lockDebian() = waitsForLock(
 @test("ssh target: a package waits for the apk lock another process holds on alpine3", timeout: 240)
 lockAlpine() =
   waitsForLock("fettle-alpine3", "exec 9>>/lib/apk/db/lock; flock -x 9; touch \"$1\"; sleep 8")
+
+// The lease of the apply lock (decisions 429 and 430) on the target `alias`, four seconds long: it goes on
+// while lines come, runs out when they stop, not while a step of its run is at work, and a step of a
+// run that lost it does not begin.
+private lockLeaseOn(alias: string)
+  val (a, b) = (onTarget(alias), onTarget(alias)) match
+    (Some(x), Some(y)) -> (x, y)
+    (x, y) ->
+      x.foreach(t -> _ = t.close())
+      y.foreach(t -> _ = t.close())
+      return
+  val (ra, rb) = (BecomeTransport(a, Sudo), BecomeTransport(b, Sudo))
+  val dir = applyLock(true) + "-lease"
+  val file = dir + "/lock"
+  _ = rb.run(s"rm -rf $dir", Array.empty[byte]())
+  val lease = (who: string) ->
+    val h = ra.hold(lockScript(file, who, 5, 4).ok.get, Array.empty[byte]()).ok.get
+    while h.line().ok.get.exists(l -> not l.startsWith("fettle-lock: taken")) do ()
+    h
+  val step = (who: string, body: string) ->
+    stepScript(Running(s"$dir/step", "a", fence = fenceOpens(file, who).ok.get, by = who), body)
+  val h = lease("one")
+  for _ in 1..6
+    assertEq(h.say("\n"), Ok(()))
+    sleep(1.seconds)
+  assertEq(
+    takeLock(rb, file, "two", 0.seconds, _ -> ()).map(_ -> ()),
+    Err(lockHeldText(OtherApply("one"), 0.seconds)),
+  )
+  assertEq(outOf(rb, step("one", "echo began")), "began\n")
+  assertEq(lockLost(rb.run(step("two", "echo began"), Array.empty[byte]()).ok.get), true)
+  // No line comes now: the lock is had while the first connection still stands.
+  val waits = Buffer[Blocker]()
+  val two = takeLock(rb, file, "two", 15.seconds, w -> waits += w)
+  assertEq((two.isOk, waits.contains(SilentApply("one"))), (true, true))
+  assertEq(two.ok.get.before, "one")
+  assertEq(lockLost(rb.run(step("one", "echo began"), Array.empty[byte]()).ok.get), true)
+  two.ok.get.release()
+  h.close()
+  // The lock of a silent run stays while its step is at work.
+  val three = lease("three")
+  val slow = quote(step("three", "sleep 14")).ok.get
+  _ = rb.run(s"sh -c $slow >/dev/null 2>&1 </dev/null &", Array.empty[byte]())
+  sleep(8.seconds)
+  assertEq(
+    takeLock(rb, file, "four", 0.seconds, _ -> ()).map(_ -> ()),
+    Err(lockHeldText(SilentApply("three"), 0.seconds)),
+  )
+  val four = takeLock(rb, file, "four", 20.seconds, _ -> ())
+  assertEq(four.isOk, true)
+  four.foreach(l -> l.release())
+  three.close()
+  _ = rb.run(s"rm -rf $dir", Array.empty[byte]())
+  _ = a.close()
+  _ = b.close()
+
+@test("ssh target: lock lease on debian12", timeout: 120)
+lockLeaseDebian() = lockLeaseOn("fettle-debian12")
+
+@test("ssh target: lock lease on alpine3", timeout: 120)
+lockLeaseAlpine() = lockLeaseOn("fettle-alpine3")
+
+@test("ssh target: lock lease on rocky9", timeout: 120)
+lockLeaseRocky() = lockLeaseOn("fettle-rocky9")
 
 // A kind the program declares, run on the target `alias` through the commands: `kernel`, setting
 // through the program `sysctl` the container's own `net.ipv4.ip_default_ttl` (a setting of its

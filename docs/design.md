@@ -5670,6 +5670,34 @@ stays out too, its `rescue` having run.
     `/` before its first `=` is a file, so `./a=b.json` names a file called so. A host the inventory
     lacks is an error. E0506 names the option.
 
+429. **The apply lock is a lease: a host lets it go a minute after it last heard from the run** (found
+    2026-12-24: a fettle that died while the network was down left a host locked for 17 minutes, until
+    TCP gave up; amends 294 and 351c). Review with the user. (a) The script that holds the lock reads
+    its input with `timeout`. fettle writes a line every 15 seconds; after 30 without one the lock file
+    says `silent`, after 60 the script ends and the lock is free. It ends at once, as before, when its
+    input ends. (b) While a step of the run is at work on the host the lock is kept, however long
+    nothing is heard. (c) The lock has a connection of its own, on a thread of its own: an SSH session
+    serves one thread, which may be in a long step, a slow plan, a question at the terminal or a wait
+    for another host. The cost is one more login for each host applied. (d) On the machine fettle runs
+    on the lock is the process's own and needs no lease. A host without `timeout` keeps the lock as
+    long as the connection stands. (e) Without `flock`, `lockf -s -t 0 FD` is used, as FreeBSD's 14.3
+    and 15.0 manuals give it: **read, not run**. A `lockf` without that form, and a host with
+    neither program, are refused.
+
+430. **A step begins only under the lock** (2026-12-24). Review with the user. A laptop that wakes after
+    its lease ran out would go on where it was. So each step, each write of the pending record and
+    each restart first checks on the host that the lock file names this run and that the lock is held;
+    the check and the note of the step in `step` are one act (`lock.gate`), so a taker either waits for
+    the step or keeps it from beginning. A step kept from beginning has the lock taken again, waiting for
+    it as at first. If nobody else had it meanwhile the run goes on; if another run did, it stops on that
+    host, saying who, as what it planned may no longer hold. The same goes for a connection made again
+    and for a `reboot`.
+
+431. **A waiting apply says what it waits for** (2026-12-24; amends 294 and 352). Review with the user.
+    Another apply; one that no longer answers, whose lock ends within a minute or with its step; or a
+    step an earlier apply left at work, whose run is named by a `by:` line in `step`. Each line gives the
+    longest wait, and a new one is printed when the reason changes. The failure uses the same words.
+
 418. **A plan leaves out no step of an `at` block that the apply will run** (found 2026-12-24: the
     load balancer's `put web1 back` was not in the plan, as its `unless` held while the server was not
     out yet). Review with the user. Extends 260 and 398 to two hosts, and amends 398(d), 398(g) and
@@ -6513,5 +6541,42 @@ stays out too, its `rescue` having run.
     in the old form**, as no release wrote it: 0.0.7 and those before it keep no record of a step. (c)
     **Known limit, FreeBSD**: its kernel counts a start from the boot and adds the boot's time when asked,
     and that time moves when the clock is set, though not while it is only slewed. So a step at work while
-    the clock is set by a second or more, or by less across a second's edge, is still taken for ended.
+    the clock is set by a second or more, or by less across a second's edge, was still taken for ended
+    (cured by 471).
     macOS keeps the time at which the process started, which a set clock does not move.
+
+470. **A step is known to the host from the moment it was asked for until its end is written down**
+    (2026-12-25; completes 352, 428 and 430). Review with the user. What may not happen is a step run a
+    second time while the first is at work. So whatever is killed on the way, whoever takes the lock
+    finds the step, or the step does not begin. (a) **The file `step` changes by a rename only**, and names
+    in turn the step's shell, the shell that waits for the step, and with that one the step's own first
+    process. (b) **Each of the three goes on only while the file names the one before it**, which it
+    looks at behind the lock's gate. Whoever takes the lock asks whether a step is at work, and removes
+    what one left, behind the same gate. A step whose shell was killed before the next had its name down
+    therefore either has it down in time or begins nothing. (c) **Where what waits for a step is killed and
+    the step is not, the step is still at work**: it is waited for, as any other, and ended at its time. It
+    used to be ended at once, and on a host without `/proc` it was not found at all. How it ended is
+    then not known (428c). (d) **On a full disk** the file cannot be written. The step runs all the same,
+    as it may be the one that makes room, and keeps the gate shut until it has ended, so a taker
+    waits there and says that it waits for a step. (e) **A script that is late.** After a lost connection
+    the host may be asked of a step whose script has arrived and has not begun; the answer is `not begun`,
+    and the step is sent again. The host now writes down that it answered so (`void`, in `step.id`), and
+    the late one begins nothing. A step given up at its timeout before it began is dealt with alike. (f)
+    **No step begins beside one at work**: it would take its place in the file. The lock is taken again
+    instead, which waits for it. (g) **On the machine fettle runs on** the same holds: a step begins only
+    while fettle has the lock, so none begins once fettle was killed. The gate needs `flock` or `lockf`;
+    where that machine has neither, the lock's name is checked and the gate is not. (h) **Not known still**:
+    how a step ended where the waiting shell was killed, or the disk full, between the step's end and the
+    writing of `step.code`. It is said to be so, and never taken for ended well or for not begun. (i)
+    **Known limit**: on a full disk, where what waits for the step is killed too and the step is not, nothing
+    is left that names it.
+
+471. **On FreeBSD a process is known by the seconds from the boot to its start** (2026-12-25; amends
+    453c). Review with the user. (a) FreeBSD's kernel keeps a start as that time and adds the boot's when
+    asked; setting the clock moves the boot's. So `kern.boottime` is taken off `ps -o lstart=` again, and
+    asked before and after it, as the clock may be set in between. (b) **A second either way is the same
+    process**, as each of the two is cut to whole seconds. For a number to be used again within that second
+    the host would have to go through all its process numbers in it. (c) **In doubt the step is at work**:
+    where the boot's time was had once and not the other time, it is waited for. (d) Linux and macOS are
+    read as before: `/proc` counts from the boot, and macOS keeps the time at which the process started.
+    (e) Tried on stand-ins that print what FreeBSD 15 printed; **not run on a host whose clock was set**.

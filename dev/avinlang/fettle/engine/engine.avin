@@ -21,8 +21,8 @@ import dev.avinlang.fettle.shell.{
 }
 
 import dev.avinlang.fettle.transport.{
-  BecomeRefused, Broken, ExitCode, HostKeyRefused, KilledBy, Ran, Transport, TransportError,
-  Unreachable
+  BecomeRefused, Broken, ExitCode, HostKeyRefused, KilledBy, LockRefused, Ran, Transport,
+  TransportError, Unreachable
 }
 
 // The engine: a host's graph probed in one round trip and compared with what it declares (the
@@ -587,6 +587,9 @@ class Engine(
 
   // How many steps were named (`nextStepId`).
   private var ids = 0
+
+  // The name of the last step run, by which the host is asked of it.
+  private var stepId = ""
 
   // Whether a step was run since `begin`, so that the host still keeps how the last one ended.
   private var stepped = false
@@ -1515,7 +1518,38 @@ class Engine(
     above.foreach(e -> e.connectedAgain())
 
   // Why nothing more can be done on the host, once its connection is lost for good.
-  private goneFor -> string = s"the connection was lost and could not be made again: $severedBy"
+  private goneFor -> string =
+    if lockGone then severedBy
+    else s"the connection was lost and could not be made again: $severedBy"
+
+  // Whether the lock, and not the connection, is what was lost for good.
+  private lockGone -> bool = transport match
+    l: LockedTransport -> l.lapsed
+    _ -> false
+
+  // The lines that let a step begin only while this run holds the host's lock, and the name it has there,
+  // where it took one (decision 430); else both empty.
+  private gate -> (string, string) = transport match
+    l: LockedTransport -> l.gate.getOrElse(("", ""))
+    _ -> ("", "")
+
+  // Runs `script`, which begins with the lines of `gate`: once more where it did not begin, the lock having run
+  // out, and could be had again. Where it could not, the host is given up.
+  private runFenced(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    var tries = 0
+    loop
+      val r = transport.run(script, input)?
+      if not lockLost(r) then return Ok(r)
+      tries += 1
+      val again = transport match
+        l: LockedTransport if tries < 3 -> inTurn(() -> l.relock())
+        _ -> Err(TransportError("this run could not keep its lock on the host", LockRefused))
+      again match
+        Ok(_) -> ()
+        Err(e) if mayReconnect(e) -> return Err(e)
+        Err(e) ->
+          sever(e.message)
+          return Err(e)
 
   // Keeps that the connection is lost for good, because of `why`.
   private sever(why: string)
@@ -1538,10 +1572,12 @@ class Engine(
       Ok(f) -> f
       Err(e) -> return Some(Failure(e, step.shown, "", []))
     val keep = of.exists(n -> goesOnPastItsTime(n.id.kind))
+    val (fence, holder) = gate
     var sent = 0
     while true
       sent += 1
       val id = nextStepId()
+      stepId = id
       val how = Running(
         file,
         id,
@@ -1551,13 +1587,18 @@ class Engine(
         keep,
         step.withheld,
         if of.isDefined then step.shown else "",
+        fence,
+        holder,
       )
       underway = Some(keep)
       stepped = true
-      transport.run(stepScript(how, step.script), step.input) match
+      runFenced(stepScript(how, step.script), step.input) match
         Ok(r) ->
           underway = None
           return judged(step, r, true, of)
+        Err(e) if e.failure == LockRefused ->
+          underway = None
+          return Some(Failure(e.message, step.shown, "", [], false, true))
         Err(e) ->
           val f = lostStep(e, step.shown)
           if not f.lost then return Some(f)
@@ -1662,12 +1703,18 @@ class Engine(
   private endedThere() -> Option[string]
     if severed then return None
     if transport.renewable
-      if inTurn(() -> transport.renew()).isErr
-        unreached = true
-        return None
+      inTurn(() -> transport.renew()) match
+        Ok(_) -> ()
+        Err(e) ->
+          if e.failure == LockRefused then sever(e.message)
+          unreached = true
+          return None
       rejoined = true
     stepWord.toOption.flatMap(f ->
-      withTimeout(60000.millis, _ -> transport.run(endStepScript(f), Array.empty[byte]())) match
+      withTimeout(
+        60000.millis,
+        _ -> transport.run(endStepScript(f, stepId), Array.empty[byte]()),
+      ) match
         Some(Ok(r)) if r.succeeded -> Some(r.out.trim)
         _ -> None
     )
@@ -1676,7 +1723,8 @@ class Engine(
   private forgetStep()
     if not stepped or severed or cutOff then return
     stepped = false
-    stepWord.toOption.foreach(f -> _ = transport.run(forgetStepScript(f), Array.empty[byte]()))
+    stepWord.toOption.foreach(f ->
+      _ = transport.run(underGate(gate.0, forgetStepScript(f)), Array.empty[byte]()))
 
   // How many seconds the step at work has left until fettle gives it up, rounded up: at the end of its
   // resource's or action's time, or of the host's (`cutOffAt`) where that is sooner.
@@ -2336,6 +2384,7 @@ class Engine(
             false,
             true,
           ))
+        Some(Err(e)) if lockGone -> return Err(Failure(e.message, "", "", [], false, true))
         Some(Err(e)) -> last = e.message
         None -> last = "it took the connection and gave no answer"
     val after = found match
@@ -2374,12 +2423,13 @@ class Engine(
   // off or a program killed at it is what a restart does, not a failure.
   private refusedRestart(s: Step) -> Option[Failure]
     forget()
-    withTimeout(30000.millis, _ -> transport.run(s.script, s.input)) match
+    withTimeout(30000.millis, _ -> runFenced(underGate(gate.0, s.script), s.input)) match
       Some(Ok(r)) -> r.ending match
         ExitCode(c) if c != 0 and c < 128 ->
           Some(Failure("the host refused to restart", s.shown, r.endingText, lastLines(r.err, 20)))
         _ -> None
-      Some(Err(e)) if e.failure == BecomeRefused -> Some(Failure(e.message, s.shown, "", []))
+      Some(Err(e)) if e.failure == BecomeRefused or e.failure == LockRefused ->
+        Some(Failure(e.message, s.shown, "", []))
       _ -> None
 
   // What the probe of `node`, a `reboot`, finds now, over a connection made again where `again` says.
