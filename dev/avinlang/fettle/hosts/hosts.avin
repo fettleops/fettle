@@ -10,7 +10,7 @@ import dev.avinlang.fettle.runner.{Rollout}
 import dev.avinlang.fettle.syntax.{GroupD, SourceFile}
 
 import dev.avinlang.fettle.transport.{
-  Become, Doas, NoBecome, SshTarget, Sudo, SudoPassword, loginUser
+  Become, Doas, NoBecome, SshTarget, Su, SuPassword, Sudo, SudoPassword, loginUser
 }
 
 import dev.avinlang.ssh
@@ -76,10 +76,13 @@ reachOf(
         become = variant match
           "Sudo" -> Sudo
           "Doas" -> Doas
+          "Su" -> Su
           "NoBecome" -> NoBecome
-          "SudoPassword" -> fields.headOption match
-            Some((_, SecretV(s, parts))) -> SudoPassword(secretText(SecretV(s, parts))?)
-            _ -> return Err(s"host `$name`: `SudoPassword` needs a secret")
+          "SudoPassword" | "SuPassword" -> fields.headOption match
+            Some((_, SecretV(s, parts))) ->
+              val password = secretText(SecretV(s, parts))?
+              if variant == "SuPassword" then SuPassword(password) else SudoPassword(password)
+            _ -> return Err(s"host `$name`: `$variant` needs a secret")
           other -> return Err(s"host `$name`: `$other` is not a way to become root")
       _ -> ()
   Ok(Reach(target, become, rollout))

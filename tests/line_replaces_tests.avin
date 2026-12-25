@@ -223,11 +223,12 @@ replacesPatternChecks()
       "a `[` of `replaces` is never closed by its `]`",
       "`replaces` ends with a lone `\\`, which escapes nothing",
       "`replaces` is one line, and this holds a line break",
-      "",
+      // A backslash in brackets escapes, as it does to `awk`.
+      "a `[` of `replaces` is never closed by its `]`",
     ],
   )
   // Accepted: a `]` first in a bracket, `^]`, parentheses and `\` inside one, escaped parentheses.
-  for p in ["[]a]", "[^]a]", "[()]", "\\(", "a\\\\", "[[:alpha:]_]+", "(a|(b))", "x = .*", "[\\]"]
+  for p in ["[]a]", "[^]a]", "[()]", "\\(", "a\\\\", "[[:alpha:]_]+", "(a|(b))", "x = .*", "[\\\\]"]
     assertEq(linePatternError(p), None)
   assertEq(linePatternError("a".repeat(65537)).isDefined, true)
 
@@ -273,18 +274,9 @@ replacesHostRefuses()
   )
   // The probe compiles the pattern before it looks at the file.
   assertGolden("line-replaces-probe.txt", probeText(p, n))
-  // The Mac's `awk` refuses an unfinished interval, which mawk and BusyBox take as written; what it
-  // says after `awk:` is its own.
-  val (dir, f) = lineHost("rep-refused", "a\n")
-  val g = graphOf([rep(f, "b", "a{1")])
-  val shown = lineShown(dir, g)
-  assertEq(
-    shown.startsWith(" x lineInFile /T/etc/conf \"b\" cannot be planned: the host's `awk` refuses the pattern of `replaces`: awk: "),
-    true,
-  )
-  assertEq(shown.contains("\n"), false)
-  assertEq(outcomesOf(lineApply(dir, g)), "failed")
-  assertEq(textAt(f), "a\n")
+  // An unfinished interval, which only some `awk`s refuse, is its characters on every host.
+  val (dir, f) = lineHost("rep-brace", "a{1\na\n")
+  assertEq(edited(dir, f, [rep(f, "b", "a{1")]), "b\na\n")
   _ = fs.removeDirAll(dir)
 
 @test("lines of one path in the language: two lines are two resources, the same line twice one or an error")
