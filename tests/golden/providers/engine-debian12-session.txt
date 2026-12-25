@@ -58,21 +58,175 @@ printf '%s end\n' MARKER
 ## script 1
 fettle_input=0
 fettle_step=/var/lib/fettle/step
+fettle_id=ID
+fettle_time=LEFT
+fettle_keep=
+fettle_secret=
+fettle_what='groupadd -g 1050 admins'
+fettle_by=''
 fettle_since() (
   set -f
   if [ -r "/proc/$1/stat" ]; then
     IFS= read -r l <"/proc/$1/stat" || exit 0
-    set -- $l
+    set -- - - ${l##*) }
     [ "$3" = Z ] || { shift 21; printf %s "$1"; }
   else
     case $(ps -o stat= -p "$1") in ''|Z*) exit 0 ;; esac
-    printf %s "$(ps -o lstart= -p "$1" | tr -s ' ' _)"
+    printf %s "$(TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" | tr -s ' ' _)"
   fi
 ) 2>/dev/null
-( umask 077; echo $$ "$(fettle_since $$)" $(($(date +%s) + LEFT)) >"$fettle_step" ) 2>/dev/null || :
+fettle_running() (
+  [ -s "$1" ] && [ ! -e "$1.code" ] || exit 1
+  p=; b=; IFS=' ' read -r p b u <"$1" || :
+  [ -n "$b" ] && [ "$(fettle_since "$p")" = "$b" ]
+) 2>/dev/null
+fettle_procs() {
+  if [ -r /proc/self/stat ]; then
+    for q in /proc/[0-9]*; do
+      l=; { IFS= read -r l <"$q/stat"; } 2>/dev/null || continue
+      set -- ${l##*) }
+      [ "$1" = Z ] || echo "${q#/proc/} $2"
+    done
+  else ps -A -o pid= -o ppid= -o stat= | while read -r q l t; do case $t in Z*) ;; *) echo "$q $l" ;; esac; done; fi
+}
+fettle_left() {
+  r=
+  if [ -n "$g" ]; then
+    r=$(find "$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
+    return 0
+  fi
+  if [ -r /proc/self/stat ]; then
+    for q in $(grep -l "FETTLE_STEP=$k" /proc/[0-9]*/environ 2>/dev/null); do
+      q=${q#/proc/}; q=${q%/environ}
+      case $w in *" $q "*) ;; *) w="$w$q " ;; esac
+    done
+  fi
+  l=$(fettle_procs); more=1
+  while [ -n "$more" ]; do
+    more=; r=
+    while read -r c q; do
+      case $w in *" $c "*) r="$r$c "; continue ;; esac
+      case $w in *" $q "*) w="$w$c "; r="$r$c "; more=1 ;; esac
+    done <<EOF
+$l
+EOF
+  done
+}
+fettle_nap() { sleep 0.2 2>/dev/null || sleep 1; }
+fettle_end() (
+  g=$1; k=$3; w=" $2 "; all=' '; more=1
+  while [ -n "$more" ]; do
+    more=; fettle_left
+    for q in $r; do
+      case $all in *" $q "*) continue ;; esac
+      all="$all$q "; more=1; kill -STOP "$q"
+    done
+  done
+  kill -TERM $all; kill -CONT $all
+  n=0
+  while fettle_left; [ -n "$r" ]; do
+    if [ "$n" -ge 100 ]; then exit 1; fi
+    if [ "$n" -ge 25 ]; then
+      if [ -n "$g" ] && [ -e "$g/cgroup.kill" ]; then echo 1 >"$g/cgroup.kill"; else kill -9 $r; fi
+    fi
+    fettle_nap; n=$((n + 1))
+  done
+) 2>/dev/null
+fettle_ungroup() (
+  n=0
+  while ! rmdir "$1" && [ "$n" -lt 20 ]; do
+    r=$(cat "$1/cgroup.procs") || exit 0
+    for q in $r; do echo "$q" >"${1%/*}/cgroup.procs"; done
+    find "$1" -mindepth 1 -depth -type d -exec rmdir {} \;
+    [ -n "$r" ] || { fettle_nap; n=$((n + 3)); }
+    n=$((n + 1))
+  done
+) 2>/dev/null
+
+fettle_group() (
+  while IFS= read -r l; do
+    case $l in
+      */../*|*/..) continue ;;
+      0::/*) [ -f /sys/fs/cgroup/cgroup.procs ] || continue; p=/sys/fs/cgroup${l#0::} ;;
+      *:name=systemd:/*) p=/sys/fs/cgroup/systemd${l#*:name=systemd:} ;;
+      *) continue ;;
+    esac
+    p=${p%/}/fettle-$1
+    mkdir "$p" || exit 0
+    if ( echo 0 >"$p/cgroup.procs" ); then printf %s "$p"; else rmdir "$p"; fi
+    exit 0
+  done </proc/self/cgroup
+) 2>/dev/null
+fettle_copy() (
+  umask 077; trap '' PIPE HUP
+  if [ -n "$fettle_secret" ]; then exec tee /dev/null; fi
+  exec tee "$fettle_step.$1"
+) 2>/dev/null 5>&-
+fettle_note() { ( umask 077; printf '%s\n' "$2" >"$fettle_step.$1.new" && mv -f "$fettle_step.$1.new" "$fettle_step.$1" ) 2>/dev/null; }
+fettle_watch() {
+  trap 'kill -9 "$!"; exit' TERM; trap '' HUP
+  fettle_s=$(fettle_since "$fettle_c")
+  sleep "$fettle_time" &
+  wait "$!"
+  trap '' TERM
+  [ "$(fettle_since "$fettle_c")" = "$fettle_s" ] || exit 0
+  fettle_note over 1
+  fettle_end "$fettle_g" "$fettle_c" "$fettle_k"
+}
+fettle_record() { ( umask 077; { echo "$1 $2${fettle_time:+ $(($(date +%s) + fettle_time))}" &&
+    { [ -z "$fettle_by" ] || printf 'by:%s\n' "$fettle_by"; } &&
+    { [ -z "$3" ] || echo "group:$3"; } &&
+    { [ -z "$fettle_keep" ] || echo keep; }; } >"$fettle_step.new" && mv -f "$fettle_step.new" "$fettle_step" ) 2>/dev/null; }
+fettle_main() {
+  fettle_h=; trap 'fettle_h=1' HUP
+  ( umask 077; : >"$fettle_step.new" ) 2>/dev/null
+  fettle_m=
+  { read -r fettle_m fettle_h </proc/self/stat || {
+    sh -c 'echo "$PPID"' >"$fettle_step.new"; read -r fettle_m <"$fettle_step.new"; }; } 2>/dev/null
+  fettle_g=; fettle_b=; fettle_k=
+  if [ -n "$fettle_m" ]; then
+    fettle_b=$(fettle_since "$fettle_m"); fettle_k=$fettle_m-$fettle_b
+    fettle_g=$(fettle_group "$fettle_m")
+  fi
+  fettle_record "$fettle_m" "$fettle_b" "$fettle_g"
+  ( fettle_body ) <&3 3<&- 5>&- 6>&- 7>&- &
+  fettle_c=$!
+  { echo "child:$fettle_c" >>"$fettle_step"; } 2>/dev/null
+  fettle_w=
+  if [ -n "$fettle_time" ] && [ -z "$fettle_keep" ]; then
+    ( fettle_watch ) </dev/null >/dev/null 2>&1 3<&- 5>&- 6>&- 7>&- &
+    fettle_w=$!
+  fi
+  while :; do fettle_h=; wait "$fettle_c"; fettle_r=$?; [ -n "$fettle_h" ] || break; done
+  if [ -n "$fettle_w" ]; then { kill "$fettle_w"; wait "$fettle_w"; } 2>/dev/null; fi
+  if [ -e "$fettle_step.over" ]; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over; fi
+  if [ -n "$fettle_g" ]; then fettle_ungroup "$fettle_g"; fi
+  fettle_note code "$fettle_r $fettle_id
+$fettle_what"
+  echo "$fettle_r" >&5
+}
+fettle_start() {
+  rm -f "$fettle_step" "$fettle_step.code" "$fettle_step.out" "$fettle_step.err" "$fettle_step.over" "$fettle_step.id" 2>/dev/null
+  ( umask 077; echo "$fettle_id" >"$fettle_step.id" ) 2>/dev/null
+  if [ -n "$fettle_by" ]; then
+    fettle_record "$$" "$(fettle_since "$$")" ''
+    exec 8>&-
+  fi
+  exec 3<&0 6>&1 7>&2
+  fettle_r=$({ { ( fettle_main ) 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
+  case $fettle_r in ''|*[!0-9]*) fettle_r=124 ;; esac
+  exit "$fettle_r"
+}
+
+fettle_body() {
+if [ -n "$fettle_g" ]; then echo 0 >"$fettle_g/cgroup.procs"
+elif [ -n "$fettle_k" ]; then FETTLE_STEP=$fettle_k; export FETTLE_STEP; fi
 mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
 groupadd -g 1050 admins
+
+}
+fettle_start
 
 ## input
 ## end
@@ -142,18 +296,169 @@ printf '%s end\n' MARKER
 ## script 4
 fettle_input=0
 fettle_step=/var/lib/fettle/step
+fettle_id=ID
+fettle_time=LEFT
+fettle_keep=
+fettle_secret=
+fettle_what='useradd -G admins -s /bin/bash -m ana'
+fettle_by=''
 fettle_since() (
   set -f
   if [ -r "/proc/$1/stat" ]; then
     IFS= read -r l <"/proc/$1/stat" || exit 0
-    set -- $l
+    set -- - - ${l##*) }
     [ "$3" = Z ] || { shift 21; printf %s "$1"; }
   else
     case $(ps -o stat= -p "$1") in ''|Z*) exit 0 ;; esac
-    printf %s "$(ps -o lstart= -p "$1" | tr -s ' ' _)"
+    printf %s "$(TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" | tr -s ' ' _)"
   fi
 ) 2>/dev/null
-( umask 077; echo $$ "$(fettle_since $$)" $(($(date +%s) + LEFT)) >"$fettle_step" ) 2>/dev/null || :
+fettle_running() (
+  [ -s "$1" ] && [ ! -e "$1.code" ] || exit 1
+  p=; b=; IFS=' ' read -r p b u <"$1" || :
+  [ -n "$b" ] && [ "$(fettle_since "$p")" = "$b" ]
+) 2>/dev/null
+fettle_procs() {
+  if [ -r /proc/self/stat ]; then
+    for q in /proc/[0-9]*; do
+      l=; { IFS= read -r l <"$q/stat"; } 2>/dev/null || continue
+      set -- ${l##*) }
+      [ "$1" = Z ] || echo "${q#/proc/} $2"
+    done
+  else ps -A -o pid= -o ppid= -o stat= | while read -r q l t; do case $t in Z*) ;; *) echo "$q $l" ;; esac; done; fi
+}
+fettle_left() {
+  r=
+  if [ -n "$g" ]; then
+    r=$(find "$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
+    return 0
+  fi
+  if [ -r /proc/self/stat ]; then
+    for q in $(grep -l "FETTLE_STEP=$k" /proc/[0-9]*/environ 2>/dev/null); do
+      q=${q#/proc/}; q=${q%/environ}
+      case $w in *" $q "*) ;; *) w="$w$q " ;; esac
+    done
+  fi
+  l=$(fettle_procs); more=1
+  while [ -n "$more" ]; do
+    more=; r=
+    while read -r c q; do
+      case $w in *" $c "*) r="$r$c "; continue ;; esac
+      case $w in *" $q "*) w="$w$c "; r="$r$c "; more=1 ;; esac
+    done <<EOF
+$l
+EOF
+  done
+}
+fettle_nap() { sleep 0.2 2>/dev/null || sleep 1; }
+fettle_end() (
+  g=$1; k=$3; w=" $2 "; all=' '; more=1
+  while [ -n "$more" ]; do
+    more=; fettle_left
+    for q in $r; do
+      case $all in *" $q "*) continue ;; esac
+      all="$all$q "; more=1; kill -STOP "$q"
+    done
+  done
+  kill -TERM $all; kill -CONT $all
+  n=0
+  while fettle_left; [ -n "$r" ]; do
+    if [ "$n" -ge 100 ]; then exit 1; fi
+    if [ "$n" -ge 25 ]; then
+      if [ -n "$g" ] && [ -e "$g/cgroup.kill" ]; then echo 1 >"$g/cgroup.kill"; else kill -9 $r; fi
+    fi
+    fettle_nap; n=$((n + 1))
+  done
+) 2>/dev/null
+fettle_ungroup() (
+  n=0
+  while ! rmdir "$1" && [ "$n" -lt 20 ]; do
+    r=$(cat "$1/cgroup.procs") || exit 0
+    for q in $r; do echo "$q" >"${1%/*}/cgroup.procs"; done
+    find "$1" -mindepth 1 -depth -type d -exec rmdir {} \;
+    [ -n "$r" ] || { fettle_nap; n=$((n + 3)); }
+    n=$((n + 1))
+  done
+) 2>/dev/null
+
+fettle_group() (
+  while IFS= read -r l; do
+    case $l in
+      */../*|*/..) continue ;;
+      0::/*) [ -f /sys/fs/cgroup/cgroup.procs ] || continue; p=/sys/fs/cgroup${l#0::} ;;
+      *:name=systemd:/*) p=/sys/fs/cgroup/systemd${l#*:name=systemd:} ;;
+      *) continue ;;
+    esac
+    p=${p%/}/fettle-$1
+    mkdir "$p" || exit 0
+    if ( echo 0 >"$p/cgroup.procs" ); then printf %s "$p"; else rmdir "$p"; fi
+    exit 0
+  done </proc/self/cgroup
+) 2>/dev/null
+fettle_copy() (
+  umask 077; trap '' PIPE HUP
+  if [ -n "$fettle_secret" ]; then exec tee /dev/null; fi
+  exec tee "$fettle_step.$1"
+) 2>/dev/null 5>&-
+fettle_note() { ( umask 077; printf '%s\n' "$2" >"$fettle_step.$1.new" && mv -f "$fettle_step.$1.new" "$fettle_step.$1" ) 2>/dev/null; }
+fettle_watch() {
+  trap 'kill -9 "$!"; exit' TERM; trap '' HUP
+  fettle_s=$(fettle_since "$fettle_c")
+  sleep "$fettle_time" &
+  wait "$!"
+  trap '' TERM
+  [ "$(fettle_since "$fettle_c")" = "$fettle_s" ] || exit 0
+  fettle_note over 1
+  fettle_end "$fettle_g" "$fettle_c" "$fettle_k"
+}
+fettle_record() { ( umask 077; { echo "$1 $2${fettle_time:+ $(($(date +%s) + fettle_time))}" &&
+    { [ -z "$fettle_by" ] || printf 'by:%s\n' "$fettle_by"; } &&
+    { [ -z "$3" ] || echo "group:$3"; } &&
+    { [ -z "$fettle_keep" ] || echo keep; }; } >"$fettle_step.new" && mv -f "$fettle_step.new" "$fettle_step" ) 2>/dev/null; }
+fettle_main() {
+  fettle_h=; trap 'fettle_h=1' HUP
+  ( umask 077; : >"$fettle_step.new" ) 2>/dev/null
+  fettle_m=
+  { read -r fettle_m fettle_h </proc/self/stat || {
+    sh -c 'echo "$PPID"' >"$fettle_step.new"; read -r fettle_m <"$fettle_step.new"; }; } 2>/dev/null
+  fettle_g=; fettle_b=; fettle_k=
+  if [ -n "$fettle_m" ]; then
+    fettle_b=$(fettle_since "$fettle_m"); fettle_k=$fettle_m-$fettle_b
+    fettle_g=$(fettle_group "$fettle_m")
+  fi
+  fettle_record "$fettle_m" "$fettle_b" "$fettle_g"
+  ( fettle_body ) <&3 3<&- 5>&- 6>&- 7>&- &
+  fettle_c=$!
+  { echo "child:$fettle_c" >>"$fettle_step"; } 2>/dev/null
+  fettle_w=
+  if [ -n "$fettle_time" ] && [ -z "$fettle_keep" ]; then
+    ( fettle_watch ) </dev/null >/dev/null 2>&1 3<&- 5>&- 6>&- 7>&- &
+    fettle_w=$!
+  fi
+  while :; do fettle_h=; wait "$fettle_c"; fettle_r=$?; [ -n "$fettle_h" ] || break; done
+  if [ -n "$fettle_w" ]; then { kill "$fettle_w"; wait "$fettle_w"; } 2>/dev/null; fi
+  if [ -e "$fettle_step.over" ]; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over; fi
+  if [ -n "$fettle_g" ]; then fettle_ungroup "$fettle_g"; fi
+  fettle_note code "$fettle_r $fettle_id
+$fettle_what"
+  echo "$fettle_r" >&5
+}
+fettle_start() {
+  rm -f "$fettle_step" "$fettle_step.code" "$fettle_step.out" "$fettle_step.err" "$fettle_step.over" "$fettle_step.id" 2>/dev/null
+  ( umask 077; echo "$fettle_id" >"$fettle_step.id" ) 2>/dev/null
+  if [ -n "$fettle_by" ]; then
+    fettle_record "$$" "$(fettle_since "$$")" ''
+    exec 8>&-
+  fi
+  exec 3<&0 6>&1 7>&2
+  fettle_r=$({ { ( fettle_main ) 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
+  case $fettle_r in ''|*[!0-9]*) fettle_r=124 ;; esac
+  exit "$fettle_r"
+}
+
+fettle_body() {
+if [ -n "$fettle_g" ]; then echo 0 >"$fettle_g/cgroup.procs"
+elif [ -n "$fettle_k" ]; then FETTLE_STEP=$fettle_k; export FETTLE_STEP; fi
 mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
 n=ana
@@ -170,23 +475,177 @@ useradd -G admins -s /bin/bash -m ana || {
 }
 rm -f "$r"
 
+}
+fettle_start
+
 ## input
 ## end
 ## script 5
 fettle_input=64
 fettle_step=/var/lib/fettle/step
+fettle_id=ID
+fettle_time=LEFT
+fettle_keep=
+fettle_secret=
+fettle_what='write the authorized keys of ana'
+fettle_by=''
 fettle_since() (
   set -f
   if [ -r "/proc/$1/stat" ]; then
     IFS= read -r l <"/proc/$1/stat" || exit 0
-    set -- $l
+    set -- - - ${l##*) }
     [ "$3" = Z ] || { shift 21; printf %s "$1"; }
   else
     case $(ps -o stat= -p "$1") in ''|Z*) exit 0 ;; esac
-    printf %s "$(ps -o lstart= -p "$1" | tr -s ' ' _)"
+    printf %s "$(TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" | tr -s ' ' _)"
   fi
 ) 2>/dev/null
-( umask 077; echo $$ "$(fettle_since $$)" $(($(date +%s) + LEFT)) >"$fettle_step" ) 2>/dev/null || :
+fettle_running() (
+  [ -s "$1" ] && [ ! -e "$1.code" ] || exit 1
+  p=; b=; IFS=' ' read -r p b u <"$1" || :
+  [ -n "$b" ] && [ "$(fettle_since "$p")" = "$b" ]
+) 2>/dev/null
+fettle_procs() {
+  if [ -r /proc/self/stat ]; then
+    for q in /proc/[0-9]*; do
+      l=; { IFS= read -r l <"$q/stat"; } 2>/dev/null || continue
+      set -- ${l##*) }
+      [ "$1" = Z ] || echo "${q#/proc/} $2"
+    done
+  else ps -A -o pid= -o ppid= -o stat= | while read -r q l t; do case $t in Z*) ;; *) echo "$q $l" ;; esac; done; fi
+}
+fettle_left() {
+  r=
+  if [ -n "$g" ]; then
+    r=$(find "$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
+    return 0
+  fi
+  if [ -r /proc/self/stat ]; then
+    for q in $(grep -l "FETTLE_STEP=$k" /proc/[0-9]*/environ 2>/dev/null); do
+      q=${q#/proc/}; q=${q%/environ}
+      case $w in *" $q "*) ;; *) w="$w$q " ;; esac
+    done
+  fi
+  l=$(fettle_procs); more=1
+  while [ -n "$more" ]; do
+    more=; r=
+    while read -r c q; do
+      case $w in *" $c "*) r="$r$c "; continue ;; esac
+      case $w in *" $q "*) w="$w$c "; r="$r$c "; more=1 ;; esac
+    done <<EOF
+$l
+EOF
+  done
+}
+fettle_nap() { sleep 0.2 2>/dev/null || sleep 1; }
+fettle_end() (
+  g=$1; k=$3; w=" $2 "; all=' '; more=1
+  while [ -n "$more" ]; do
+    more=; fettle_left
+    for q in $r; do
+      case $all in *" $q "*) continue ;; esac
+      all="$all$q "; more=1; kill -STOP "$q"
+    done
+  done
+  kill -TERM $all; kill -CONT $all
+  n=0
+  while fettle_left; [ -n "$r" ]; do
+    if [ "$n" -ge 100 ]; then exit 1; fi
+    if [ "$n" -ge 25 ]; then
+      if [ -n "$g" ] && [ -e "$g/cgroup.kill" ]; then echo 1 >"$g/cgroup.kill"; else kill -9 $r; fi
+    fi
+    fettle_nap; n=$((n + 1))
+  done
+) 2>/dev/null
+fettle_ungroup() (
+  n=0
+  while ! rmdir "$1" && [ "$n" -lt 20 ]; do
+    r=$(cat "$1/cgroup.procs") || exit 0
+    for q in $r; do echo "$q" >"${1%/*}/cgroup.procs"; done
+    find "$1" -mindepth 1 -depth -type d -exec rmdir {} \;
+    [ -n "$r" ] || { fettle_nap; n=$((n + 3)); }
+    n=$((n + 1))
+  done
+) 2>/dev/null
+
+fettle_group() (
+  while IFS= read -r l; do
+    case $l in
+      */../*|*/..) continue ;;
+      0::/*) [ -f /sys/fs/cgroup/cgroup.procs ] || continue; p=/sys/fs/cgroup${l#0::} ;;
+      *:name=systemd:/*) p=/sys/fs/cgroup/systemd${l#*:name=systemd:} ;;
+      *) continue ;;
+    esac
+    p=${p%/}/fettle-$1
+    mkdir "$p" || exit 0
+    if ( echo 0 >"$p/cgroup.procs" ); then printf %s "$p"; else rmdir "$p"; fi
+    exit 0
+  done </proc/self/cgroup
+) 2>/dev/null
+fettle_copy() (
+  umask 077; trap '' PIPE HUP
+  if [ -n "$fettle_secret" ]; then exec tee /dev/null; fi
+  exec tee "$fettle_step.$1"
+) 2>/dev/null 5>&-
+fettle_note() { ( umask 077; printf '%s\n' "$2" >"$fettle_step.$1.new" && mv -f "$fettle_step.$1.new" "$fettle_step.$1" ) 2>/dev/null; }
+fettle_watch() {
+  trap 'kill -9 "$!"; exit' TERM; trap '' HUP
+  fettle_s=$(fettle_since "$fettle_c")
+  sleep "$fettle_time" &
+  wait "$!"
+  trap '' TERM
+  [ "$(fettle_since "$fettle_c")" = "$fettle_s" ] || exit 0
+  fettle_note over 1
+  fettle_end "$fettle_g" "$fettle_c" "$fettle_k"
+}
+fettle_record() { ( umask 077; { echo "$1 $2${fettle_time:+ $(($(date +%s) + fettle_time))}" &&
+    { [ -z "$fettle_by" ] || printf 'by:%s\n' "$fettle_by"; } &&
+    { [ -z "$3" ] || echo "group:$3"; } &&
+    { [ -z "$fettle_keep" ] || echo keep; }; } >"$fettle_step.new" && mv -f "$fettle_step.new" "$fettle_step" ) 2>/dev/null; }
+fettle_main() {
+  fettle_h=; trap 'fettle_h=1' HUP
+  ( umask 077; : >"$fettle_step.new" ) 2>/dev/null
+  fettle_m=
+  { read -r fettle_m fettle_h </proc/self/stat || {
+    sh -c 'echo "$PPID"' >"$fettle_step.new"; read -r fettle_m <"$fettle_step.new"; }; } 2>/dev/null
+  fettle_g=; fettle_b=; fettle_k=
+  if [ -n "$fettle_m" ]; then
+    fettle_b=$(fettle_since "$fettle_m"); fettle_k=$fettle_m-$fettle_b
+    fettle_g=$(fettle_group "$fettle_m")
+  fi
+  fettle_record "$fettle_m" "$fettle_b" "$fettle_g"
+  ( fettle_body ) <&3 3<&- 5>&- 6>&- 7>&- &
+  fettle_c=$!
+  { echo "child:$fettle_c" >>"$fettle_step"; } 2>/dev/null
+  fettle_w=
+  if [ -n "$fettle_time" ] && [ -z "$fettle_keep" ]; then
+    ( fettle_watch ) </dev/null >/dev/null 2>&1 3<&- 5>&- 6>&- 7>&- &
+    fettle_w=$!
+  fi
+  while :; do fettle_h=; wait "$fettle_c"; fettle_r=$?; [ -n "$fettle_h" ] || break; done
+  if [ -n "$fettle_w" ]; then { kill "$fettle_w"; wait "$fettle_w"; } 2>/dev/null; fi
+  if [ -e "$fettle_step.over" ]; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over; fi
+  if [ -n "$fettle_g" ]; then fettle_ungroup "$fettle_g"; fi
+  fettle_note code "$fettle_r $fettle_id
+$fettle_what"
+  echo "$fettle_r" >&5
+}
+fettle_start() {
+  rm -f "$fettle_step" "$fettle_step.code" "$fettle_step.out" "$fettle_step.err" "$fettle_step.over" "$fettle_step.id" 2>/dev/null
+  ( umask 077; echo "$fettle_id" >"$fettle_step.id" ) 2>/dev/null
+  if [ -n "$fettle_by" ]; then
+    fettle_record "$$" "$(fettle_since "$$")" ''
+    exec 8>&-
+  fi
+  exec 3<&0 6>&1 7>&2
+  fettle_r=$({ { ( fettle_main ) 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
+  case $fettle_r in ''|*[!0-9]*) fettle_r=124 ;; esac
+  exit "$fettle_r"
+}
+
+fettle_body() {
+if [ -n "$fettle_g" ]; then echo 0 >"$fettle_g/cgroup.procs"
+elif [ -n "$fettle_k" ]; then FETTLE_STEP=$fettle_k; export FETTLE_STEP; fi
 mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
 n=ana
@@ -252,6 +711,9 @@ mv -f "$t" "$h/.ssh/authorized_keys"
 fettle_drop
 trap - EXIT
 
+}
+fettle_start
+
 ## input
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJ5bGFwdG9wa2V5 ana@laptop
 ## end
@@ -292,6 +754,28 @@ fi'
 printf '%s %s %s %s %s\n' MARKER 0 "$?" $(wc -c <"$fettle_d/o") $(wc -c <"$fettle_d/e")
 cat "$fettle_d/o" "$fettle_d/e"
 printf '%s end\n' MARKER
+
+## input
+## end
+## script 7
+s=/var/lib/fettle/step
+fettle_since() (
+  set -f
+  if [ -r "/proc/$1/stat" ]; then
+    IFS= read -r l <"/proc/$1/stat" || exit 0
+    set -- - - ${l##*) }
+    [ "$3" = Z ] || { shift 21; printf %s "$1"; }
+  else
+    case $(ps -o stat= -p "$1") in ''|Z*) exit 0 ;; esac
+    printf %s "$(TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" | tr -s ' ' _)"
+  fi
+) 2>/dev/null
+fettle_running() (
+  [ -s "$1" ] && [ ! -e "$1.code" ] || exit 1
+  p=; b=; IFS=' ' read -r p b u <"$1" || :
+  [ -n "$b" ] && [ "$(fettle_since "$p")" = "$b" ]
+) 2>/dev/null
+fettle_running "$s" || rm -f "$s" "$s.code" "$s.out" "$s.err" "$s.over"
 
 ## input
 ## end
