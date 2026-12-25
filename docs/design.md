@@ -6779,3 +6779,27 @@ stays out too, its `rescue` having run.
     declared on its host. `kern.securelevel` above 0 forbids only a type whose module is not loaded.
     (i) The root file system's options and line are managed; it is never unmounted.
 
+481. **FreeBSD's `fetch` is the third fetcher, after `curl` and `wget`** (2026-12-25; extends 48, 235, 286
+    and 350). Review with the user. (a) **Only on FreeBSD, and only where the other two are missing.**
+    `download`, `archive` and a `waitFor` of a URL use it; the scripts sent to any other host do not
+    name it. A host with none of the three is told so with all three names. (b) **Its words are put
+    in those of the others.** `fetch` exits 1 for everything and names a status without its number, so
+    the number is found by the name its library gives it: `The requested URL returned error: 503
+    Service Unavailable`. A connection that was not made or broke off, a transfer that stalled and a
+    file cut short are `network failure: …`; so 350's tries are the same. The URL is left out. (c) **Time**: `fetch`
+    has one limit, 60 seconds for a download, which holds for connecting and being answered together
+    and then for each pause; `curl` has 30 for connecting. A `waitFor` gives it 10, and `timeout 10`
+    for the whole. (d) **What it cannot do as the others do is refused by the plan**, with the reason:
+    a user name or a password in the URL, which would be in the process list and in its messages; a
+    `%` or `#` in an ftp or file URL, which it does not decode; a host in other letters than ASCII, or
+    an IPv6 address with a zone; a URL with `?` straight after the host; a `status` its library has
+    no name for (429 among them), as it cannot tell it from others; and `contains` with a status
+    other than 200, as it keeps no other body. A `waitFor` refused so is still left to the apply
+    when a resource before it may install `curl`. (e) **Certificates** are checked against
+    FreeBSD's own roots, `/etc/ssl/cert.pem` and `/etc/ssl/certs`, which `certctl` keeps. One that is
+    not trusted is named; a host with no roots at all is told that instead. `insecure` is
+    `--no-verify-peer --no-verify-hostname`. (f) **Proxies**: `fetch` uses `HTTP_PROXY` for https too
+    and knows no `https_proxy`, so it is given that one's value for an https URL. It uses no proxy
+    whose own URL is https or socks, and goes straight to the server. (g) **Left as it is**: a
+    redirect to a relative address without a leading `/` fails, and a chunked answer that ends
+    within a chunk passes for whole, which only the SHA-256 finds, so it is not tried again.
