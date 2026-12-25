@@ -584,6 +584,8 @@ class Engine(
   // When the wait for a host that went away began, by the clock, while one is waited for; and how
   // long the waits before it took in all, in milliseconds.
   private var waitingSince: Option[long] = None
+  // When the person was last told of the wait under way.
+  private var toldAt: Option[long] = None
   private var waited: long = 0
 
   // Whether the connection was lost and could not be made again, and why it could not.
@@ -1476,9 +1478,9 @@ class Engine(
       connect: () -> Result[T, TransportError],
   ) -> Result[T, TransportError]
     val since = waitingSince.getOrElse(clock.now())
+    if waitingSince.isEmpty then toldAt = None
     waitingSince = Some(since)
     val leftOf = () -> (limit - (clock.now() - since)).max(0)
-    var told: Option[long] = None
     var tries = 0
     var got: Result[T, TransportError] = Err(TransportError("it was not tried"))
     var going = true
@@ -1491,8 +1493,8 @@ class Engine(
       got match
         Err(e) if unreached(e) and left > 0 ->
           val at = clock.now()
-          if told.forall(t -> at - t >= awayEvery)
-            told = Some(at)
+          if toldAt.forall(t -> at - t >= awayEvery)
+            toldAt = Some(at)
             tell(e.message, left)
         _ -> going = false
     waited += clock.now() - since

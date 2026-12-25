@@ -241,8 +241,11 @@ awayPastTimeout()
   val short =
     resourceOf("file", s"$dir/a.conf", [("content", StrV("hello\n")), ("timeout", DurationV(4000))])
   val t = Lossy(dir, "mv -f \"$t\"", false, unreachedFor(2))
-  val a = lossyApply(dir, graphOf([short]), t, SystemClock(), Buffer[string]())
+  val heard = Buffer[string]()
+  val a = lossyApply(dir, graphOf([short]), t, SystemClock(), heard)
   assertEq((outcomesOf(a), a.reconnected), ("changed", 1))
+  // It is one wait, which is told of once.
+  assertEq(heard.count(l -> l.startsWith("web1  away")), 1)
   assertEq(textAt(s"$dir/a.conf"), "hello\n")
   _ = fs.removeDirAll(dir)
 
