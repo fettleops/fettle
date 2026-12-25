@@ -8,7 +8,7 @@ import dev.avinlang.fettle.engine.{
 }
 
 import dev.avinlang.fettle.facts.{Facts}
-import dev.avinlang.fettle.graph.{BoolV, CommandV, Node}
+import dev.avinlang.fettle.graph.{BoolV, Node}
 
 // `sysctl` and `hostname` on FreeBSD (decisions 466 and 467), on stub hosts whose scripts really run.
 // What the stubs print is what FreeBSD 15.0 and 14.5 printed, or what the source of their `sysctl`
@@ -40,7 +40,7 @@ private val bsdSysctlStub: string = [
   "case $1 in",
   "*=*)",
   "  v=${1#*=}",
-  "  case $v in '\"'*) v=${v#?}; v=${v%'\"'} ;; esac",
+  "  case $v in '\"'*) v=${v#?}; v=${v%?} ;; esac",
   "  case $is in",
   "    *w*) ;;",
   "    *t*) echo \"sysctl: oid '$k' is a read only tunable\" >&2; echo 'sysctl: Tunable values are set in /boot/loader.conf' >&2; exit 1 ;;",
@@ -332,7 +332,7 @@ bsdSysctlLinesKept()
   assertEq(textAt(s"$dir/etc/sysctl.conf"), s"# mine\n\n#$forwarding=0\n${forwarding}6=0\n")
   assertEq(textAt(s"$dir/etc/sysctl.conf.local"), "kern.coredump=0\n")
   // A host without the file gets one.
-  _ = fs.removeFile(s"$dir/etc/sysctl.conf")
+  _ = fs.remove(s"$dir/etc/sysctl.conf")
   assertEq(bsdApply(dir, nodes), "changed")
   assertEq(textAt(s"$dir/etc/sysctl.conf"), s"$forwarding=1\n")
   assertEq(modeOf(s"$dir/etc/sysctl.conf"), "644")
@@ -375,12 +375,12 @@ bsdSysctlSupplied()
   put(dir, "bridge", "integer\nw\n1")
   val load = s"mv ${sq(dir)}/bridge ${sq(dir)}/oids/net.link.bridge.pfil_member"
   val nodes: Vector[Node] = [
-    node("command", "load if_bridge", 1, [("run", CommandV(load, [], None, true))]),
+    node("command", "load if_bridge", 1, [("run", shc(load)), ("always", BoolV(true))]),
     setting("net.link.bridge.pfil_member", "0x0"),
   ]
   assertEq(
-    bsdPlan(dir, nodes).contains("net.link.bridge.pfil_member 0x0 (not in the running kernel yet)"),
-    true,
+    bsdPlan(dir, nodes).lines.toVector.last,
+    " + sysctl net.link.bridge.pfil_member 0x0 (not in the running kernel yet)",
   )
   assertEq(bsdApply(dir, nodes), "changed changed")
   assertEq(oidValue(dir, "net.link.bridge.pfil_member"), "0")
@@ -480,7 +480,7 @@ bsdHostnameCloud()
   assertEq(textAt(s"$dir/etc/rc.conf"), conf)
   assertEq(bsdSettled(dir, web1), true)
   // A directory of them, the last that names the host; and /usr/local/etc after /etc.
-  _ = fs.removeFile(s"$dir/etc/rc.conf.d/hostname")
+  _ = fs.remove(s"$dir/etc/rc.conf.d/hostname")
   put(dir, "etc/rc.conf.d/hostname/10-a", "hostname=a")
   put(dir, "etc/rc.conf.d/hostname/20-b", "hostname=b")
   put(dir, "etc/rc.conf.d/hostname/30-c", "# hostname=c")
@@ -504,6 +504,18 @@ bsdHostnameUnheld()
   )
   // The running name is left where the one at boot could not be set.
   assertEq(textAt(s"$dir/kernel-hostname"), "freebsd\n")
-  put(dir, "etc/rc.conf.local", "hostname=\"x")
-  assertEq(bsdPlan(dir, web1).contains("rc cannot read its own configuration"), true)
+  // FreeBSD's `sh` ends at a file it cannot parse, with these words and this status; the shell the
+  // stub host runs may go on.
+  put(
+    dir,
+    "etc/rc.conf.local",
+    "echo '/etc/rc.conf.local: Syntax error: Unterminated quoted string' >&2\nexit 2",
+  )
+  assertEq(
+    bsdPlan(
+      dir,
+      web1,
+    ).contains("rc cannot read its own configuration, so the name it gives the host at boot is not known: /etc/rc.conf.local: Syntax error: Unterminated quoted string"),
+    true,
+  )
   _ = fs.removeDirAll(dir)
