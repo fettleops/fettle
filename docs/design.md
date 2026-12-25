@@ -5741,6 +5741,49 @@ stays out too, its `rescue` having run.
     user, a directory they may bring is waited for, and the plan says `not installed yet`. (b) Only what is at
     that target counts, and only what comes before: a package at the declaring host brings nothing to
     lb1, so a program that nothing there installs is still refused.
+429. **The apply lock is a lease: a host lets it go a minute after it last heard from the run** (found
+    2026-12-24: a fettle that died while the network was down left a host locked for 17 minutes, until
+    TCP gave up; amends 294 and 351c). Review with the user. (a) The script that holds the lock reads
+    its input with `timeout`. fettle writes a line every 15 seconds; after 30 without one the lock file
+    says `silent`, after 60 the script ends and the lock is free. It ends at once, as before, when its
+    input ends. (b) While a step of the run is at work on the host the lock is kept, however long
+    nothing is heard. (c) The lock has a connection of its own, on a thread of its own: an SSH session
+    serves one thread, which may be in a long step, a slow plan, a question at the terminal or a wait
+    for another host. The cost is one more login for each host applied. (d) On the machine fettle runs
+    on the lock is the process's own and needs no lease. A host without `timeout` keeps the lock as
+    long as the connection stands. (e) Without `flock`, `lockf` is used (452).
+
+430. **A step begins only under the lock** (2026-12-24). Review with the user. A laptop that wakes after
+    its lease ran out would go on where it was. So each step, each write of the pending record and
+    each restart first checks on the host that the lock file names this run and that the lock is held;
+    the check and the note of the step in `step` are one act (`lock.gate`), so a taker either waits for
+    the step or keeps it from beginning. A step kept from beginning has the lock taken again, waiting for
+    it as at first. If nobody else had it meanwhile the run goes on; if another run did, it stops on that
+    host, saying who, as what it planned may no longer hold. The same goes for a connection made again
+    and for a `reboot`.
+
+431. **A waiting apply says what it waits for** (2026-12-24; amends 294 and 352). Review with the user.
+    Another apply; one that no longer answers, whose lock ends within a minute or with its step; or a
+    step an earlier apply left at work, whose run is named by a `by:` line in `step`. Each line gives the
+    longest wait, and a new one is printed when the reason changes. The failure uses the same words.
+
+452. **Without `flock`, the apply lock is taken with `lockf`** (found 2026-12-24 on FreeBSD 15.0 and 14.5,
+    where no apply ran; completes 294 and 429). Review with the user. FreeBSD's base system has no
+    `flock`; its `lockf` takes a lock on an open descriptor. (a) **The same lock**: both programs call
+    flock(2), whose lock belongs to the open file, so it outlives the program that took it and goes when
+    the last process closes the file. On both FreeBSD systems a second descriptor was refused after
+    `lockf` had ended, and got the lock once the first was closed. The lease, the check before a step and
+    the waiting lines are therefore the same. (b) **The forms**: `flock -n FD` is `lockf -s -t 0 FD`,
+    `flock FD` is `lockf -s FD`. No wait with a limit is asked of either (busybox's `flock` has none):
+    the script tries once a second. `-k` is implied with a descriptor, so the file is not removed. (c)
+    **`lockf` says 75 when another holds the lock.** Any other failure ends the attempt at once in
+    `lockf`'s words, and a step does not begin on it. `flock`'s handling is unchanged. (d) `flock` is
+    used wherever it is installed. A `lockf` older than FreeBSD 13.3 and 14.1 wants a command and ends
+    with 64; that host is refused as one with neither program, both named. (e) **A Mac reached over SSH**
+    has no `flock` either. Where its `lockf` has the descriptor form, as macOS 27's has, an apply now
+    runs; an older Mac is refused as before. macOS has no `timeout`, so the lock there stays until the
+    connection ends (429d). The machine fettle runs on locks the file itself and needs neither.
+
 
 390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
     Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
@@ -6480,6 +6523,28 @@ stays out too, its `rescue` having run.
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
 
+434. **A pattern is rewritten to what every host's `awk` reads alike** (supersedes 131 where it left
+    the reading to the host; 159 and 239 follow it). The program's text is no longer sent. The
+    `awk`s were run on Debian 12, Rocky 9, Alpine 3, Ubuntu 26.04, Leap 16, Arch and the Mac: the
+    mawk of Debian 12 (and Ubuntu 22.04) takes `a{3}` as characters, so the old line was not found
+    and the new one was put beside it; `server {` matched nothing on Alpine; `^a$` nothing on the
+    Mac; `\s` and `\w` were classes to gawk and BusyBox only; `[\.]` held a backslash to BusyBox.
+    So fettle reads the pattern itself and writes an interval out (as nested halves: mawk refuses
+    some fifty groups in one another), a brace that is a character as `[{]`, an empty alternative as
+    `(…)?`, `\s \w \d` and their opposites as classes, a bracket expression with its special
+    characters where each is itself, and leaves out a `^` at the start and a `$` at the end. **A
+    backslash in brackets escapes**, as POSIX has it for `awk`, so `[\]` is not closed. Refused
+    (`E0256` where written out, at plan where computed): back-references, `\<`, `\b`, `a+?`, a
+    repetition with nothing before it, more than 255 times, `[[.a.]]`, an unknown class, an anchor
+    in the middle, a character of several bytes in `[^…]`. Refusing intervals was the other choice:
+    they are common, and the rewriting is exact. Review with the user.
+
+435. **Each system's real output is a fixture** (`tests/fixtures/hosts`), recorded by
+    `tests/integration/host-tools-probe.sh`, and the parsers are tested by running fettle's own
+    scripts with stubs that print it. A stub answers only the words that were recorded, so a script
+    that comes to run another command fails its test. A new system is its file and a row in each
+    table. Review with the user.
+
 436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
     new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
     and every install answered 404). (a) **What misled.** Tried on Debian 12 and 13 and Ubuntu 22.04,
@@ -6516,27 +6581,42 @@ stays out too, its `rescue` having run.
     `pkg` has not been run. (g) **Each automatic cure has its own count**: the repair of dpkg (350) and
     this refresh are each made once for a change, whatever it was tried again for before, where a lost
     connection or a wait for a lock used to use up dpkg's repair. Review with the user.
-434. **A pattern is rewritten to what every host's `awk` reads alike** (supersedes 131 where it left
-    the reading to the host; 159 and 239 follow it). The program's text is no longer sent. The
-    `awk`s were run on Debian 12, Rocky 9, Alpine 3, Ubuntu 26.04, Leap 16, Arch and the Mac: the
-    mawk of Debian 12 (and Ubuntu 22.04) takes `a{3}` as characters, so the old line was not found
-    and the new one was put beside it; `server {` matched nothing on Alpine; `^a$` nothing on the
-    Mac; `\s` and `\w` were classes to gawk and BusyBox only; `[\.]` held a backslash to BusyBox.
-    So fettle reads the pattern itself and writes an interval out (as nested halves: mawk refuses
-    some fifty groups in one another), a brace that is a character as `[{]`, an empty alternative as
-    `(…)?`, `\s \w \d` and their opposites as classes, a bracket expression with its special
-    characters where each is itself, and leaves out a `^` at the start and a `$` at the end. **A
-    backslash in brackets escapes**, as POSIX has it for `awk`, so `[\]` is not closed. Refused
-    (`E0256` where written out, at plan where computed): back-references, `\<`, `\b`, `a+?`, a
-    repetition with nothing before it, more than 255 times, `[[.a.]]`, an unknown class, an anchor
-    in the middle, a character of several bytes in `[^…]`. Refusing intervals was the other choice:
-    they are common, and the rewriting is exact. Review with the user.
 
-435. **Each system's real output is a fixture** (`tests/fixtures/hosts`), recorded by
-    `tests/integration/host-tools-probe.sh`, and the parsers are tested by running fettle's own
-    scripts with stubs that print it. A stub answers only the words that were recorded, so a script
-    that comes to run another command fails its test. A new system is its file and a row in each
-    table. Review with the user.
+438. **A host that says nothing for three keepalive intervals of 30 seconds is lost** (2026-12-24). Review
+    with the user. A host that restarts at once, or whose network goes, closes no connection, and a step
+    waited for it until the step's own timeout, a plan for ever. (a) **The bound**: while fettle waits,
+    it asks the host for an answer every `ServerAliveInterval` of the SSH configuration, else 30 seconds.
+    After `ServerAliveCountMax` of these intervals together, else 3, in which not one byte came, the
+    connection is lost. The interval under way when the host went does not count, so by default a
+    lost host is noticed after 90 to 120 seconds; while input is sent to it a few intervals later, as this
+    machine's own buffers go on taking bytes for a while. Any byte begins the count again, and sshd
+    answers whatever the command does, so a living host's silent command runs for as long as its
+    timeout allows. (b) **What follows** is what follows any lost connection (351): it is made again, how
+    the step ended is read (428), and the ending says `reconnected 1`. As there, a loss while a run first
+    connects, gathers facts or takes the lock ends the host's run with its reason, now within the bound.
+    (c) **Reaching a host** keeps its own limit, `ConnectTimeout` or ten seconds, for the connection and
+    the handshake; the bound ends a handshake only where that limit is longer. (d) **The login** has no
+    limit but the bound, as nothing may be asked of a host before it is over: a host that takes longer
+    than all the intervals together, 90 seconds by default, to answer one question of the login is given
+    up. sshd itself closes a login that is not over in 120 seconds, and a loaded host or a slow directory
+    service answers well within 90. But a `ServerAliveInterval` of 5 leaves such a host 15 seconds, where `ssh`,
+    which does not count before the login, would go on waiting. Raising the user's figures behind their back would
+    make the bound they asked for untrue, and the package has one count for the whole session. (e) A
+    host that goes silent in the handshake or the login of a connection made again is one that cannot be
+    reached, which is tried again as 351 says, and not a refused login. A host key that changed
+    meanwhile, or a login refused, still ends the host's run at once. (f) There is no option of fettle's own: the SSH
+    configuration has both figures already, for every program that reads it.
+
+439. **A step whose input may have been cut short has not ended as its exit code says** (2026-12-25; amends
+    428). Review with the user. A lost connection ends a step's input as its last byte does. (a) A kind
+    that writes a file counts what came, refuses less than all of it and has changed nothing: it is run
+    again by itself, as a built-in kind is (351), where 428 reported `the input was cut short` as its
+    failure. Where the step handles a secret its words are not kept, so any failure of it is taken
+    for this one. (b) **A `command` with `stdin`** cannot be asked what it read, and one that got half its input
+    may exit with 0. So how it ended stays unknown (351): a guard or its `retries` decide, and it is not run again
+    by itself. That is so too where all of the input had arrived before the connection was lost, as
+    fettle cannot tell. Counting the bytes on the host as they pass would tell, at the price of a copying
+    process between sshd and every such command.
 
 448. **A system fettle does not know is managed by what it is made from** (found 2026-12-24 on
     CloudLinux 9, where no package could be planned). Review with the user. `host.distro` stays
@@ -6592,42 +6672,6 @@ stays out too, its `rescue` having run.
     the clock is set by a second or more, or by less across a second's edge, was still taken for ended
     (cured by 471).
     macOS keeps the time at which the process started, which a set clock does not move.
-
-438. **A host that says nothing for three keepalive intervals of 30 seconds is lost** (2026-12-24). Review
-    with the user. A host that restarts at once, or whose network goes, closes no connection, and a step
-    waited for it until the step's own timeout, a plan for ever. (a) **The bound**: while fettle waits,
-    it asks the host for an answer every `ServerAliveInterval` of the SSH configuration, else 30 seconds.
-    After `ServerAliveCountMax` of these intervals together, else 3, in which not one byte came, the
-    connection is lost. The interval under way when the host went does not count, so by default a
-    lost host is noticed after 90 to 120 seconds; while input is sent to it a few intervals later, as this
-    machine's own buffers go on taking bytes for a while. Any byte begins the count again, and sshd
-    answers whatever the command does, so a living host's silent command runs for as long as its
-    timeout allows. (b) **What follows** is what follows any lost connection (351): it is made again, how
-    the step ended is read (428), and the ending says `reconnected 1`. As there, a loss while a run first
-    connects, gathers facts or takes the lock ends the host's run with its reason, now within the bound.
-    (c) **Reaching a host** keeps its own limit, `ConnectTimeout` or ten seconds, for the connection and
-    the handshake; the bound ends a handshake only where that limit is longer. (d) **The login** has no
-    limit but the bound, as nothing may be asked of a host before it is over: a host that takes longer
-    than all the intervals together, 90 seconds by default, to answer one question of the login is given
-    up. sshd itself closes a login that is not over in 120 seconds, and a loaded host or a slow directory
-    service answers well within 90. But a `ServerAliveInterval` of 5 leaves such a host 15 seconds, where `ssh`,
-    which does not count before the login, would go on waiting. Raising the user's figures behind their back would
-    make the bound they asked for untrue, and the package has one count for the whole session. (e) A
-    host that goes silent in the handshake or the login of a connection made again is one that cannot be
-    reached, which is tried again as 351 says, and not a refused login. A host key that changed
-    meanwhile, or a login refused, still ends the host's run at once. (f) There is no option of fettle's own: the SSH
-    configuration has both figures already, for every program that reads it.
-
-439. **A step whose input may have been cut short has not ended as its exit code says** (2026-12-25; amends
-    428). Review with the user. A lost connection ends a step's input as its last byte does. (a) A kind
-    that writes a file counts what came, refuses less than all of it and has changed nothing: it is run
-    again by itself, as a built-in kind is (351), where 428 reported `the input was cut short` as its
-    failure. Where the step handles a secret its words are not kept, so any failure of it is taken
-    for this one. (b) **A `command` with `stdin`** cannot be asked what it read, and one that got half its input
-    may exit with 0. So how it ended stays unknown (351): a guard or its `retries` decide, and it is not run again
-    by itself. That is so too where all of the input had arrived before the connection was lost, as
-    fettle cannot tell. Counting the bytes on the host as they pass would tell, at the price of a copying
-    process between sshd and every such command.
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
@@ -6719,6 +6763,26 @@ stays out too, its `rescue` having run.
     dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
     in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
     `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+460. **The integration tests run on a real host where no container can stand for it** (2026-12-24).
+    Review with the user. `FETTLE_SSH_TARGETS=<dir>` has `tests/integration/run.zsh` use the hosts of
+    the `ssh_config` in that directory and bring no container up. (a) **A host is a target by its
+    alias**, the one a test already names, so a test needs nothing new to run on either. (b) **What the
+    configuration does not name is skipped, saying so**, though the run is `required`: a target that is
+    named must answer, and no other is looked for, by DNS or otherwise. A pattern names nothing.
+    (c) **Nothing is removed but the run's own state directory**, whose name is the run's process and
+    time, and only on hosts named `fettle-…`: a configuration may hold others. (d) **The host must be one
+    that may be thrown away**, which the documentation says; nothing asks. (e) `prepare-freebsd.sh`
+    makes on a fresh host what a container's image holds. `fettlepw` has a password everyone knows, so
+    sshd is first told to take a key and nothing else from both accounts.
+
+461. **The FreeBSD tests take turns, and say what is wrong as well as what works** (2026-12-24). Review
+    with the user. (a) One lock on the controller lets one of them on the host at a time, since one
+    restarts it and pkg serves one at a time. (b) What fettle is known to do wrong there has a test of what
+    is right, marked `ignore` with the bug's number. (c) What it refuses has a test of the refusal and its
+    words, one for each kind, so that a kind which starts to work fails that test and no other. (d) A
+    fettle killed in a step is acted by ending its connections from the host and sending nothing more: to
+    the host it is the same.
 
 466. **`sysctl` on FreeBSD keeps its value as a line of `/etc/sysctl.conf`** (2026-12-25; found on
     FreeBSD 15.0 and 14.5, where it was refused as there is no `/proc`; extends 236). Review with the
@@ -6873,6 +6937,7 @@ stays out too, its `rescue` having run.
     `mount` is waited for. (h) **A jail** mounts nothing from its `/etc/fstab`, so a `mount` is
     declared on its host. `kern.securelevel` above 0 forbids only a type whose module is not loaded.
     (i) The root file system's options and line are managed; it is never unmounted.
+
 481. **FreeBSD's `fetch` is the third fetcher, after `curl` and `wget`** (2026-12-25; extends 48, 235, 286
     and 350). Review with the user. (a) **Only on FreeBSD, and only where the other two are missing.**
     `download`, `archive` and a `waitFor` of a URL use it; the scripts sent to any other host do not
