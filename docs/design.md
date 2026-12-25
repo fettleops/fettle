@@ -811,7 +811,7 @@ Chosen from facts per host; a program can force one (`package "x"` with `provide
 | `upgrade` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | |
 | `debconf` | debconf (Debian, Ubuntu) | |
 | `service` | systemd, openrc | launchd |
-| `user`/`group` | shadow utils (`useradd`…), busybox (`adduser`) | macOS `dscl` |
+| `user`/`group`/`groupMember` | shadow utils (`useradd`…), busybox (`adduser`), FreeBSD's `pw` (464) | macOS `dscl` |
 | `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC) | |
 | `selinux`/`seboolean`/`sefcontext` | libselinux-utils, policycoreutils, `semanage` (RHEL family, Fedora) | |
 
@@ -1422,7 +1422,8 @@ user.
     `host  changed  kind title` as it ends. Review with the user.
 42. **Account tools are chosen by the probe, not by facts**: `useradd` on the `PATH` or in
     `/usr/sbin` or `/sbin` means the shadow utilities (Debian, Ubuntu, the RHEL family, and Alpine
-    with `shadow` installed), otherwise busybox's `adduser`/`addgroup`/`deluser`/`delgroup`, as decision
+    with `shadow` installed), otherwise busybox's `adduser`/`addgroup`/`deluser`/`delgroup` (and
+    `/usr/sbin/pw` before both means FreeBSD, 464), as decision
     35 chose the hash tool. busybox has no `usermod` or `groupmod`, so on it a change of a user's
     `uid`, `group`, `shell` or `home`, or of a group's `gid`, cannot be planned and names the
     `shadow` package; groups are joined and left with `addgroup`/`delgroup`. Entries come from
@@ -4625,7 +4626,7 @@ user.
     may make a user is a `user` of that name, a `package` or a `command`; a group a `group` of that
     name, a `package` or a `command`, as 259 counts them, since packages' scripts make accounts and
     groups (Docker's makes `docker`). (g) **The hosts**: what `user` and `group` support, so a host
-    with neither the shadow utilities nor busybox (macOS) cannot be planned when a membership must
+    with none of the shadow utilities, busybox and FreeBSD's `pw` (macOS) cannot be planned when a membership must
     change, in the words `user` uses. (h) **Beside `user`'s `groups`**: both would own the user's
     supplementary groups, one setting them to its list on every run and the other adding to it, so
     the graph refuses a membership of a present `user` of that name that declares `groups`
@@ -6330,8 +6331,8 @@ stays out too, its `rescue` having run.
     record goes with the account. One finished by hand is still shown once, as fettle cannot tell that
     all of it was, and the apply removes the record. (e) **Another person's run** waits for the apply
     lock before it plans, so it never takes an account being made for one cut off. A bare `fettle
-    plan` takes no lock and can show it in that moment, as it can a checkout (353). (f) FreeBSD has
-    neither tool, and fettle makes no accounts there yet.
+    plan` takes no lock and can show it in that moment, as it can a checkout (353). (f) FreeBSD's
+    `pw` is finished in the same way (465).
 
 413. **Finishing an account adds to it and takes nothing away** (2026-12-23). Review with the user.
     (a) **The account**: the tools write `/etc/passwd`, `/etc/shadow` and `/etc/group` in that order,
@@ -6428,3 +6429,48 @@ stays out too, its `rescue` having run.
     dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
     in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
     `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+464. **`user`, `group` and `groupMember` run FreeBSD's `pw`** (found 2026-12-24 on FreeBSD 15.0 and
+    14.5, where they were refused). Review with the user. The words of a program and of its plan are
+    what they are elsewhere, and where `pw` does less than `usermod` and its like, the step does the
+    rest. (a) **What is read**: the user from `/etc/master.passwd`, which holds the hashes and is what
+    `pw` edits, and the groups that list it from the group database. `getent` prints the hash there to
+    root, so the second field of a user's entry is made `x` on the host in every probe, on every
+    system. (b) **A password** goes to `pw usermod -H 0` on standard input. A `!` before a hash, which
+    locks an account on Linux, is FreeBSD's `*LOCKED*`, as `pw lock` writes it and `sshd` reads it, so
+    a program means the same on both; a declared hash without it unlocks, and the plan says so. A
+    hash of a form FreeBSD's crypt(3) does not know (`$y$`, Debian's own) cannot be planned: `pw`
+    takes it, and nobody could log in. An account with no `password` gets none, whatever `/etc/pw.conf`
+    says, which may have one made up and printed. (c) **A uid or gid that is another's** fails the
+    step before anything changes; `pw usermod` and `pw groupmod` give it out twice. (d) **A new uid or
+    primary group** is given to the user's files in its home and to its mailbox, as `usermod` does and
+    `pw` does not. **A group's new gid** goes with the users whose primary group it is, as with
+    `groupmod`. A group that is still somebody's primary group is not removed, as with `groupdel`.
+    (e) **`system`**: `pw` has no such thing. The highest uid and gid free from 749 down to 100 is given;
+    the ports' list of fixed ids has nearly all between 750 and 999, and a package whose id is gone cannot
+    be installed. (f) **Groups are joined before others are left**, one `pw groupmod` each. `pw usermod
+    -G` takes the user out of every group first, `wheel` too. (g) **Homes**: one that exists is left
+    as it is, where `pw useradd -m` would give it away and change its mode; `home = "/nonexistent"`,
+    FreeBSD's word for none, is not made. (h) **Not possible**, and refused in the plan: gid 0 for a
+    group, and another primary group for a user with the uid 0, which `pw` both ignores without a word.
+    (i) `pw userdel` also removes the user's crontab, `at` jobs and mailbox; the home stays, as
+    everywhere.
+
+465. **An account cut off on FreeBSD is finished as 412 and 413 have it** (2026-12-24). Review with the
+    user. From `pw`'s source (14.3 and 15.0 alike), `pw useradd` writes: the user's own group;
+    `/etc/pwd.db`, `/etc/spwd.db`, `/etc/passwd` and last `/etc/master.passwd`, each renamed into place
+    by `pwd_mkdb`; the other groups; the mailbox; the home, given to the user at once; and the skeleton's
+    files, each given to the user once it is copied. So these halves can be: (a) **the group alone**: the user is
+    made as new, and `pw` takes the group that is there. (b) **The user in the databases and not in
+    `/etc/master.passwd`**: lookups know it, and the next change of anything would lose it. The databases are
+    made again from the file (`pwd_mkdb -p`) and the user is made again with the uid it had.
+    (c) **Groups missing**: the plan shows them, as they are compared. (d) **No mailbox, or root's**: it is
+    made, or given. (e) **No home, one without its files, half a file, or a file of root's**: as 413 (c)
+    to (e), by the user itself. The skeleton is what `/etc/pw.conf` names, its `dot.` names turned into
+    `.` ones, and the mode is that file's too. (f) A primary group is never missing, as `pw` writes it first.
+    **A change or a removal** can be cut off in (b)'s place too. No record tells of it; the user is
+    read from `/etc/master.passwd`, so the plan shows the change as still to do, and each step makes the
+    databases agree with that file before it runs `pw`, which would otherwise see nothing to change.
+    **A `pwd_mkdb` that is killed** leaves `/etc/pwd.db.tmp`, over which the next one fails, for any
+    user and by any hand. A step removes it once no `pwd_mkdb` is at work. A copy of `/etc/master.passwd`,
+    `/etc/pw.XXXXXX`, readable by root alone, may be left and is not removed.

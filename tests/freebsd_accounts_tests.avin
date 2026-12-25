@@ -1,0 +1,581 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Delta, GroupMemberProvider, GroupProvider, Provider, UserProvider
+}
+
+import dev.avinlang.fettle.graph.{BoolV, IntV, Node, PathV, StrV, Value}
+import dev.avinlang.fettle.shell.{Output}
+import dev.avinlang.fettle.transport.{Ran}
+
+// `user`, `group` and `groupMember` on FreeBSD (decisions 464 and 465). The providers' scripts run here
+// against a played host: its `/etc` is a scratch directory, and `pw`, `pwd_mkdb` and `getent` are stubs
+// that do with the files there what FreeBSD 15.0's do, in the order `pw`'s source has, and print what
+// they printed there. `pw` stops where the file `cut` names, as one that is killed does.
+
+private val pwStub: string = """
+  #!/bin/sh
+  echo "pw $*" >>"$HOST/log"
+  M=$HOST/etc/master.passwd G=$HOST/etc/group
+  cut() { if [ "$(cat "$HOST/cut" 2>/dev/null)" = "$1" ]; then rm "$HOST/cut"; kill -9 $$; fi; }
+  known() { getent passwd "$1" >/dev/null; }
+  install() {
+    cp "$M.new" "$HOST/db"; cut databases
+    awk -F: -v OFS=: '{ print $1, "*", $3, $4, $8, $9, $10 }' "$M.new" >"$HOST/etc/passwd"
+    mv "$M.new" "$M"
+  }
+  member() {
+    awk -F: -v OFS=: -v g="$2" -v n="$3" -v how="$1" '
+      $1 == g || g == "" {
+        c = split($4, a, ","); s = ""
+        for (i = 1; i <= c; i++) if (a[i] != n) s = s (s == "" ? "" : ",") a[i]
+        if (how == "add") s = s (s == "" ? "" : ",") n
+        $4 = s
+      }
+      { print }' "$G" >"$G.new"; mv "$G.new" "$G"
+  }
+  what=$1 name=$2; shift 2
+  uid= gid= home= shell= groups= make= from= add= drop=
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -u) uid=$2; shift ;; -g) gid=$2; shift ;; -d) home=$2; drop=$2; shift ;; -s) shell=$2; shift ;;
+      -G) groups=$2; shift ;; -w) shift ;; -k) from=$2; shift ;; -m) make=1; add=${2:-} ;;
+      -H) read -r hash || exit 65; shift ;;
+      *) if [ "$1" != "$add" ]; then echo "pw: unknown $1" >&2; exit 64; fi ;;
+    esac
+    shift
+  done
+  number() { case $1 in *[!0-9]*) awk -F: -v g="$1" '$1 == g { print $3 }' "$G" ;; *) echo "$1" ;; esac; }
+  case $what in
+    useradd)
+      if known "$name"; then echo "pw: login name \\`$name' already exists" >&2; exit 65; fi
+      if [ -n "$uid" ] && getent passwd "$uid" >/dev/null; then echo "pw: uid \\`$uid' has already been allocated" >&2; exit 65; fi
+      uid=${uid:-1002}
+      if [ -z "$gid" ]; then
+        if ! getent group "$name" >/dev/null; then echo "$name:*:$uid:" >>"$G"; fi
+        gid=$name
+      fi
+      cut group
+      gid=$(number "$gid")
+      home=${home:-/home/$name}
+      if [ -e "$HOST/etc/pwd.db.tmp" ]; then echo "pwd_mkdb: /etc/pwd.db.tmp: File exists" >&2; exit 1; fi
+      { cat "$M"; echo "$name:*:$uid:$gid::0:0:User &:$home:${shell:-/bin/sh}"; } >"$M.new"
+      install
+      cut user
+      for g in $(echo "$groups" | tr , ' '); do member add "$g" "$name"; done
+      cut groups
+      : >"$HOST/mail/$name"
+      cut mailbox
+      if [ -n "$make" ]; then
+        mkdir -p "$home"
+        cut home
+        for f in $(ls "${from:-$HOST/skel}"); do
+          t=$home/$(echo "$f" | sed 's/^dot\\././')
+          if [ ! -e "$t" ]; then
+            head -c 3 "${from:-$HOST/skel}/$f" >"$t"; cut "part of $f"; cp "${from:-$HOST/skel}/$f" "$t"
+          fi
+        done
+      fi ;;
+    usermod)
+      if ! known "$name"; then echo "pw: no such user \\`$name'" >&2; exit 67; fi
+      awk -F: -v OFS=: -v n="$name" -v u="$uid" -v g="$(number "$gid")" -v d="$home" -v s="$shell" -v h="${hash:-}" '
+        $1 == n { if (u != "") $3 = u; if (g != "") $4 = g; if (d != "") $9 = d; if (s != "") $10 = s; if (h != "") $2 = h }
+        { print }' "$M" >"$M.new"
+      install ;;
+    userdel)
+      if ! known "$name"; then echo "pw: no such user \\`$name'" >&2; exit 67; fi
+      grep -v "^$name:" "$M" >"$M.new"
+      install
+      member drop "" "$name"
+      grep -v "^$name:" "$G" >"$G.new"; mv "$G.new" "$G"
+      rm -f "$HOST/mail/$name" ;;
+    groupadd)
+      if getent group "$name" >/dev/null; then echo "pw: group name \\`$name' already exists" >&2; exit 65; fi
+      echo "$name:*:${gid:-1002}:" >>"$G" ;;
+    groupmod)
+      if ! getent group "$name" >/dev/null; then echo "pw: unknown group \\`$name'" >&2; exit 65; fi
+      if [ -n "$gid" ]; then cut regid; awk -F: -v OFS=: -v n="$name" -v g="$gid" '$1 == n { $3 = g } { print }' "$G" >"$G.new"; mv "$G.new" "$G"; fi
+      if [ -n "$add" ]; then member add "$name" "$add"; elif [ -n "$drop" ]; then member drop "$name" "$drop"; fi ;;
+    groupdel)
+      if ! getent group "$name" >/dev/null; then echo "pw: unknown group \\`$name'" >&2; exit 65; fi
+      grep -v "^$name:" "$G" >"$G.new"; mv "$G.new" "$G" ;;
+  esac
+  """
+
+private val pwdMkdbStub: string = """
+  #!/bin/sh
+  echo "pwd_mkdb $*" >>"$HOST/log"
+  cp "$HOST/etc/master.passwd" "$HOST/db"
+  awk -F: -v OFS=: '{ print $1, "*", $3, $4, $8, $9, $10 }' "$HOST/db" >"$HOST/etc/passwd"
+  """
+
+// To root FreeBSD's `getent` prints the hash; it answers from the databases, not from the files.
+private val bsdGetentStub: string = """
+  #!/bin/sh
+  if [ "$1" = passwd ]; then all() { awk -F: -v OFS=: '{ print $1, $2, $3, $4, $8, $9, $10 }' "$HOST/db"; }
+  else all() { cat "$HOST/etc/group"; }; fi
+  if [ $# = 1 ]; then all; exit 0; fi
+  all | awk -F: -v k="$2" '$1 == k || $3 == k { print; f = 1; exit } END { exit f ? 0 : 2 }'
+  """
+
+// FreeBSD's `stat -f`, where the machine that runs the tests has another.
+private val bsdStatStub: string = """
+  #!/bin/sh
+  if [ "$(uname)" != Linux ]; then exec /usr/bin/stat "$@"; fi
+  case $2 in %u) f=%u ;; %z) f=%s ;; *) f=%a ;; esac
+  shift 2
+  exec /usr/bin/stat -c "$f" "$@"
+  """
+
+// FreeBSD's `su -m` runs the shell of the account that calls it, which may be `csh`.
+private val bsdSuStub: string = """
+  #!/bin/sh
+  if [ "$1 $2 $3" != "-fm ana -c" ]; then echo "su: unknown login: $*" >&2; exit 1; fi
+  if [ -x /bin/csh ]; then exec /bin/csh -f -c "$4"; fi
+  exec /bin/sh -c "$4"
+  """
+
+private val anaBsdHash: string = "$6$salt$abc"
+
+private data BsdHost(dir: string, uid: long, gid: long)
+
+// A FreeBSD host with `users`, lines of `/etc/master.passwd`, and `groups`, lines of `/etc/group`,
+// besides its own. The ids `ME` and `GRP` in them are those of the account running the tests, which is
+// the only one that can own a file here.
+private playedBsd(users: List[string] = [], groups: List[string] = []) -> BsdHost
+  val dir = scratchDir("bsd-accounts")
+  for d in ["bin", "etc", "skel", "mail", "home", "empty"]
+    _ = fs.createDirAll(s"$dir/$d")
+  for (n, body) in [
+    ("pw", pwStub),
+    ("getent", bsdGetentStub),
+    ("stat", bsdStatStub),
+    ("su", bsdSuStub),
+    (
+      "pwd_mkdb",
+      pwdMkdbStub,
+    ),
+    ("pgrep", "#!/bin/sh\nexit 1\n"),
+  ]
+    _ = fs.writeText(s"$dir/bin/$n", body)
+  val h = BsdHost(
+    dir,
+    shOut("id -u").trim.toLongOption.getOrElse(0),
+    shOut("id -g").trim.toLongOption.getOrElse(0),
+  )
+  val mine = (l: string) -> l.replace("ME", s"${h.uid}").replace(
+    "GRP",
+    s"${h.gid}",
+  ).replace("DIR", dir)
+    + "\n"
+  val accounts = "root::0:0::0:0:Charlie &:/root:/bin/sh" :: users
+  _ = fs.writeText(s"$dir/etc/master.passwd", accounts.map(mine).mkString(""))
+  _ = fs.writeText(
+    s"$dir/etc/group",
+    (["wheel:*:0:root,freebsd", "operator:*:5:root", "staff:*:2020:root"]
+      ++ groups).map(mine).mkString(""),
+  )
+  _ = fs.writeText(s"$dir/skel/dot.profile", "profile of the skeleton\n")
+  _ = fs.writeText(s"$dir/skel/dot.shrc", "shrc of the skeleton\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  _ = h.run("pwd_mkdb")
+  _ = h.log()
+  h
+
+private val anaLine: string = "ana:$6$salt$abc:ME:GRP::0:0:User &:DIR/home/ana:/bin/sh"
+
+impl BsdHost
+  // `script` run on the host.
+  run(script: string, input: Array[byte] = Array.empty[byte]()) -> Ran
+    val here = script
+      .replace("/usr/sbin/pw ", s"$dir/bin/pw ")
+      .replace("/var/mail", s"$dir/mail")
+      .replace("/var/empty", s"$dir/empty")
+      .replace("/usr/share/skel", s"$dir/skel")
+      .replace("/var/lib/fettle", s"$dir/state")
+      .replace("/etc/", s"$dir/etc/")
+    local(s"HOST=${sq(dir)}\nPATH=${sq(dir)}/bin:$$PATH\nexport HOST PATH\n$here", input)
+
+  read(file: string) -> string = fs.readText(s"$dir/$file").getOrElse("(none)")
+
+  // What the provider finds `n` to need.
+  delta(p: Provider, n: Node) -> Result[Delta, string] = p.probes(n, rootContext()) match
+    Err(e) -> Err(e)
+    Ok(cs) ->
+      val printed = cs.map(c -> c.render.getOrElse("exit 9")).map(c -> run(c))
+      for r in printed
+        assert(not r.out.contains("$6$"), r.out)
+      deltaOf(
+        p,
+        n,
+        printed.map(r ->
+          Output(if r.succeeded then 0 else 1, r.out, string.fromUtf8Lossy(r.stderr))),
+      )
+
+  plan(p: Provider, n: Node) -> string = planned(delta(p, n))
+
+  // Applies `n`, and gives what its steps say they are, and of one that fails the error.
+  apply(p: Provider, n: Node) -> string = delta(p, n) match
+    Err(e) -> s"error: $e"
+    Ok(d) -> p.steps(n, d, rootContext()) match
+      Err(e) -> s"error: $e"
+      Ok(steps) ->
+        val out = Buffer[string]()
+        for s in steps
+          out += s.shown
+          val r = run(s.script, s.input)
+          if not r.succeeded
+            out += s"failed: ${string.fromUtf8Lossy(r.stderr).trim}"
+            return out.mkString("\n")
+        out.mkString("\n")
+
+  // The commands `pw` was called with since the last look.
+  log() -> string
+    val l = read("log")
+    _ = fs.writeText(s"$dir/log", "")
+    l
+
+  done() -> unit
+    _ = fs.removeDirAll(dir)
+
+private anaOn(h: BsdHost, fields: List[(string, Value)] = []) -> Node =
+  user("ana", ("home", PathV(s"${h.dir}/home/ana")) :: fields)
+
+@test("FreeBSD: a user is read from master.passwd and the groups that list it, its hash never printed")
+bsdUserRead()
+  val h = playedBsd([anaLine], ["ana:*:GRP:", "www:*:80:bo,ana"])
+  val users = UserProvider()
+  assertEq(h.plan(users, user("ana")), "=")
+  assertEq(
+    h.plan(
+      users,
+      anaOn(
+        h,
+        [
+          ("uid", IntV(h.uid)),
+          ("group", StrV("ana")),
+          ("groups", strs(["www"])),
+          ("shell", PathV("/bin/sh")),
+          ("password", secretText(anaBsdHash)),
+        ],
+      ),
+    ),
+    "=",
+  )
+  assertEq(h.plan(users, user("ana", [("groups", strs(["wheel"]))])), "~ groups +wheel -www")
+  assertEq(h.plan(users, user("bo", [("present", BoolV(false))])), "=")
+  assertEq(h.plan(GroupMemberProvider(), member("www", "ana")), "=")
+  assertEq(h.plan(GroupMemberProvider(), member("wheel", "ana")), "+")
+  h.done()
+
+@test("FreeBSD: a user is made with everything declared, and then needs nothing")
+bsdUserMade()
+  val h = playedBsd()
+  val n = anaOn(
+    h,
+    [
+      ("uid", IntV(3001)),
+      ("groups", strs(["operator", "wheel"])),
+      ("shell", PathV("/bin/sh")),
+      ("password", secretText(anaBsdHash)),
+    ],
+  )
+  assertEq(
+    h.apply(UserProvider(), n),
+    s"pw useradd ana -u 3001 -G operator,wheel -s /bin/sh -d ${h.dir}/home/ana -w no -m\npw usermod ana -H 0 (the password of ana)",
+  )
+  assert(not h.log().contains("$6$"))
+  assertEq(h.plan(UserProvider(), n), "=")
+  assertEq(h.read("home/ana/.profile"), "profile of the skeleton\n")
+  assertEq(h.read("state/user-ana"), "(none)")
+  // A home that is there already is left as it is.
+  val bo = user("bo", [("home", PathV(s"${h.dir}/skel"))])
+  _ = h.apply(UserProvider(), bo)
+  assertEq(h.log().trim, s"pw useradd bo -d ${h.dir}/skel -w no")
+  h.done()
+
+@test("FreeBSD: a system user gets a free id below 750, and no home unless it declares one")
+bsdSystemUser()
+  val h = playedBsd(["a:*:749:749::0:0:A:/nonexistent:/bin/sh"], ["a:*:749:", "b:*:748:"])
+  val n = user("collector", [("system", BoolV(true))])
+  assertEq(
+    h.apply(UserProvider(), n),
+    "pw useradd collector -u <a free uid up to 749> -w no",
+  )
+  assertEq(h.log().trim, "pw useradd collector -u 747 -w no")
+  assertEq(h.plan(UserProvider(), n), "=")
+  assertEq(
+    h.apply(GroupProvider(), group("metrics", [("system", BoolV(true))])),
+    "pw groupadd metrics -g <a free uid up to 749>",
+  )
+  assertEq(h.log().trim, "pw groupadd metrics -g 746")
+  // The home that says there is none is not made.
+  val none = user("bo", [("uid", IntV(700)), ("home", PathV("/nonexistent"))])
+  _ = h.apply(UserProvider(), none)
+  assertEq(h.log().trim, "pw useradd bo -u 700 -d /nonexistent -w no")
+  h.done()
+
+@test("FreeBSD: every field of a user changes, its home goes to the new uid first, and it joins groups before it leaves others")
+bsdUserChanges()
+  val h = playedBsd([anaLine], ["ana:*:GRP:", "www:*:80:ana", "own:*:81:"])
+  _ = fs.createDirAll(s"${h.dir}/home/ana")
+  val n = user(
+    "ana",
+    [
+      ("uid", IntV(h.uid)),
+      ("groups", strs(["operator", "wheel"])),
+      ("shell", PathV("/bin/csh")),
+      ("home", PathV("/srv/ana")),
+      ("password", secretText("$6$salt$new")),
+    ],
+  )
+  assertEq(
+    h.plan(UserProvider(), n),
+    s"~ groups +operator +wheel -www, shell /bin/sh -> /bin/csh, home ${h.dir}/home/ana -> /srv/ana, password: (secret) changed",
+  )
+  _ = h.apply(UserProvider(), n)
+  assertEq(
+    h.log(),
+    "pw usermod ana -s /bin/csh -d /srv/ana\npw groupmod operator -m ana\npw groupmod wheel -m ana\npw groupmod www -d ana\npw usermod ana -H 0\n",
+  )
+  assertEq(h.plan(UserProvider(), n), "=")
+  // A uid that is another's is refused before anything changes, which `pw` does not do.
+  val taken = user("ana", [("uid", IntV(0))])
+  assert(h.apply(UserProvider(), taken).endsWith("failed: fettle: the uid 0 is `root`'s"))
+  val noGroup = user("ana", [("group", StrV("nosuch"))])
+  assert(h.apply(UserProvider(), noGroup).endsWith("failed: fettle: there is no group `nosuch`"))
+  assertEq(h.log(), "")
+  h.done()
+
+@test("FreeBSD: a new uid is given the home and the mailbox, the home itself last")
+bsdUidGivesHome()
+  val h = playedBsd([anaLine], ["ana:*:GRP:"])
+  _ = fs.createDirAll(s"${h.dir}/home/ana/work")
+  _ = fs.writeText(s"${h.dir}/home/ana/work/a", "a")
+  _ = fs.writeText(s"${h.dir}/mail/ana", "")
+  _ = fs.writeText(s"${h.dir}/bin/chown", "#!/bin/sh\necho \"chown $*\" >>\"$HOST/log\"\n")
+  _ = shOut(s"chmod +x ${sq(h.dir)}/bin/chown")
+  _ = h.apply(UserProvider(), user("ana", [("uid", IntV(3002))]))
+  assertEq(
+    h.log().replace(h.dir, "/T"),
+    "chown -h 3002 /T/home/ana/work/a /T/home/ana/work /T/home/ana\nchown -h 3002 /T/mail/ana\npw usermod ana -u 3002\n",
+  )
+  h.done()
+
+@test("FreeBSD: a user declared absent is removed with `pw userdel`, its home kept")
+bsdUserRemoved()
+  val h = playedBsd([anaLine], ["ana:*:GRP:", "www:*:80:ana"])
+  _ = fs.createDirAll(s"${h.dir}/home/ana")
+  val gone = user("ana", [("present", BoolV(false))])
+  assertEq(h.apply(UserProvider(), gone), "pw userdel ana")
+  assertEq(h.log().trim, "pw userdel ana")
+  assertEq(h.plan(UserProvider(), gone), "=")
+  assertEq(fs.exists(s"${h.dir}/home/ana"), true)
+  h.done()
+
+@test("FreeBSD: a locked account is one whose hash has `*LOCKED*` before it, which `!` declares")
+bsdLocked()
+  val h = playedBsd([anaLine.replace(":$6$", ":*LOCKED*$6$")], ["ana:*:GRP:"])
+  val with_ = (hash: string) -> user("ana", [("password", secretText(hash))])
+  assertEq(h.plan(UserProvider(), user("ana")), "=")
+  assertEq(
+    h.plan(UserProvider(), with_(anaBsdHash)),
+    "~ password: (secret) changed (unlocks the account)",
+  )
+  assertEq(h.plan(UserProvider(), with_("!" + anaBsdHash)), "=")
+  assertEq(h.plan(UserProvider(), with_("!!" + anaBsdHash)), "=")
+  assertEq(h.plan(UserProvider(), with_("!$6$salt$new")), "~ password: (secret) changed")
+  assertEq(h.plan(UserProvider(), with_("*")), "~ password: (secret) changed (unlocks the account)")
+  _ = h.apply(UserProvider(), with_("!$6$salt$new"))
+  assert(h.read("etc/master.passwd").contains("\nana:*LOCKED*$6$salt$new:"))
+  assertEq(h.plan(UserProvider(), with_("!$6$salt$new")), "=")
+  h.done()
+
+@test("FreeBSD: what `pw` cannot do, or would do wrongly, is refused in the plan")
+bsdRefused()
+  val h = playedBsd([anaLine], ["ana:*:GRP:"])
+  for hash in [anaHash, "!" + anaHash, "$ecret$word"]
+    assertEq(
+      h.plan(UserProvider(), user("ana", [("password", secretText(hash))])),
+      "error: `password` is a hash FreeBSD does not know, so nobody could log in with it: it knows `$6$…` (which `passwordHash` makes), `$5$…`, `$2b$…` and `$1$…`, and not `$y$…`",
+    )
+  assertEq(
+    h.plan(UserProvider(), user("root", [("group", StrV("staff"))])),
+    "error: FreeBSD's `pw` does not change the primary group of a user with the uid 0",
+  )
+  val zero = "error: FreeBSD's `pw` gives no group the gid 0, which is `wheel`'s"
+  assertEq(h.plan(GroupProvider(), group("admins", [("gid", IntV(0))])), zero)
+  assertEq(h.plan(GroupProvider(), group("staff", [("gid", IntV(0))])), zero)
+  assertEq(h.plan(GroupProvider(), group("wheel", [("gid", IntV(0))])), "=")
+  h.done()
+
+@test("FreeBSD: a group is made, changed with the users whose primary group it is, and removed")
+bsdGroups()
+  val h = playedBsd([anaLine, "bo:*:3002:2020::0:0:User &:/home/bo:/bin/sh"], ["ana:*:GRP:"])
+  val p = GroupProvider()
+  assertEq(h.apply(p, group("appg", [("gid", IntV(3050))])), "pw groupadd appg -g 3050")
+  assertEq(h.plan(p, group("appg", [("gid", IntV(3050))])), "=")
+  assertEq(h.apply(p, group("appg", [("gid", IntV(3051))])), "pw groupmod appg -g 3051")
+  assertEq(h.log(), "pw groupadd appg -g 3050\npw groupmod appg -g 3051\n")
+  assert(h.apply(
+    p,
+    group("appg", [("gid", IntV(5))]),
+  ).endsWith("failed: fettle: the gid 5 is `operator`'s"))
+  // Cut off before the group has its new gid, it is finished by the same change.
+  val staff = group("staff", [("gid", IntV(3060))])
+  _ = fs.writeText(s"${h.dir}/cut", "regid")
+  assert(h.apply(p, staff).contains("failed:"))
+  assertEq(h.plan(p, staff), "~ gid 2020 -> 3060")
+  assertEq(h.apply(p, staff), "pw groupmod staff -g 3060")
+  assertEq(h.plan(p, staff), "=")
+  assertEq(h.plan(UserProvider(), user("bo", [("group", StrV("staff"))])), "=")
+  assert(not h.read("etc/group").contains("fettle.regid"))
+  // `pw groupdel` would leave `bo` without its group.
+  assert(h.apply(
+    p,
+    group("staff", [("present", BoolV(false))]),
+  ).endsWith("failed: fettle: `staff` is the primary group of `bo`"))
+  _ = h.log()
+  assertEq(h.apply(p, group("appg", [("present", BoolV(false))])), "pw groupdel appg")
+  assertEq(h.log(), "pw groupdel appg\n")
+  h.done()
+
+@test("FreeBSD: a membership is added and taken away with `pw groupmod`")
+bsdMembers()
+  val h = playedBsd([anaLine], ["ana:*:GRP:"])
+  val p = GroupMemberProvider()
+  assertEq(h.apply(p, member("wheel", "ana")), "pw groupmod wheel -m ana")
+  assertEq(h.plan(p, member("wheel", "ana")), "=")
+  assertEq(h.apply(p, noMember("wheel", "ana")), "pw groupmod wheel -d ana")
+  assert(h.read("etc/group").contains("wheel:*:0:root,freebsd\n"))
+  h.done()
+
+@test("FreeBSD: a user whose making is cut off anywhere is finished by the next apply")
+bsdCutOff()
+  for at in [
+    "group",
+    "databases",
+    "user",
+    "groups",
+    "mailbox",
+    "home",
+    "part of dot.profile",
+    "part of dot.shrc",
+  ]
+    val h = playedBsd([], ["ana:*:GRP:"])
+    val n = anaOn(h, [("uid", IntV(h.uid)), ("groups", strs(["operator"]))])
+    _ = fs.writeText(s"${h.dir}/cut", at)
+    assert(h.apply(UserProvider(), n).contains("failed:"), at)
+    // Killed before there is a user, `pw` leaves nothing to finish but the group, which it takes again.
+    assertEq((at, h.read("state/user-ana") == "(none)"), (at, at == "group"))
+    val plan = h.plan(UserProvider(), n)
+    // With the group alone there is no user yet.
+    assert(
+      if at == "group" then plan.startsWith("+")
+      else plan.startsWith("~ finish an interrupted account"),
+      s"$at: $plan",
+    )
+    val done = h.apply(UserProvider(), n)
+    assert(not done.contains("failed:"), s"$at: $done")
+    assertEq((at, h.plan(UserProvider(), n)), (at, "="))
+    assertEq((at, h.read("home/ana/.profile")), (at, "profile of the skeleton\n"))
+    assertEq((at, h.read("home/ana/.shrc")), (at, "shrc of the skeleton\n"))
+    assertEq((at, h.read("mail/ana")), (at, ""))
+    assertEq((at, h.read("state/user-ana")), (at, "(none)"))
+    assertEq((at, h.read("db")), (at, h.read("etc/master.passwd")))
+    assertEq((at, fs.exists(s"${h.dir}/home/ana/dot.profile")), (at, false))
+    h.done()
+
+@test("FreeBSD: what someone did in the home of an account cut off stays")
+bsdCutOffKept()
+  val h = playedBsd([], ["ana:*:GRP:"])
+  val n = anaOn(h, [("uid", IntV(h.uid))])
+  _ = fs.writeText(s"${h.dir}/cut", "home")
+  _ = h.apply(UserProvider(), n)
+  _ = fs.writeText(s"${h.dir}/home/ana/.profile", "mine\n")
+  _ = h.apply(UserProvider(), n)
+  assertEq(h.read("home/ana/.profile"), "mine\n")
+  assertEq(h.read("home/ana/.shrc"), "shrc of the skeleton\n")
+  h.done()
+
+@test("FreeBSD: a change cut off between the databases and master.passwd is planned again and done")
+bsdChangeCutOff()
+  val h = playedBsd([anaLine], ["ana:*:GRP:"])
+  val n = user("ana", [("shell", PathV("/bin/csh"))])
+  _ = fs.writeText(s"${h.dir}/cut", "databases")
+  assert(h.apply(UserProvider(), n).contains("failed:"))
+  assertEq(h.plan(UserProvider(), n), "~ shell /bin/sh -> /bin/csh")
+  _ = h.log()
+  _ = h.apply(UserProvider(), n)
+  assertEq(
+    h.log().replace(h.dir, ""),
+    "pwd_mkdb -p /etc/master.passwd\npw usermod ana -s /bin/csh\n",
+  )
+  assertEq(h.plan(UserProvider(), n), "=")
+  assertEq(h.read("db"), h.read("etc/master.passwd"))
+  // The same of a removal: the user is in the file still.
+  val gone = user("ana", [("present", BoolV(false))])
+  _ = fs.writeText(s"${h.dir}/cut", "databases")
+  _ = h.apply(UserProvider(), gone)
+  assertEq(h.plan(UserProvider(), gone), "-")
+  assertEq(h.apply(UserProvider(), gone), "pw userdel ana")
+  assertEq(h.plan(UserProvider(), gone), "=")
+  h.done()
+
+@test("FreeBSD: what a killed `pwd_mkdb` leaves, which stops the next one, is taken away")
+bsdLeftDatabases()
+  val h = playedBsd()
+  _ = fs.writeText(s"${h.dir}/etc/pwd.db.tmp", "")
+  _ = fs.writeText(s"${h.dir}/etc/spwd.db.tmp", "")
+  assert(not h.apply(UserProvider(), anaOn(h, [("uid", IntV(3001))])).contains("failed:"))
+  assertEq(h.read("etc/pwd.db.tmp"), "(none)")
+  assertEq(h.read("etc/spwd.db.tmp"), "(none)")
+  h.done()
+
+@test("FreeBSD: `/etc/pw.conf` says where homes and their first files are")
+bsdPwConf()
+  val h = playedBsd([], ["ana:*:GRP:"])
+  _ = fs.createDirAll(s"${h.dir}/other")
+  _ = fs.writeText(s"${h.dir}/other/dot.login", "login\n")
+  _ = fs.writeText(
+    s"${h.dir}/etc/pw.conf",
+    s"# pw.conf\n#home = \"/no\"\nhome = \"${h.dir}/users\"\nskeleton\t= \"${h.dir}/other\"\nhomemode = \"0750\"\n",
+  )
+  _ = fs.writeText(s"${h.dir}/cut", "user")
+  val n = user("ana", [("uid", IntV(h.uid))])
+  // The stub knows nothing of the file, so its home is where the user's entry has to say it is.
+  _ = h.apply(UserProvider(), n)
+  assertEq(h.read("state/user-ana"), s"home ${h.dir}/users/ana\n")
+  val master = h.read("etc/master.passwd").replace(":/home/ana:", s":${h.dir}/users/ana:")
+  _ = fs.writeText(s"${h.dir}/etc/master.passwd", master)
+  _ = h.run("pwd_mkdb")
+  assert(not h.apply(UserProvider(), n).contains("failed:"))
+  assertEq(h.read("users/ana/.login"), "login\n")
+  assertEq(h.read("users/ana/.profile"), "(none)")
+  h.done()
+
+@test("FreeBSD: a home a checkout is made at stays empty, when it is made and when it is finished")
+bsdCheckoutHome()
+  val h = playedBsd()
+  val g = graphOf([user("ana", [("uid", IntV(h.uid))]), node("gitCheckout", "/home/ana", 2, [])])
+  val n = g.nodes.find(n -> n.id.kind == "user").get
+  val ctx = contextOn("debian12", g)
+  val none = printed("tools=pw\npasswd=\n")
+  val made = stepsText(UserProvider(), n, deltaOf(UserProvider(), n, [none], ctx), ctx)
+  assert(made.contains(s"pw useradd ana -u ${h.uid} -w no $${h:+-m} -k /var/empty || {"), made)
+  val cut = printed("tools=pw\ncut=home /home/ana\npasswd=ana:x:1001:1001::/home/ana:/bin/sh\nprimary=ana\ngroups=\n")
+  val finished = stepsText(UserProvider(), n, deltaOf(UserProvider(), n, [cut], ctx), ctx)
+  assert(finished.contains("\nk=\n"), finished)
+  h.done()
+
+@test("the entry of a user is read without what stands where its password is, on every system")
+entryWithoutHash()
+  val h = playedBsd([anaLine], ["ana:*:GRP:"])
+  val r = h.run(probeText(UserProvider(), user("ana")))
+  assert(r.out.contains("tools=pw\npasswd=ana:x:"), r.out)
+  val m = h.run(probeText(GroupMemberProvider(), member("wheel", "ana")))
+  assert(m.out.contains("passwd=ana:x:"), m.out)
+  assert(not m.out.contains("$6$"), m.out)
+  h.done()

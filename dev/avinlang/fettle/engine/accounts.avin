@@ -7,10 +7,10 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The providers of `user` and `group`. Each probe first says which tools the host manages accounts
 // with: the shadow utilities (`useradd`, `usermod`, `userdel`, `groupadd`, `groupmod`, `groupdel`;
-// Debian, Ubuntu, the RHEL family, Alpine with `shadow` installed) or busybox's `adduser`,
-// `addgroup`, `deluser` and `delgroup` (Alpine). The entry is read with `getent`, which asks every
-// name service, or from `/etc/passwd` and `/etc/group` where the host has no `getent`. A user's
-// groups come from `id -Gn`. Only what a field declares is compared; a home directory is never
+// Debian, Ubuntu, the RHEL family, Alpine with `shadow` installed), busybox's `adduser`,
+// `addgroup`, `deluser` and `delgroup` (Alpine), or `pw` (FreeBSD, whose scripts are in `pw.avin`).
+// The entry is read with `getent`, which asks every name service, or from `/etc/passwd` and
+// `/etc/group` where the host has no `getent`. A user's groups come from `id -Gn`. Only what a field declares is compared; a home directory is never
 // removed.
 
 // Whether `name` may name a user or a group: 1 to 32 ASCII characters, a letter or `_` first, then
@@ -28,19 +28,32 @@ accountName(name: string) -> Result[string, string]
   else
     Err(s"`$name` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32")
 
-// The lines of a probe that print `tools=shadow` when the host has the shadow utilities,
-// `tools=busybox` when it has busybox instead, and `tools=none` otherwise. `/usr/sbin` and `/sbin`
-// are looked in too, which an unprivileged login's `PATH` may leave out.
+// The tools a host manages accounts with: the shadow utilities, busybox's applets, or FreeBSD's `pw`.
+data AccountTools
+  ShadowTools
+  BusyboxTools
+  PwTools
+
+// The lines of a probe that set `t` and print `tools=`: `pw` when the host has FreeBSD's `pw`, `shadow`
+// when it has the shadow utilities, `busybox` when it has busybox instead, and `none` otherwise.
+// `/usr/sbin` and `/sbin` are looked in too, which an unprivileged login's `PATH` may leave out.
+// FreeBSD is asked for first, as busybox can be installed there.
 private val accountTools: string =
-  "if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow\n"
-    + "elif command -v busybox >/dev/null 2>&1; then echo tools=busybox\n"
-    + "else echo tools=none; fi\n"
+  "if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw\n"
+    + "elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow\n"
+    + "elif command -v busybox >/dev/null 2>&1; then t=busybox\n"
+    + "else t=none; fi\necho \"tools=$t\"\n"
 
 // The lines that set `e` to the first entry named `$n` in the database `db` (`passwd` or `group`),
-// or to nothing when there is none.
-private entryLines(db: string) -> string =
-  s"if command -v getent >/dev/null 2>&1; then e=$$(getent $db \"$$n\" | head -n 1)\n"
-    + s"else e=$$(awk -F: -v n=\"$$n\" '$$1 == n { print; exit }' /etc/$db); fi\n"
+// or to nothing when there is none. A user's second field is `x` whatever the host has there: to root,
+// FreeBSD's `getent` prints the password's hash in it, which is not to leave the host.
+private entryLines(db: string) -> string
+  val passwd = db == "passwd"
+  val first = if passwd then "awk -F: -v OFS=: 'NR == 1 { $2 = \"x\"; print }'" else "head -n 1"
+  val set = if passwd then "-v OFS=: " else ""
+  val print = if passwd then "$2 = \"x\"; print" else "print"
+  s"if command -v getent >/dev/null 2>&1; then e=$$(getent $db \"$$n\" | $first)\n"
+    + s"else e=$$(awk -F: $set-v n=\"$$n\" '$$1 == n { $print; exit }' /etc/$db); fi\n"
 
 // The lines that set `h` to the SHA-256, in hexadecimal, of what `source` prints, with whichever of
 // `sha256sum`, `shasum -a 256` and `openssl dgst` the host has.
@@ -120,10 +133,12 @@ private isTrue(node: Node, name: string) -> bool = node.field(name) == Some(Bool
 private listed(items: Vector[string]) -> string = items.mkString(", ")
 
 // The tools a probe found, refused when the host has none.
-private accountToolsOf(p: Probed) -> Result[string, string] = p.value("tools") match
-  "shadow" -> Ok("shadow")
-  "busybox" -> Ok("busybox")
-  _ -> Err("the host has neither the shadow utilities (`useradd`) nor busybox's `adduser`")
+private accountToolsOf(p: Probed) -> Result[AccountTools, string] = p.value("tools") match
+  "shadow" -> Ok(ShadowTools)
+  "busybox" -> Ok(BusyboxTools)
+  "pw" -> Ok(PwTools)
+  _ ->
+    Err("the host has none of the shadow utilities (`useradd`), busybox's `adduser` and FreeBSD's `pw`")
 
 // The output of an account probe, which must have run.
 private accountProbed(outputs: Vector[Output]) -> Result[Probed, string]
@@ -152,15 +167,18 @@ class GroupProvider(): Provider
       return Ok(Delta(Remove, "", [], None, p))
     found match
       None ->
-        _ = accountToolsOf(p)?
+        if accountToolsOf(p)? == PwTools then pwGid(gid)?
         val words = Buffer[string]()
         gid.foreach(g -> words += s"gid $g")
         if isTrue(node, "system") then words += "system"
         Ok(Delta(Create, words.mkString(", "), [], None, p))
       Some(g) -> gid match
         Some(wanted) if wanted != g.gid ->
-          if accountToolsOf(p)? == "busybox"
-            return Err("busybox cannot change a group's gid; install the `shadow` package for `groupmod`")
+          accountToolsOf(p)? match
+            BusyboxTools ->
+              return Err("busybox cannot change a group's gid; install the `shadow` package for `groupmod`")
+            PwTools -> pwGid(gid)?
+            ShadowTools -> ()
           Ok(Delta(
             Modify,
             s"gid ${g.gid} -> $wanted",
@@ -172,8 +190,15 @@ class GroupProvider(): Provider
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
     val n = quote(accountName(node.id.title)?)?
-    val busybox = accountToolsOf(delta.current)? == "busybox"
+    val tools = accountToolsOf(delta.current)?
+    val busybox = tools == BusyboxTools
     val gid = number(node, "gid")?
+    if tools == PwTools
+      val (lines, shown) = delta.op match
+        Remove -> (pwGroupRemove(n), s"pw groupdel $n")
+        Create -> pwGroupCreate(n, gid, isTrue(node, "system"))
+        _ -> (pwGroupGid(n, gid.getOrElse(0)), s"pw groupmod $n -g ${gid.getOrElse(0)}")
+      return Ok([Step(script(lines), Array.empty[byte](), shown)])
     val line = delta.op match
       Remove -> if busybox then s"delgroup $n" else s"groupdel $n"
       Create ->
@@ -191,8 +216,9 @@ class GroupProvider(): Provider
 // The probe of the user `name`. It prints `tools=`, `cut=` where `record` says its making was cut off
 // (`recordProbe`), then `passwd=` with the user's entry (empty when
 // there is no such user), and for a user that exists `primary=` and `groups=` (from `id`); when
-// `password` is set, `password=` with the SHA-256 of the hash in `/etc/shadow` (the hash itself
-// never leaves the host), or `password=unreadable`; when `keys` is set, `ssh=` with the mode, owner
+// `password` is set, `password=` with the SHA-256 of the hash in `/etc/shadow`, on FreeBSD in
+// `/etc/master.passwd` (the hash itself never leaves the host), or `password=unreadable`, and
+// `locked=yes` where FreeBSD's mark of a locked account is before it; when `keys` is set, `ssh=` with the mode, owner
 // and group of `~/.ssh` (or `absent`, `link`, `other`), `keys=` the same of its `authorized_keys`,
 // and after `--` that file.
 private userProbe(
@@ -207,13 +233,20 @@ private userProbe(
   out.write(accountTools)
   out.write(recordProbe(record))
   out.write(entryLines("passwd"))
+  out.write(pwProbeEntry)
   out.write("if [ -z \"$e\" ]; then echo passwd=; exit 0; fi\n")
   out.write("printf 'passwd=%s\\n' \"$e\"\n")
+  out.write("if [ \"$t\" = pw ]; then\n")
+  out.write(pwProbeGroups)
+  out.write("else\n")
   out.write("printf 'primary=%s\\n' \"$(id -gn \"$n\")\"\n")
   out.write("printf 'groups=%s\\n' \"$(id -Gn \"$n\")\"\n")
+  out.write("fi\n")
   if password
-    out.write("if [ -r /etc/shadow ]; then\n")
-    out.write("s=$(awk -F: -v n=\"$n\" '$1 == n { print $2; exit }' /etc/shadow)\n")
+    out.write("f=/etc/shadow; if [ \"$t\" = pw ]; then f=/etc/master.passwd; fi\n")
+    out.write("if [ -r \"$f\" ]; then\n")
+    out.write("s=$(awk -F: -v n=\"$n\" '$1 == n { print $2; exit }' \"$f\")\n")
+    out.write(s"case $$s in '$lockedMark'*) echo locked=yes ;; esac\n")
     out.write(hashLines("printf '%s' \"$s\""))
     out.write("printf 'password=%s\\n' \"$h\"\n")
     out.write("else echo password=unreadable; fi\n")
@@ -271,6 +304,11 @@ private data WantedUser(
     password: Option[string],
     secretPassword: bool,
 )
+
+// What the user `node` declares, as the host whose probe is `p` has it.
+private wantedOn(node: Node, ctx: Context, p: Probed) -> Result[WantedUser, string]
+  val w = wantedUser(node, ctx, true)?
+  if p.value("tools") == "pw" then pwWanted(w) else Ok(w)
 
 // What the user `node` declares, its names and keys checked; the password is read only when `reveal`.
 private wantedUser(node: Node, ctx: Context, reveal: bool) -> Result[WantedUser, string]
@@ -356,7 +394,7 @@ class UserProvider(): Provider
       if found.isEmpty then return Ok(Delta(InSync, "", [], None, p))
       _ = accountToolsOf(p)?
       return Ok(Delta(Remove, "", [], None, p))
-    val w = wantedUser(node, ctx, true)?
+    val w = wantedOn(node, ctx, p)?
     val u = found match
       Some(u) -> u
       None ->
@@ -400,10 +438,13 @@ class UserProvider(): Provider
     w.password match
       Some(hash) ->
         if u.password == "unreadable"
-          return Err("`/etc/shadow` cannot be read, so the password cannot be compared")
+          val file = if p.value("tools") == "pw" then "/etc/master.passwd" else "/etc/shadow"
+          return Err(s"`$file` cannot be read, so the password cannot be compared")
         if sha256Hex(hash) != u.password
           changes += FieldChange("password", "(secret)", "(secret)")
-          words += if w.secretPassword then "password: (secret) changed" else "password changed"
+          val unlocks = p.get("locked").isDefined and not hash.startsWith(lockedMark)
+          words += (if w.secretPassword then "password: (secret) changed" else "password changed")
+            + (if unlocks then " (unlocks the account)" else "")
       None -> ()
     w.keys match
       Some(ks) ->
@@ -431,7 +472,11 @@ class UserProvider(): Provider
           words += "authorizedKeys ownership and modes"
       None -> ()
     if changes.isEmpty then return Ok(Delta(InSync, "", [], None, p))
-    if accountToolsOf(p)? == "busybox"
+    val tools = accountToolsOf(p)?
+    if tools == PwTools
+      if w.uid.getOrElse(u.entry.uid) == 0 and changes.exists(c -> c.field == "group")
+        return Err("FreeBSD's `pw` does not change the primary group of a user with the uid 0")
+    if tools == BusyboxTools
       for c in changes
         if c.field == "uid" or c.field == "group" or c.field == "shell" or c.field == "home"
           return Err(s"busybox cannot change a user's `${c.field}`; install the `shadow` package for `usermod`")
@@ -440,19 +485,24 @@ class UserProvider(): Provider
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
     val name = accountName(node.id.title)?
     val n = quote(name)?
-    val busybox = accountToolsOf(delta.current)? == "busybox"
+    val tools = accountToolsOf(delta.current)?
+    val busybox = tools == BusyboxTools
     val cut = delta.current.get("cut").isDefined
     if delta.op == Remove
-      val line = if busybox then s"deluser $n" else s"userdel $n"
+      val line = tools match
+        BusyboxTools -> s"deluser $n"
+        ShadowTools -> s"userdel $n"
+        PwTools -> s"pw userdel $n"
+      val lines = if tools == PwTools then pwRemove(n) else line + "\n"
       // What is left of its making is of no account any more.
       val forget = if cut then s"rm -f ${accountRecord(name, ctx)?}\n" else ""
-      return Ok([Step(script(line + "\n" + forget), Array.empty[byte](), line)])
-    val w = wantedUser(node, ctx, true)?
+      return Ok([Step(script(lines + forget), Array.empty[byte](), line)])
+    val w = wantedOn(node, ctx, delta.current)?
     val out = Buffer[Step]()
     val changed = (f: string) -> delta.op == Create or delta.changes.exists(c -> c.field == f)
     if delta.op == Create
       val bare = homeIsCheckout(node, ctx)
-      val create = if busybox then busyboxCreate(n, w, bare)? else shadowCreate(n, w, bare)?
+      val create = createLine(tools, n, w, bare)?
       val joins = if busybox then busyboxJoins(
         n,
         others(w.groups.getOrElse([]), w.group.getOrElse("")),
@@ -461,32 +511,43 @@ class UserProvider(): Provider
       val home = w.home match
         Some(h) -> Some(quote(h)?)
         None -> None
+      val pw = tools == PwTools
       val body = s"n=$n\nr=${accountRecord(name, ctx)?}\n"
-        + recordLines(makesHome(w), home, busybox)
-        + creationLines(create)
+        + (if pw then pwReady + pwCreateReady(w) else "")
+        + recordLines(makesHome(w, tools), home, tools)
+        + (if pw then pwCreationLines(create) else creationLines(create))
         + joins
         // The home may be left of a try that was cut off, which the tools then do not fill; and
         // busybox's `adduser` ends well where it could not make the home or copy a file.
-        + (if cut or busybox and makesHome(w) then homeLines(busybox, bare, w.system) else "")
+        + (if cut or busybox and makesHome(w, tools) then homeLines(tools, bare, w.system) else "")
         + "rm -f \"$r\"\n"
-      val shown = (create + "\n" + joins).trim.replace("\n", "; ")
+      val shown = (pwShown(create) + "\n" + joins).trim.replace("\n", "; ")
       out += Step(script(body), Array.empty[byte](), shown)
     else
       val found = foundUser(delta.current)?
       if cut
         val bare = homeIsCheckout(node, ctx)
         val again = w with {uid = Some(w.uid.getOrElse(found.get.entry.uid))}
-        val create =
-          if busybox then busyboxCreate(n, again, bare)? else shadowCreate(n, again, bare)?
-        val body = s"n=$n\nr=${accountRecord(name, ctx)?}\n"
-          + finishLines(create, busybox, bare, w.system)
+        val create = createLine(tools, n, again, bare)?
+        val finish = if tools == PwTools then pwFinishLines(create, bare, w.system)
+        else finishLines(create, tools, bare, w.system)
+        val body = s"n=$n\nr=${accountRecord(name, ctx)?}\n" + finish
         out += Step(script(body), Array.empty[byte](), s"finish the interrupted account $n")
       val primary = found.map(u -> u.primary).getOrElse("")
-      val body =
-        if busybox then busyboxGroups(n, w, found)? else shadowModify(n, w, delta, primary)?
-      if body.nonEmpty
-        out += Step(script(body), Array.empty[byte](), body.trim.replace("\n", "; "))
+      val (body, shown) = tools match
+        PwTools -> pwModify(n, w, delta, primary, found.map(u -> u.groups).getOrElse([]))?
+        _ ->
+          val lines =
+            if busybox then busyboxGroups(n, w, found)? else shadowModify(n, w, delta, primary)?
+          (lines, lines.trim.replace("\n", "; "))
+      if body.nonEmpty then out += Step(script(body), Array.empty[byte](), shown)
     w.password match
+      Some(hash) if changed("password") and tools == PwTools -> out += Step(
+        script(pwSetPassword(n)),
+        s"$hash\n".utf8,
+        s"pw usermod $n -H 0 (the password of $name)",
+        w.secretPassword,
+      )
       Some(hash) if changed("password") -> out += Step(
         script("chpasswd -e\n"),
         s"$name:$hash\n".utf8,
@@ -519,9 +580,22 @@ private created(w: WantedUser) -> string
   words.mkString(", ")
 
 // Whether a new user gets a home directory: every user but a system user that declares neither a
-// home nor keys.
-private makesHome(w: WantedUser) -> bool =
-  not w.system or w.home.isDefined or w.keys.exists(ks -> not ks.isEmpty)
+// home nor keys. On FreeBSD a user whose home is declared as `/nonexistent` has none.
+private makesHome(w: WantedUser, tools: AccountTools) -> bool =
+  if tools == PwTools and w.home == Some(noHome) then false
+  else not w.system or w.home.isDefined or w.keys.exists(ks -> not ks.isEmpty)
+
+// The command of `tools` that makes a new user, `n` its name as a shell word, its home left empty when
+// `bare`.
+private createLine(
+    tools: AccountTools,
+    n: string,
+    w: WantedUser,
+    bare: bool,
+) -> Result[string, string] = tools match
+  ShadowTools -> shadowCreate(n, w, bare)
+  BusyboxTools -> busyboxCreate(n, w, bare)
+  PwTools -> pwCreate(n, w, bare)
 
 // Whether the program checks a repository out at the home of the user `node`. That home is made
 // empty, without the files of `/etc/skel`, as a checkout is never made over files (decision 259).
@@ -546,8 +620,9 @@ private shadowCreate(n: string, w: WantedUser, bare: bool) -> Result[string, str
   w.home match
     Some(h) -> words ++= ["-d", quote(h)?]
     None -> ()
-  words += if makesHome(w) then "-m" else "-M"
-  if makesHome(w) and bare then words ++= ["-k", "/dev/null"]
+  val home = makesHome(w, ShadowTools)
+  words += if home then "-m" else "-M"
+  if home and bare then words ++= ["-k", "/dev/null"]
   words += n
   Ok(words.mkString(" "))
 
@@ -566,7 +641,7 @@ private busyboxCreate(n: string, w: WantedUser, bare: bool) -> Result[string, st
   w.home match
     Some(h) -> words ++= ["-h", quote(h)?]
     None -> ()
-  if not makesHome(w) then words += "-H"
+  if not makesHome(w, BusyboxTools) then words += "-H"
   else if bare then words ++= ["-k", "/dev/null"]
   words += n
   Ok(words.mkString(" "))

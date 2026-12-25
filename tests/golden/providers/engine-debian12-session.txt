@@ -14,9 +14,11 @@ printf '%s %s %s %s %s\n' MARKER 0 "$?" $(wc -c <"$fettle_d/o") $(wc -c <"$fettl
 cat "$fettle_d/o" "$fettle_d/e"
 (
 /bin/sh -c 'n=admins
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 if command -v getent >/dev/null 2>&1; then e=$(getent group "$n" | head -n 1)
 else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/group); fi
 printf '\''group=%s\n'\'' "$e"'
@@ -25,17 +27,30 @@ printf '%s %s %s %s %s\n' MARKER 1 "$?" $(wc -c <"$fettle_d/o") $(wc -c <"$fettl
 cat "$fettle_d/o" "$fettle_d/e"
 (
 /bin/sh -c 'n=ana
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 r=/var/lib/fettle/user-ana
 if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: '\''NR == 1 { $2 = "x"; print }'\'')
+else e=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { $2 = "x"; print; exit }'\'' /etc/passwd); fi
+if [ "$t" = pw ] && [ -r /etc/master.passwd ]; then
+  m=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { print $1, "x", $3, $4, $8, $9, $10; exit }'\'' /etc/master.passwd)
+  e=${m:-$e}
+fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
 printf '\''passwd=%s\n'\'' "$e"
+if [ "$t" = pw ]; then
+g=$(printf '\''%s\n'\'' "$e" | cut -d: -f4)
+p=$(getent group | awk -F: -v g="$g" '\''$3 == g { print $1; exit }'\'')
+printf '\''primary=%s\n'\'' "${p:-$g}"
+printf '\''groups=%s\n'\'' "$(getent group | awk -F: -v n="$n" '\''{ c = split($4, a, ","); for (i = 1; i <= c; i++) if (a[i] == n) { print $1; break } }'\'' | tr '\''\n'\'' '\'' '\'')"
+else
 printf '\''primary=%s\n'\'' "$(id -gn "$n")"
 printf '\''groups=%s\n'\'' "$(id -Gn "$n")"
+fi
 h=$(printf '\''%s\n'\'' "$e" | cut -d: -f6)
 if [ -L "$h/.ssh" ]; then echo ssh=link
 else
@@ -86,9 +101,11 @@ trap 'exit 143' TERM
 printf '%s begin\n' MARKER
 (
 /bin/sh -c 'n=admins
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 if command -v getent >/dev/null 2>&1; then e=$(getent group "$n" | head -n 1)
 else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/group); fi
 printf '\''group=%s\n'\'' "$e"'
@@ -109,17 +126,30 @@ trap 'exit 143' TERM
 printf '%s begin\n' MARKER
 (
 /bin/sh -c 'n=ana
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 r=/var/lib/fettle/user-ana
 if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: '\''NR == 1 { $2 = "x"; print }'\'')
+else e=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { $2 = "x"; print; exit }'\'' /etc/passwd); fi
+if [ "$t" = pw ] && [ -r /etc/master.passwd ]; then
+  m=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { print $1, "x", $3, $4, $8, $9, $10; exit }'\'' /etc/master.passwd)
+  e=${m:-$e}
+fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
 printf '\''passwd=%s\n'\'' "$e"
+if [ "$t" = pw ]; then
+g=$(printf '\''%s\n'\'' "$e" | cut -d: -f4)
+p=$(getent group | awk -F: -v g="$g" '\''$3 == g { print $1; exit }'\'')
+printf '\''primary=%s\n'\'' "${p:-$g}"
+printf '\''groups=%s\n'\'' "$(getent group | awk -F: -v n="$n" '\''{ c = split($4, a, ","); for (i = 1; i <= c; i++) if (a[i] == n) { print $1; break } }'\'' | tr '\''\n'\'' '\'' '\'')"
+else
 printf '\''primary=%s\n'\'' "$(id -gn "$n")"
 printf '\''groups=%s\n'\'' "$(id -Gn "$n")"
+fi
 h=$(printf '\''%s\n'\'' "$e" | cut -d: -f6)
 if [ -L "$h/.ssh" ]; then echo ssh=link
 else
@@ -190,8 +220,8 @@ fettle_since() (
 mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
 n=ana
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '$1 == n { print; exit }' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: 'NR == 1 { $2 = "x"; print }')
+else e=$(awk -F: -v OFS=: -v n="$n" '$1 == n { $2 = "x"; print; exit }' /etc/passwd); fi
 h=$(printf '%s\n' "$e" | cut -d: -f6)
 g=$(id -gn "$n")
 if [ -z "$h" ] || [ ! -d "$h" ]; then echo "fettle: the home directory of $n does not exist" >&2; exit 1; fi
@@ -265,17 +295,30 @@ trap 'exit 143' TERM
 printf '%s begin\n' MARKER
 (
 /bin/sh -c 'n=ana
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 r=/var/lib/fettle/user-ana
 if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: '\''NR == 1 { $2 = "x"; print }'\'')
+else e=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { $2 = "x"; print; exit }'\'' /etc/passwd); fi
+if [ "$t" = pw ] && [ -r /etc/master.passwd ]; then
+  m=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { print $1, "x", $3, $4, $8, $9, $10; exit }'\'' /etc/master.passwd)
+  e=${m:-$e}
+fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
 printf '\''passwd=%s\n'\'' "$e"
+if [ "$t" = pw ]; then
+g=$(printf '\''%s\n'\'' "$e" | cut -d: -f4)
+p=$(getent group | awk -F: -v g="$g" '\''$3 == g { print $1; exit }'\'')
+printf '\''primary=%s\n'\'' "${p:-$g}"
+printf '\''groups=%s\n'\'' "$(getent group | awk -F: -v n="$n" '\''{ c = split($4, a, ","); for (i = 1; i <= c; i++) if (a[i] == n) { print $1; break } }'\'' | tr '\''\n'\'' '\'' '\'')"
+else
 printf '\''primary=%s\n'\'' "$(id -gn "$n")"
 printf '\''groups=%s\n'\'' "$(id -Gn "$n")"
+fi
 h=$(printf '\''%s\n'\'' "$e" | cut -d: -f6)
 if [ -L "$h/.ssh" ]; then echo ssh=link
 else

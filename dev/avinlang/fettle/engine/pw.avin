@@ -1,0 +1,303 @@
+module dev.avinlang.fettle.engine
+
+import dev.avinlang.fettle.shell.{quote}
+
+// The scripts that make users and groups on FreeBSD, by its `pw` (decisions 464 and 465).
+//
+// FreeBSD keeps its users in `/etc/master.passwd`, which holds the password hashes, and makes from it
+// the databases every lookup reads, `/etc/pwd.db` and `/etc/spwd.db`, and `/etc/passwd`. `pw` has
+// `pwd_mkdb` write all four beside their places and rename them there, the databases first and
+// `/etc/master.passwd` last. One cut off in between leaves a lookup saying what the file does not. So
+// what is on the host is read from the file, and each script that changes a user first makes the
+// databases from it again where they say something else (`pwReady`).
+//
+// Unlike `usermod` and its like, `pw` takes a uid or gid that is another's, leaves the files of a home
+// to the old uid, and leaves the users of a group whose gid changes with the old one. The scripts here
+// see to those.
+
+// The highest uid and gid given to a system account that declares none, and the lowest. `pw` knows no
+// system accounts. FreeBSD's packages bring accounts with fixed ids below 1000, those above 749 nearly
+// all taken by one or another (`/usr/ports/UIDs`), and one of them cannot be installed where its id is
+// gone.
+private val highestSystemId: int = 749
+private val lowestSystemId: int = 100
+
+// The home that by FreeBSD's custom says that an account has none.
+private val noHome: string = "/nonexistent"
+
+// The shell function `pwconf <word> <default>`, which prints what `/etc/pw.conf` sets `word` to, as `pw`
+// reads that file.
+private val pwConf: string =
+  "pwconf() { cat /etc/pw.conf 2>/dev/null | awk -v k=\"$1\" -v v=\"$2\" '{ gsub(/[ \\t\\r,=\"\\047]+/, \" \") } $1 == k { v = $2 } END { print v }'; }\n"
+
+// The lines that set `h` to the home `pw` gives the user `$n` where none is declared.
+private val pwHome: string = pwConf + "h=$(pwconf home /home)\n"
+  + "case $h in ''|no|false|0|off) h=/home ;; esac\n"
+  + "h=$h/$n\n"
+
+// The command that prints the entry of the user `$n` in `/etc/master.passwd` as `getent` prints one, with
+// `password` for its second field.
+private masterEntry(password: string) -> string =
+  s"awk -F: -v OFS=: -v n=\"$$n\" '$$1 == n { print $$1, $password, $$3, $$4, $$8, $$9, $$10; exit }' /etc/master.passwd"
+
+// The command that succeeds where `/etc/master.passwd` holds the user `$n`.
+private val inMaster: string =
+  "awk -F: -v n=\"$n\" '$1 == n { f = 1 } END { exit !f }' /etc/master.passwd"
+
+// The lines of the user's probe, after those that set `e` to its entry, that take it from
+// `/etc/master.passwd` where that can be read and holds the user, without its password.
+private val pwProbeEntry: string = "if [ \"$t\" = pw ] && [ -r /etc/master.passwd ]; then\n"
+  + s"  m=$$(${masterEntry("\"x\"")})\n"
+  + "  e=${m:-$e}\n"
+  + "fi\n"
+
+// The lines of the user's probe that print `primary=` and `groups=` from what `pw` keeps: the group of
+// the entry's gid, or the gid where no group has it, and the groups that list the user.
+private val pwProbeGroups: string = "g=$(printf '%s\\n' \"$e\" | cut -d: -f4)\n"
+  + "p=$(getent group | awk -F: -v g=\"$g\" '$3 == g { print $1; exit }')\n"
+  + "printf 'primary=%s\\n' \"${p:-$g}\"\n"
+  + "printf 'groups=%s\\n' \"$(getent group | awk -F: -v n=\"$n\" '{ c = split($4, a, \",\"); for (i = 1; i <= c; i++) if (a[i] == n) { print $1; break } }' | tr '\\n' ' ')\"\n"
+
+// The lines that remove what a `pwd_mkdb` that was killed leaves beside the databases, without which
+// the next one refuses to run. One still at work is given ten seconds.
+private val pwUnblock: string = [
+  "if [ -e /etc/pwd.db.tmp ] || [ -e /etc/spwd.db.tmp ]; then",
+  "  i=0",
+  "  while [ \"$i\" -lt 10 ] && pgrep -x pwd_mkdb >/dev/null; do sleep 1; i=$((i + 1)); done",
+  "  if [ \"$i\" -lt 10 ]; then rm -f /etc/pwd.db.tmp /etc/spwd.db.tmp; fi",
+  "fi",
+  "",
+].mkString("\n")
+
+// The lines before a change of the user `$n`: `pw` can run, and a lookup says what `/etc/master.passwd`
+// does. Both entries hold the password's hash, which goes to no other program and is not printed.
+private val pwReady: string = pwUnblock
+  + s"m=$$(${masterEntry("$2")})\n"
+  + "e=$(getent passwd \"$n\" | head -n 1)\n"
+  + "if [ \"$m\" != \"$e\" ]; then pwd_mkdb -p /etc/master.passwd; fi\n"
+
+// The lines that set `i` to a free uid and gid for the system account or group `$n`. A group of its name
+// may be there already, left by a try that was cut off.
+private val pwSystemId: string =
+  "i=$({ getent passwd; getent group | awk -F: -v n=\"$n\" '$1 != n'; } | awk -F: "
+    + s"'{ u[$$3] = 1 } END { i = $highestSystemId; while (i >= $lowestSystemId && (i in u)) i--; print i }')\n"
+    + s"if [ \"$$i\" -lt $lowestSystemId ]; then echo \"fettle: no id from $lowestSystemId to $highestSystemId is free for the system account $$n; declare one\" >&2; exit 1; fi\n"
+
+// `hash`, a crypt(3) hash or a locked or disabled entry, as FreeBSD has it: a `!` before it, which locks
+// an account elsewhere, is `*LOCKED*`, as `pw lock` writes it. A hash of a form FreeBSD's crypt(3) does
+// not know is refused: `pw` would take it, and nobody could log in with the password.
+private pwPassword(hash: string) -> Result[string, string]
+  var rest = hash
+  while rest.startsWith("!")
+    rest = rest.slice(1, rest.byteLength)
+  val known = ["$1$", "$2$", "$2a$", "$2b$", "$2y$", "$3$", "$5$", "$6$"]
+  if rest.startsWith("$") and not known.exists(k -> rest.startsWith(k))
+    return Err("`password` is a hash FreeBSD does not know, so nobody could log in with it: it knows `$6$…` (which `passwordHash` makes), `$5$…`, `$2b$…` and `$1$…`, and not `$y$…`")
+  Ok(if hash.startsWith("!") then lockedMark + rest else hash)
+
+// What FreeBSD puts before the hash of a locked account.
+private val lockedMark: string = "*LOCKED*"
+
+// What the program declares of a user, as FreeBSD has it.
+private pwWanted(w: WantedUser) -> Result[WantedUser, string] = w.password match
+  Some(h) if h.nonEmpty -> Ok(w with {password = Some(pwPassword(h)?)})
+  _ -> Ok(w)
+
+// Why `pw` cannot give a group the gid `gid`, if it cannot: it reads 0 as none given.
+private pwGid(gid: Option[long]) -> Result[unit, string] =
+  if gid.exists(g -> g == 0)
+    Err("FreeBSD's `pw` gives no group the gid 0, which is `wheel`'s")
+  else
+    Ok(())
+
+// `pw useradd` for a new user, `n` its name as a shell word, its home left empty when `bare`. It makes the
+// home where `h` names one, as `recordLines` sets it: over a directory that is there already `pw` would
+// change its owner and mode. No password is set, whatever `/etc/pw.conf` says, which may have one made
+// and printed.
+private pwCreate(n: string, w: WantedUser, bare: bool) -> Result[string, string]
+  val words = Buffer[string]()
+  words ++= ["pw", "useradd", n]
+  w.uid match
+    Some(u) -> words ++= ["-u", s"$u"]
+    None -> if w.system then words ++= ["-u", "\"$i\""]
+  w.group match
+    Some(g) -> words ++= ["-g", quote(g)?]
+    None -> ()
+  w.groups.map(gs -> others(gs, w.group.getOrElse(""))) match
+    Some(gs) if not gs.isEmpty -> words ++= ["-G", quote(gs.mkString(","))?]
+    _ -> ()
+  w.shell match
+    Some(s) -> words ++= ["-s", quote(s)?]
+    None -> ()
+  w.home match
+    Some(h) -> words ++= ["-d", quote(h)?]
+    None -> ()
+  words ++= ["-w", "no"]
+  if makesHome(w, PwTools)
+    words += "${h:+-m}"
+    // `-k` takes a directory, and this one is always empty.
+    if bare then words ++= ["-k", "/var/empty"]
+  Ok(words.mkString(" "))
+
+// `create` as the report shows it.
+private pwShown(create: string) -> string =
+  create.replace("${h:+-m}", "-m").replace("\"$i\"", s"<a free uid up to $highestSystemId>")
+
+// The lines before `pwCreate`'s that it reads: the uid of a system account that declares none.
+private pwCreateReady(w: WantedUser) -> string =
+  if w.system and w.uid.isEmpty then pwSystemId else ""
+
+// The lines that run `create`, and take the record `$r` away where it failed with no account made.
+private pwCreationLines(create: string) -> string =
+  s"$create || {\n  c=$$?\n  if ! $inMaster && ! getent passwd \"$$n\" >/dev/null; then rm -f \"$$r\"; fi\n  exit $$c\n}\n"
+
+// The lines that change the user `$n`, whose name as a shell word is `n`, in what `delta` says, and what
+// the report shows for them. `have` are its groups, and `primary` the primary one.
+//
+// A home and mailbox that are the user's are given to the new uid and primary group, as `usermod` does,
+// the home itself last and all before the account, so that a try cut off is taken up again. It joins
+// groups before it leaves others, one at a time: `pw usermod -G` takes it out of every group first, and
+// one cut off there may leave nobody who can become root.
+private pwModify(
+    n: string,
+    w: WantedUser,
+    delta: Delta,
+    primary: string,
+    have: Vector[string],
+) -> Result[(string, string), string]
+  val changed = (f: string) -> delta.changes.exists(c -> c.field == f)
+  val before = StringWriter()
+  val shown = Buffer[string]()
+  val words = Buffer[string]()
+  if changed("uid") or changed("group")
+    before.write(s"e=$$(getent passwd \"$$n\" | head -n 1)\n")
+    before.write(s"u=$$(printf '%s\\n' \"$$e\" | cut -d: -f3)\n")
+    before.write(s"g=$$(printf '%s\\n' \"$$e\" | cut -d: -f4)\n")
+    before.write(s"h=$$(printf '%s\\n' \"$$e\" | cut -d: -f6)\n")
+    val give = StringWriter()
+    val mail = StringWriter()
+    if changed("group")
+      val g = w.group.get
+      before.write(s"v=$$(getent group ${quote(g)?} | cut -d: -f3 | head -n 1)\n")
+      before.write(s"if [ -z \"$$v\" ]; then echo \"fettle: there is no group \\`$g\\`\" >&2; exit 1; fi\n")
+      give.write(s"  find \"$$h\" -xdev -depth -group \"$$g\" -exec chgrp -h \"$$v\" {} +\n")
+      mail.write(s"  chgrp -h \"$$v\" \"/var/mail/$$n\"\n")
+      words ++= ["-g", quote(g)?]
+      shown += s"give the files of ${n}'s home to the group ${quote(g)?}"
+    if changed("uid")
+      val u = w.uid.get
+      before.write(s"x=$$(getent passwd | awk -F: '$$3 == $u { print $$1; exit }')\n")
+      before.write(s"if [ -n \"$$x\" ]; then echo \"fettle: the uid $u is \\`$$x\\`'s\" >&2; exit 1; fi\n")
+      give.write(s"  find \"$$h\" -xdev -depth -user \"$$u\" -exec chown -h $u {} +\n")
+      mail.write(s"  chown -h $u \"/var/mail/$$n\"\n")
+      words ++= ["-u", s"$u"]
+      shown += s"give the files of ${n}'s home to the uid $u"
+    before.write(s"if [ \"$$u\" != 0 ] && [ -d \"$$h\" ] && [ ! -L \"$$h\" ] && [ \"$$(stat -f %u \"$$h\")\" = \"$$u\" ]; then\n")
+    before.write(give.text)
+    before.write("fi\n")
+    before.write(s"if [ \"$$u\" != 0 ] && [ -f \"/var/mail/$$n\" ] && [ ! -L \"/var/mail/$$n\" ] && [ \"$$(stat -f %u \"/var/mail/$$n\")\" = \"$$u\" ]; then\n")
+    before.write(mail.text)
+    before.write("fi\n")
+  if changed("shell") then words ++= ["-s", quote(w.shell.get)?]
+  if changed("home") then words ++= ["-d", quote(w.home.get)?]
+  val lines = Buffer[string]()
+  if words.nonEmpty then lines += s"pw usermod $n ${words.mkString(" ")}"
+  if changed("groups")
+    val wanted = others(w.groups.get, w.group.getOrElse(primary))
+    val old = others(have, primary)
+    for g in wanted.filter(g -> not old.contains(g))
+      lines += s"pw groupmod ${quote(g)?} -m $n"
+    for g in old.filter(g -> not wanted.contains(g))
+      lines += s"pw groupmod ${quote(g)?} -d $n"
+  if lines.isEmpty then return Ok(("", ""))
+  Ok((
+    s"n=$n\n$pwReady${before.text}" + lines.map(l -> l + "\n").mkString(""),
+    (shown ++ lines).mkString("; "),
+  ))
+
+// The script that removes the user `n`. An account that was only in the databases is gone once they are
+// made again.
+private pwRemove(n: string) -> string =
+  s"n=$n\n${pwReady}if getent passwd \"$$n\" >/dev/null; then pw userdel $n; fi\n"
+
+// The script that sets the password of the user `n` to the hash on standard input. `pw` reads it once,
+// from its own input, so it is handed over in one piece.
+private pwSetPassword(n: string) -> string =
+  s"n=$n\n${pwReady}p=$$(cat)\nprintf '%s\\n' \"$$p\" | pw usermod $n -H 0\n"
+
+// The lines that make whole an account whose making by `pw` was cut off, and then remove its record.
+// `remake` makes it again with the uid it has.
+//
+// `pw` writes the primary group first, then the user, then the other groups, which the plan compares, then
+// the mailbox and the home. A user that is in the databases alone is gone once they are made again, and
+// is made anew. From there on it is only added to, as `finishLines` has it.
+private pwFinishLines(remake: string, bare: bool, system: bool) -> string =
+  pwReady
+    + s"if ! $inMaster && ! getent passwd \"$$n\" >/dev/null; then\n"
+    + "h=$(cat \"$r\"); h=${h#home}; h=${h# }\n"
+    + s"$remake\nfi\n"
+    + s"if $inMaster; then\n"
+    + accountLines
+    + "s=/var/mail/$n\n"
+    + "if [ -d /var/mail ]; then\n"
+    + "  if [ ! -e \"$s\" ] && [ ! -L \"$s\" ]; then ( umask 077; set -C; : >\"$s\" ); fi\n"
+    + "  if [ -f \"$s\" ] && [ ! -L \"$s\" ] && [ ! -s \"$s\" ] && [ \"$(stat -f %u \"$s\")\" = 0 ]; then chown -h \"$u:$g\" \"$s\"; fi\n"
+    + "fi\n"
+    + homeLines(PwTools, bare, system)
+    + "fi\n"
+    + "rm -f \"$r\"\n"
+
+// The lines that set `k` to a copy of the skeleton `pw` fills a home from, with the names a home has: a
+// file `dot.profile` of it is `.profile` there. `k` is empty where `/etc/pw.conf` names none.
+private val pwSkeleton: string = [
+  "k=; d=$(pwconf skeleton /usr/share/skel)",
+  "case $d in no|false|0|off) d= ;; esac",
+  "if [ -n \"$d\" ] && [ -d \"$d\" ]; then",
+  "  k=$(mktemp -d /tmp/fettle.XXXXXX)",
+  "  cp -RpP \"$d/.\" \"$k\"",
+  "  find \"$k\" -depth -name 'dot.*' | while IFS= read -r p; do mv -f \"$p\" \"${p%/*}/.${p##*/dot.}\"; done",
+  "fi",
+].mkString("\n")
+
+// The lines that set `m` to the mode `pw` gives a home.
+private val pwHomeMode: Vector[string] = [
+  "m=$(pwconf homemode 777)",
+  "case $m in ''|no|false|0|off) m=777 ;; esac",
+  "case $m in *[!0-7]*) ;; *) m=$(printf '%o' $((0$m & 0777 & ~0$(umask)))) ;; esac",
+]
+
+// The scripts of a `group`, `n` its name as a shell word.
+
+// Makes the group, with a free gid where it is a system group that declares none.
+private pwGroupCreate(n: string, gid: Option[long], system: bool) -> (string, string)
+  val (ready, words) = gid match
+    Some(g) -> ("", s" -g $g")
+    None -> if system then (s"n=$n\n$pwSystemId", " -g \"$i\"") else ("", "")
+  val line = s"pw groupadd $n$words"
+  (s"$ready$line\n", pwShown(line))
+
+// Removes the group. `pw` would remove one that is still the primary group of a user.
+private pwGroupRemove(n: string) -> string =
+  s"n=$n\ng=$$(getent group \"$$n\" | cut -d: -f3)\n"
+    + "x=$(getent passwd | awk -F: -v g=\"$g\" '$4 == g { print $1; exit }')\n"
+    + "if [ -n \"$x\" ]; then echo \"fettle: \\`$n\\` is the primary group of \\`$x\\`\" >&2; exit 1; fi\n"
+    + s"pw groupdel $n\n"
+
+// Changes the gid of the group, and of the users whose primary group it is. Those get the new gid
+// first, held meanwhile by a group `fettle.regid`, and the group last, so that one cut off is seen by the
+// next plan and finished by the same script.
+private pwGroupGid(n: string, gid: long) -> string = pwUnblock + [
+  s"n=$n",
+  "g=$(getent group \"$n\" | cut -d: -f3)",
+  "p=$(getent group fettle.regid | cut -d: -f3)",
+  s"x=$$(getent group | awk -F: '$$3 == $gid && $$1 != \"fettle.regid\" { print $$1; exit }')",
+  s"if [ -n \"$$x\" ]; then echo \"fettle: the gid $gid is \\`$$x\\`'s\" >&2; exit 1; fi",
+  "w=$(getent passwd | awk -F: -v g=\"$g\" -v p=\"$p\" '$4 == g || p != \"\" && $4 == p { print $1 }')",
+  "if [ -n \"$w$p\" ]; then",
+  s"  if [ -z \"$$p\" ]; then pw groupadd fettle.regid -g $gid; elif [ \"$$p\" != $gid ]; then pw groupmod fettle.regid -g $gid; fi",
+  s"  for x in $$w; do pw usermod \"$$x\" -g $gid; done",
+  "  pw groupdel fettle.regid",
+  "fi",
+  s"pw groupmod $n -g $gid",
+  "",
+].mkString("\n")
