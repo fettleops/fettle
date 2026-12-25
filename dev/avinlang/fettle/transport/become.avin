@@ -1,15 +1,19 @@
 module dev.avinlang.fettle.transport
 
-// Running a script as another user, root by default: through sudo, sudo with a password, or doas.
+// Running a script as another user, root by default: through sudo or su, each with a password or
+// without, or doas.
 import avin.random.Random
 import dev.avinlang.fettle.shell.{quote}
 
 // How a script runs as another user (section 5.6): `sudo -n`, which fails at once rather than ask for
-// a password; `sudo -S` with the password on standard input; `doas -n`; or as the login user.
+// a password; `sudo -S` with the password on standard input; `doas -n`; `su` with nothing or with the
+// other user's password on standard input (`suScript`); or as the login user.
 data Become
   Sudo
   SudoPassword(password: string)
   Doas
+  Su
+  SuPassword(password: string)
   NoBecome
 
 // What goes ahead of a script's input for `SudoPassword`.
@@ -24,7 +28,8 @@ data Feed
 // The script that runs `script` as `user` by `how`, or the reason it cannot be written. The script
 // becomes the user, prints `marker` and a line end on standard error, so that what printed before it
 // is known to be sudo's or doas's own, then replaces itself with `/bin/sh -c` and the script, passed
-// as an argument so it is quoted once. `NoBecome` answers the script as it is.
+// as an argument so it is quoted once. For `Su` and `SuPassword` it is `suScript`'s. `NoBecome` answers
+// the script as it is.
 //
 // With `PasswordAhead` the shell sudo starts first reads its standard input up to and including the
 // line `marker`, so the password line is dropped where sudo has not read it, and what follows the
@@ -38,6 +43,10 @@ becomeScript(
     marker: string,
     feed: Feed = NoPassword,
 ) -> Result[string, string]
+  how match
+    Su -> return suScript(user, script, marker, false, false)
+    SuPassword(_) -> return suScript(user, script, marker, true, false)
+    _ -> ()
   val start = s"printf '%s\\n' $marker >&2\nexec /bin/sh -c \"$$1\""
   val inner = feed match
     PasswordAhead -> [
@@ -57,12 +66,12 @@ becomeScript(
     SudoPassword(_) if feed == NoPassword -> Ok(s"exec sudo -k -n $tail")
     SudoPassword(_) -> Ok(s"exec sudo -k -S -p '' $tail")
     Doas -> Ok(s"exec doas -n $tail")
-    NoBecome -> Ok(script)
+    _ -> Ok(script)
 
-// The line `SudoPassword` puts on standard input ahead of the marker line, or why it cannot.
-passwordLine(password: string) -> Result[Array[byte], string] =
+// The line that gives `tool` its password on standard input, or why it cannot be written.
+passwordLine(password: string, tool: string = "sudo") -> Result[Array[byte], string] =
   if password.exists(c -> c == '\n' or c == '\r' or int(c) == 0)
-    Err("the sudo password holds a line end or a NUL, which sudo cannot read")
+    Err(s"the $tool password holds a line end or a NUL, which $tool cannot read")
   else Ok(s"$password\n".utf8)
 
 // `a` and then `b`, as one array.
@@ -94,13 +103,13 @@ afterMarker(ran: Ran, marker: string) -> Option[Ran]
   rest.addAll(ran.stderr.slice(at + line.length, ran.stderr.length))
   Some(Ran(ran.ending, ran.stdout, rest.toArray()))
 
-// Why becoming a user failed, from what sudo or doas printed.
+// Why becoming a user failed, from what sudo, doas or su printed.
 data Refusal
-  // Sudo or doas wanted a password and was given none.
+  // A password was wanted and none was given.
   NeedsPassword
   // The password given was refused.
   WrongPassword
-  // Sudo wanted a terminal (`Defaults requiretty`).
+  // A terminal was wanted (sudo's `Defaults requiretty`).
   NeedsTerminal
   // The login user may not become the user, or run the command as it.
   NotPermitted
@@ -109,9 +118,16 @@ data Refusal
   // Anything else.
   OtherRefusal
 
-// What `ran`, a run whose script never started, says about why: in the words of classic sudo, of
-// sudo-rs (Ubuntu's `sudo` from 25.10), and of doas.
-refusalOf(ran: Ran) -> Refusal
+// Whether `ran` ended as a shell ends that did not find the program `tool`: with status 127 and a line
+// of the shell's that names it, `sh: 1: exec: sudo: not found`, in whatever language. The status alone
+// says only that something was not found.
+notFound(ran: Ran, tool: string) -> bool =
+  ran.ending == ExitCode(127)
+    and ran.err.split('\n').exists(l -> l.startsWith(s"$tool: ") or l.contains(s" $tool: "))
+
+// What `ran`, a run of `tool` whose script never started, says about why: in the words of classic sudo,
+// of sudo-rs (Ubuntu's `sudo` from 25.10), and of doas. For su it is `suRefusalOf`.
+refusalOf(ran: Ran, tool: string = "sudo") -> Refusal
   val err = ran.err.toLower
   val says = (words: Vector[string]) -> words.exists(w -> err.contains(w))
   if says(["must have a tty"]) then return NeedsTerminal
@@ -129,25 +145,39 @@ refusalOf(ran: Ran) -> Refusal
     "can't do that"
   ])
     return NotPermitted
-  if ran.ending == ExitCode(127) then NotInstalled else OtherRefusal
+  if notFound(ran, tool) then NotInstalled else OtherRefusal
+
+// The program `how` runs.
+private toolOf(how: Become) -> string = how match
+  Doas -> "doas"
+  Su | SuPassword(_) -> "su"
+  _ -> "sudo"
 
 // The message for a refusal of `how`, `ran` being what the host printed.
 refusalText(how: Become, user: string, refusal: Refusal, ran: Ran) -> string
-  val tool = how match
-    Doas -> "doas"
-    _ -> "sudo"
-  val said = ran.err.trim
+  val tool = toolOf(how)
+  val said = if tool == "su" then suSaid(ran) else ran.err.trim
   val detail = if said.isEmpty then ran.endingText else said
   refusal match
     NeedsPassword -> how match
       Doas ->
         s"doas needs a password to run as `$user`, and `become = Doas` runs it with -n: permit the login user `nopass` in doas.conf ($detail)"
+      Su | SuPassword(_) ->
+        s"su does not run as `$user` without a password, and `become = Su` gives none: use `SuPassword(…)` with the password of `$user`, or let the login user use su without one ($detail)"
       _ ->
         s"sudo needs a password to run as `$user`, and `become = Sudo` gives none: use `SudoPassword(…)` or let the login user run sudo without one (NOPASSWD) ($detail)"
-    WrongPassword -> s"sudo refused the password `SudoPassword` gives ($detail)"
-    NeedsTerminal ->
-      s"sudo wants a terminal (`Defaults requiretty`) and the transport has none to give it ($detail)"
-    NotPermitted -> s"the login user may not use $tool to run as `$user` ($detail)"
+    WrongPassword -> how match
+      SuPassword(_) ->
+        s"su refused the password `SuPassword` gives, as it refuses every one where the account of `$user` is locked ($detail)"
+      _ -> s"sudo refused the password `SudoPassword` gives ($detail)"
+    NeedsTerminal -> how match
+      Su | SuPassword(_) -> s"su wants a terminal, and fettle has none to give it ($detail)"
+      _ ->
+        s"sudo wants a terminal (`Defaults requiretty`) and the transport has none to give it ($detail)"
+    NotPermitted -> how match
+      Su | SuPassword(_) ->
+        s"the login user may not use su to run as `$user`: the host allows it to a group, `wheel` as a rule, which the user is not in ($detail)"
+      _ -> s"the login user may not use $tool to run as `$user` ($detail)"
     NotInstalled -> s"$tool is not installed on the host ($detail)"
     OtherRefusal -> s"$tool could not run the script as `$user` ($detail)"
 
@@ -170,6 +200,9 @@ refusalText(how: Become, user: string, refusal: Refusal, ran: Ran) -> string
 // host, made and removed by plain runs, so they stay bytes, and the password through the terminal,
 // never a file. `holdTerminal`, where given, keeps a script running on one (an `SshTransport`'s
 // `holdOnTerminal`), for `hold` once sudo wants one.
+//
+// `Su` and `SuPassword` give su its password, or nothing, apart from the script's input at every call
+// (`suScript`), so neither can be taken for the other and su never waits for more.
 class BecomeTransport(
     private val inner: Transport,
     val how: Become,
@@ -181,15 +214,45 @@ class BecomeTransport(
 ): Transport
   // Whether `sudo -n` has been refused, so the password is given.
   private var givesPassword = false
-  // Whether sudo has taken the password, or done without it, since it last refused a call.
+  // Whether sudo has taken the password, or done without it, since it last refused a call; for su,
+  // whether it has run a script.
   private var checked = false
   private var needsTerminal = false
+  // Whether the script's input goes to what su starts through a named pipe (`suScript`), as the other
+  // user's login shell closes the descriptor it is given on first.
+  private var byPipe = false
   private val random = Random()
 
   override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] = how match
     NoBecome -> inner.run(script, input)
     SudoPassword(_) -> withPassword(script, input)
+    Su | SuPassword(_) -> throughSu(script, input)
     _ -> attempt(script, input, NoPassword)
+
+  // A `suScript` for `script` and its marker.
+  private bySu(script: string) -> Result[(string, string), TransportError]
+    val marker = newMarker()
+    val gives = how match
+      SuPassword(_) -> true
+      _ -> false
+    suScript(user, script, marker, gives, byPipe).map(s -> (s, marker)).mapErr(e -> refused(e))
+
+  // `script` run through su, a second time where its input has to go through a pipe: it has not
+  // started then.
+  private throughSu(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    val (wrapped, marker) = bySu(script)?
+    val ran = inner.run(wrapped, joined(password?, input))?
+    if not byPipe and noInput(ran, marker)
+      byPipe = true
+      return throughSu(script, input)
+    suRan(ran, marker) match
+      Some(Ok(r)) ->
+        checked = true
+        Ok(r)
+      Some(Err(why)) -> Err(TransportError(s"become $user: $why"))
+      None ->
+        val gave = how != Su
+        Err(refused(refusalText(how, user, suRefusalOf(ran, gave), ran)))
 
   // `script` run by `SudoPassword`: without the password until sudo refuses that.
   private withPassword(script: string, input: Array[byte]) -> Result[Ran, TransportError]
@@ -214,6 +277,7 @@ class BecomeTransport(
   // The password's line, where `how` has one.
   private password -> Result[Array[byte], TransportError] = how match
     SudoPassword(p) -> passwordLine(p).mapErr(e -> refused(e))
+    SuPassword(p) -> passwordLine(p, "su").mapErr(e -> refused(e))
     _ -> Ok(Array.empty[byte]())
 
   // `script` run as the user once, through a terminal where sudo has asked for one, with `feed` ahead
@@ -226,7 +290,7 @@ class BecomeTransport(
     afterMarker(ran, marker) match
       Some(r) -> Ok(r)
       None ->
-        val why = refusalOf(ran)
+        val why = refusalOf(ran, toolOf(how))
         if why == NeedsTerminal and terminal.isDefined
           needsTerminal = true
           return onTerminal(script, input, feed)
@@ -279,7 +343,7 @@ class BecomeTransport(
     val ran = Ran(ending, read.stdout, read.stderr)
     afterMarker(ran, marker) match
       Some(r) -> Ok(r)
-      None -> Err(refused(refusalText(how, user, refusalOf(ran), ran)))
+      None -> Err(refused(refusalText(how, user, refusalOf(ran, toolOf(how)), ran)))
 
   // The shell line that reads the password from the terminal, into a variable that is not exported.
   private readPassword -> string = "unset fettle_p\nIFS= read -r fettle_p\n"
@@ -296,10 +360,15 @@ class BecomeTransport(
   // script prints: one that never started prints nothing and ends, sudo's or doas's words in `errors`,
   // or among the lines on a terminal. A refusal is seen only then, and sudo would wait on the open
   // input for another password, so `SudoPassword` first runs an empty script, which finds out whether
-  // to give the password and whether it is right.
+  // to give the password and whether it is right. Su never waits, and an empty script is run through it
+  // first only where none has been, for the reason of a refusal and the way the input has to take.
   override hold(script: string, input: Array[byte]) -> Result[Holding, TransportError]
     val feed: Feed = how match
       NoBecome -> return inner.hold(script, input)
+      Su | SuPassword(_) ->
+        if not checked then _ = throughSu(":", Array.empty[byte]())?
+        val (wrapped, marker) = bySu(script)?
+        return inner.hold(wrapped, joined(password?, input)).map(h -> SuHolding(h, marker))
       SudoPassword(_) ->
         checked = false
         if givesPassword then checkPassword()? else _ = withPassword(":", Array.empty[byte]())?
