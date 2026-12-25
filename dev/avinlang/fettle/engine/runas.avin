@@ -1,0 +1,120 @@
+module dev.avinlang.fettle.engine
+
+import dev.avinlang.fettle.graph.{Node, ResourceId, removal}
+import dev.avinlang.fettle.shell.{quote}
+
+// Running a line of shell as another user of the host, from a root login (decisions 47 and 454): the
+// one place that does. A script that does so holds `runAsFunction` once, then a call for each line
+// (`asUser`).
+//
+// The user is become by `su`. Linux's takes the shell to run (`-s /bin/sh`), whatever the account's own
+// is. The `su` of FreeBSD and macOS has no such option, and theirs with `-m` runs the shell of the
+// account that calls it, whatever that is, and leaves the environment as it is; so the line goes to
+// `/bin/sh` through a variable, by words that `sh` and `csh` read alike, and `HOME`, `USER`, `LOGNAME`
+// and `SHELL` are set as Linux's `su` sets them.
+//
+// `su` ends with status 1 when it does not become the user, as the line itself may. So the shell that
+// has become the user says so before it runs the line: on Linux through descriptor 9, which it closes
+// again, so nothing the line leaves at work holds it; elsewhere in a file of the user's, as `csh`
+// closes the descriptors it is started with. There that file also holds how the line ended, as that
+// `su` ends with 0 when the shell below it is killed. Where the user was not become, nothing of the line has run: the
+// function sets `fettle_no` to the reason, prints it on standard error after `notRunMark` and returns
+// 126, the status of what cannot be run.
+
+// What begins the line of standard error saying that a script did not run what it is for, and why. A
+// step that prints it and exits with `notRunStatus` has failed, whatever its `okStatus` lists.
+val notRunMark: string = "fettle: not run: "
+
+// The status a script ends with after such a line.
+val notRunStatus: int = 126
+
+// What `/bin/sh` runs as the user where `su` takes no shell: no single quote, line break or `!` may
+// be in it, which `csh` would read its own way.
+private val becomeScript: string = [
+  "echo + >\"$fettle_m\" || exit 126",
+  "HOME=$fettle_h",
+  "USER=$fettle_u",
+  "LOGNAME=$fettle_u",
+  "SHELL=/bin/sh",
+  "export HOME USER LOGNAME SHELL",
+  "fettle_t=$fettle_s",
+  "fettle_f=$fettle_m",
+  "unset fettle_s fettle_h fettle_u fettle_m",
+  "/bin/sh -c \"$fettle_t\"",
+  "fettle_c=$?",
+  "echo \"$fettle_c\" >>\"$fettle_f\"",
+  "exit \"$fettle_c\"",
+].mkString("; ")
+
+// The shell function `fettle_as <user> <line>`.
+val runAsFunction: string = [
+  "fettle_as() {",
+  "  fettle_no= fettle_c=0 fettle_r=",
+  "  if [ \"$(uname -s)\" = Linux ]; then",
+  "    { fettle_r=$(su -s /bin/sh \"$1\" -c \"echo + >&9 || exit 126; exec 9>&-; $2\" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1",
+  "  elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then",
+  "    fettle_h=$(getent passwd \"$1\" 2>/dev/null | cut -d: -f6)",
+  "    if [ -z \"$fettle_h\" ]; then case $1 in *[!A-Za-z0-9_.-]*) fettle_h=/ ;; *) eval \"fettle_h=~$1\" ;; esac; fi",
+  "    if chmod 0711 \"$fettle_d\" && true >\"$fettle_d/s\" && chown \"$1\" \"$fettle_d/s\"; then",
+  s"      fettle_s=$$2 fettle_u=$$1 fettle_h=$$fettle_h fettle_m=$$fettle_d/s su -fm \"$$1\" -c ${quote(
+    s"exec /bin/sh -c '$becomeScript'"
+  ).getOrElse("")} || fettle_c=$$?",
+  "      fettle_r=$(cat \"$fettle_d/s\")",
+  "      if [ \"$fettle_r\" = + ] && [ \"$fettle_c\" = 0 ]; then fettle_c=137; fi",
+  "    fi",
+  "    rm -rf \"$fettle_d\"",
+  "  fi",
+  "  if [ -n \"$fettle_r\" ]; then return \"$fettle_c\"; fi",
+  "  if id -u \"$1\" >/dev/null 2>&1; then fettle_no=\"\\`su\\` on the host did not become \\`$1\\`\"",
+  "  else fettle_no=\"there is no user \\`$1\\` on the host\"; fi",
+  s"  printf '$notRunMark%s\\n' \"$$fettle_no\" >&2",
+  s"  return $notRunStatus",
+  "}",
+  "",
+].mkString("\n")
+
+// The call that runs `line` as `user`, in a script that holds `runAsFunction`.
+asUser(user: string, line: string) -> Result[string, string] =
+  Ok(s"fettle_as ${quote(accountName(user)?)?} ${quote(line)?}")
+
+// `text`, a script that runs a line as `user`, with the function it calls; as it is without a user.
+withRunAs(user: string, text: string) -> string =
+  if user.isEmpty then text else runAsFunction + text
+
+// What a report shows for `line` run as `user`: what does the same by hand on the host.
+asUserShown(user: string, line: string, ctx: Context) -> Result[string, string]
+  val su = if ctx.facts.exists(f -> f.os != "Linux") then "su -m" else "su -s /bin/sh"
+  Ok(s"$su ${quote(accountName(user)?)?} -c ${quote(line)?}")
+
+// The lines, after a call whose output is thrown away, that end the script where the user was not
+// become.
+val stopNotRun: string =
+  s"if [ -n \"$$fettle_no\" ]; then printf '$notRunMark%s\\n' \"$$fettle_no\" >&2; exit $notRunStatus; fi\n"
+
+// The command that ends a script, saying `why` nothing was run.
+notRunLines(why: string) -> Result[string, string] =
+  Ok(s"{ echo ${quote(notRunMark + why)?} >&2; exit $notRunStatus; }")
+
+// Why nothing was run, from the status `code` and the standard error of a script: the reason it gives
+// after `notRunMark`, and the first line `su` itself printed, in brackets. `None` where it did run.
+notRunWhy(code: int, stderr: string) -> Option[string]
+  if code != notRunStatus then return None
+  val lines = stderr.lines.map(l -> l.trim).filter(l -> l.nonEmpty).toVector
+  lines.find(l -> l.startsWith(notRunMark)).map(l ->
+    val why = l.slice(notRunMark.byteLength, l.byteLength)
+    lines.find(x -> not x.startsWith(notRunMark)) match
+      Some(said) -> s"$why ($said)"
+      None -> why
+  )
+
+// The lack of a way to become `user`, because of `why`: a resource that makes the account may supply it,
+// or one that installs `su` or, by its scripts, the account.
+becomeLack(user: string, why: string) -> Lack =
+  Lack(
+    why,
+    n -> mayInstall(n) or n.id == ResourceId("user", user) and not removal(n),
+    n -> n.id == ResourceId("user", user),
+  )
+
+// How a plan notes what waits until `user` can be become.
+becomeNote(user: string) -> string = s"(cannot run as `$user` yet)"
