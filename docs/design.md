@@ -665,12 +665,12 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `npmPackage` | name | `version` (exact or `latest`), `present`; installed for the whole host (256) |
 | `command` | name | `run`, and one of `creates`, `removes`, `unless`, `onlyIf`, or `on … -> run`; `always = true` says so; `okStatus` (`[0]`), `failIfOutputHas`; `dir`, `environment` (string or secret values), `user` (311) |
 | `waitFor` | `port <n>`, an `http(s)://` URL, or a path | `address` (a port's host, `127.0.0.1`), `status` (a URL's, one or a list; any 2xx), `contains`, `insecure` (an `https` URL's certificate unverified, 286); `timeout` (`5m`) and `delay` (`1s`) bound and pace the wait (235) |
-| `sysctl` | key | `value`, `present`; the running value and a drop-in in `/etc/sysctl.d` (236) |
-| `hostname` | the name | the running name and `/etc/hostname` (236) |
+| `sysctl` | key | `value`, `present`; the running value and a drop-in in `/etc/sysctl.d` (236), on FreeBSD a line of `/etc/sysctl.conf` (466) |
+| `hostname` | the name | the running name and `/etc/hostname` (236), on FreeBSD rc's configuration (467) |
 | `timezone` | the zone | `/etc/localtime` and Debian's `/etc/timezone` (236) |
 | `mount` | mount point | `src`, `fstype`, `options`, `dump`, `passno`, `mounted`, `present`; its `/etc/fstab` line and the mount (236) |
 | `locale` | the locale | `default`, `present`; made by `locale-gen` (Debian, Ubuntu) or a langpack (RHEL), and `LANG` (240) |
-| `kernelModule` | module name | `params`, `persistent`, `present`; loaded by `modprobe`, and at boot by `/etc/modules-load.d` and `/etc/modprobe.d` (300) |
+| `kernelModule` | module name | `params`, `persistent`, `present`; loaded by `modprobe`, and at boot by `/etc/modules-load.d` and `/etc/modprobe.d` (300); by `kldload` and `kld_list` on FreeBSD (468) |
 | `selinux` | mode | `policy`; `/etc/selinux/config` and `setenforce` (301) |
 | `seboolean` | boolean | `value`, `persistent`; `setsebool` (301) |
 | `sefcontext` | path expression | `type`, `restore`, `present`; `semanage fcontext`, then `restorecon -R` (301) |
@@ -812,7 +812,7 @@ Chosen from facts per host; a program can force one (`package "x"` with `provide
 | `debconf` | debconf (Debian, Ubuntu) | |
 | `service` | systemd, openrc | launchd |
 | `user`/`group` | shadow utils (`useradd`…), busybox (`adduser`) | macOS `dscl` |
-| `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC) | |
+| `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC); FreeBSD's `kldload` and `kld_list` (468) | |
 | `selinux`/`seboolean`/`sefcontext` | libselinux-utils, policycoreutils, `semanage` (RHEL family, Fedora) | |
 
 Adjacent `package` resources with no ordering edge between them install in one command. A provider's
@@ -1259,7 +1259,7 @@ user.
 9. **A duplicate declaration that runs as another user (`as`) conflicts**, as a field difference
    does. Review with the user.
 10. **The architecture fact's type is `Cpu`** (`Amd64`, `Arm64`), since `Arch` is already a variant
-    of `Distro`; `Init` is `Systemd | OpenRc | Launchd | NoInit`, `Os` is `Linux | Darwin | FreeBsd`,
+    of `Distro`; `Init` is `Systemd | OpenRc | Launchd | BsdRc | NoInit`, `Os` is `Linux | Darwin | FreeBsd`,
     and `Become` is `Sudo | SudoPassword(secret) | Doas | NoBecome`, so no variant is named `None`
     beside the value `none`. Review with the user.
 11. **A computed `string` may stand where a `path` is wanted**; the checker checks literals (absolute)
@@ -1355,12 +1355,13 @@ user.
 30. **Distributions**: `rocky`, `almalinux` and `centos` are `Rhel` by major version; Alpine's
     version is its release branch (`3.20` from `3.20.3`); Ubuntu keeps `24.04`. A Debian or Ubuntu
     without `VERSION_ID` (testing, unstable) and a Linux without `os-release` are refused with a
-    message; any other `ID` is `Other(id)`, and FreeBSD without `os-release` is `Other("freebsd")`.
+    message; any other `ID` is `Other(id)`, managed by what it is made from (448), and FreeBSD without
+    `os-release` is `Other("freebsd")`.
     Review with the user.
 31. **`init` is the init system running**, not the one installed: `/run/systemd/system` for systemd,
-    `/run/openrc` for OpenRC, launchd on Darwin, otherwise `NoInit`, so a container started without
-    an init is `NoInit`. Fact fixtures are checked against the same variant names. Review with the
-    user.
+    `/run/openrc` for OpenRC, launchd on Darwin, FreeBSD's rc where its scripts are (458),
+    otherwise `NoInit`, so a container started without an init is `NoInit`. Fact fixtures are checked
+    against the same variant names. Review with the user.
 32. **`Facts` and `readFacts` live in the `facts` module**, beside the script and its parser, and the
     evaluator imports them. `fettle facts` without `--local` is refused until the ssh transport
     exists. Review with the user.
@@ -1522,8 +1523,8 @@ user.
     unit file changed in this run since the last reload (243); an action reloads first under the
     same rule. On OpenRC, enabled means
     in the `default` runlevel (`rc-update add|del <name> default`), running is `rc-service <name>
-    status`, and existence `rc-service --exists`. A host whose `init` is `NoInit` or `Launchd` cannot
-    plan a service, and says so. Actions run as named (`systemctl reload`, `rc-service <name>
+    status`, and existence `rc-service --exists`. A host whose `init` is `NoInit`, `Launchd` or
+    `BsdRc` cannot plan a service, and says so. Actions run as named (`systemctl reload`, `rc-service <name>
     reload`), so a reload of a stopped service fails. Review with the user.
 55. **A restart does what a reload or a start would**: when one run asks for a restart and a reload
     of one service (from triggers or the pending record), the plan shows one restart with the
@@ -4562,8 +4563,8 @@ user.
     the plan would hide the case from `check`. The integration targets give `bookworm` (Debian 12),
     `noble` (Ubuntu 24.04) and `resolute` (Ubuntu 26.04), and `none` on Alpine 3, Fedora 44 and
     Rocky 9. Facts an earlier fettle wrote lack it, and a program that reads it is refused (E0490),
-    as 249 (g) says. Ubuntu's `UBUNTU_CODENAME` is not read: on Ubuntu it is the word
-    `VERSION_CODENAME` holds.
+    as 249 (g) says. Ubuntu's `UBUNTU_CODENAME` is not read on Ubuntu, where it is the word
+    `VERSION_CODENAME` holds; on a system made from Ubuntu or Debian see 449.
 264. **The branches of an `if` and the arms of a `match` are one type, joined one way** (2026-12-16;
     a bug found writing the Docker package, where `match f` with `none -> []` and `x -> [x]` was
     refused while the same `if` checked). One join gives both their type, in any order of the
@@ -5374,7 +5375,7 @@ user.
     `Distro` gains `Suse(version)`: `opensuse-leap`, `opensuse-tumbleweed`, `sles` and `sles_sap`,
     one variant as `Rhel` is one for its rebuilds, the version `VERSION_ID` as it stands (`16.0`,
     `15.7`, a Tumbleweed snapshot). MicroOS and SLE Micro stay `Other`: their root is read-only and
-    `zypper install` cannot change it. A `match` on `host.distro` with no `_` arm must now cover
+    `zypper install` cannot change it (448b). A `match` on `host.distro` with no `_` arm must now cover
     `Suse(_)` (E0204). Arch Linux ARM (`archarm`) is `Arch`. FreeBSD stays `Other("freebsd")`, as
     `FreeBsd` is already a variant of `Os`, by which a program tells it; `managerFor` reads the id.
     The facts script asks FreeBSD's `hw.physmem` where macOS has `hw.memsize`, without which its
@@ -6498,11 +6499,35 @@ stays out too, its `rescue` having run.
     repetition with nothing before it, more than 255 times, `[[.a.]]`, an unknown class, an anchor
     in the middle, a character of several bytes in `[^…]`. Refusing intervals was the other choice:
     they are common, and the rewriting is exact. Review with the user.
+
 435. **Each system's real output is a fixture** (`tests/fixtures/hosts`), recorded by
     `tests/integration/host-tools-probe.sh`, and the parsers are tested by running fettle's own
     scripts with stubs that print it. A stub answers only the words that were recorded, so a script
     that comes to run another command fails its test. A new system is its file and a row in each
     table. Review with the user.
+
+448. **A system fettle does not know is managed by what it is made from** (found 2026-12-24 on
+    CloudLinux 9, where no package could be planned). Review with the user. `host.distro` stays
+    `Other("cloudlinux")`, which `is Other("cloudlinux")` tells: it never says a host is a RHEL. Beside
+    it the facts keep `like`, the first name of os-release's `ID_LIKE` fettle knows (the file lists the
+    closest first), and packages, repositories, upgrades, the need of a reboot, locales, `debconf` and
+    the package a virtual environment asks for go by that. (a) **A program does not see `like`.** It is
+    enough to choose a tool and not to choose a name or a version: Oracle Linux 9 says it is like
+    Fedora, whose package names and releases are others. A role for such a system names it. `fettle
+    facts` shows it (`Other(cloudlinux), like Rhel`), and the JSON holds it. (b) **A derivative whose
+    `/usr` is mounted read-only is refused** where it would need its package manager, as its system is
+    an image changed as a whole (SLE Micro, SteamOS); before, it was refused as unknown. A system fettle knows by its `ID` is
+    not asked: some mount `/usr` read-only and let the package manager open it. (c) **A host of the
+    RHEL family without `dnf`** (release 7 and what is made from it, Amazon Linux 2) is told that `dnf` is
+    not on it; before, each package was said not to be in the repositories. (d) No derivative is supported by
+    this: supported is what has been tested, and a message names the families, not the derivatives.
+
+449. **`host.codename` on a system made from Ubuntu or Debian is the codename of that release**
+    (2026-12-24; extends 263). Review with the user. Linux Mint 22.3 calls itself `zena`, and the
+    repositories it can use, laid out by codename, have `noble`; so there it is `UBUNTU_CODENAME`,
+    else `DEBIAN_CODENAME` (Mint's edition made from Debian), else `VERSION_CODENAME`, which Raspbian
+    shares with Debian. One that gives only a name of its own, as Kali's `kali-rolling`, keeps it.
+
 453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
     Review with the user. (a) A step at work is known by its process number and when that process started.
     Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the
@@ -6546,3 +6571,78 @@ stays out too, its `rescue` having run.
     `/etc/ssh/ssh_known_hosts` was given to `root:root`, and FreeBSD and macOS have no group `root`: theirs
     of that number is `wheel`. An existing file keeps the owner and group it has. No other place in fettle
     names an owner or a group the program does not.
+
+458. **FreeBSD's init system is `BsdRc`** (found 2026-12-24 on FreeBSD 15.0, where `host.init` was
+    `NoInit` and `service` said the host runs no init system; extends 31). Review with the user. The
+    name has the shape of `OpenRc`, which is another rc, and says whose it is. (a) **It is there where
+    `/etc/rc.subr` is.** rc runs its scripts at the start and ends, so no process and no directory
+    under `/run` shows it, and its services are managed by those scripts, in a jail too. A jail made
+    for one program, without them, is `NoInit`. (b) `service` is refused, as under launchd:
+    `services under FreeBSD's rc are not supported yet`. (c) A program whose `match` on `host.init`
+    names every variant and has no `_` needs one case more, which `fettle check` says.
+
+459. **The disk and machine facts on FreeBSD, and ZFS on every system** (2026-12-24; extends 249).
+    Review with the user. (a) **Mounts**: a ZFS dataset is taken by its type, as on Linux, since its
+    device (`zroot/ROOT/default`) is no path, and so is whatever is at `/`, which in a jail may be a
+    `nullfs`. `devfs`, `tmpfs`, a `nullfs` elsewhere, network file systems and what Podman mounts
+    under `/var/db/containers` are left out. macOS prints the same form, so a dataset of OpenZFS is
+    there too. (b) **A snapshot under `.zfs/snapshot` is left out**, on Linux too: the kernel mounts
+    it when someone looks into it and unmounts it later, so the fact would drift. One mounted by
+    hand elsewhere stays. (c) **A dataset's `size` moves**: it is what `df` gives, the sum of what the
+    dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
+    in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
+    `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+466. **`sysctl` on FreeBSD keeps its value as a line of `/etc/sysctl.conf`** (2026-12-25; found on
+    FreeBSD 15.0 and 14.5, where it was refused as there is no `/proc`; extends 236). Review with the
+    user. (a) **The running value** is read and set by the base system's `sysctl`. (b) **The one at
+    boot** is decided by the last line that sets the key, as rc gives `sysctl` `/etc/sysctl.conf` and
+    then `/etc/sysctl.conf.local`, once early and once more after the services. That line is changed
+    where it stands; with none, one is added at the end of `/etc/sysctl.conf`. All other lines, their
+    order and the comment after the value stay. There is no directory of drop-ins, and
+    `/etc/sysctl.kld.d/<module>.conf` is no place for one: it is read only when rc loads that module,
+    and `/etc/sysctl.conf` comes after it. `present = false` removes every line of the key from both
+    files. (c) **What cannot be set cannot be planned**, whatever its value now: a key that is read
+    only, one that is a group of settings, and one only the loader sets, whose message gives the line
+    of `/boot/loader.conf`. fettle does not write that line itself, as it would hold only after a
+    restart, and a `sysctl` holds now. (d) **Numbers are compared as numbers** where `sysctl -t` says
+    the setting is one, so `0x10` is 16 and `1,2` is `1 2`. (e) **A value the kernel keeps as another**
+    (rounded to a page, held to a limit) fails the resource and names what the kernel made of it. The
+    old value is set back and nothing is written for the boot. Taking it as done would hide that the
+    program and the host differ, and every plan would show the change again.
+
+467. **`hostname` on FreeBSD asks rc which name the host gets at boot, and writes the file that decides**
+    (2026-12-25; extends 236). Review with the user. (a) rc's `hostname` script reads `/etc/rc.conf`,
+    `/etc/rc.conf.local`, then `rc.conf.d/hostname`, a file or a directory of them, under `/etc` and
+    `/usr/local/etc`, the last one winning. A cloud image's first boot writes
+    `/etc/rc.conf.d/hostname`, so there `sysrc hostname` gives a name the host does not start with.
+    The probe therefore loads the configuration with rc's own `load_rc_config hostname`. (b) The name
+    is written in the last of those files that gives one, in `/etc/rc.conf` when none does: the line
+    is changed where it stands, or one is added after it when it holds more than the name. (c) rc is
+    asked again once it is written; where another file it reads still sets another name, the resource
+    fails and says so. (d) The running name is set by `hostname`. A jail that may not name itself is
+    in order when it has the name, and cannot be planned when it has not, as only its own host can
+    name it.
+
+468. **`kernelModule` on FreeBSD is `kldload` now and `kld_list` at boot** (2026-12-25; extends 300).
+    Review with the user. (a) **Seen by `kldstat -v`**, which lists each loaded file with the modules
+    in it, the kernel's own first. The title is any name `kldload` takes: the file's (`if_em`) or the
+    interface's (`em`), whose module may be called something else again (`pci/em`). What `kldstat -v`
+    does not show under the title is looked up with `kldxref -d`, in the loaded files and in the
+    module's own, as `kldload` fails on a module the kernel has under another name; its `-n` would
+    call that a success, so it is not given. A module built into the kernel is loaded, needs no entry,
+    and cannot be unloaded. (b) **The boot** is one word in `kld_list`, added and taken out by
+    `sysrc -s kld`, which works word by word on the value rc's `kld` script reads, `/etc/rc.conf.d/kld`
+    included. An entry that names the file or its path counts, and goes with `present = false`; the
+    others stay. (c) **A module the boot loader loads** (`zfs_load` in `/boot/loader.conf`,
+    `loader.conf.d` or `loader.conf.local`) needs no entry. `present = false` on it cannot be planned
+    while that line is there, since it would be back after the next start and fettle does not edit
+    the loader's files here; a resource before it that edits the file, or a `command`, is waited for.
+    (d) **`params` cannot be planned**: `kldload` takes none. A module's settings are `sysctl`s or
+    loader tunables. (e) **A module the host does not have cannot be planned**, unless a `package`, a
+    `command`, an `archive` or a `file` before it may bring it; Linux says so when it is applied. (f)
+    **In a jail** nothing can be loaded or unloaded, and rc's `kld` does not run, so `kld_list` there
+    would promise what never happens: a loaded module is as declared only with `persistent = false`.
+    (g) A module another one needs cannot be unloaded, which `kldstat`'s references tell the plan; one
+    in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
+    above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
