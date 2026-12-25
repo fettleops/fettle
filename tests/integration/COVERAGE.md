@@ -11,7 +11,7 @@ Gaps: 145.
 
 | Kind | debian12 | ubuntu2404 | ubuntu2604 | alpine3 | fedora44 | rocky9 | leap16 | arch | debian13 | ubuntu2204 | fedora43 | rocky10 | rocky8 | alma10 | alma9 | alma8 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| package | 9 | 6 | 6 | 5 | 9 | 10 | 7 | 5 | 6 | 6 | 8 | 8 | 8 | 3 | 3 | 3 |
+| package | 9 | 6 | 6 | 5 | 9 | 11 | 7 | 5 | 6 | 6 | 8 | 8 | 8 | 3 | 3 | 3 |
 | upgrade | 1 | 1 | 1 | 1 | 3 | 3 | 1 | 2 | 1 | 1 | 3 | 3 | 3 | 1 | 1 | 1 |
 | reboot | 1 | **gap** | **gap** | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
 | service | 3 | 2 | 2 | 1 | 3 | 3 | 1 | 1 | 2 | 2 | 3 | 3 | 3 | 2 | 2 | 2 |
