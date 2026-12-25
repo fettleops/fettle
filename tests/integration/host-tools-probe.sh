@@ -672,8 +672,18 @@ hn=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || uname 
   echo 's/[0-9a-f][0-9a-f]\(:[0-9a-f][0-9a-f]\)\{5\}/02:00:00:00:00:01/g'
   echo 's/[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}/01234567-89ab-cdef-0123-456789abcdef/g'
   echo 's/[Oo][Vv][Hh][a-z]*/example/g'
-  # /proc/net/route's addresses are hexadecimal words.
-  echo '/^| [a-z][a-z0-9]*	[0-9A-F]\{8\}	/s/	[0-9A-F]\{8\}	\([0-9A-F]\{8\}\)	/	0071CB00	0171CB00	/'
+  # /proc/net/route's destination and gateway are hexadecimal words. A zero one stays zero: it says
+  # which route is the default one, and which has no gateway.
+  printf '%s\n' '/^| [a-z][a-z0-9._-]*	[0-9A-F]\{8\}	/{' \
+    's/^\([^	]*	\)00000000	/\1Z	/' \
+    's/^\([^	]*	[^	]*	\)00000000	/\1Z	/' \
+    's/^\([^	]*	\)[0-9A-F]\{8\}	/\10071CB00	/' \
+    's/^\([^	]*	[^	]*	\)[0-9A-F]\{8\}	/\10171CB00	/' \
+    's/	Z	/	00000000	/' \
+    's/	Z	/	00000000	/' \
+    '}'
+  # The routes' names end here.
+  echo "s/fettle-probe\\.[A-Za-z0-9]*/fettle-probe.XXXXXX/g"; } >"$W/neutral"
   echo "s/fettle-probe\\.[A-Za-z0-9]*/fettle-probe.XXXXXX/g"; } >"$W/neutral"
 (
   if [ -r /etc/os-release ]; then n=$(. /etc/os-release; echo "$PRETTY_NAME"); else n=$(uname -sr); fi
