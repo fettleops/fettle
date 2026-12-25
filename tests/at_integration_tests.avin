@@ -26,7 +26,7 @@ private creatFile(file: string, mode: int) -> int
 private closeFd(fd: int) -> int
 
 // What `body` answers, and all it printed on standard output and standard error.
-private printedBy(dir: string, body: () -> int) -> (int, string)
+printedBy(dir: string, body: () -> int) -> (int, string)
   val file = s"$dir/printed"
   flush()
   val (out, err, into) = (dupOf(1), dupOf(2), creatFile(file, 0o600))
@@ -422,18 +422,15 @@ atAway()
   assert(said.contains("reconnected 1"), said)
   assertEq(p.log(p.web), "after")
 
-  // It stays away: the block fails, what comes after it is skipped; the rescue is web1's own.
-  p.program(docks("")
-    ++ ["try", "  at lb1"]
-    ++ deeper(deeper(notes("back")))
-    ++ ["rescue"]
-    ++ deeper(notes("undo"))
-    ++ notes("after"))
-  val (gone, why) = p.applies()
+  // It stays away: it is waited for until web1's own time is up, and what comes after it is not run.
+  p.program(docks("") ++ ["at lb1"] ++ deeper(notes("back")) ++ notes("after"))
+  val (gone, why) = p.applies(["web1", "--host-timeout", "30s"])
   println(why)
   assertEq(gone, 1, why)
-  assert(why.contains("): unreachable: "), why)
-  assertEq(p.log(p.web), "undo")
+  assert(why.contains("web1 at lb1  away    "), why)
+  assert(why.contains("while applying at lb1 ("), why)
+  assert(why.contains("waiting for the host to come back"), why)
+  assertEq(p.log(p.web), "")
 
 @test(
     "ssh target: at: --host-timeout cuts a block off, and the target's own apply goes on",

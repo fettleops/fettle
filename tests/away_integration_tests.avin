@@ -1,0 +1,50 @@
+module tests
+
+// A host that goes away in the middle of a step and is back only after more than a minute (decisions
+// 450 and 451), on a container of this run's own that docker stops and starts again meanwhile.
+import avin.fs
+import avin.process
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+
+@test("ssh target: a host away for 80 seconds in the middle of a step is waited for", timeout: 600)
+awayInStep()
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val (target, name) = restartableOf("debian12", kh, "away") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val docker =
+    s"docker --context ${process.env("FETTLE_DOCKER_CONTEXT").getOrElse("colima-fettle")}"
+  val box = s"fettle-target-$name"
+  val cut = s"(sleep 4; $docker stop -t 1 $box; sleep 80; $docker start $box) >/dev/null 2>&1 &"
+  // The step has less time than the host is away for, and none of it goes by in the wait.
+  writeProject(
+    dir,
+    target,
+    "Sudo",
+    [
+      "at localhost",
+      "  command \"cut\"",
+      s"    run = sh\"touch $dir/cut-done; $cut\"",
+      s"    creates = \"$dir/cut-done\"",
+      "command \"long\"",
+      "  run = sh\"echo run >>/root/runs; sleep 12; touch /root/long\"",
+      "  creates = \"/root/long\"",
+      "  timeout = 40s",
+      "  retries = 1",
+      "file \"/etc/fettle-after\"",
+      "  content = \"after\\n\"",
+    ],
+  )
+  val args = boxArgs(dir, kh)
+  val (code, text) = printedBy(dir, () -> applyCommand(args ++ ["--yes"]))
+  println(text)
+  assertEq(code, 0, text)
+  assert(text.contains("box  away    "), text)
+  assert(text.contains("; waiting up to 9m more for the host to come back"), text)
+  assert(text.contains("box  retry   the connection was lost; connected again"), text)
+  assert(text.contains("reconnected 1"), text)
+  assertEq(asRoot(target, "cat /root/runs /etc/fettle-after"), "run\nrun\nafter\n")
+  assertEq(planCommand(args), 0)
