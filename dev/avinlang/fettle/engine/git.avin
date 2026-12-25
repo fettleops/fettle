@@ -82,9 +82,9 @@ private gitProbe(node: Node, spec: GitSpec) -> Result[Command, string]
   Ok(Shell(out.text))
 
 // The probe's lines that read the commit the branch or tag `name` (`field`) names on `repo`, as the
-// account git runs as: the owner through `su` when the login is root and another account, nothing
+// account git runs as: the owner (`runas.avin`) when the login is root and another account, nothing
 // when it is not root (the plan refuses that) or the host has no such account yet, the login
-// otherwise. With `update = false` they read it only where there is no checkout yet.
+// otherwise. Where the host did not let the login become the owner they print why, as `refused`. With `update = false` they read it only where there is no checkout yet.
 private remoteLines(
     node: Node,
     spec: GitSpec,
@@ -96,13 +96,16 @@ private remoteLines(
   val patterns = if field == "branch" then quote(r)? else s"${quote(r)?} ${quote(peeled)?}"
   val read = s"cd / && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote ${quote(spec.repo)?} $patterns"
   val out = StringWriter()
+  if text(node, "owner").isDefined then out.write(runAsFunction)
   val guard = if spec.update then "" else " && [ ! -e \"$d/.git\" ] && [ ! -L \"$d/.git\" ]"
   out.write(s"if command -v git >/dev/null 2>&1$guard; then\n")
   out.write(s"  o=${quote(text(node, "owner").getOrElse(""))?}\n")
   out.write("  if [ -n \"$o\" ] && [ \"$(id -un 2>/dev/null)\" != \"$o\" ]; then\n")
-  out.write(s"    if [ \"$$(id -u)\" = 0 ] && id -u \"$$o\" >/dev/null 2>&1; then r=$$(su -s /bin/sh \"$$o\" -c ${quote(read)?} 2>&1); c=$$?; else r=; c=-; fi\n")
+  out.write(s"    if [ \"$$(id -u)\" = 0 ] && id -u \"$$o\" >/dev/null 2>&1; then r=$$(fettle_as \"$$o\" ${quote(read)?} 2>&1); c=$$?; else r=; c=-; fi\n")
   out.write(s"  else r=$$( ($read) 2>&1); c=$$?; fi\n")
-  out.write("  if [ \"$c\" = 0 ]; then\n")
+  out.write(s"  n=; if [ \"$$c\" = $notRunStatus ]; then n=$$(printf '%s\\n' \"$$r\" | sed -n 's/^$notRunMark//p' | head -n 1); fi\n")
+  out.write("  if [ -n \"$n\" ]; then printf 'refused=%s\\n' \"$n\"\n")
+  out.write("  elif [ \"$c\" = 0 ]; then\n")
   out.write(s"    printf 'remote=%s\\n' \"$$(printf '%s\\n' \"$$r\" | awk -v a=${quote(r)?} -v b=${quote(peeled)?} '$$2 == a { t = $$1 } b != \"\" && $$2 == b { p = $$1 } END { print (p != \"\" ? p : t) }')\"\n")
   out.write("  elif [ \"$c\" != - ]; then\n")
   out.write("    printf 'unread=%s\\n' \"$(printf '%s\\n' \"$r\" | grep -v '^[[:space:]]*$' | head -n 1)\"\n")
@@ -209,6 +212,17 @@ private wantedCommit(
     val key = pinKey(node, spec, f, n)
     ctx.pinned(key) match
       Some(c) -> return Ok(c)
+      None -> ()
+    p.get("refused") match
+      Some(why) ->
+        val owner = text(node, "owner").getOrElse("")
+        leftToEarlier(
+          node,
+          ctx,
+          becomeLack(owner, why),
+          s"the $f `$n` of ${spec.repo} cannot be read: $why",
+        )?
+        return Ok("")
       None -> ()
     p.get("unread") match
       Some(why) ->
@@ -347,6 +361,7 @@ class GitCheckoutProvider(): Provider
       if present(node) and userMissing then waits += "user not created yet"
       if c.isEmpty and p.get("unread").isDefined
         waits += notAppliedYet(node, ctx, credentialLack(node, p, ctx, ""))
+      if c.isEmpty and p.get("refused").isDefined then waits += s"cannot run as `$owner` yet"
       if waits.isEmpty then "" else s" (${waits.mkString("; ")})"
     // Without `git`, the checkout goes on only when a package still to apply comes before it.
     val gitMissing = () -> if hasGit then Ok(()) else leftToEarlier(
@@ -556,14 +571,14 @@ private localChangesError(d: string) -> string =
 private localCommitsError(d: string, commit: string) -> string =
   s"$d has commits (${shortHash(commit)}) that no remote-tracking ref, tag or fettle's record holds, which checking out another commit would leave behind: push them or move them to a branch"
 
-// The script lines that run `lines` as `user` (through `su`, as a script of its own, in the current
+// The script lines that run `lines` as `user` (`runas.avin`, as a script of its own, in the current
 // directory), or as the login in a subshell. git never asks for a password or a host key: it fails.
 private asAccount(user: Option[string], lines: string) -> Result[string, string]
   val inner = "GIT_TERMINAL_PROMPT=0\nexport GIT_TERMINAL_PROMPT\n"
     + "GIT_SSH_COMMAND='ssh -o BatchMode=yes'\nexport GIT_SSH_COMMAND\n"
     + lines
   user match
-    Some(u) -> Ok(s"su -s /bin/sh ${quote(u)?} -c ${quote("set -e\n" + inner)?}\n")
+    Some(u) -> Ok(s"$runAsFunction${asUser(u, "set -e\n" + inner)?}\n")
     None -> Ok(s"(\n$inner)\n")
 
 // The lines, run as the checkout's account with its work tree in `"$w"`, that refuse a checkout with

@@ -1,5 +1,6 @@
 module dev.avinlang.fettle.engine
 
+import dev.avinlang.fettle.facts.{managedAs}
 import dev.avinlang.fettle.graph.{IntV, Node, removal}
 
 import dev.avinlang.fettle.kinds.{
@@ -12,7 +13,8 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The providers of the host's base settings: `sysctl`, `hostname`, `timezone` and `mount` (decision
 // 236), and `locale` (decision 240). Each probe is POSIX `sh` with `awk`, `head`, `cmp`, `grep` and
-// `readlink`, as BusyBox has them, reads only, and takes no lock.
+// `readlink`, as BusyBox has them, reads only, and takes no lock. FreeBSD's `sysctl` and `hostname` are
+// in bsdsystem.avin, its `mount` in bsdmounts.avin.
 
 // What the one probe of a resource printed, read; an error where it failed.
 private probedOnce(outputs: Vector[Output]) -> Result[Probed, string]
@@ -87,16 +89,22 @@ private sysctlValueOf(node: Node) -> Result[string, string] = text(node, "value"
 // which systemd-sysctl and OpenRC's `sysctl` service read. The probe prints `proc=` (whether `proc`
 // is there), `known=` (whether the running kernel has the setting), `running=` and `file=`, then the
 // drop-in after `--`. A setting declared `present = false` loses its drop-in; its running value stays
-// as it is until the next boot, as there is no value to set it back to.
-class SysctlProvider(val dir: string = "/etc/sysctl.d", val proc: string = "/proc/sys"): Provider
+// as it is until the next boot, as there is no value to set it back to. On FreeBSD `bsd` does it all.
+class SysctlProvider(
+    val dir: string = "/etc/sysctl.d",
+    val proc: string = "/proc/sys",
+    val bsd: BsdSysctlProvider = BsdSysctlProvider(),
+): Provider
   override steady(node: Node) -> bool = true
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
+    if onFreeBsd(ctx) then return bsd.probes(node, ctx)
     val key = sysctlKeyOf(node)?
     val p = quote(s"$proc/${sysctlPath(key)}")?
     Ok([Shell(sysctlProbe(quote(proc)?, p, quote(sysctlFile(dir, key))?))])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    if onFreeBsd(ctx) then return bsd.delta(node, outputs, ctx)
     val p = probedOnce(outputs)?
     val key = sysctlKeyOf(node)?
     if p.value("proc") != "yes"
@@ -128,6 +136,7 @@ class SysctlProvider(val dir: string = "/etc/sysctl.d", val proc: string = "/pro
     Ok(Delta(if hasFile then Modify else Create, summary, changes.toVector, None, p))
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
+    if onFreeBsd(ctx) then return bsd.steps(node, delta, ctx)
     val key = sysctlKeyOf(node)?
     val file = sysctlFile(dir, key)
     val f = quote(file)?
@@ -176,19 +185,22 @@ private hostnameOf(node: Node) -> Result[string, string]
 // set-hostname`. Elsewhere, and where the file is a mount point (`mounts` says so: a container's,
 // which systemd cannot replace), the file is written where it stands and the running name set by
 // `hostname`. `/etc/hosts` is left alone, as Ansible's `hostname` leaves it: a `lineInFile`
-// declares the line it needs.
+// declares the line it needs. On FreeBSD `bsd` does it all.
 class HostnameProvider(
     val file: string = "/etc/hostname",
     val kernel: string = "/proc/sys/kernel/hostname",
     val mounts: string = "/proc/mounts",
+    val bsd: BsdHostnameProvider = BsdHostnameProvider(),
 ): Provider
   override steady(node: Node) -> bool = true
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
+    if onFreeBsd(ctx) then return bsd.probes(node, ctx)
     _ = hostnameOf(node)?
     Ok([Shell(hostnameProbe(quote(file)?, quote(kernel)?, quote(mounts)?))])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    if onFreeBsd(ctx) then return bsd.delta(node, outputs, ctx)
     val p = probedOnce(outputs)?
     val name = hostnameOf(node)?
     if p.value("kernel") != "yes"
@@ -204,6 +216,7 @@ class HostnameProvider(
     Ok(Delta(Modify, summary, changes.toVector, None, p))
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
+    if onFreeBsd(ctx) then return bsd.steps(node, delta, ctx)
     val name = hostnameOf(node)?
     val n = quote(name)?
     val lines = Buffer[string]()
@@ -374,13 +387,19 @@ mountSpecOf(node: Node) -> Result[MountSpec, string]
 // others kept as they are, in their order. A mounted line whose `src` or `fstype` changes is
 // unmounted and mounted again, and one whose `options` change is remounted (`mount -o remount`). A
 // mount declared `mounted = false` keeps its line and is unmounted; one declared `present = false`
-// loses it and is unmounted.
-class MountProvider(val fstab: string = "/etc/fstab", val mounts: string = "/proc/mounts"): Provider
+// loses it and is unmounted. On FreeBSD `bsd` does it all.
+class MountProvider(
+    val fstab: string = "/etc/fstab",
+    val mounts: string = "/proc/mounts",
+    val bsd: BsdMountProvider = BsdMountProvider(),
+): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
+    if onFreeBsd(ctx) then return bsd.probes(node, ctx)
     val spec = mountSpecOf(node)?
     Ok([Shell(mountProbe(quote(spec.path)?, quote(fstab)?, quote(mounts)?))])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    if onFreeBsd(ctx) then return bsd.delta(node, outputs, ctx)
     val p = probedOnce(outputs)?
     val spec = mountSpecOf(node)?
     if p.value("table") != "yes" then return Err(s"this host has no $mounts to say what is mounted")
@@ -427,6 +446,7 @@ class MountProvider(val fstab: string = "/etc/fstab", val mounts: string = "/pro
     Ok(Delta(if lines > 0 then Modify else Create, words.mkString(", "), changes.toVector, None, p))
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
+    if onFreeBsd(ctx) then return bsd.steps(node, delta, ctx)
     val spec = mountSpecOf(node)?
     val change = (field: string) -> delta.changes.find(c -> c.field == field)
     val mountedChange = change("mounted")
@@ -473,16 +493,19 @@ data LocaleFamily
   Langpack
   Musl
 
-// The locale family of the distribution `distro`, a variant name of `Distro`.
-localeFamilyFor(distro: string) -> Result[LocaleFamily, string] = distro match
+// The locale family of the distribution `distro`, a variant name of `Distro`; `id` is what `Other`
+// holds.
+localeFamilyFor(distro: string, id: string = "") -> Result[LocaleFamily, string] = distro match
   "Debian" | "Ubuntu" -> Ok(Generated)
   "Rhel" | "Fedora" -> Ok(Langpack)
   "Alpine" -> Ok(Musl)
-  d -> Err(s"locales on $d are not supported yet (Debian, Ubuntu, the RHEL family and Alpine are)")
+  d ->
+    val name = if d == "Other" and id.nonEmpty then id else d
+    Err(s"locales on $name are not supported yet (Debian, Ubuntu, the RHEL family and Alpine are)")
 
 // The locale family of the host whose facts `ctx` holds.
 private localeFamilyOf(ctx: Context) -> Result[LocaleFamily, string] = ctx.facts match
-  Some(f) -> localeFamilyFor(f.distro)
+  Some(f) -> managedAs(f).flatMap(d -> localeFamilyFor(d, f.version))
   None -> Err("the host's facts are not known")
 
 // The name `locale -a` lists the locale `name` by, as glibc normalizes it: its character set in

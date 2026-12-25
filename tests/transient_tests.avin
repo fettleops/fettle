@@ -7,7 +7,10 @@ import dev.avinlang.fettle.engine.{
   leftoverLines, passingOf, repeatable, runningFunction, Running, stepScript, takeInput
 }
 
-import dev.avinlang.fettle.graph.{BoolV, DurationV, Graph, IntV, Node, PathV, StrV}
+import dev.avinlang.fettle.graph.{
+  BoolV, CommandV, DurationV, Graph, IntV, Node, PathV, SecretV, StrV, Value
+}
+
 import dev.avinlang.fettle.report.{awayLine, reconnectedLine, retryLine, showApplied}
 
 import dev.avinlang.fettle.transport.{
@@ -19,13 +22,14 @@ import dev.avinlang.fettle.transport.{
 // itself, and what an interrupted step leaves.
 
 // A stub host whose connection is lost at the first script holding `at`: the script has run in full
-// where `ran`, else not at all. Each `renew` fails with the next of `refusals`, then succeeds.
+// where `ran`, else not at all, on the first `keeps` bytes of its input. Each `renew` fails with the next of `refusals`, then succeeds.
 class Lossy(
     dir: string,
     val at: string,
     val ran: bool,
     val refusals: Vector[TransportFailure] = [],
     val times: int = 1,
+    val keeps: int = 1000000,
 ): Transport
   private val inner = StubTransport(dir)
   private var down = false
@@ -38,7 +42,7 @@ class Lossy(
       cuts += 1
       down = true
       asLocked(script)
-      if ran then _ = inner.run(script, input)
+      if ran then _ = inner.run(script, input.slice(0, keeps.min(input.length)))
       return Err(TransportError("the session broke"))
     inner.run(script, input)
 
@@ -237,10 +241,14 @@ awayTwice()
 @test("a wait for the host is not the step's own time: one longer than its timeout goes on")
 awayPastTimeout()
   val dir = pollHost("away-timeout")
-  // Back seven seconds later by the machine's own clock, as that ends a step at its timeout.
+  // Back seventeen seconds later by the machine's own clock, as that ends a step at its timeout.
   val short =
-    resourceOf("file", s"$dir/a.conf", [("content", StrV("hello\n")), ("timeout", DurationV(4000))])
-  val t = Lossy(dir, "mv -f \"$t\"", false, unreachedFor(2))
+    resourceOf(
+      "file",
+      s"$dir/a.conf",
+      [("content", StrV("hello\n")), ("timeout", DurationV(12000))],
+    )
+  val t = Lossy(dir, "mv -f \"$t\"", false, unreachedFor(4))
   val heard = Buffer[string]()
   val a = lossyApply(dir, graphOf([short]), t, SystemClock(), heard)
   assertEq((outcomesOf(a), a.reconnected), ("changed", 1))
@@ -287,6 +295,31 @@ lostCommandEnded()
   val c = lossyApply(dir, at("true"), Lossy(dir, "echo try", false), FakeClock(), Buffer[string]())
   assertEq((outcomesOf(c), c.reconnected), ("changed ok", 1))
   assertEq(textAt(s"$dir/runs"), "try\ntry\ntry\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a file whose upload the lost connection cut short is sent again, a secret one too")
+lostInUpload()
+  val dir = pollHost("lost-upload")
+  val contents: Vector[Value] = [StrV("hello\n"), SecretV("literal", [StrV("hello\n")])]
+  for content in contents
+    val g = graphOf([resourceOf("file", s"$dir/a.conf", [("content", content)])])
+    val t = Lossy(dir, "mv -f \"$t\"", true, keeps = 3)
+    val a = lossyApply(dir, g, t, FakeClock(), Buffer[string]())
+    assertEq((outcomesOf(a), a.reconnected), ("changed", 1))
+    assertEq(textAt(s"$dir/a.conf"), "hello\n")
+    _ = fs.remove(s"$dir/a.conf")
+  _ = fs.removeDirAll(dir)
+
+@test("a command whose input the lost connection may have cut short has not changed the host for its exit code")
+lostInInput()
+  val dir = pollHost("lost-input")
+  val run = shc(s"cat >>${sq(dir)}/got") match
+    CommandV(words, set, _, more) -> CommandV(words, set, Some(StrV("all of it")), more)
+    other -> other
+  val g = graphOf([command("c", [("run", run), ("always", BoolV(true))])])
+  val a = lossyApply(dir, g, Lossy(dir, "cat >>", true, keeps = 3), FakeClock(), Buffer[string]())
+  assertEq((outcomesOf(a), textAt(s"$dir/got")), ("failed", "all"))
+  assertEq(failedAs(a, 0).reason.contains("how it ended is not known"), true)
   _ = fs.removeDirAll(dir)
 
 @test("a command nobody knows the end of is never run again by itself, and the rest of the host goes on")
