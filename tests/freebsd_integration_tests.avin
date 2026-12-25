@@ -9,7 +9,8 @@ module tests
 // another test would fail it; so the limit of each leaves time for those before it.
 import avin.fs
 import avin.process
-import avin.time.{now, seconds, sleep}
+import avin.threads.{sleep}
+import avin.time.{now, seconds}
 
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 import dev.avinlang.fettle.engine.{Engine, applyLock, builtinProvider, locked, pendingRecord}
@@ -102,7 +103,10 @@ private freebsdHost() -> Option[Bsd]
 
 // --- Files ---------------------------------------------------------------------------------------
 
-@test("ssh target: freebsd: files, directories and links are made, changed and removed", timeout: 3600)
+@test(
+    "ssh target: freebsd: files, directories and links are made, changed and removed",
+    timeout: 3600,
+)
 bsdFiles()
   val h = freebsdHost() match
     Some(x) -> x
@@ -171,7 +175,10 @@ bsdFiles()
   )
   assertEq(h.sh(s"ls -A $b; cat $b/t.conf"), "t.conf\n/var/log/t.log 640 7 100 * J\n")
 
-@test("ssh target: freebsd: a directory's tree is copied, and what is not in it purged", timeout: 3600)
+@test(
+    "ssh target: freebsd: a directory's tree is copied, and what is not in it purged",
+    timeout: 3600,
+)
 bsdTree()
   val h = freebsdHost() match
     Some(x) -> x
@@ -181,7 +188,10 @@ bsdTree()
   _ = fs.writeText(s"${h.dir}/tree/a.txt", "a\n")
   _ = fs.writeText(s"${h.dir}/tree/sub/b.txt", "b\n")
   val copy = [
-    s"directory \"${h.base}/d\"", "  source = \"tree\"", "  owner = \"nobody\"", "  fileMode = 0o640"
+    s"directory \"${h.base}/d\"",
+    "  source = \"tree\"",
+    "  owner = \"nobody\"",
+    "  fileMode = 0o640",
   ].toVector
   h.converges(copy)
   assertEq(h.sh(s"stat -f '%Su %Lp' ${h.base}/d/sub/b.txt"), "nobody 640\n")
@@ -196,9 +206,7 @@ bsdLines()
     None -> return
   defer h.close()
   val b = h.base
-  _ = h.sh(
-    s"printf 'a\\nb = 1\\nc\\n' >$b/lines; chown nobody:operator $b/lines; chmod 640 $b/lines; printf '[x]\\nk = 1\\n' >$b/ini",
-  )
+  _ = h.sh(s"printf 'a\\nb = 1\\nc\\n' >$b/lines; chown nobody:operator $b/lines; chmod 640 $b/lines; printf '[x]\\nk = 1\\n' >$b/ini")
   h.converges([
     s"lineInFile \"$b/lines\"",
     "  line = \"b = 2\"",
@@ -277,9 +285,7 @@ bsdCarried()
     None -> return
   defer h.close()
   val a = s"${h.base}/a"
-  _ = h.sh(
-    s"echo old >$a; chmod 640 $a; setfacl -m u:nobody:rw::allow $a; setextattr user note kept $a; chflags nodump $a",
-  )
+  _ = h.sh(s"echo old >$a; chmod 640 $a; setfacl -m u:nobody:rw::allow $a; setextattr user note kept $a; chflags nodump $a")
   val kept =
     () -> h.sh(s"getfacl -q $a; getextattr -q user note $a; echo; stat -f '%Sf %Lp' $a")
   val was = kept()
@@ -291,7 +297,10 @@ bsdCarried()
 
 // --- Packages ------------------------------------------------------------------------------------
 
-@test("ssh target: freebsd: a package installed, held and removed, and two that are not there", timeout: 3600)
+@test(
+    "ssh target: freebsd: a package installed, held and removed, and two that are not there",
+    timeout: 3600,
+)
 bsdPackages()
   val h = freebsdHost() match
     Some(x) -> x
@@ -330,7 +339,10 @@ bsdUpgrade()
 
 // --- Commands, jobs and the clock ----------------------------------------------------------------
 
-@test("ssh target: freebsd: commands run as root, and not once what they make is there", timeout: 3600)
+@test(
+    "ssh target: freebsd: commands run as root, and not once what they make is there",
+    timeout: 3600,
+)
 bsdCommands()
   val h = freebsdHost() match
     Some(x) -> x
@@ -338,7 +350,9 @@ bsdCommands()
   defer h.close()
   val made = s"${h.base}/made"
   h.converges([
-    "command \"make\"", s"  run = sh\"id -un >$made; echo out\"", s"  creates = \"$made\""
+    "command \"make\"",
+    s"  run = sh\"id -un >$made; echo out\"",
+    s"  creates = \"$made\"",
   ])
   assertEq(h.sh(s"cat $made"), "root\n")
   h.converges(["command \"unmake\"", s"  run = cmd\"rm $made\"", s"  removes = \"$made\""])
@@ -380,7 +394,10 @@ bsdAsUser()
   ])
   assertEq(h.sh(s"stat -f %Su $b/co/f $b/venv/bin"), "nobody\nnobody\n")
 
-@test("ssh target: freebsd: a job in /etc/cron.d is written, run, changed and removed", timeout: 3600)
+@test(
+    "ssh target: freebsd: a job in /etc/cron.d is written, run, changed and removed",
+    timeout: 3600,
+)
 bsdCron()
   val h = freebsdHost() match
     Some(x) -> x
@@ -489,7 +506,10 @@ bsdFetched()
   ])
   assertEq(h.sh(s"ls -d $b/co 2>/dev/null || echo gone"), "gone\n")
 
-@test("ssh target: freebsd: a wait for a port and a file, and one for a port nobody takes", timeout: 3600)
+@test(
+    "ssh target: freebsd: a wait for a port and a file, and one for a port nobody takes",
+    timeout: 3600,
+)
 bsdWaits()
   val h = freebsdHost() match
     Some(x) -> x
@@ -504,7 +524,10 @@ bsdWaits()
   )
 
 // They come from PyPI and the npm registry.
-@test("ssh target: freebsd: a virtual environment and an npm package, made and removed", timeout: 3600)
+@test(
+    "ssh target: freebsd: a virtual environment and an npm package, made and removed",
+    timeout: 3600,
+)
 bsdApps()
   val h = freebsdHost() match
     Some(x) -> x
@@ -515,7 +538,10 @@ bsdApps()
   assertEq(h.sh(s"${h.base}/venv/bin/python -c 'import six; print(six.__name__)'"), "six\n")
   assert(h.sh("npm ls -g").contains("cowsay@"), "cowsay is not installed")
   h.converges([
-    s"venv \"${h.base}/venv\"", "  present = false", "npmPackage \"cowsay\"", "  present = false"
+    s"venv \"${h.base}/venv\"",
+    "  present = false",
+    "npmPackage \"cowsay\"",
+    "  present = false",
   ])
   assertEq(h.sh("npm ls -g | grep -c cowsay"), "0\n")
 
@@ -616,7 +642,10 @@ bsdModule() = refusedOn(
 
 @test("ssh target: freebsd: a locale is refused", timeout: 3600)
 bsdLocale() =
-  refusedOn(["locale \"fr_CA.UTF-8\"", "  default = true"], "locales on Other are not supported yet")
+  refusedOn(
+    ["locale \"fr_CA.UTF-8\"", "  default = true"],
+    "locales on Other are not supported yet",
+  )
 
 @test("ssh target: freebsd: a reboot is refused", timeout: 3600)
 bsdReboot() = refusedOn(
@@ -700,7 +729,11 @@ bsdBecome()
     None -> return
   defer h.close()
   val a = s"${h.base}/a"
-  val writes = (text: string) -> [s"file \"$a\"", s"  content = \"$text\\n\"", "  mode = 0o600"].toVector
+  val writes = (text: string) -> [
+    s"file \"$a\"",
+    s"  content = \"$text\\n\"",
+    "  mode = 0o600",
+  ].toVector
   val works = (text: string, become: string, login: SshTarget) ->
     h.body(writes(text), become, login)
     val (applied, printed) = h.apply()
@@ -760,7 +793,10 @@ private slowBody(base: string, takes: int) -> Vector[string] = [
 private slowScript(base: string, takes: int) -> string =
   s"echo run >>$base/count; sync; (sleep 1; sh $base/cut) >/dev/null 2>&1 & sleep $takes && touch $base/slow"
 
-@test("ssh target: freebsd: a step whose connection is cut is waited for, and runs once", timeout: 3600)
+@test(
+    "ssh target: freebsd: a step whose connection is cut is waited for, and runs once",
+    timeout: 3600,
+)
 bsdSessionCut()
   val h = freebsdHost() match
     Some(x) -> x
@@ -809,7 +845,10 @@ private dieInStep(h: Bsd, takes: int)
   assertEq((outcomesOf(a), dying.fired), ("failed", true))
   _ = t.close()
 
-@test("ssh target: freebsd: the step of a killed fettle is waited for by the next apply", timeout: 3600)
+@test(
+    "ssh target: freebsd: the step of a killed fettle is waited for by the next apply",
+    timeout: 3600,
+)
 bsdKilled()
   val h = freebsdHost() match
     Some(x) -> x
@@ -844,7 +883,10 @@ bsdKilledZone()
   assertEq(h.sh(s"cat ${h.base}/count"), "run\n")
   h.clean()
 
-@test("ssh target: freebsd: a restart in a command is said, and the next apply runs it", timeout: 3600)
+@test(
+    "ssh target: freebsd: a restart in a command is said, and the next apply runs it",
+    timeout: 3600,
+)
 bsdRestart()
   val h = freebsdHost() match
     Some(x) -> x
@@ -866,7 +908,10 @@ bsdRestart()
   assertEq(h.sh(s"cat ${h.base}/count"), "run\nrun\n")
   h.clean()
 
-@test("ssh target: freebsd: a command past its timeout fails, and what follows is skipped", timeout: 3600)
+@test(
+    "ssh target: freebsd: a command past its timeout fails, and what follows is skipped",
+    timeout: 3600,
+)
 bsdTimeout()
   val h = freebsdHost() match
     Some(x) -> x
