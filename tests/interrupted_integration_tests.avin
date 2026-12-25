@@ -31,8 +31,11 @@ private class Killer(
 
   override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
     if fired and drops then return Err(TransportError("fettle was killed"))
-    val k = script.indexOf(at)
-    if fired or k < 0 or not script.startsWith("fettle_input=") then return inner.run(script, input)
+    // The step's own lines come after what fettle puts before them.
+    val from = script.indexOf("\nfettle_body() {").max(0)
+    val k = from + script.slice(from, script.byteLength).indexOf(at)
+    if fired or k < from or not script.startsWith("fettle_input=")
+      return inner.run(script, input)
     fired = true
     val r = inner.run(script.slice(0, k) + cut + script.slice(k, script.byteLength), input)
     if drops then Err(TransportError("fettle was killed")) else r
@@ -84,6 +87,9 @@ private killedAndRerun(target: SshTarget, node: Node, at: string, cut: string)
   assertEq((kind, outOf(t, "find /opt/it -name '.fettle.*'")), (kind, ""))
   _ = l.close()
 
+// Kills what runs a step and what waits for it, from within the step, as a power cut would.
+val killsStep: string = "kill -9 $fettle_m $$ $(sed -n s/^child://p \"$fettle_step\")"
+
 // Kills every process whose name matches `names`, a shell pattern, once `file` exists.
 private killOnce(file: string, names: string) -> string =
   s"( until [ -e $file ]; do :; done; for p in /proc/[0-9]*; do read -r n <$$p/comm || continue; "
@@ -101,7 +107,7 @@ private interruptedOn(image: string)
     Some(x) -> x
     None -> return
   defer removeContainer(name)
-  val die = "kill -9 $$; exit 1\n"
+  val die = killsStep + "\n"
   val t = rootOn(target)
   val apt = outOf(t, "command -v apt-get").nonEmpty
   _ = outOf(
@@ -234,7 +240,9 @@ interruptedPacman()
   val both = Killer(
     t,
     "pacman -S",
-    "( until [ -e /run/fettle-slow ]; do :; done; kill -9 $$; for p in /proc/[0-9]*; do read -r n <$p/comm || continue; "
+    "( until [ -e /run/fettle-slow ]; do :; done; "
+      + killsStep
+      + "; for p in /proc/[0-9]*; do read -r n <$p/comm || continue; "
       + "case $n in pacman) kill -9 ${p#/proc/};; esac; done ) 2>/dev/null &\n",
   )
   assertEq(outcomesOf(appliedOn(both, graphOf([slow]))), "failed")

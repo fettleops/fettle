@@ -30,7 +30,9 @@ import dev.avinlang.fettle.transport.{LocalTransport, Ran, Transport, TransportE
 // `initd/<name>`, `runlevel/<name>`, `started/<name>`, `dist/<name>` and `obsolete/<name>` (what a
 // full upgrade installs and removes), `sim` (a manager's simulated upgrade, printed as it is),
 // `provides/<name>` (the package that provides `name` on a dnf host), `asked` (the names of each
-// `dnf repoquery`, a line a call), `reboot` (`needs-restarting -r` asks for one), and `fail` (every changing apt-get command fails).
+// `dnf repoquery`, a line a call), `reboot` (`needs-restarting -r` asks for one), `fail` (every changing apt-get command fails),
+// `gone/<name>` (a version the archive has no file of any more, then what the manager says of it), and
+// `offline` (a refresh reaches no server, of which apt only warns).
 val dpkgQueryStub: string = "#!/bin/sh\n"
   + "fmt=\n"
   + "while [ $# -gt 0 ]; do\n"
@@ -97,7 +99,9 @@ private val installLogic: string = pendingLogic
   + "      words=$((words + 1))\n"
   + "      n=${a%%=*}; v=${a#*=}; [ \"$v\" = \"$a\" ] && v=$(cat \"$STUB/repo/$n\" 2>/dev/null)\n"
   + "      case \"$cmd\" in\n"
-  + "        install|add|upgrade) [ -n \"$v\" ] || { echo \"E: Unable to locate package $n\" >&2; exit 100; }; echo \"installed $v\" >\"$STUB/dpkg/$n\"\n"
+  + "        install|add|upgrade)\n"
+  + "          if [ -f \"$STUB/gone/$n\" ] && [ \"$v\" = \"$(head -n 1 \"$STUB/gone/$n\")\" ]; then tail -n +2 \"$STUB/gone/$n\" >&2; exit 100; fi\n"
+  + "          [ -n \"$v\" ] || { echo \"E: Unable to locate package $n\" >&2; exit 100; }; echo \"installed $v\" >\"$STUB/dpkg/$n\"\n"
   + "          if [ -d \"$STUB/adds/$n\" ]; then to=next; [ -n \"$live\" ] && to=repo; mkdir -p \"$STUB/$to\"; cp \"$STUB/adds/$n/\"* \"$STUB/$to/\"; fi\n"
   + "          m=\"$STUB/records/deb-systemd-helper-masked/$n.service\"\n"
   + "          if [ -f \"$m\" ]; then rm -f \"$m\"; for x in 'load loaded' 'enabled enabled' 'active active'; do echo \"${x#* }\" >\"$STUB/units/$n.service.${x% *}\"; done; fi ;;\n"
@@ -116,10 +120,12 @@ private val installLogic: string = pendingLogic
   + "    done\n"
   + "  fi ;;\n"
   + "esac\n"
-  + "case \"$cmd\" in update)\n"
-  + "  if [ -d \"$STUB/next\" ]; then cp \"$STUB/next/\"* \"$STUB/repo/\" 2>/dev/null; fi\n"
+  + "case \"$cmd\" in update|clean)\n"
+  + "  if [ -d \"$STUB/next\" ] && [ ! -f \"$STUB/offline\" ]; then cp \"$STUB/next/\"* \"$STUB/repo/\" 2>/dev/null; fi\n"
+  + "  if [ -f \"$STUB/offline\" ]; then echo 'W: Some index files failed to download. They have been ignored, or old ones used instead.' >&2; exit 0; fi\n"
   + "  mkdir -p \"$STUB/root/var/lib/apt/lists\" \"$STUB/root/var/cache/apk\"\n"
-  + "  touch \"$STUB/root/var/lib/apt/lists\" \"$STUB/root/var/cache/apk/APKINDEX.0.tar.gz\" ;;\n"
+  + "  touch \"$STUB/root/var/lib/apt/lists/deb_Packages.lz4\" \"$STUB/root/var/cache/apk/APKINDEX.0.tar.gz\"\n"
+  + "  if [ -n \"${hook:-}\" ]; then sh -c \"$hook\"; fi ;;\n"
   + "esac\n"
 
 // `apt-get -s -o Debug::NoLocking=1 upgrade|dist-upgrade` prints what the upgrade would do as apt
@@ -139,6 +145,7 @@ val aptGetStub: string = "#!/bin/sh\n"
   + "  done\n"
   + "  exit 0\n"
   + "fi\n"
+  + "case \"${5:-}\" in APT::Update::Post-Invoke-Success::=*) hook=${5#*::=}; set -- \"$1\" \"$2\" \"$3\" ;; esac\n"
   + "echo \"apt-get $*\" >>\"$STUB/log\"\n"
   + "[ -f \"$STUB/fail\" ] && { echo 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2; exit 100; }\n"
   + "cmd=$1; shift\n"
@@ -439,6 +446,11 @@ put(dir: string, rel: string, text: string)
   _ = fs.createDirAll(file.slice(0, file.lastIndexOf("/")))
   _ = fs.writeText(file, text + "\n")
 
+// Gives the stub host `dir` an apt index refreshed just now.
+freshApt(dir: string)
+  put(dir, "root/var/lib/apt/lists/deb_Packages.lz4", "")
+  put(dir, "root/var/lib/apt/periodic/update-success-stamp", "")
+
 // The apk database of the stub host `dir`, written from its `dpkg/` state as Alpine writes it.
 apkDb(dir: string)
   _ = shOut(s"STUB=${sq(dir)}; : >\"$$STUB/root/lib/apk/db/installed\"; for f in \"$$STUB\"/dpkg/*; do [ -e \"$$f\" ] || continue; read -r st ver <\"$$f\"; printf 'C:Q1x=\\nP:%s\\nV:%s\\nA:x86_64\\n\\n' \"$${f##*/}\" \"$$ver\" >>\"$$STUB/root/lib/apk/db/installed\"; done")
@@ -467,7 +479,7 @@ class StubTransport(val dir: string): Transport
 stubProviders(dir: string) -> (string) -> Option[Provider] = k -> k match
   "package" -> Some(PackageProvider(s"$dir/root"))
   "upgrade" -> Some(UpgradeProvider(s"$dir/root"))
-  "aptRepository" -> Some(AptRepositoryProvider(s"$dir/apt"))
+  "aptRepository" -> Some(AptRepositoryProvider(s"$dir/apt", s"$dir/root"))
   "rpmRepository" -> Some(RpmRepositoryProvider(s"$dir/yum.repos.d", s"$dir/rpm-gpg"))
   "cron" -> Some(CronProvider(s"$dir/cron.d", s"$dir/tabs"))
   "service" -> Some(ServiceProvider(s"$dir/linger", s"$dir/records"))

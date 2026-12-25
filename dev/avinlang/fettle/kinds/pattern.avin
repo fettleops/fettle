@@ -1,61 +1,336 @@
 module dev.avinlang.fettle.kinds
 
-// What a `lineInFile`'s `replaces`, or a `blockInFile`'s `insertAfter` or `insertBefore`, may be, as
-// both the checker (for what a program writes out) and the provider (for what it computes) hold it
-// to (decisions 131 and 159). The pattern is a POSIX extended
-// regular expression that the host's `awk` reads, wrapped as `^(…)$` so that it matches whole
-// lines; fettle has no engine of that dialect, so it checks here only what it can without one: that
-// the pattern is one line, not empty, not too long, and that its parentheses, bracket expressions
-// and backslashes are complete, so the wrapping cannot be closed early or left open. Everything
-// else (a repetition with nothing before it, an unknown class name, an interval) is the host's
-// `awk`'s to accept or refuse, and a pattern it refuses cannot be planned.
+// What a `lineInFile`'s `replaces`, `insertAfter` and `insertBefore` and a `blockInFile`'s placement
+// patterns may be, and the form of them every host's `awk` reads alike (decisions 131, 159 and 434).
+// A pattern is a POSIX extended regular expression matched against whole lines. The `awk`s do not
+// agree on all that one may be written with: an older mawk takes the interval `a{3}` as those four
+// characters, `\s` is a space to some and an `s` to others, and `[\.]` holds a backslash to BusyBox
+// only. So the host is never sent the program's text: the pattern is read here, once, for both the
+// checker (what a program writes out) and the provider (what it computes), and rewritten with only
+// what they agree on. What has no such form is refused.
 
-// The longest pattern, in bytes: it reaches `awk` in the environment as `line` does.
+// The longest pattern, in bytes, as written and as rewritten: it reaches `awk` in the environment as
+// `line` does.
 val patternLimit: int = 65536
 
+// The most times an interval may repeat, POSIX's own limit.
+private val repeatLimit: int = 255
+
+// The deepest groups may nest: mawk refuses some fifty.
+private val depthLimit: int = 30
+
+// The class names POSIX has, which every `awk` knows.
+private val classNames: Vector[string] = [
+  "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper",
+  "xdigit"
+]
+
 // Why `pattern` cannot be the pattern field `field`, if it cannot.
-linePatternError(pattern: string, field: string = "replaces") -> Option[string]
+linePatternError(pattern: string, field: string = "replaces") -> Option[string] =
+  portablePattern(pattern, field) match
+    Ok(_) -> None
+    Err(e) -> Some(e)
+
+// `pattern`, of the field `field`, as every host's `awk` reads it alike once wrapped as `^(…)$`; or
+// why it cannot be.
+portablePattern(pattern: string, field: string = "replaces") -> Result[string, string]
   val f = s"`$field`"
   if pattern.isEmpty
-    return Some(s"$f is empty, and an empty pattern matches only an empty line")
-  if pattern.contains("\n") then return Some(s"$f is one line, and this holds a line break")
-  if pattern.byteLength > patternLimit then return Some(s"$f is longer than $patternLimit bytes")
-  val cs = pattern.charIterator().toVector
-  var depth = 0
-  var i = 0
-  while i < cs.length
-    val c = cs(i)
-    if c == '\\'
-      if i + 1 == cs.length then return Some(s"$f ends with a lone `\\`, which escapes nothing")
-      i += 2
-    else if c == '['
-      bracketEnd(cs, i) match
-        Some(end) -> i = end + 1
-        None -> return Some(s"a `[` of $f is never closed by its `]`")
-    else
-      if c == '(' then depth += 1
-      if c == ')'
-        if depth == 0 then return Some(s"a `)` of $f closes no `(`")
-        depth -= 1
-      i += 1
-  if depth > 0 then Some(s"a `(` of $f is never closed") else None
+    return Err(s"$f is empty, and an empty pattern matches only an empty line")
+  if pattern.contains("\n") then return Err(s"$f is one line, and this holds a line break")
+  if pattern.byteLength > patternLimit then return Err(s"$f is longer than $patternLimit bytes")
+  val out = PatternReader(pattern.charIterator().toVector, f).whole()?
+  if out.isEmpty then Err(s"$f matches only an empty line") else Ok(out)
 
-// The index of the `]` that ends the bracket expression opened at `start`, if there is one: a `]`
-// first (after any `^`) is one of its characters, `[:`, `[.` and `[=` open a class, a collating
-// element or an equivalence class that runs to `:]`, `.]` or `=]`, and a backslash is itself.
-private bracketEnd(cs: Vector[char], start: int) -> Option[int]
-  var j = start + 1
-  if j < cs.length and cs(j) == '^' then j += 1
-  if j < cs.length and cs(j) == ']' then j += 1
-  while j < cs.length
-    val c = cs(j)
-    if c == ']' then return Some(j)
-    if c == '[' and j + 1 < cs.length and (cs(j + 1) == ':' or cs(j + 1) == '.' or cs(j + 1) == '=')
-      val close = cs(j + 1)
-      var k = j + 2
-      while k + 1 < cs.length and not (cs(k) == close and cs(k + 1) == ']')
-        k += 1
-      if k + 1 >= cs.length then return None
-      j = k + 2
-    else j += 1
-  None
+// A part of a pattern, rewritten: its text (empty for one that matches only the empty text), whether
+// it holds a `^` or a `$`, and whether it holds a `$`.
+private data Piece(text: string, anchored: bool = false, ends: bool = false)
+
+private class PatternReader(cs: Vector[char], f: string)
+  private var i = 0
+
+  // The whole pattern.
+  whole() -> Result[string, string]
+    val p = alternatives(true, 0)?
+    if i < cs.length then Err(s"a `)` of $f closes no `(`") else Ok(p.text)
+
+  private at(j: int, c: char) -> bool = j < cs.length and cs(j) == c
+
+  // Alternatives up to the group's `)` or the end. An empty one makes the rest optional, since some
+  // `awk`s refuse to read it. `start`: only a line's start can come before them.
+  private alternatives(start: bool, depth: int) -> Result[Piece, string]
+    if depth > depthLimit then return Err(s"$f nests more than $depthLimit groups")
+    val texts = Buffer[string]()
+    var empty = false
+    var anchored = false
+    var ends = false
+    var more = true
+    while more
+      val b = branch(start, depth)?
+      if b.text.isEmpty then empty = true else texts += b.text
+      anchored = anchored or b.anchored
+      ends = ends or b.ends
+      more = at(i, '|')
+      if more then i += 1
+    val body = texts.mkString("|")
+    val text = if empty and body.nonEmpty then s"($body)?" else body
+    Ok(Piece(text, anchored, ends))
+
+  // The pieces up to a `|`, a `)` or the end. The whole pattern is matched against a whole line, so a
+  // `^` at its start and a `$` at its end say nothing more and are left out; elsewhere some `awk`s
+  // take them as characters.
+  private branch(start: bool, depth: int) -> Result[Piece, string]
+    val out = StringWriter()
+    var size = 0
+    var first = true
+    var anchored = false
+    var ends = false
+    while i < cs.length and cs(i) != '|' and cs(i) != ')'
+      val c = cs(i)
+      if c == '^'
+        if not (start and first)
+          return Err(s"a `^` of $f is not at its start; the character is written `\\^`")
+        anchored = true
+        i += 1
+      else
+        if ends then return Err(s"a `$$` of $f is not at its end; the character is written `\\$$`")
+        if c == '$'
+          anchored = true
+          ends = true
+          i += 1
+        else
+          val p = repeated(atom(start and first, depth)?)?
+          anchored = anchored or p.anchored
+          ends = p.ends
+          size += p.text.byteLength
+          if size > patternLimit then return Err(tooLong())
+          out.write(p.text)
+        first = false
+    Ok(Piece(out.text, anchored, ends))
+
+  private tooLong() -> string =
+    s"$f is longer than $patternLimit bytes once its intervals are written out"
+
+  // One character, bracket expression or group.
+  private atom(start: bool, depth: int) -> Result[Piece, string]
+    val c = cs(i)
+    if c == '*' or c == '+' or c == '?' or interval(i).isDefined
+      return Err(s"a `$c` of $f has nothing before it to repeat; the character is written `\\$c`")
+    i += 1
+    c match
+      '(' ->
+        val p = alternatives(start, depth + 1)?
+        if not at(i, ')') then return Err(s"a `(` of $f is never closed")
+        i += 1
+        Ok(Piece(if p.text.isEmpty then "" else s"(${p.text})", p.anchored, p.ends))
+      '[' -> bracket()
+      '\\' -> escape()
+      '.' -> Ok(Piece("."))
+      _ -> Ok(literal(c))
+
+  // The character `c` itself. A `{` is one to every `awk` only inside brackets, and a character of
+  // several bytes, which `awk` reads as bytes, is a group so that a repetition repeats all of it.
+  private literal(c: char) -> Piece =
+    if c == '{' or c == '}' then Piece(s"[$c]")
+    else if ".[]()*+?|^$\\".contains(c.toString) then Piece(s"\\$c")
+    else if int(c) > 127 then Piece(s"($c)")
+    else Piece(c.toString)
+
+  // The escape whose letter is next, outside brackets.
+  private escape() -> Result[Piece, string]
+    if i == cs.length then return Err(s"$f ends with a lone `\\`, which escapes nothing")
+    val c = cs(i)
+    i += 1
+    classOf(c) match
+      Some((class, others)) -> Ok(Piece(if others then s"[^$class]" else s"[$class]"))
+      None ->
+        if c == 'n' then Err(s"$f holds `\\n`, and no line holds a line break")
+        else Ok(literal(escaped(c)?))
+
+  // The set a letter after `\` names, and whether it is all but the set.
+  private classOf(c: char) -> Option[(string, bool)] = c match
+    's' -> Some(("[:space:]", false))
+    'S' -> Some(("[:space:]", true))
+    'w' -> Some(("[:alnum:]_", false))
+    'W' -> Some(("[:alnum:]_", true))
+    'd' -> Some(("0-9", false))
+    'D' -> Some(("0-9", true))
+    _ -> None
+
+  // The character `\` and `c` name.
+  private escaped(c: char) -> Result[char, string] = c match
+    't' -> Ok('\t')
+    'r' -> Ok('\r')
+    'f' -> Ok('\u{c}')
+    'v' -> Ok('\u{b}')
+    _ ->
+      if '0' <= c <= '9'
+        Err(s"$f holds `\\$c`: `awk` has no back-references")
+      else if 'a' <= c <= 'z' or 'A' <= c <= 'Z' or "<>`'".contains(c.toString)
+        Err(s"$f holds `\\$c`, which the `awk`s of different systems read differently")
+      else Ok(c)
+
+  // `p` with the repetition that follows it, if one does.
+  private repeated(p: Piece) -> Result[Piece, string]
+    if i == cs.length then return Ok(p)
+    val c = cs(i)
+    val counts = interval(i)
+    if c != '*' and c != '+' and c != '?' and counts.isEmpty then return Ok(p)
+    if p.anchored then return Err(s"$f repeats a group that holds a `^` or a `$$`")
+    val out = counts match
+      Some((low, high, next)) ->
+        i = next
+        times(p, low, high)?
+      None ->
+        i += 1
+        if p.text.isEmpty then "" else s"${p.text}$c"
+    if at(i, '*') or at(i, '+') or at(i, '?') or interval(i).isDefined
+      return Err(s"$f repeats a repetition; `awk` has no lazy or possessive ones")
+    Ok(Piece(out))
+
+  // The interval that begins at `j`, if one does: its bounds as written (the higher one `None` when
+  // it is the lower, and empty when there is none), and the index after it. Any other `{` is a
+  // character.
+  private interval(j: int) -> Option[(string, Option[string], int)]
+    if not at(j, '{') then return None
+    var k = j + 1
+    val low = StringWriter()
+    val high = StringWriter()
+    var comma = false
+    while k < cs.length and ('0' <= cs(k) <= '9' or cs(k) == ',' and not comma)
+      if cs(k) == ',' then comma = true
+      else if comma then high.write(cs(k).toString)
+      else low.write(cs(k).toString)
+      k += 1
+    if not at(k, '}') or low.text.isEmpty and high.text.isEmpty then None
+    else Some((low.text, if comma then Some(high.text) else None, k + 1))
+
+  // `p` from `low` to `high` times, written out.
+  private times(p: Piece, low: string, high: Option[string]) -> Result[string, string]
+    val shown = s"{$low${high.map(h -> "," + h).getOrElse("")}}"
+    if low.isEmpty
+      return Err(s"the interval `$shown` of $f has no lower bound; write `{0${shown.slice(1, shown.byteLength)}`")
+    val least = bound(low, shown)?
+    val most = high match
+      None -> Some(least)
+      Some("") -> None
+      Some(h) -> Some(bound(h, shown)?)
+    if most.exists(m -> m < least)
+      return Err(s"the interval `$shown` of $f ends below its start")
+    if p.text.isEmpty then return Ok("")
+    val t = p.text
+    if (t.byteLength + 3) * (most.getOrElse(least) + 1) > patternLimit then return Err(tooLong())
+    most match
+      None -> Ok(if least == 0 then s"$t*" else t.repeat(least - 1) + s"$t+")
+      Some(m) ->
+        val out = t.repeat(least) + upTo(t, m - least)
+        if out.byteLength > patternLimit then Err(tooLong()) else Ok(out)
+
+  // `t` from no time to `n` times: half of them and up to the rest, or fewer than half. There is one
+  // way to match each count, and the groups nest as deep as `n` halves: mawk refuses some fifty groups
+  // in one another, and tries every way when each repetition is optional by itself.
+  private upTo(t: string, n: int) -> string =
+    if n == 0 then ""
+    else
+      val half = (n + 1) / 2
+      val more = t.repeat(half) + upTo(t, n - half)
+      if half == 1 then s"($more)?" else s"($more|${upTo(t, half - 1)})"
+
+  private bound(digits: string, shown: string) -> Result[int, string]
+    val n = if digits.byteLength > 9 then None else digits.toLongOption
+    n match
+      Some(v) if v <= long(repeatLimit) -> Ok(int(v))
+      _ -> Err(s"the interval `$shown` of $f repeats more than $repeatLimit times")
+
+  // The bracket expression whose `[` was just read. A backslash in one escapes, as POSIX has it for
+  // `awk`. Rewritten, a `]` comes first and a `[`, a `^` and a `-` last, where each is itself.
+  private bracket() -> Result[Piece, string]
+    val open = i
+    val unclosed = s"a `[` of $f is never closed by its `]`"
+    val negated = at(i, '^')
+    if negated then i += 1
+    val members = StringWriter()
+    val wide = Buffer[string]()
+    val special = Buffer[char]()
+    var newline = false
+    var first = true
+    while first or not at(i, ']')
+      if i >= cs.length then return Err(unclosed)
+      val c = cs(i)
+      if c == '[' and (at(i + 1, ':') or at(i + 1, '.') or at(i + 1, '='))
+        val name = className(unclosed)?
+        members.write(s"[:$name:]")
+      else if c == '\\' and i + 1 < cs.length and (cs(i + 1) == 'n' or classOf(cs(i + 1)).isDefined)
+        classOf(cs(i + 1)) match
+          Some((_, true)) ->
+            return Err(s"$f holds `\\${cs(i + 1)}` inside brackets, where `awk` has no form for it")
+          Some((class, _)) -> members.write(class)
+          None -> newline = true
+        i += 2
+      else
+        val from = member(unclosed)?
+        if at(i, '-') and i + 1 < cs.length and not at(i + 1, ']')
+          i += 1
+          val to = member(unclosed)?
+          val shown = s"`$from-$to`"
+          if ("[]\\^-".contains(from.toString)
+              or "[]\\^-".contains(to.toString)
+              or int(from) > 127
+              or int(to) > 127)
+            return Err(s"the range $shown of $f begins or ends with a character the `awk`s of different systems read differently there; write its characters out")
+          if int(to) < int(from) then return Err(s"the range $shown of $f ends before its start")
+          members.write(s"$from-$to")
+        else if "[]^-".contains(from.toString)
+          if not special.contains(from) then special += from
+        else if int(from) > 127 then wide += from.toString
+        else members.write(if from == '\\' then "\\\\" else from.toString)
+      first = false
+    // `[:space:]` alone is a set of those letters, and never what was meant.
+    if at(open, ':') and i > open + 1 and cs(i - 1) == ':'
+      return Err(s"a class of $f is written inside brackets of its own, as `[[:space:]]`")
+    i += 1
+    if negated and wide.nonEmpty
+      return Err(s"a `[^…]` of $f holds `${wide(0)}`, which `awk` reads as several bytes")
+    val inside = members.text
+    val has = (c: char) -> special.contains(c)
+    val tail = (if has('[') then "[" else "")
+      + (if has('^') then "^" else "")
+      + (if has('-') then "-" else "")
+    val set = (if has(']') then "]" else "") + inside + tail
+    val text =
+      if negated then (if set.isEmpty then "." else s"[^$set]")
+      else if set.isEmpty then ""
+      else if set == "^-" then "[-^]"
+      else if set == "^" or set == "[" or set == "]" then s"\\$set"
+      else s"[$set]"
+    if text.isEmpty and wide.isEmpty and newline
+      return Err(s"$f holds `[\\n]`, and no line holds a line break")
+    if wide.isEmpty then Ok(Piece(text))
+    else
+      Ok(Piece(s"(${(if text.isEmpty then wide.toVector else [text] ++ wide.toVector).mkString("|")})"))
+
+  // The next character of a bracket expression, an escape read as the character it names.
+  private member(unclosed: string) -> Result[char, string]
+    if i >= cs.length then return Err(unclosed)
+    val c = cs(i)
+    i += 1
+    if c != '\\' then return Ok(c)
+    if i >= cs.length then return Err(unclosed)
+    val e = cs(i)
+    i += 1
+    escaped(e)
+
+  // The name of the class that begins here, as `[:alpha:]`.
+  private className(unclosed: string) -> Result[string, string]
+    val kind = cs(i + 1)
+    var k = i + 2
+    val name = StringWriter()
+    while k < cs.length and not (cs(k) == kind and at(k + 1, ']'))
+      name.write(cs(k).toString)
+      k += 1
+    if k >= cs.length then return Err(unclosed)
+    i = k + 2
+    val shown = s"[$kind${name.text}$kind]"
+    if kind != ':' then Err(s"$f holds `$shown`, which not every `awk` reads")
+    else if classNames.contains(name.text) then Ok(name.text)
+    else Err(s"$f holds `$shown`, and there is no such class")

@@ -1,0 +1,146 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+import dev.avinlang.fettle.transport.{SshTarget}
+
+// A package index older than its archive (decisions 436 and 437), each test on a container of its own
+// whose one repository is served on the host itself: the index is read, then the archive goes on to
+// another version and drops the file the index lists.
+
+// Serves `/srv/archive` on port 8099 of the host.
+private val serve: string = "mkdir -p /srv/archive && cd /srv/archive && (setsid python3 -m http.server 8099 >/dev/null 2>&1 </dev/null &) ; sleep 2\n"
+
+// Makes `/srv/archive` hold version `$1` of `fettle-aged` alone.
+private val debArchive: string = "deb() {\n"
+  + "  rm -rf /tmp/aged /srv/archive/*; mkdir -p /tmp/aged/DEBIAN\n"
+  + "  printf 'Package: fettle-aged\\nVersion: %s\\nArchitecture: all\\nMaintainer: t <t@example.com>\\nDescription: t\\n' \"$1\" >/tmp/aged/DEBIAN/control\n"
+  + "  f=/srv/archive/fettle-aged_$1_all.deb; dpkg-deb --root-owner-group -b /tmp/aged \"$f\" >/dev/null\n"
+  + "  { cat /tmp/aged/DEBIAN/control; echo \"Filename: ./${f##*/}\"; echo \"Size: $(stat -c %s \"$f\")\"; echo \"SHA256: $(sha256sum \"$f\" | cut -d' ' -f1)\"; echo; } >/srv/archive/Packages\n"
+  // Each version's list is an hour newer: a server tells files apart by the second.
+  + "  touch -d \"2026-01-01 ${1%%.*}:00\" /srv/archive/Packages\n"
+  + "}\n"
+
+private agedVersion(t: SshTarget) -> string =
+  asRoot(t, "dpkg-query -W -f '${Version}' fettle-aged 2>/dev/null || echo none").trim
+
+private oldAptIndex(target: string)
+  val (scratch, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(scratch)
+  val (t, name) = restartableOf(target, kh, "aged") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  _ = asRoot(
+    t,
+    "apt-get update >/dev/null; apt-get install -y python3 >/dev/null 2>&1\n"
+      + debArchive
+      + serve
+      + "deb 1.0\n"
+      + "rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* /var/lib/apt/lists/*\n"
+      + "echo 'deb [trusted=yes] http://127.0.0.1:8099/ ./' >/etc/apt/sources.list.d/aged.list\n"
+      + "apt-get update\ndeb 2.0",
+  )
+  // The image as its first boot leaves it: every sign old but the directory of the lists.
+  _ = asRoot(
+    t,
+    "cd /var/lib/apt; mkdir -p periodic lists/partial; touch -d '5 months ago' periodic/update-success-stamp lists/partial; touch lists",
+  )
+  val (dir, known) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val args = boxArgs(dir, known)
+  writeProject(dir, t, "Sudo", ["package \"fettle-aged\"", "  version = \"latest\""])
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(agedVersion(t), "2.0")
+  // Refreshed within the hour: nothing to do, and nothing is refreshed.
+  assertEq(planCommand(args), 0)
+  // The archive moves on while the index still counts as fresh.
+  _ = asRoot(t, "dpkg -r fettle-aged; " + debArchive + "deb 3.0")
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(agedVersion(t), "3.0")
+  assertEq(planCommand(args), 0)
+  // A pinned version that is gone fails, and nothing else is installed for it.
+  _ = asRoot(t, "dpkg -r fettle-aged; " + debArchive + "deb 4.0")
+  writeProject(dir, t, "Sudo", ["package \"fettle-aged\"", "  version = \"3.0\""])
+  assertEq(applyCommand(args ++ ["--yes"]), 1)
+  assertEq(agedVersion(t), "none")
+
+@test(
+    "ssh target: index age: an apt index older than its archive is refreshed on debian12",
+    timeout: 300,
+)
+oldIndexDebian12()
+  oldAptIndex("debian12")
+
+@test(
+    "ssh target: index age: an apt index older than its archive is refreshed on ubuntu2604",
+    timeout: 300,
+)
+oldIndexUbuntu2604()
+  oldAptIndex("ubuntu2604")
+
+@test(
+    "ssh target: index age: a file gone from apk's archive is found again after a refresh on alpine3",
+    timeout: 300,
+)
+oldIndexAlpine3()
+  val (scratch, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(scratch)
+  val (t, name) = restartableOf("alpine3", kh, "aged") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  // `tree` of two releases of Alpine, in an archive this host signs.
+  val archive = "tree() {\n"
+    + "  a=/srv/archive/$(apk --print-arch); mkdir -p \"$a\"; cd \"$a\"; rm -f *\n"
+    + "  u=\"https://dl-cdn.alpinelinux.org/alpine/$1/main\"; apk update --repositories-file /dev/null -X \"$u\" >/dev/null\n"
+    + "  apk fetch --repositories-file /dev/null -X \"$u\" tree >/dev/null\n"
+    + "  apk index -o APKINDEX.tar.gz *.apk 2>/dev/null; abuild-sign APKINDEX.tar.gz >/dev/null 2>&1\n"
+    + "}\n"
+  _ = asRoot(
+    t,
+    "apk add abuild >/dev/null; abuild-keygen -an >/dev/null 2>&1; cp /root/.abuild/*.pub /etc/apk/keys/; "
+      + "apk del tree >/dev/null 2>&1\n"
+      + archive
+      + serve
+      + "tree v3.20\n"
+      + "echo http://127.0.0.1:8099 >/etc/apk/repositories; rm -f /var/cache/apk/*; apk update\ntree v3.22",
+  )
+  val (dir, known) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val args = boxArgs(dir, known)
+  writeProject(dir, t, "Sudo", ["package \"tree\""])
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(asRoot(t, "apk info -v 2>/dev/null | grep -c '^tree-2.2'").trim, "1")
+  assertEq(planCommand(args), 0)
+
+@test(
+    "ssh target: index age: a file gone from dnf's archive is found again after a refresh on rocky9",
+    timeout: 300,
+)
+oldIndexRocky9()
+  val (scratch, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(scratch)
+  val (t, name) = restartableOf("rocky9", kh, "aged") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val archive = "demo() { rm -rf /srv/archive/*; cp /srv/fettle/base/fettle-demo-$1-1.noarch.rpm /srv/archive/; createrepo_c -q /srv/archive; }\n"
+  _ = asRoot(
+    t,
+    "dnf -y -q --enablerepo=baseos,appstream install createrepo_c >/dev/null 2>&1; dnf -y -q remove fettle-demo >/dev/null 2>&1\n"
+      + archive
+      + serve
+      + "demo 1.0\nrm -f /etc/yum.repos.d/*\n"
+      + "printf '[aged]\\nname=aged\\nbaseurl=http://127.0.0.1:8099\\ngpgcheck=0\\n' >/etc/yum.repos.d/aged.repo\n"
+      + "dnf -y clean all >/dev/null; dnf -y makecache >/dev/null\ndemo 2.0",
+  )
+  val (dir, known) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val args = boxArgs(dir, known)
+  writeProject(dir, t, "Sudo", ["package \"fettle-demo\""])
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(asRoot(t, "rpm -q --qf '%{VERSION}' fettle-demo").trim, "2.0")
+  assertEq(planCommand(args), 0)
