@@ -15,8 +15,8 @@ import avin.time.{now, seconds}
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 
 import dev.avinlang.fettle.engine.{
-  Blocker, Engine, SilentApply, applyLock, builtinProvider, fenceCloses, fenceOpens, lockLost,
-  locked, pendingRecord, stepPrologue, takeLock
+  Blocker, Engine, Running, SilentApply, applyLock, builtinProvider, fenceOpens, lockLost, locked,
+  pendingRecord, stepScript, takeLock
 }
 
 import dev.avinlang.fettle.facts.{Facts, gather}
@@ -860,9 +860,10 @@ bsdHostSilentHolder()
   val took = now().epochMillis - began
   assert(waits.contains(SilentApply("one")), waits.mkString(" "))
   assert(took < 15000, s"it took $took ms")
-  val step = (who: string) -> fenceOpens(file, who).ok.get
-    + stepPrologue(s"${h.base}/step", false, 0) + fenceCloses(who).ok.get
-    + s"echo $who >>${h.base}/began"
+  val step = (who: string) -> stepScript(
+    Running(s"${h.base}/step", who, fence = fenceOpens(file, who).ok.get, by = who),
+    s"echo $who >>${h.base}/began",
+  )
   assertEq(lockLost(t.run(step("one"), Array.empty[byte]()).ok.get), true)
   assertEq(h.sh(s"test -e ${h.base}/began && echo began || echo nothing"), "nothing\n")
   assertEq(lockLost(t.run(step("two"), Array.empty[byte]()).ok.get), false)
