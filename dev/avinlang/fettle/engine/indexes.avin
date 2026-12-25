@@ -1,0 +1,129 @@
+module dev.avinlang.fettle.engine
+
+// The package index of a host (decisions 51, 436 and 437): how old it is, how it is refreshed, and what
+// is done when it lists a file the archive no longer has.
+//
+// An index's age is read from a stamp that only a refresh that succeeded touches. The files and
+// directories of the index do not tell: they keep their servers' times, an unpacked image or a rename
+// gives them new ones, and a refresh that reached no server, `pacman -Fy` or even a query of zypper's
+// touches the directory they are in. Where the stamp or the index itself is missing, or the stamp is
+// later than the host's clock, the age is unknown, and an index of unknown age is refreshed.
+
+import dev.avinlang.fettle.graph.{Node}
+
+// The shell line that prints `index-age=` for the file `f`, unless it is missing or of the future.
+indexAgeLine(f: string) -> string =
+  "if [ -e \"" + f + "\" ]; then m=$(stat -c %Y \"" + f + "\" 2>/dev/null || stat -f %m \"" + f
+    + "\"); m=$(( $(date +%s) - m )); if [ \"$m\" -ge 0 ]; then echo \"index-age=$m\"; fi; fi\n"
+
+// The stamp of the last refresh of the index of the manager `m` that succeeded, for those whose own
+// files do not tell. apt's is the one that Ubuntu's own hook touches, and that `update-notifier` reads.
+indexStamp(m: Manager, root: string) -> Option[string] = m match
+  Apt -> Some(s"$root/var/lib/apt/periodic/update-success-stamp")
+  Zypper -> Some(s"$root/var/cache/zypp/fettle-refreshed")
+  Pacman -> Some(s"$root/var/cache/pacman/fettle-refreshed")
+  Dnf | Apk | Pkg -> None
+
+// The lines that print `index-age=` for the stamp of `m` where a file matches the pattern `index`.
+private stampAge(m: Manager, root: string, index: string) -> string =
+  s"set -- $index\n" + "if [ -e \"$1\" ]; then\n"
+    + indexAgeLine(indexStamp(m, root).getOrElse("/nonexistent"))
+    + "fi\n"
+
+// The lines that print `index-age=` for apt's index on a host whose files are under `root`. Without
+// a list of packages (`rm -rf /var/lib/apt/lists/*`, as images do, or `apt-get distclean`, which leaves
+// the `InRelease` files) there is no index, whatever the stamp says.
+aptIndexAge(root: string) -> string = stampAge(Apt, root, s"$root/var/lib/apt/lists/*_Packages*")
+
+// The same for zypper's index, where a repository's metadata has been read (`@System` is the rpm
+// database's).
+zypperIndexAge(root: string) -> string =
+  stampAge(Zypper, root, s"$root/var/cache/zypp/solv/[!@]*/cookie")
+
+// The same for pacman's index, or `index=missing` where a repository of the configuration has no
+// database yet.
+pacmanIndexAge(root: string) -> string =
+  s"d=$root/var/lib/pacman/sync\n"
+    + "for r in $(pacman-conf --repo-list 2>/dev/null); do [ -e \"$d/$r.db\" ] || d=/nonexistent; done\n"
+    + "[ \"$d\" != /nonexistent ] || echo index=missing\n"
+    + stampAge(Pacman, root, "\"$d\"")
+
+// The lines that print `index-age=` for apk's index on a host whose files are under `root`: the age
+// of its newest cached `APKINDEX`, which apk writes anew at each refresh that succeeds and at no other
+// time. One of a repository no longer in use stays old, so the oldest does not tell.
+apkIndexAge(root: string) -> string =
+  s"f=$$(ls -t $root/var/cache/apk/APKINDEX.*.tar.gz $root/etc/apk/cache/APKINDEX.*.tar.gz 2>/dev/null | head -n 1)\n"
+    + "[ -n \"$f\" ] || f=/nonexistent\n"
+    + indexAgeLine("$f")
+
+// The command that touches the stamp `f`; a host that does not let it goes without.
+private touchStamp(f: string) -> string =
+  s"mkdir -p ${f.slice(0, f.lastIndexOf("/"))} && touch $f || true"
+
+// The step `s`, which refreshes the index of `m`, with its stamp touched once it has succeeded.
+stamped(m: Manager, s: Step, root: string) -> Step = indexStamp(m, root) match
+  Some(f) -> s with {script = s"${s.script}{ ${touchStamp(f)}; } 2>/dev/null\n"}
+  None -> s
+
+// The step that refreshes the index of `m`, waiting up to `wait` seconds for the manager's lock. apt
+// exits with 0 even when it reached no server, so its stamp is touched by a hook of apt's own, which it
+// runs only when a repository answered. dnf refreshes by itself once its cache is told to have expired.
+refreshStep(m: Manager, wait: long, root: string) -> Step = m match
+  Apt ->
+    val line = managerCommand(m, "update", wait)
+    val hook = indexStamp(m, root).map(f ->
+      s" -o 'APT::Update::Post-Invoke-Success::={ ${touchStamp(f)}; } 2>/dev/null'")
+    Step(s"set -e\n$line${hook.getOrElse("")}\n", Array.empty[byte](), line)
+  Apk -> commandStep(m, managerCommand(m, "update", wait), wait, root)
+  Zypper -> stamped(m, commandStep(m, managerCommand(m, "refresh", wait), wait, root), root)
+  Dnf -> commandStep(m, managerCommand(m, "clean expire-cache", wait), wait, root)
+  Pkg -> commandStep(m, managerCommand(m, "update -f", wait), wait, root)
+  Pacman -> stamped(m, commandStep(m, managerCommand(m, "-Syu", wait), wait, root), root)
+
+// Why a step that failed so is tried again.
+val goneWhy: string =
+  "the host's package index lists a file the archive no longer has; refreshing the index"
+
+// Why it failed where the refresh did not help, or did not succeed.
+val goneStill: string =
+  "the archive lacks a file the host's package index lists, and refreshing the index did not help"
+
+// Whether what the manager `m` `printed` says that the archive does not have a package file its index
+// lists. A repository whose own index is missing, and a server that did not answer, are something else.
+fileGone(m: Manager, printed: string) -> bool
+  printed.toLower.lines.exists(l -> goneLine(m, l))
+
+// Whether the line `l`, in lower case, says so.
+private goneLine(m: Manager, l: string) -> bool = m match
+  // The space ends the file's name: `deb.debian.org` holds `.deb` too.
+  Apt -> l.contains("failed to fetch") and l.contains(".deb ") and noSuchFile(l)
+  Dnf -> l.contains(".rpm") and (l.contains("status code: 404")
+    or l.contains("status code: 410")
+    or l.contains("curl error (37)"))
+  Apk -> l.contains("mentioned in index not found")
+  Pacman -> l.contains("failed retrieving file") and l.contains(".pkg.tar") and noSuchFile(l)
+  Zypper -> l.contains(".rpm") and (l.contains("not found on medium") or noSuchFile(l))
+  Pkg -> l.contains(".pkg") and l.contains("not found")
+
+// Whether the line `l`, in lower case, gives a server's or a disk's answer for a file that is not there.
+// The number alone may be part of a version;
+// apt puts it between two spaces and the server's own words.
+private noSuchFile(l: string) -> bool =
+  [
+    "  404  ", " 404 not found", "  410  ", " 410 gone", "error: 404", "error: 410",
+    "file not found", "could not open file", "couldn't open file"
+  ].exists(w -> l.contains(w))
+
+// `Provider.outdated` for a `package` or an `upgrade` on the manager `m`. The index is refreshed so once
+// for each change (`automaticPause`): an archive that still lacks the file then is at fault itself. A
+// pacman `package` never refreshes the index (decision 331); the refresh of an `upgrade "full"` is one with the upgrade.
+outdatedIndex(
+    m: Manager,
+    node: Node,
+    printed: string,
+    root: string,
+) -> Option[Result[Step, string]]
+  if not fileGone(m, printed) then return None
+  if m == Pacman and node.id.kind == "package"
+    return Some(Err("pacman's index lists a file the archive no longer has, and only an `upgrade \"full\"` refreshes it: declare one before this"))
+  Some(Ok(refreshStep(m, lockWait(resourceTimeout(node)), root)))
