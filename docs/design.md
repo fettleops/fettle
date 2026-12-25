@@ -670,7 +670,7 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `timezone` | the zone | `/etc/localtime` and Debian's `/etc/timezone` (236) |
 | `mount` | mount point | `src`, `fstype`, `options`, `dump`, `passno`, `mounted`, `present`; its `/etc/fstab` line and the mount (236) |
 | `locale` | the locale | `default`, `present`; made by `locale-gen` (Debian, Ubuntu) or a langpack (RHEL), and `LANG` (240) |
-| `kernelModule` | module name | `params`, `persistent`, `present`; loaded by `modprobe`, and at boot by `/etc/modules-load.d` and `/etc/modprobe.d` (300) |
+| `kernelModule` | module name | `params`, `persistent`, `present`; loaded by `modprobe`, and at boot by `/etc/modules-load.d` and `/etc/modprobe.d` (300); by `kldload` and `kld_list` on FreeBSD (468) |
 | `selinux` | mode | `policy`; `/etc/selinux/config` and `setenforce` (301) |
 | `seboolean` | boolean | `value`, `persistent`; `setsebool` (301) |
 | `sefcontext` | path expression | `type`, `restore`, `present`; `semanage fcontext`, then `restorecon -R` (301) |
@@ -812,7 +812,7 @@ Chosen from facts per host; a program can force one (`package "x"` with `provide
 | `debconf` | debconf (Debian, Ubuntu) | |
 | `service` | systemd, openrc | launchd |
 | `user`/`group` | shadow utils (`useradd`…), busybox (`adduser`) | macOS `dscl` |
-| `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC) | |
+| `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC); FreeBSD's `kldload` and `kld_list` (468) | |
 | `selinux`/`seboolean`/`sefcontext` | libselinux-utils, policycoreutils, `semanage` (RHEL family, Fedora) | |
 
 Adjacent `package` resources with no ordering edge between them install in one command. A provider's
@@ -1259,7 +1259,7 @@ user.
 9. **A duplicate declaration that runs as another user (`as`) conflicts**, as a field difference
    does. Review with the user.
 10. **The architecture fact's type is `Cpu`** (`Amd64`, `Arm64`), since `Arch` is already a variant
-    of `Distro`; `Init` is `Systemd | OpenRc | Launchd | NoInit`, `Os` is `Linux | Darwin | FreeBsd`,
+    of `Distro`; `Init` is `Systemd | OpenRc | Launchd | BsdRc | NoInit`, `Os` is `Linux | Darwin | FreeBsd`,
     and `Become` is `Sudo | SudoPassword(secret) | Doas | NoBecome`, so no variant is named `None`
     beside the value `none`. Review with the user.
 11. **A computed `string` may stand where a `path` is wanted**; the checker checks literals (absolute)
@@ -1355,12 +1355,13 @@ user.
 30. **Distributions**: `rocky`, `almalinux` and `centos` are `Rhel` by major version; Alpine's
     version is its release branch (`3.20` from `3.20.3`); Ubuntu keeps `24.04`. A Debian or Ubuntu
     without `VERSION_ID` (testing, unstable) and a Linux without `os-release` are refused with a
-    message; any other `ID` is `Other(id)`, and FreeBSD without `os-release` is `Other("freebsd")`.
+    message; any other `ID` is `Other(id)`, managed by what it is made from (448), and FreeBSD without
+    `os-release` is `Other("freebsd")`.
     Review with the user.
 31. **`init` is the init system running**, not the one installed: `/run/systemd/system` for systemd,
-    `/run/openrc` for OpenRC, launchd on Darwin, otherwise `NoInit`, so a container started without
-    an init is `NoInit`. Fact fixtures are checked against the same variant names. Review with the
-    user.
+    `/run/openrc` for OpenRC, launchd on Darwin, FreeBSD's rc where its scripts are (458),
+    otherwise `NoInit`, so a container started without an init is `NoInit`. Fact fixtures are checked
+    against the same variant names. Review with the user.
 32. **`Facts` and `readFacts` live in the `facts` module**, beside the script and its parser, and the
     evaluator imports them. `fettle facts` without `--local` is refused until the ssh transport
     exists. Review with the user.
@@ -1474,11 +1475,8 @@ user.
     `Context`. Review with the user.
 51. **The package index is refreshed at most once a run**, by the first step that installs or
     upgrades something when the index is older than the smallest `refresh` of those packages (one
-    hour by default) or of unknown age: `apt-get update` (age from the newest of
-    `/var/lib/apt/periodic/update-success-stamp`, which a hook some images install touches,
-    `/var/lib/apt/lists/partial`, which every update touches, and `/var/lib/apt/lists`; the index
-    files keep their servers' times, so an update that found nothing new changes no other file),
-    `apk update` (the newest `/var/cache/apk/APKINDEX.*`). dnf keeps its
+    hour by default) or of unknown age: `apt-get update`, `apk update` (how the age is read is
+    decision 436; what is done when the index is outdated all the same, 437). dnf keeps its
     metadata fresh itself, so it is never refreshed and `refresh` does nothing there. `latest` is the
     candidate in the host's index; a `latest` package that is current in an index older than
     `refresh` plans as a change (`2.8.4; refresh the index (older than 1h) for a newer version`), so
@@ -1524,8 +1522,8 @@ user.
     unit file changed in this run since the last reload (243); an action reloads first under the
     same rule. On OpenRC, enabled means
     in the `default` runlevel (`rc-update add|del <name> default`), running is `rc-service <name>
-    status`, and existence `rc-service --exists`. A host whose `init` is `NoInit` or `Launchd` cannot
-    plan a service, and says so. Actions run as named (`systemctl reload`, `rc-service <name>
+    status`, and existence `rc-service --exists`. A host whose `init` is `NoInit`, `Launchd` or
+    `BsdRc` cannot plan a service, and says so. Actions run as named (`systemctl reload`, `rc-service <name>
     reload`), so a reload of a stopped service fails. Review with the user.
 55. **A restart does what a reload or a start would**: when one run asks for a restart and a reload
     of one service (from triggers or the pending record), the plan shows one restart with the
@@ -4564,8 +4562,8 @@ user.
     the plan would hide the case from `check`. The integration targets give `bookworm` (Debian 12),
     `noble` (Ubuntu 24.04) and `resolute` (Ubuntu 26.04), and `none` on Alpine 3, Fedora 44 and
     Rocky 9. Facts an earlier fettle wrote lack it, and a program that reads it is refused (E0490),
-    as 249 (g) says. Ubuntu's `UBUNTU_CODENAME` is not read: on Ubuntu it is the word
-    `VERSION_CODENAME` holds.
+    as 249 (g) says. Ubuntu's `UBUNTU_CODENAME` is not read on Ubuntu, where it is the word
+    `VERSION_CODENAME` holds; on a system made from Ubuntu or Debian see 449.
 264. **The branches of an `if` and the arms of a `match` are one type, joined one way** (2026-12-16;
     a bug found writing the Docker package, where `match f` with `none -> []` and `x -> [x]` was
     refused while the same `if` checked). One join gives both their type, in any order of the
@@ -5376,7 +5374,7 @@ user.
     `Distro` gains `Suse(version)`: `opensuse-leap`, `opensuse-tumbleweed`, `sles` and `sles_sap`,
     one variant as `Rhel` is one for its rebuilds, the version `VERSION_ID` as it stands (`16.0`,
     `15.7`, a Tumbleweed snapshot). MicroOS and SLE Micro stay `Other`: their root is read-only and
-    `zypper install` cannot change it. A `match` on `host.distro` with no `_` arm must now cover
+    `zypper install` cannot change it (448b). A `match` on `host.distro` with no `_` arm must now cover
     `Suse(_)` (E0204). Arch Linux ARM (`archarm`) is `Arch`. FreeBSD stays `Other("freebsd")`, as
     `FreeBsd` is already a variant of `Os`, by which a program tells it; `managerFor` reads the id.
     The facts script asks FreeBSD's `hw.physmem` where macOS has `hw.memsize`, without which its
@@ -5419,10 +5417,9 @@ user.
     for a new repository (232). A host with no index, as a new image is, says so. (c) A `package`'s
     `refresh` is refused, as it could only be kept by a partial upgrade. (d) `version = "latest"` is the
     newest version in the index, which nothing but an `upgrade "full"` moves, so it is refused in a
-    program that declares none rather than be in sync for ever. (e) The index's age is that of the
-    directory `/var/lib/pacman/sync`, which every refresh writes to; the databases keep their servers'
-    times. A repository with no database yet makes the age unknown, so the next upgrade fetches it.
-    Review with the user.
+    program that declares none rather than be in sync for ever. (e) The index's age is that of
+    fettle's own last `-Syu` that succeeded (436). A repository with no database yet makes the age
+    unknown, so the next upgrade fetches it. Review with the user.
 
 332. **zypper's informational exit statuses: 102, 103 and 106 are success, 104, 105 and 107 failure**
     (2026-12-22). 102 (a reboot is suggested) and 103 (zypper itself was updated) follow work that is
@@ -5857,7 +5854,8 @@ stays out too, its `rescue` having run.
     a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
     again. A step may have finished, so its resource is probed: as declared, it has changed and fires
     its triggers; else a built-in kind's is run again, three times at most, and a `command` or
-    declared kind fails with "how it ended is not known" unless its `retries` allow another run. A
+    declared kind fails with "how it ended is not known" unless its `retries` allow another run (since
+    428 only where the host cannot say how it ended). A
     built-in kind's action (a restart) is run again. (c) The lock (294) is taken again with the
     connection; its file's second line is the holder's process, so a run ends its own old holder,
     which sshd may keep for hours after a network that went away. A lock that another run took meanwhile
@@ -6352,6 +6350,70 @@ stays out too, its `rescue` having run.
     link in the home cannot lead root to write elsewhere. (f) **Not made good**: the subordinate ids
     (`/etc/subuid`), where the kill falls between the last two files the tool writes, before the home.
 
+426. **A step past its timeout is ended on the host at once** (2026-12-24; extends 352 and 362: until
+    now it ran on for up to ten minutes unless a `rescue` waited, and what it made could appear
+    after the report). Review with the user. (a) **The host ends it by itself**: the shell that waits for
+    the step also watches its time, the resource's or the host's where that is sooner (415), so it is
+    ended where fettle was stopped or the network is gone as well. fettle then connects again and has the
+    host say so before the failure is reported: `it ran longer than its timeout, 8s, so it was ended`; or
+    `…, and the host, which could not be reached, ends it by itself`. That is one more connection for
+    each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
+    does not go on to its next command when the one it waits for is ended; then all are asked to end
+    (SIGTERM), and what is there five seconds later is killed. So a step that ignores SIGTERM may still do
+    something in those five seconds, and never after the report. (c) **A package manager is not ended**
+    (`package`, `upgrade`, and the `dpkg --configure -a` that repairs one). Killed while it unpacks or
+    configures, it leaves packages half installed and its lock behind (350), which costs more than the
+    wait. The report says `its package manager is left to finish on the host, as one ended half way
+    leaves packages half installed, and the next apply waits for it`. A `rescue`, or the next apply,
+    waits for it as for the lock, ten minutes at most, and then ends it, since one that still hangs
+    would fail every later run (352). A `rescue` no longer ends one at once, as it did. A `command` that
+    runs apt itself is a command like any other, and is ended. The other kinds are ended too: an account
+    or a checkout cut off is finished by the next run (353, 412), and a refresh of an index is made again.
+
+427. **Which processes are a step's: those in its cgroup** (2026-12-24). Review with the user. (a) **As
+    root, a cgroup for each step**, `fettle-<pid>`, made below the one the login is in, with cgroup v2 or
+    in systemd's own hierarchy of v1. The host itself says which: EL8 boots with v1, and so does
+    CloudLinux 9; a v1 line is found by its name, as its number differs between hosts. Nothing a process does by itself leaves it: not `setsid`, not
+    forking twice, not an empty environment. (b) **A plain directory, not `systemd-run --scope`.**
+    systemd's manual wants one writer for each part of the tree and gives a part away only with
+    `Delegate=yes`, which a login session's scope does not have; so the directory is a breach of its
+    letter. It is a safe one: it sits inside the session's scope, enables no controller, and systemd
+    neither looks at nor removes a directory it does not know while the scope lives, and takes it along
+    when the scope ends. `systemd-run` would need the bus and process 1 to answer at each step, on just
+    the hosts where something is wrong, would send each script twice, and would leave a daemon in a scope
+    of fettle's in place of the session's. It also does nothing for OpenRC or a container. A directory at
+    the top of the tree was not taken either, as there it would be beside systemd's own. (c)
+    **OpenRC**: the same, below sshd's cgroup or the top. A service OpenRC starts in a step is in the
+    step's cgroup, so it is ended with a step that times out, and kept by one that ends. (d) **What
+    systemd starts for a step** is in a cgroup of its own and never touched. (e) **A step that ends by
+    itself** has what it left behind moved up to the login's cgroup, where it would be anyway, and the
+    step's is removed; so a daemon goes on. (f) **Where no cgroup can be made** (a login without root, a
+    container whose tree is read-only, FreeBSD, macOS), the step's processes are those with
+    `FETTLE_STEP=<the step>` in their environment, which a daemon keeps, and those the step's own started,
+    by the parents `/proc` or `ps` tells. **Known limit**: a process that forked twice *and* cleared its
+    environment is not found and runs on; and without `/proc`, as on macOS, one that only forked twice is
+    not either. (g) A daemon that keeps the step's output open is waited for, as before, until the timeout.
+
+428. **How a step ended is read after a lost connection** (2026-12-24; replaces most of 351b's "not
+    known"). Review with the user. (a) The shell that waits for a step writes its exit code to `step.code`
+    beside the pending record, by a rename, and the output goes both to the connection and to `step.out`
+    and `step.err`. Once connected again fettle waits for the step, reads them, and goes on as if nothing
+    had happened: a `command` that ended with 7 fails with `exited with status 7` and its last lines, and
+    one that ended well has changed the host. It is not run again. (b) **Each step has a name**, so an
+    older step's end is never taken for it; one the host never got is sent again, a `command` too, as it
+    did not run. (c) **`how it ended is not known` stays** for a host that restarted meanwhile, and for
+    one where the waiting shell was itself killed or fettle's directory cannot be written. (d) **The next
+    apply** says how the last step of one that was cut off (Ctrl-C, a closed laptop) ended, on standard
+    error: ``web1: an earlier apply was cut off while it ran `sh deploy.sh`; it went on, and exited with
+    status 7``, with the last five lines it printed there. It is told and nothing more: the plan goes by what
+    the host is like. (e) **Secrets**: the output of a step that handles one is written to no file. Its
+    exit code is kept, so only the output is lost with the connection; the report never showed it. Where
+    `failIfOutputHas` has to look in such output, the step fails and says why. A secret a program prints
+    that fettle was not told of is in `step.out`, as it is in the report. (f) The files are readable by
+    the login fettle runs as alone (0600), are replaced at each step, and are removed at the end of the
+    apply; `step.id`, the last step's name, stays. A step's output takes as much of the disk as it is
+    long. On a full disk the copy stops and the step does not.
+
 432. **A file replaced keeps all that is not declared** (2026-12-24). Review with the user. Every kind
     that writes a file whole stages it and renames it over its place, and the rename lost the access
     control list and the extended attributes of the old file. (a) **One piece of script** does it for
@@ -6384,6 +6446,144 @@ stays out too, its `rescue` having run.
     something nearly no file there has. The note comes with each apply that replaces a file; a host with the
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
+
+436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
+    new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
+    and every install answered 404). (a) **What misled.** Tried on Debian 12 and 13 and Ubuntu 22.04,
+    24.04 and 26.04 (apt 2.4 to 3.2): the directory `/var/lib/apt/lists` changes when a file in it is
+    renamed or removed (cloud-init is thought to rename them when it sets a mirror; what touched the
+    directory on that host was not seen); `lists/partial` changes
+    at an `apt-get update` that reached no server, which also exits with 0; an unpacked image or a
+    rename gives the `InRelease` files a new change time; and their `Date:` is when the archive made
+    them, months ago for a stable release, so it proves no index old. (b) **apt**: the age is that of
+    `/var/lib/apt/periodic/update-success-stamp` alone. fettle's `apt-get update` is given a
+    `Post-Invoke-Success` hook that touches it, which apt runs only when a repository answered; it is
+    the file Ubuntu's own hook touches. (c) **zypper**: fettle's own probe wrote to
+    `/var/cache/zypp/raw`, so an index never grew old; the age is that of a stamp of fettle's,
+    `/var/cache/zypp/fettle-refreshed`. (d) **pacman**: `pacman -Fy` writes to `sync` and refreshes no
+    package index; the stamp is `/var/cache/pacman/fettle-refreshed`. (e) **apk** writes each
+    `APKINDEX` anew at a refresh that succeeds and never else, so the newest tells, now in
+    `/etc/apk/cache` too. (f) **Doubt refreshes**: no stamp, a stamp of the future, or no index (no
+    `*_Packages*`, as after `apt-get distclean` or `rm -rf /var/lib/apt/lists/*`) is of unknown age.
+    A host refreshed by hand with no hook of its own is therefore refreshed once more. Review with the
+    user.
+
+437. **An install or upgrade that fails because the archive no longer has a file its index lists is made
+    once more after a refresh** (2026-12-24). An index refreshed within the hour can still name a file
+    a new version has replaced. (a) **When**: the manager says that a package file is missing (a 404 or
+    410, `package mentioned in index not found`, a missing file of a local repository). A connection
+    that failed keeps its own tries (350), and an index file that is missing is a wrong repository.
+    (b) **What**: `apt-get update`, `apk update`, `zypper refresh`, `dnf clean expire-cache` (dnf then
+    fetches its metadata again) or `pkg update -f`, once for each change, then the resource is probed and
+    applied again. The progress says `the host's package index lists a file the archive no longer
+    has; refreshing the index`. It is done beside `retries` too, whose every try would fail alike. (c)
+    A note tells the version installed where it is not the one planned. (d) A pinned version that is
+    gone fails with `there is no version …`. (e) **pacman**: a `package` still never refreshes (331),
+    so it fails naming `upgrade "full"`, whose own second try is a whole `pacman -Syu`. (f) FreeBSD's
+    `pkg` has not been run. (g) **Each automatic cure has its own count**: the repair of dpkg (350) and
+    this refresh are each made once for a change, whatever it was tried again for before, where a lost
+    connection or a wait for a lock used to use up dpkg's repair. Review with the user.
+434. **A pattern is rewritten to what every host's `awk` reads alike** (supersedes 131 where it left
+    the reading to the host; 159 and 239 follow it). The program's text is no longer sent. The
+    `awk`s were run on Debian 12, Rocky 9, Alpine 3, Ubuntu 26.04, Leap 16, Arch and the Mac: the
+    mawk of Debian 12 (and Ubuntu 22.04) takes `a{3}` as characters, so the old line was not found
+    and the new one was put beside it; `server {` matched nothing on Alpine; `^a$` nothing on the
+    Mac; `\s` and `\w` were classes to gawk and BusyBox only; `[\.]` held a backslash to BusyBox.
+    So fettle reads the pattern itself and writes an interval out (as nested halves: mawk refuses
+    some fifty groups in one another), a brace that is a character as `[{]`, an empty alternative as
+    `(…)?`, `\s \w \d` and their opposites as classes, a bracket expression with its special
+    characters where each is itself, and leaves out a `^` at the start and a `$` at the end. **A
+    backslash in brackets escapes**, as POSIX has it for `awk`, so `[\]` is not closed. Refused
+    (`E0256` where written out, at plan where computed): back-references, `\<`, `\b`, `a+?`, a
+    repetition with nothing before it, more than 255 times, `[[.a.]]`, an unknown class, an anchor
+    in the middle, a character of several bytes in `[^…]`. Refusing intervals was the other choice:
+    they are common, and the rewriting is exact. Review with the user.
+
+435. **Each system's real output is a fixture** (`tests/fixtures/hosts`), recorded by
+    `tests/integration/host-tools-probe.sh`, and the parsers are tested by running fettle's own
+    scripts with stubs that print it. A stub answers only the words that were recorded, so a script
+    that comes to run another command fails its test. A new system is its file and a row in each
+    table. Review with the user.
+
+448. **A system fettle does not know is managed by what it is made from** (found 2026-12-24 on
+    CloudLinux 9, where no package could be planned). Review with the user. `host.distro` stays
+    `Other("cloudlinux")`, which `is Other("cloudlinux")` tells: it never says a host is a RHEL. Beside
+    it the facts keep `like`, the first name of os-release's `ID_LIKE` fettle knows (the file lists the
+    closest first), and packages, repositories, upgrades, the need of a reboot, locales, `debconf` and
+    the package a virtual environment asks for go by that. (a) **A program does not see `like`.** It is
+    enough to choose a tool and not to choose a name or a version: Oracle Linux 9 says it is like
+    Fedora, whose package names and releases are others. A role for such a system names it. `fettle
+    facts` shows it (`Other(cloudlinux), like Rhel`), and the JSON holds it. (b) **A derivative whose
+    `/usr` is mounted read-only is refused** where it would need its package manager, as its system is
+    an image changed as a whole (SLE Micro, SteamOS); before, it was refused as unknown. A system fettle knows by its `ID` is
+    not asked: some mount `/usr` read-only and let the package manager open it. (c) **A host of the
+    RHEL family without `dnf`** (release 7 and what is made from it, Amazon Linux 2) is told that `dnf` is
+    not on it; before, each package was said not to be in the repositories. (d) No derivative is supported by
+    this: supported is what has been tested, and a message names the families, not the derivatives.
+
+449. **`host.codename` on a system made from Ubuntu or Debian is the codename of that release**
+    (2026-12-24; extends 263). Review with the user. Linux Mint 22.3 calls itself `zena`, and the
+    repositories it can use, laid out by codename, have `noble`; so there it is `UBUNTU_CODENAME`,
+    else `DEBIAN_CODENAME` (Mint's edition made from Debian), else `VERSION_CODENAME`, which Raspbian
+    shares with Debian. One that gives only a name of its own, as Kali's `kali-rolling`, keeps it.
+
+453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
+    Review with the user. (a) A step at work is known by its process number and when that process started.
+    Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the
+    locale's words. So once the host's time zone was changed, or the next apply logged in with another
+    `LANG`, a step still running was taken for ended, and the same command ran beside itself. It is
+    asked with `TZ=UTC0 LC_ALL=C` now, when it is written down and when it is compared. `UTC0` is a rule and
+    not a name, so it needs no zone files. It also tells apart two starts in the hour that the end of
+    summer time repeats. Linux's `/proc` counts from the boot, and is read as before. (b) **Nothing is read
+    in the old form**, as no release wrote it: 0.0.7 and those before it keep no record of a step. (c)
+    **Known limit, FreeBSD**: its kernel counts a start from the boot and adds the boot's time when asked,
+    and that time moves when the clock is set, though not while it is only slewed. So a step at work while
+    the clock is set by a second or more, or by less across a second's edge, is still taken for ended.
+    macOS keeps the time at which the process started, which a set clock does not move.
+
+458. **FreeBSD's init system is `BsdRc`** (found 2026-12-24 on FreeBSD 15.0, where `host.init` was
+    `NoInit` and `service` said the host runs no init system; extends 31). Review with the user. The
+    name has the shape of `OpenRc`, which is another rc, and says whose it is. (a) **It is there where
+    `/etc/rc.subr` is.** rc runs its scripts at the start and ends, so no process and no directory
+    under `/run` shows it, and its services are managed by those scripts, in a jail too. A jail made
+    for one program, without them, is `NoInit`. (b) `service` is refused, as under launchd:
+    `services under FreeBSD's rc are not supported yet`. (c) A program whose `match` on `host.init`
+    names every variant and has no `_` needs one case more, which `fettle check` says.
+
+459. **The disk and machine facts on FreeBSD, and ZFS on every system** (2026-12-24; extends 249).
+    Review with the user. (a) **Mounts**: a ZFS dataset is taken by its type, as on Linux, since its
+    device (`zroot/ROOT/default`) is no path, and so is whatever is at `/`, which in a jail may be a
+    `nullfs`. `devfs`, `tmpfs`, a `nullfs` elsewhere, network file systems and what Podman mounts
+    under `/var/db/containers` are left out. macOS prints the same form, so a dataset of OpenZFS is
+    there too. (b) **A snapshot under `.zfs/snapshot` is left out**, on Linux too: the kernel mounts
+    it when someone looks into it and unmounts it later, so the fact would drift. One mounted by
+    hand elsewhere stays. (c) **A dataset's `size` moves**: it is what `df` gives, the sum of what the
+    dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
+    in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
+    `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+468. **`kernelModule` on FreeBSD is `kldload` now and `kld_list` at boot** (2026-12-25; extends 300).
+    Review with the user. (a) **Seen by `kldstat -v`**, which lists each loaded file with the modules
+    in it, the kernel's own first. The title is any name `kldload` takes: the file's (`if_em`) or the
+    interface's (`em`), whose module may be called something else again (`pci/em`). What `kldstat -v`
+    does not show under the title is looked up with `kldxref -d`, in the loaded files and in the
+    module's own, as `kldload` fails on a module the kernel has under another name; its `-n` would
+    call that a success, so it is not given. A module built into the kernel is loaded, needs no entry,
+    and cannot be unloaded. (b) **The boot** is one word in `kld_list`, added and taken out by
+    `sysrc -s kld`, which works word by word on the value rc's `kld` script reads, `/etc/rc.conf.d/kld`
+    included. An entry that names the file or its path counts, and goes with `present = false`; the
+    others stay. (c) **A module the boot loader loads** (`zfs_load` in `/boot/loader.conf`,
+    `loader.conf.d` or `loader.conf.local`) needs no entry. `present = false` on it cannot be planned
+    while that line is there, since it would be back after the next start and fettle does not edit
+    the loader's files here; a resource before it that edits the file, or a `command`, is waited for.
+    (d) **`params` cannot be planned**: `kldload` takes none. A module's settings are `sysctl`s or
+    loader tunables. (e) **A module the host does not have cannot be planned**, unless a `package`, a
+    `command`, an `archive` or a `file` before it may bring it; Linux says so when it is applied. (f)
+    **In a jail** nothing can be loaded or unloaded, and rc's `kld` does not run, so `kld_list` there
+    would promise what never happens: a loaded module is as declared only with `persistent = false`.
+    (g) A module another one needs cannot be unloaded, which `kldstat`'s references tell the plan; one
+    in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
+    above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
 
 444. **What fettle makes has the label the policy gives its path; what it replaces keeps its own**
     (2026-12-24). Review with the user. On a host whose SELinux runs, a new file took the type of its
