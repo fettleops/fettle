@@ -1,0 +1,371 @@
+module tests
+
+// Becoming root through `su`, on this machine with a fake one that speaks and reads as util-linux's,
+// busybox's or FreeBSD's does, and the lines login shells are given, read by those this machine has.
+import avin.fs
+
+import dev.avinlang.fettle.shell.{quote}
+
+import dev.avinlang.fettle.transport.{
+  BecomeRefused, BecomeTransport, Broken, ExitCode, Holding, LocalTransport, NeedsPassword,
+  NeedsTerminal, NotInstalled, NotPermitted, OtherRefusal, Ran, Su, SuPassword, Transport,
+  TransportError, WrongPassword, becomeScript, loginLine, refusalText, suRan, suRefusalOf, suScript
+}
+
+// What a `su` prints and does with the password it is given, before it runs the command: `free` asks
+// nothing, `linux` and `busybox` read one line, `bsd` reads all there is, `wheel` and `bsd-wheel`
+// refuse the user.
+private val fakeSuText: string = [
+  "#!/bin/sh",
+  "fake_at=$(dirname \"$0\")",
+  "mode=$(cat \"$fake_at/mode\")",
+  "echo \"$*\" >>\"$fake_at/args\"",
+  "[ \"$1 $2\" = 'root -c' ] || { echo \"su: called as $*\" >&2; exit 1; }",
+  "[ \"$LC_ALL\" = C ] || { echo \"su: Fehler bei Authentifizierung\" >&2; exit 1; }",
+  "case $mode in",
+  "  linux*) printf 'Password: ' >&2; IFS= read -r pw || pw=",
+  "    [ \"$pw\" = right ] || { echo 'su: Authentication failure' >&2; exit 1; } ;;",
+  "  busybox*) echo 'Password: '; IFS= read -r pw || pw=",
+  "    [ \"$pw\" = right ] || { echo 'su: incorrect password' >&2; exit 1; } ;;",
+  "  bsd-wheel) echo 'su: Sorry' >&2; exit 1 ;;",
+  "  bsd*) printf 'Password:'; all=$(cat; echo .); pw=${all%%",
+  "*}",
+  "    [ \"$pw\" = right ] || { echo 'su: Sorry' >&2; exit 1; } ;;",
+  "  wheel) printf 'Password: ' >&2; read -r pw; echo 'su: Permission denied' >&2; exit 1 ;;",
+  "esac",
+  // The login shell of root: csh closes what is not standard and may print from its start file.
+  "case $mode in *-csh) echo 'a word from .cshrc'; exec 3<&- ;; esac",
+  "/bin/sh -c \"$3\"",
+  "r=$?",
+  // FreeBSD's answers 0 for a command that a signal killed.
+  "case $mode in bsd*) [ $r -le 128 ] || r=0 ;; esac",
+  "exit $r",
+  "",
+].mkString("\n")
+
+private class FakeSu(mode: string): Transport
+  val dir: string = fs.createTempDir("fettle-fake-su").getOrElse("")
+  private val local = LocalTransport()
+  _ = fs.writeText(dir + "/su", fakeSuText)
+  _ = fs.createDirAll(dir + "/tmp")
+  _ = local.run(s"chmod +x '$dir/su'", Array.empty[byte]())
+  become(mode)
+
+  // The `su` behaves as `mode` from now on.
+  become(mode: string)
+    _ = fs.writeText(dir + "/mode", mode)
+
+  // How often it was called.
+  calls -> int = fs.readText(dir + "/args").getOrElse("").split('\n').length - 1
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] = local.run(
+    s"PATH='$dir':$$PATH\nTMPDIR='$dir/tmp'\nLC_ALL=de_DE.UTF-8\nexport PATH TMPDIR LC_ALL\n$script",
+    input,
+  )
+
+  // What is left of the scratch directories.
+  left -> string =
+    LocalTransport().run(s"ls '$dir/tmp'", Array.empty[byte]()).map(r -> r.out).getOrElse("?")
+
+  override close() -> Result[unit, TransportError]
+    _ = fs.removeDirAll(dir)
+    Ok(())
+
+private none() -> Array[byte] = Array.empty[byte]()
+
+private refusalBy(t: Transport) -> string = t.run("echo ran", "payload\n".utf8) match
+  Ok(r) -> s"ran: ${r.out}"
+  Err(e) ->
+    assertEq(e.failure, BecomeRefused)
+    e.reason
+
+@test("become su: the script's input, output, error output and exit code are its own, whatever su prints and reads")
+suRuns()
+  for (mode, how) in [
+    ("free", Su),
+    ("free", SuPassword("right")),
+    ("linux", SuPassword("right")),
+    ("busybox", SuPassword("right")),
+    ("bsd", SuPassword("right")),
+    ("free-csh", Su),
+    ("free-csh", SuPassword("right")),
+    ("bsd-csh", SuPassword("right")),
+    ("linux-csh", SuPassword("right")),
+  ]
+    val fake = FakeSu(mode)
+    val t = BecomeTransport(fake, how)
+    val r = t.run("cat; echo err >&2; exit 4", allBytes()).ok.get
+    assertEq((mode, r.stdout.toVector == allBytes().toVector), (mode, true))
+    assertEq((mode, r.err, r.ending), (mode, "err\n", ExitCode(4)))
+    assertEq(t.run("cat", mebibyte()).map(x -> x.stdout.toVector == mebibyte().toVector), Ok(true))
+    assertEq(t.run("cat", none()).map(x -> x.out), Ok(""))
+    assertEq(t.run("cat", "right\n\nx".utf8).map(x -> x.out), Ok("right\n\nx"))
+    // A script that reads none of its input, and one that leaves its output without a line end.
+    assertEq(
+      t.run("printf é >&2; printf '%s' \"$0 $#\"", mebibyte()).map(x -> (x.out, x.err)),
+      Ok(("/bin/sh 0", "é")),
+    )
+    assertEq(fake.left, "")
+    _ = fake.close()
+
+@test("become su: the script has a root's path, umask and name and the login's locale, and nothing of fettle's in its environment")
+suEnvironment()
+  val fake = FakeSu("linux")
+  val t = BecomeTransport(fake, SuPassword("right"))
+  assertEq(
+    t.run("echo $PATH; umask; echo $USER $LOGNAME $LC_ALL", none()).map(r -> r.out),
+    Ok("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n0022\nroot root de_DE.UTF-8\n"),
+  )
+  assertEq(
+    t.run(
+      "env | grep -e fettle_ -e FETTLE_SU -e FETTLE_SCRIPT -e FETTLE_LC -e FETTLE_IN=; true",
+      none(),
+    ).map(r -> r.out),
+    Ok(""),
+  )
+  _ = fake.close()
+
+@test("become su: the password is in no argument of su's, and the script is not either")
+suArguments()
+  val fake = FakeSu("linux")
+  val t = BecomeTransport(fake, SuPassword("right"))
+  assertEq(t.run("echo a-script", none()).isOk, true)
+  val args = fs.readText(fake.dir + "/args").getOrElse("")
+  assertEq(args.startsWith("root -c exec /bin/sh -c "), true)
+  assertEq((args.contains("right"), args.contains("a-script")), (false, false))
+  // Nor in what the host is sent, but as the first line of the input.
+  val script = becomeScript(SuPassword("hunter2"), "root", "true", "M").ok.get
+  assertEq(script.contains("hunter2"), false)
+  _ = fake.close()
+
+@test("become su: each refusal has its own message, in one call, and no password in it")
+suRefusals()
+  val cases = [
+    (
+      "linux",
+      Su,
+      "become root: su does not run as `root` without a password, and `become = Su` gives none",
+    ),
+    (
+      "busybox",
+      Su,
+      "become root: su does not run as `root` without a password, and `become = Su` gives none",
+    ),
+    (
+      "bsd",
+      Su,
+      "become root: su does not run as `root` without a password, and `become = Su` gives none",
+    ),
+    ("linux", SuPassword("wr0ng"), "become root: su refused the password `SuPassword` gives"),
+    ("busybox", SuPassword("wr0ng"), "become root: su refused the password `SuPassword` gives"),
+    ("bsd", SuPassword("wr0ng"), "become root: su refused the password `SuPassword` gives"),
+    ("wheel", SuPassword("wr0ng"), "become root: the login user may not use su to run as `root`"),
+    (
+      "bsd-wheel",
+      SuPassword("wr0ng"),
+      "become root: the login user may not use su to run as `root`",
+    ),
+    ("wheel", Su, "become root: the login user may not use su to run as `root`"),
+    ("bsd-wheel", Su, "become root: the login user may not use su to run as `root`"),
+  ]
+  for (mode, how, text) in cases
+    val fake = FakeSu(mode)
+    val said = refusalBy(BecomeTransport(fake, how))
+    assertEq((mode, said.slice(0, text.byteLength)), (mode, text))
+    assertEq(
+      (said.contains("wr0ng"), said.contains("payload"), said.contains("Password:")),
+      (false, false, false),
+    )
+    assertEq(fake.calls, 1)
+    _ = fake.close()
+
+@test("become su: why su refused, from what the systems' own print")
+suRefusalWords()
+  val linux = (text: string) -> failedWith(1, text)
+  // Debian 13, Ubuntu 26.04, Rocky 10 and Fedora 44; no password, a wrong one or a locked account.
+  val failure = linux("Password: su: Authentication failure\n")
+  assertEq(
+    (suRefusalOf(failure, false), suRefusalOf(failure, true)),
+    (NeedsPassword, WrongPassword),
+  )
+  // Leap 16 and Arch, at the end of the input.
+  val ended = linux("Password: su: Authentication token manipulation error\n")
+  assertEq(suRefusalOf(ended, false), NeedsPassword)
+  // pam_wheel.
+  val group = linux("Password: su: Permission denied\n")
+  assertEq((suRefusalOf(group, false), suRefusalOf(group, true)), (NotPermitted, NotPermitted))
+  // A password that has expired is right, and no other can be given.
+  val expired = linux("Password: You are required to change your password immediately (administrator enforced).\nCurrent password: su: Authentication token manipulation error\n")
+  assertEq(suRefusalOf(expired, true), OtherRefusal)
+  assertEq(
+    refusalText(SuPassword("x"), "root", OtherRefusal, expired),
+    "su could not run the script as `root` (You are required to change your password immediately (administrator enforced).; Current password: su: Authentication token manipulation error)",
+  )
+  // Alpine 3.20: the prompt is on standard output; an empty password is refused without a prompt.
+  val alpine = Ran(ExitCode(1), "Password: \n".utf8, "su: incorrect password\n".utf8)
+  assertEq((suRefusalOf(alpine, false), suRefusalOf(alpine, true)), (NeedsPassword, WrongPassword))
+  assertEq(suRefusalOf(linux("su: incorrect password\n"), false), NeedsPassword)
+  assertEq(suRefusalOf(linux("su: must be suid to work properly\n"), true), OtherRefusal)
+  // FreeBSD: one word for both, the prompt on standard output telling them apart.
+  val sorry = Ran(ExitCode(1), "Password:".utf8, "su: Sorry\n".utf8)
+  assertEq((suRefusalOf(sorry, false), suRefusalOf(sorry, true)), (NeedsPassword, WrongPassword))
+  assertEq(suRefusalOf(linux("su: Sorry\n"), true), NotPermitted)
+  // A su that only runs from a terminal; none at all; one that is not the user's to run.
+  assertEq(suRefusalOf(linux("su: must be run from a terminal\n"), true), NeedsTerminal)
+  assertEq(suRefusalOf(failedWith(127, "sh: 1: exec: su: not found\n"), true), NotInstalled)
+  assertEq(suRefusalOf(failedWith(127, "sh: 1: fettle: not found\n"), true), OtherRefusal)
+  assertEq(suRefusalOf(failedWith(126, "sh: 1: exec: su: Permission denied\n"), true), NotPermitted)
+  assertEq(
+    refusalText(Su, "root", NotInstalled, failedWith(127, "sh: 1: exec: su: not found\n")),
+    "su is not installed on the host (sh: 1: exec: su: not found)",
+  )
+
+@test("become su: a script killed by a signal is not a success, though su says so")
+suKilled()
+  for mode in ["bsd", "linux"]
+    val fake = FakeSu(mode)
+    val t = BecomeTransport(fake, SuPassword("right"))
+    assertEq(t.run("kill -9 $$", none()).map(r -> r.ending), Ok(ExitCode(137)))
+    // The shell that would say how it ended, killed too: that is not known, so it is no `Ran`.
+    t.run("kill -9 $PPID", none()) match
+      Err(e) ->
+        assertEq(e.failure, Broken)
+        assertEq(e.reason.contains("killed before it could say how the script ended"), true)
+      Ok(r) -> assertEq(r.endingText, "not known")
+    _ = fake.close()
+
+@test("become su: a password su cannot be given and a NUL in a script are refused before anything runs")
+suCannot()
+  val fake = FakeSu("linux")
+  for p in ["a\nb", "a\rb", "a\u{0}b"]
+    assertEq(
+      refusalBy(BecomeTransport(fake, SuPassword(p))),
+      "become root: the su password holds a line end or a NUL, which su cannot read",
+    )
+  assertEq(BecomeTransport(fake, Su).run("a\u{0}b", none()).isErr, true)
+  assertEq(fake.calls, 0)
+  assertEq(
+    suScript("o'brien", "true", "M", false, false).map(s -> s.contains("su 'o'\\''brien' -c ")),
+    Ok(true),
+  )
+  _ = fake.close()
+
+@test("become su: what su and the login shell print ahead of the script, and the word of its end, are taken out")
+suOutput()
+  val ran = (out: string, err: string) -> suRan(Ran(ExitCode(0), out.utf8, err.utf8), "M")
+  val text = (r: Option[Result[Ran, string]]) -> r.get.map(x -> (x.ending, x.out, x.err))
+  assertEq(text(ran("Password:M\nout", "junk\nM\nerrM ended 3\n")), Ok((ExitCode(3), "out", "err")))
+  // What a process left behind prints after the end stays.
+  assertEq(text(ran("M\n", "M\na\nM ended 0\nlate\n")), Ok((ExitCode(0), "", "a\nlate\n")))
+  assertEq(ran("", "Password: su: Authentication failure\n").isEmpty, true)
+  assertEq(ran("M\nout", "M\nerr").get.isErr, true)
+  assertEq(ran("M\nout", "M\nM ended 0").get.isErr, true)
+
+private class LinesHolding(lines: Vector[string], val said: string): Holding
+  private var left = lines.toList
+
+  override line() -> Result[Option[string], TransportError] = left match
+    [] -> Ok(None)
+    l :: rest ->
+      left = rest
+      Ok(Some(l))
+
+  override errors -> string = said
+  override close() -> unit = ()
+
+// Runs scripts by `by`, and keeps what `hold` is asked to run, answering its marker after `before`.
+private class HoldingSu(by: Transport, val before: Vector[string], val starts: bool): Transport
+  val inputs = Buffer[string]()
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
+    by.run(script, input)
+
+  override hold(script: string, input: Array[byte]) -> Result[Holding, TransportError]
+    inputs += string.fromUtf8Lossy(input)
+    val at = script.indexOf("fettle-become-")
+    val m = script.slice(at, at + "fettle-become-".byteLength + 20)
+    Ok(if starts then LinesHolding(
+        before ++ [s"Password:$m", "one", "two"],
+        s"Password: $m\nown\n$m ended 0\n",
+      )
+      else LinesHolding(before, "su: Sorry\n"))
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+@test("become su: a script kept running answers its own lines and errors alone")
+suHolds()
+  val fake = FakeSu("linux")
+  val inner = HoldingSu(fake, ["a word from .cshrc"], true)
+  val h = BecomeTransport(inner, SuPassword("right")).hold("x", "in".utf8).ok.get
+  assertEq((h.line(), h.line(), h.line()), (Ok(Some("one")), Ok(Some("two")), Ok(None)))
+  assertEq(h.errors, "own\n")
+  assertEq(inner.inputs.toVector, ["right\nin"])
+  // One that ends before the script starts has no line, and says what was said.
+  val ended = HoldingSu(fake, ["Password:"], false)
+  val g = BecomeTransport(ended, SuPassword("right")).hold("x", none()).ok.get
+  assertEq((g.line(), g.errors), (Ok(None), "Password:\nsu: Sorry"))
+  // A refusal is one before anything is held.
+  val refused = HoldingSu(fake, [], true)
+  assertEq(BecomeTransport(refused, SuPassword("wrong")).hold("x", none()).isErr, true)
+  assertEq(refused.inputs.length, 0)
+  _ = fake.close()
+
+// The login shells of this machine that a line is tried in.
+private loginShells() -> Vector[string] = [
+  "/bin/sh", "/bin/bash", "/bin/zsh", "/bin/csh", "/bin/tcsh", "/usr/bin/fish",
+  "/opt/homebrew/bin/fish"
+].filter(s -> fs.exists(s))
+
+private val nasty: string = [
+  "printf '%s\\n' \"it's 100% `echo tick` $((1+2)) !! !x \\\\ back\"",
+  "# a comment 'odd",
+  "cat <<'E'",
+  "$HOME ~ {a,b} * ? [x] ^a^b é 日本 \\n \\",
+  "next\tTab",
+  "E",
+  "echo $0 $#",
+  "cat",
+  "exit 3",
+  "",
+].mkString("\n")
+
+@test("a login line: sh, bash, zsh, fish, csh and tcsh all run the script it holds")
+loginLines()
+  val scripts = [
+    nasty,
+    "echo hi",
+    "id -u",
+    "-x",
+    "",
+    "exit 7\n\n",
+    "printf '\\\\\\n\\t%%'",
+    "\n\ncat",
+    "echo '" + "é!%\\".repeat(1500) + "'\ncat",
+    "echo " + "x".repeat(20000),
+  ]
+  for shell in loginShells()
+    for script in scripts
+      val by = (words: string) -> LocalTransport().run(words, "in\u{0}put".utf8).ok.get
+      val wanted = by(s"/bin/sh -c ${quote(script).ok.get}")
+      val got = by(s"$shell -c ${quote(loginLine(script).ok.get).ok.get}")
+      assertEq((shell, got.out, got.ending), (shell, wanted.out, wanted.ending))
+
+@test("a login line is made of what every login shell reads alike, in short words")
+loginLineText()
+  assertEq(loginLine("echo hi"), Ok("exec /bin/sh -c 'echo hi'"))
+  assertEq(loginLine("a\u{0}b").isErr, true)
+  val line = loginLine(nasty + "x".repeat(5000)).ok.get
+  assertEq(line.exists(c -> c == '!' or c < ' ' or c > '~'), false)
+  assertEq(line.split(' ').forall(w -> w.byteLength <= 1002), true)
+  assertEq(loginLine("-n '").map(l -> l.endsWith(" sh '\\055n \\047'")), Ok(true))
+
+@test("become over csh: the script sudo is asked for reaches it whole, and a sudo that is not there is said to be so")
+overCsh()
+  for shell in loginShells()
+    val sent = (script: string) -> LocalTransport().run(
+      s"PATH=/nonexistent $shell -f -c ${quote(loginLine(script).ok.get).ok.get}",
+      none(),
+    )
+    if shell.endsWith("csh")
+      val script = becomeScript(Su, "root", "echo x", "M").ok.get
+      assertEq(sent(script).map(r -> suRefusalOf(r, false)), Ok(NotInstalled))

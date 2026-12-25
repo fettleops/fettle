@@ -1,0 +1,45 @@
+module dev.avinlang.fettle.transport
+
+// A script as a command line for a shell fettle does not choose: the login shell of an account, which
+// sshd and `su` hand their command to. It may be sh, bash, zsh, fish, csh or tcsh, which agree on
+// little: csh ends a quoted text at the line's end, reads `!` as its history and, in its older form,
+// takes no long words; fish reads `\\` and `\'` inside single quotes. All of them read a word in single
+// quotes alike where it holds none of these, so a line for them is made of nothing else.
+import dev.avinlang.fettle.shell.{quote}
+
+// The most characters of a script in one word of a `loginLine`. The csh of 4BSD, which Debian has as
+// `csh`, refuses longer words from some thousands of characters up.
+private val wordLength: int = 1000
+
+// Whether every shell reads `c` inside single quotes as itself.
+private common(c: char) -> bool = ' ' <= c <= '~' and c != '\'' and c != '\\' and c != '!'
+
+// `script` as the format of `printf`, in the characters every shell agrees on: any other byte, a `%`
+// and a `-` that would begin an option are written `\ooo`.
+private asFormat(script: string) -> string
+  val out = StringWriter()
+  var first = true
+  for b in script.utf8
+    val n = int(b)
+    val c = char(n)
+    if n < 128 and common(c) and c != '%' and not (first and c == '-') then out.writeChar(c)
+    else out.write(s"\\${n / 64}${n / 8 rem 8}${n rem 8}")
+    first = false
+  out.text
+
+// The command line that has any login shell replace itself with `/bin/sh -c` and `script`, or why there
+// is none. A short script every shell reads alike is in it as it is. Any other goes as the words of a
+// `printf` format, which `/bin/sh` puts together again; line ends at the script's end are dropped, which
+// means nothing to a shell.
+loginLine(script: string) -> Result[string, string]
+  val quoted = quote(script)?
+  if script.byteLength <= wordLength and script.forall(c -> common(c))
+    return Ok(s"exec /bin/sh -c $quoted")
+  // The format is ASCII, so it can be cut anywhere.
+  var rest = asFormat(script)
+  val words = Buffer[string]()
+  while rest.byteLength > wordLength
+    words += s"'${rest.slice(0, wordLength)}'"
+    rest = rest.slice(wordLength, rest.byteLength)
+  words += s"'$rest'"
+  Ok(s"exec /bin/sh -c 'IFS=; exec /bin/sh -c \"$$(printf \"$$*\")\"' sh ${words.mkString(" ")}")

@@ -909,11 +909,14 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 
 ### 5.6 Become
 
-The login user is `connect.user`. `become = Sudo | SudoPassword(secret) | Doas | NoBecome` sets how a
-resource runs as another user, `root` by default; `as "postgres"` changes the user for a lexical block.
+The login user is `connect.user`. `become = Sudo | SudoPassword(secret) | Doas | Su |
+SuPassword(secret) | NoBecome` sets how a resource runs as another user, `root` by default;
+`as "postgres"` changes the user for a lexical block.
 `Sudo` runs `sudo -n` (no password, failing at once rather than hanging on a prompt);
 `SudoPassword` passes the secret on standard input with `sudo -S -p ''`, once `sudo -n` has been
-refused, and keeps it from the script whether sudo reads it or not (decision 392). A file's content
+refused, and keeps it from the script whether sudo reads it or not (decision 392). `Su` runs `su` with
+nothing to read, for a host that lets the login user be root without a password, and `SuPassword` gives
+it root's password (decision 456); they need nothing installed. A file's content
 reaches a root-owned path through the same channel (4.3), so no SFTP permission question arises.
 
 ### 5.7 Connection and authentication
@@ -1260,7 +1263,7 @@ user.
    does. Review with the user.
 10. **The architecture fact's type is `Cpu`** (`Amd64`, `Arm64`), since `Arch` is already a variant
     of `Distro`; `Init` is `Systemd | OpenRc | Launchd | NoInit`, `Os` is `Linux | Darwin | FreeBsd`,
-    and `Become` is `Sudo | SudoPassword(secret) | Doas | NoBecome`, so no variant is named `None`
+    and `Become` is `Sudo | SudoPassword(secret) | Doas | Su | SuPassword(secret) | NoBecome`, so no variant is named `None`
     beside the value `none`. Review with the user.
 11. **A computed `string` may stand where a `path` is wanted**; the checker checks literals (absolute)
     and evaluation checks computed values, normalising `//`, `.` and `..`. The other way, a `path`
@@ -1350,8 +1353,8 @@ user.
     cut-off run. Review with the user.
 29. **The transport** is `run(script, input bytes) -> Ran(ending, stdout bytes, stderr bytes)` and
     `close()`; a script that ran and failed is a `Ran`, and only not reaching the host is an error.
-    The script is run by `/bin/sh`, never the login shell, which may not be POSIX. Review with the
-    user.
+    The script is run by `/bin/sh`, never the login shell, which may not be POSIX; what the login
+    shell reads of it is 457's. Review with the user.
 30. **Distributions**: `rocky`, `almalinux` and `centos` are `Rhel` by major version; Alpine's
     version is its release branch (`3.20` from `3.20.3`); Ubuntu keeps `24.04`. A Debian or Ubuntu
     without `VERSION_ID` (testing, unstable) and a Linux without `os-release` are refused with a
@@ -6384,3 +6387,43 @@ stays out too, its `rescue` having run.
     something nearly no file there has. The note comes with each apply that replaces a file; a host with the
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
+
+456. **`su` is a way to become root: `Su`, and `SuPassword(secret)` with root's password**
+    (2026-12-24). Review with the user. A fresh FreeBSD has neither sudo nor doas, so fettle could not
+    install either. The names and the shape are sudo's. (a) **No terminal is needed.** `su` has no
+    option to refuse rather than ask, but without a terminal each of them reads the password from its
+    standard input: util-linux's (Debian, Ubuntu, the Enterprise Linuxes, Fedora, Leap, Arch) and
+    busybox's by running them, FreeBSD's by its source (`openpam_ttyconv`). (b) **`su` never has the
+    script's input.** FreeBSD's reads more than its line, and one that asks although `Su` was declared
+    would take a file's content for a password. So su's standard input is the password's line or
+    `/dev/null`, and the script's is on descriptor 3. A su that asks is at the end of its input and
+    refuses, so nothing hangs, and a password it does not ask for goes nowhere. (c) **Root's login
+    shell reads the command**, a fixed line (457); the script itself is in the environment, which `su`
+    passes on and only root and the user can read. csh closes descriptor 3: the script then has not
+    started, and the call is made again with its input through a named pipe in a private `mktemp -d`
+    directory, as are all later ones. (d) **A marker on both outputs** tells the script's from the
+    prompt, which busybox and FreeBSD print on standard output, and from what root's `.cshrc` prints.
+    (e) **The script's end is a line of its own**, taken out again: FreeBSD's `su` answers 0 for a command
+    that a signal killed. A script killed by signal 9 so ends with status 137, not as killed. Where the
+    line is missing, how the script ended is not known, and it is an error, not a result. (f) **What
+    sudo sets and su does not** is set: the search path (sbin and /usr/local too), umask 022, `USER` and
+    `LOGNAME`. The rest of the login's environment stays. (g) **su speaks English** (`LC_ALL=C`, the
+    script has the login's locale), so that its refusals are told apart: a password wanted, a wrong one
+    or a locked account, a user outside the group that may use it. FreeBSD says `Sorry` for the last two,
+    and asks only before the first of them. busybox's su refuses an empty root password where there is no
+    terminal, so on Alpine only
+    `SuPassword` is of use. (h) **`su` is not chosen by itself** where sudo is
+    missing: how a host becomes root is declared.
+
+457. **A login shell is given only what all of them read alike** (2026-12-24). Review with the user. sshd
+    hands a command to the account's shell, which may be bash, zsh, fish, csh or tcsh. Scripts went as
+    one quoted word of several lines, which csh and tcsh cannot read: every connection failed, and the
+    message said that sudo was not installed. (a) **A short script of plain characters** goes as before,
+    `exec /bin/sh -c '…'`. **Any other goes as a `printf` format**, each line end, quote, backslash, `!`,
+    `%` and byte outside ASCII as `\ooo`, in words of at most 1000 characters, which `/bin/sh` puts
+    together: 4BSD's csh, Debian's `csh`, refuses long words. A script that does not fit so in one
+    request goes on standard input as before. (b) **Not every script on standard input**: it is read
+    a byte at a time, and on a terminal it cannot go there. On a terminal a script that fits only as one
+    quoted word is still sent as that. (c) **The same line is used for all**, as finding out the shell
+    takes a connection's round trip and a shell can be changed. (d) **`not installed` is said only where
+    the shell that looked for the program names it**; status 127 alone can come from anything.

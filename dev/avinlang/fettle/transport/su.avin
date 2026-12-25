@@ -1,0 +1,177 @@
+module dev.avinlang.fettle.transport
+
+// Becoming another user through `su`, which every Unix has, where neither sudo nor doas is installed.
+// It differs from them in what a caller must take care of. (a) It has no option to refuse rather than
+// ask: without a terminal it reads the password from its standard input, and some take more of it than
+// the one line (FreeBSD's). So its standard input is never the script's: it is the password's line, or
+// nothing, and the script's input goes beside it. (b) What it runs is read by the other user's login
+// shell, which may be csh, and which reads its start files first. (c) It prints its prompt on either
+// output. (d) How a command that a signal killed ended is lost, on FreeBSD as status 0. (e) It leaves
+// the search path, the umask and, in part, the user's name as the caller had them.
+import dev.avinlang.fettle.shell.{quote}
+
+// Where the programs of a system are, for root: sudo and doas set such a path of their own.
+private val rootPath: string = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// What the other user's login shell is given: a line every shell reads alike.
+private val suLine: string =
+  "exec /bin/sh -c 'eval \"${FETTLE_SU:?su passed no environment on}\"'"
+
+// The script that `su` starts, as `user`: takes its input from where it was put, prints `marker` and a
+// line end on both outputs, so that what came before is known to be su's and the login shell's, runs
+// the script in FETTLE_SCRIPT by a `/bin/sh` of its own and prints how it ended after the marker.
+private startedBySu(user: string, marker: string, byPipe: bool) -> string
+  val input =
+    if byPipe then ["exec <\"$FETTLE_IN\" || exit 125", "unset FETTLE_IN"]
+    else
+      [
+        s"(exec <&3) 2>/dev/null || { echo '$marker no input' >&2; exit 125; }",
+        "exec <&3 3<&-",
+      ]
+  (["unset fettle_s fettle_r", "fettle_s=$FETTLE_SCRIPT", "unset FETTLE_SU FETTLE_SCRIPT"]
+    ++ input
+    ++ [
+      "if [ \"${LC_ALL-}\" = C ]; then",
+      "  if [ -n \"${FETTLE_LC_ALL+set}\" ]; then LC_ALL=$FETTLE_LC_ALL; else unset LC_ALL; fi",
+      "fi",
+      "unset FETTLE_LC_ALL",
+      s"PATH=$rootPath",
+      s"USER=$user",
+      s"LOGNAME=$user",
+      "export PATH USER LOGNAME",
+      "umask 022",
+      s"echo $marker",
+      s"echo $marker >&2",
+      "/bin/sh -c \"$fettle_s\"",
+      "fettle_r=$?",
+      s"echo \"$marker ended $$fettle_r\" >&2",
+      "exit $fettle_r",
+    ]).mkString("\n")
+
+// The script that runs `script` as `user` through `su`, `marker` a word no script prints, or the reason
+// it cannot be written. With `password`, the first line of its standard input is the password; it is
+// held in a variable that is not exported and written to su by the shell itself, so it is in no
+// process's arguments or environment. The rest of the standard input is the script's, and su cannot
+// read it: it is on descriptor 3, which su and most login shells leave open. csh closes it, which the
+// started script says (`noInput`); with `byPipe` the input goes through a named pipe instead, in a
+// directory only the login user can enter, removed at the end.
+//
+// su speaks English (`LC_ALL=C`), so that what it says can be told apart; the script has the locale the
+// login has.
+suScript(
+    user: string,
+    script: string,
+    marker: string,
+    password: bool,
+    byPipe: bool,
+) -> Result[string, string]
+  val who = quote(user)?
+  val su = s"su $who -c ${quote(suLine)?}"
+  val secret =
+    if not password then []
+    else
+      [
+        "case $(command -v printf) in",
+        "  /*) echo 'the shell has no printf of its own to give su the password with' >&2; exit 125 ;;",
+        "esac",
+        "unset fettle_p",
+        "IFS= read -r fettle_p",
+      ]
+  val before = [
+    "exec 3<&0",
+    "unset FETTLE_LC_ALL",
+    "[ -z \"${LC_ALL+set}\" ] || { FETTLE_LC_ALL=$LC_ALL; export FETTLE_LC_ALL; }",
+    s"FETTLE_SU=${quote(startedBySu(who, marker, byPipe))?}",
+    s"FETTLE_SCRIPT=${quote(script)?}",
+    "LC_ALL=C",
+    "export FETTLE_SU FETTLE_SCRIPT LC_ALL",
+  ]
+  val fed = if password then s"printf '%s\\n' \"$$fettle_p\" | $su" else s"$su </dev/null"
+  val run =
+    if not byPipe then [if password then fed else s"exec $fed"]
+    else
+      [
+        "fettle_d=$(mktemp -d \"${TMPDIR:-/tmp}/fettle.XXXXXX\") || exit 125",
+        "FETTLE_IN=$fettle_d/in",
+        "export FETTLE_IN",
+        "mkfifo \"$FETTLE_IN\" || { rm -rf \"$fettle_d\"; exit 125; }",
+        "cat <&3 >\"$FETTLE_IN\" &",
+        "fettle_c=$!",
+        fed,
+        "fettle_r=$?",
+        "kill $fettle_c 2>/dev/null",
+        "rm -rf \"$fettle_d\"",
+        "exit $fettle_r",
+      ]
+  Ok((secret ++ before ++ run).mkString("\n"))
+
+// Whether the script `su` started found no input on descriptor 3, and so did not run.
+noInput(ran: Ran, marker: string) -> bool =
+  indexOfBytes(ran.stderr, s"$marker no input\n".utf8) >= 0
+
+// `bytes` after the first line end that follows `marker`, all of them where it is not there.
+private afterLine(bytes: Array[byte], marker: string) -> Array[byte]
+  val line = s"$marker\n".utf8
+  val at = indexOfBytes(bytes, line)
+  if at < 0 then bytes else bytes.slice(at + line.length, bytes.length)
+
+// What the script a `suScript` ran did, from what came of that: its own output and how it ended.
+// `None` where the script never started, so becoming the user failed. An error where it started and
+// nothing says how it ended: the shell that would have said it was killed, and `su` answers 0 for that
+// on some systems.
+suRan(ran: Ran, marker: string) -> Option[Result[Ran, string]]
+  if indexOfBytes(ran.stderr, s"$marker\n".utf8) < 0 then return None
+  val err = afterLine(ran.stderr, marker)
+  val out = afterLine(ran.stdout, marker)
+  val word = s"$marker ended ".utf8
+  val at = indexOfBytes(err, word)
+  val end = if at < 0 then -1 else indexOfBytes(err, "\n".utf8, at)
+  if end < 0
+    return Some(Err(s"the shell su started was killed before it could say how the script ended (su ${ran.endingText})"))
+  val code = string.fromUtf8Lossy(err.slice(at + word.length, end)).toIntOption.getOrElse(1)
+  Some(Ok(Ran(ExitCode(code), out, joined(err.slice(0, at), err.slice(end + 1, err.length)))))
+
+// Why `su` did not start the script, `gave` saying whether it was given a password: in the words of
+// util-linux's, busybox's and FreeBSD's su, in English. FreeBSD's says `Sorry` both to a user outside the
+// group that may use it, whom it asks nothing, and to a wrong password.
+suRefusalOf(ran: Ran, gave: bool) -> Refusal
+  val said = (ran.out + ran.err).toLower
+  val says = (words: Vector[string]) -> words.exists(w -> said.contains(w))
+  val asked = said.contains("password:")
+  if says(["from a terminal", "must be a tty", "must have a tty"]) then return NeedsTerminal
+  if says(["change your password", "account has expired"]) then return OtherRefusal
+  if says(["su: permission denied"]) or (says(["su: sorry"]) and not asked) then return NotPermitted
+  if says(["authentication failure", "incorrect password", "su: sorry"]) or (asked and not gave)
+    return if gave then WrongPassword else NeedsPassword
+  if notFound(ran, "su") then NotInstalled else OtherRefusal
+
+// What `su` said, without its prompt.
+suSaid(ran: Ran) -> string =
+  ran.err.split('\n').map(l -> l.trim.stripPrefix("Password:").trim).filter(l ->
+    l.nonEmpty).mkString("; ")
+
+// A script `su` keeps running: what its prompt and the login shell printed before the script's own
+// lines is not among them.
+class SuHolding(private val inner: Holding, private val marker: string): Holding
+  private var started = false
+  // The lines ahead of the marker.
+  private val ahead = Buffer[string]()
+
+  override line() -> Result[Option[string], TransportError]
+    while not started
+      inner.line()? match
+        Some(l) if l.endsWith(marker) -> started = true
+        Some(l) -> ahead += l
+        None -> return Ok(None)
+    inner.line()
+
+  // The script's own errors once it has started, and until then all that was said.
+  override errors -> string
+    val all = inner.errors
+    val at = all.indexOf(s"$marker\n")
+    if at < 0 then return (ahead.toVector :+ all).mkString("\n").trim
+    val own = all.slice(at + marker.byteLength + 1, all.byteLength)
+    val end = own.indexOf(s"$marker ended ")
+    if end < 0 then own else own.slice(0, end)
+
+  override close() -> unit = inner.close()
