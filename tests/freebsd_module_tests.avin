@@ -20,7 +20,7 @@ private kldLines(id: int, refs: int, place: string, file: string, modules: List[
     + modules.map(m -> s"\t\t  5 $m\n").mkString("")
 
 // The stub `kldstat`: `kldstat -v` alone, from the loaded files' lines in `kld/`.
-private val kldstatStub: string = raw"""
+private val kldstatStub: string = """
   #!/bin/sh
   [ "$*" = -v ] || exit 2
   echo 'Id Refs Address                Size Name'
@@ -28,7 +28,7 @@ private val kldstatStub: string = raw"""
   """
 
 // `kldload NAME`: `loads/NAME` names the file that has it, whose lines are in `klds/`.
-private val kldloadStub: string = raw"""
+private val kldloadStub: string = """
   #!/bin/sh
   echo "kldload $*" >>"$STUB/log"
   if [ -f "$STUB/inkernel/$1" ]; then echo "kldload: can't load $1: module already loaded or in kernel" >&2; exit 1; fi
@@ -38,7 +38,7 @@ private val kldloadStub: string = raw"""
   """
 
 // `kldunload FILE`, with or without its `.ko`; one named in `busy/` is in use.
-private val kldunloadStub: string = raw"""
+private val kldunloadStub: string = """
   #!/bin/sh
   echo "kldunload $*" >>"$STUB/log"
   f=${1%.ko}.ko
@@ -48,14 +48,14 @@ private val kldunloadStub: string = raw"""
   """
 
 // `kldxref -d FILE…`: each path, then what `xref/` has of that file.
-private val kldxrefStub: string = raw"""
+private val kldxrefStub: string = """
   #!/bin/sh
   [ "$1" = -d ] || exit 2
   shift
   for p in "$@"; do echo "$p"; cat "$STUB/xref/${p##*/}" 2>/dev/null; done; true
   """
 
-private val bsdSysctlStub: string = raw"""
+private val bsdSysctlStub: string = """
   #!/bin/sh
   [ "$1" = -n ] && [ -f "$STUB/sysctl/$2" ] || { echo "sysctl: unknown oid '$2'" >&2; exit 1; }
   cat "$STUB/sysctl/$2"
@@ -63,15 +63,15 @@ private val bsdSysctlStub: string = raw"""
 
 // `sysrc -s kld` on the value in the file `kld_list`, word by word as sysrc's own loops do it: a value
 // beginning with a space, a letter, a digit, `.` or `/` is a list of words.
-private val sysrcStub: string = raw"""
+private val sysrcStub: string = """
   #!/bin/sh
   [ "$1 $2" = '-s kld' ] || exit 2
   shift 2
   [ -f "$STUB/kld_list" ] || { echo "sysrc: unknown variable 'kld_list'" >&2; exit 1; }
   old=$(cat "$STUB/kld_list"); new=
-  if [ "$*" = '-n kld_list' ]; then printf '%s\n' "$old"; exit 0; fi
+  if [ "$*" = '-n kld_list' ]; then printf '%s\\n' "$old"; exit 0; fi
   echo "sysrc $*" >>"$STUB/log"
-  case "${1#*=}" in [\ a-zA-Z0-9./]*) ;; *) exit 3 ;; esac
+  case "${1#*=}" in [\\ a-zA-Z0-9./]*) ;; *) exit 3 ;; esac
   case "$1" in
     kld_list+=*)
       new=$old
@@ -81,7 +81,7 @@ private val sysrcStub: string = raw"""
     *) exit 2 ;;
   esac
   new=${new# }
-  printf '%s\n' "$new" >"$STUB/kld_list"
+  printf '%s\\n' "$new" >"$STUB/kld_list"
   echo "kld_list: $old -> $new"
   """
 
@@ -132,7 +132,11 @@ private bsdModuleHost(name: string) -> string
   for (f, m, i) in [("if_em", "pci/em", "em"), ("if_tap", "if_tuntap", "if_tap")]
     put(dir, s"boot/kernel/$f.ko", "")
     put(dir, s"inkernel/$f", "")
-    put(dir, s"xref/$f.ko", s"  depends on kernel.1500068 (1500068,1599999)\n  interface $i.1\n  module $m")
+    put(
+      dir,
+      s"xref/$f.ko",
+      s"  depends on kernel.1500068 (1500068,1599999)\n  interface $i.1\n  module $m",
+    )
   put(dir, "xref/if_re.ko", "  interface re.1\n  module pci/rtl")
   put(dir, "xref/kernel", "  interface em.1\n  interface if_tap.1\n  interface tcpmd5.1")
   put(dir, "boot/kernel/linker.hints", "\u0001re\u0002if_re.ko\u0001ipfw_nat")
@@ -263,7 +267,11 @@ bsdModuleLoader()
   val gone = kmod("zfs", bsdAbsent)
   assertEq(bsdNeeds(dir, zfs), "~ at boot")
   // As FreeBSD's own image writes it, with no quotes.
-  put(dir, "boot/loader.conf", "kern.geom.label.disk_ident.enable=0\nzfs_load=YES\nautoboot_delay=\"-1\"")
+  put(
+    dir,
+    "boot/loader.conf",
+    "kern.geom.label.disk_ident.enable=0\nzfs_load=YES\nautoboot_delay=\"-1\"",
+  )
   assertEq(bsdNeeds(dir, zfs), "=")
   val says = "the boot loader loads `zfs` at every start, as /T/boot/loader.conf says"
   assertEq(
@@ -274,7 +282,10 @@ bsdModuleLoader()
   val edit = (file: string) ->
     node("lineInFile", file, 1, [("line", StrV("zfs_load=YES")), ("present", BoolV(false))])
   assertEq(bsdNeeds(dir, gone, [edit(s"$dir/boot/loader.conf")]), "- unload")
-  assertEq(bsdNeeds(dir, gone, [edit("/etc/other.conf")]).startsWith("error: the boot loader"), true)
+  assertEq(
+    bsdNeeds(dir, gone, [edit("/etc/other.conf")]).startsWith("error: the boot loader"),
+    true,
+  )
   // The last line counts, over the files in the loader's order; a comment does not.
   put(dir, "boot/loader.conf.d/10-fs.conf", "zfs_load = \"NO\" # not here")
   assertEq(bsdNeeds(dir, gone), "- unload")
