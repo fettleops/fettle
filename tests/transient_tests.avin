@@ -222,6 +222,10 @@ pausesGiven()
   assertEq(automaticPause(node("package"), busy, 0, 0), Some(long(5000)))
   assertEq(automaticPause(node("package"), busy, 9, 299999), Some(long(15000)))
   assertEq(automaticPause(node("package"), busy, 9, 300000), None)
+  // A repair is made once, however long the locks before it were waited for.
+  val cut = net with {passing = Some(Passing("cut", repair = "true"))}
+  assertEq(automaticPause(node("package"), cut, 0, 300000), Some(long(0)))
+  assertEq(automaticPause(node("package"), cut, 1, 0), None)
   assertEq(automaticPause(node("command"), net, 0, 0), None)
   assertEq(automaticPause(node("myKind"), net, 0, 0), None)
   assertEq(automaticPause(node("service"), net, 0, 0), None)
@@ -231,6 +235,68 @@ pausesGiven()
     (repeatable(node("file")), repeatable(node("command")), repeatable(node("myKind"))),
     (true, false, false),
   )
+
+// A stub Debian host whose `apt-get install` fails each time with the next line of `says`, empty for a
+// try that succeeds. `dpkg --configure -a` logs that it ran. The repository holds nginx.
+private failingApt(name: string, says: Vector[string]) -> string
+  val dir = stubHost(name)
+  freshApt(dir)
+  put(dir, "repo/nginx", "1.0")
+  _ = fs.writeText(s"$dir/says", says.map(l -> l + "\n").mkString(""))
+  _ = shOut(s"mv ${sq(dir)}/bin/apt-get ${sq(dir)}/bin/apt-get.real")
+  _ = fs.writeText(
+    s"$dir/bin/apt-get",
+    "#!/bin/sh\nif [ \"$1\" = install ]; then\n  l=$(head -n 1 \"$STUB/says\"); tail -n +2 \"$STUB/says\" >\"$STUB/says.new\"; mv \"$STUB/says.new\" \"$STUB/says\"\n"
+      + "  if [ -n \"$l\" ]; then echo install >>\"$STUB/log\"; echo \"$l\" >&2; exit 100; fi\nfi\nexec \"$STUB/bin/apt-get.real\" \"$@\"\n",
+  )
+  _ = fs.writeText(s"$dir/bin/dpkg", "#!/bin/sh\necho repair >>\"$STUB/log\"\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  dir
+
+private val dpkgCut: string = "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem."
+
+private val aptLocked: string =
+  "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 7 (apt)"
+
+private val fileMissing: string = "E: Failed to fetch http://deb.debian.org/nginx_1.0_amd64.deb  404  Not Found [IP: 203.0.113.10 80]"
+
+// nginx installed on the host `dir` through `t`: how it ended, and the first word or two of what ran.
+private aptTries(dir: string, t: Transport) -> (Applied, string)
+  val e = Engine(t, testContext(), pendingIn(dir), stubProviders(dir), clock = FakeClock())
+  val a = e.apply(stubPlan(e, graphOf([node("package", "nginx", 1)]), "debian12"))
+  val ran = logOf(dir).lines.map(l ->
+    if l.startsWith("apt-get install") then "installed" else if l.startsWith("apt-get update") then "update" else l)
+  (a, ran.mkString(" "))
+
+@test("each cure has a count of its own: dpkg is repaired after a lost connection and after a lock's wait")
+curesApart()
+  val a = failingApt("cure-lost", [dpkgCut, ""])
+  val (one, ranOne) = aptTries(a, Lossy(a, "apt-get install", false))
+  assertEq((outcomesOf(one), ranOne), ("changed", "install repair installed"))
+  _ = fs.removeDirAll(a)
+  val b = failingApt("cure-lock", [aptLocked, aptLocked, dpkgCut, ""])
+  val (two, ranTwo) = aptTries(b, StubTransport(b))
+  assertEq((outcomesOf(two), ranTwo), ("changed", "install install install repair installed"))
+  assertEq(two.retried, 3)
+  _ = fs.removeDirAll(b)
+  val c = failingApt("cure-gone", [dpkgCut, fileMissing, ""])
+  val (three, ranThree) = aptTries(c, StubTransport(c))
+  assertEq((outcomesOf(three), ranThree), ("changed", "install repair install update installed"))
+  _ = fs.removeDirAll(c)
+
+@test("the same cause twice is not cured twice, and the tries told are all that were made")
+cureOnce()
+  val a = failingApt("cure-twice", [aptLocked, dpkgCut, dpkgCut, ""])
+  val (one, ranOne) = aptTries(a, StubTransport(a))
+  assertEq(failedAs(one, 0).reason, "a command failed (tried 3 times)")
+  assertEq(failedAs(one, 0).stderr, [dpkgCut])
+  assertEq(ranOne, "install install repair install")
+  _ = fs.removeDirAll(a)
+  val b = failingApt("gone-twice", [fileMissing, dpkgCut, fileMissing, ""])
+  val (two, ranTwo) = aptTries(b, StubTransport(b))
+  assert(failedAs(two, 0).reason.endsWith("refreshing the index did not help (tried 3 times)"))
+  assertEq(ranTwo, "install update install repair install")
+  _ = fs.removeDirAll(b)
 
 // A stub `curl` that answers its `$STUB/fails` first tries with the status 503 (404 where
 // `$STUB/gone` exists) and then writes `hi`.

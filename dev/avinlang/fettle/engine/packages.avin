@@ -229,30 +229,6 @@ private declaredStates(node: Node, ctx: Context) -> Vector[(string, string)]
     (name, state)
   )
 
-// The shell line, under `root` (empty on a real host), that prints `index-age=` for the file `f`.
-indexAgeLine(f: string) -> string =
-  "if [ -e \"" + f + "\" ]; then m=$(stat -c %Y \"" + f + "\" 2>/dev/null || stat -f %m \"" + f
-    + "\"); echo \"index-age=$(( $(date +%s) - m ))\"; fi\n"
-
-// The lines that print `index-age=` for apt's index on a host whose files are under `root`: the
-// age of the newest of the stamp apt's hook touches after a successful update (where a package
-// installs the hook), `lists/partial`, which every `apt-get update` touches, and `lists`. The
-// index files keep their servers' times, and `lists` changes only when an update adds or drops
-// one, so an update that found nothing new leaves both old.
-aptIndexAge(root: string) -> string =
-  "m=0\n"
-    + s"for f in $root/var/lib/apt/periodic/update-success-stamp $root/var/lib/apt/lists/partial $root/var/lib/apt/lists; do\n"
-    + "  if [ -e \"$f\" ]; then t=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\"); "
-    + "if [ \"$t\" -gt \"$m\" ]; then m=$t; fi; fi\n"
-    + "done\n"
-    + "if [ \"$m\" -gt 0 ]; then echo \"index-age=$(( $(date +%s) - m ))\"; fi\n"
-
-// The lines that print `index-age=` for apk's index on a host whose files are under `root`: the age
-// of its newest cached `APKINDEX`.
-apkIndexAge(root: string) -> string =
-  s"f=$$(ls -t $root/var/cache/apk/APKINDEX.*.tar.gz 2>/dev/null | head -n 1)\n" + "[ -n \"$f\" ] || f=/nonexistent\n"
-    + indexAgeLine("$f")
-
 // The probe of `words` (package names, as shell words) on an apt host whose files are under `root`.
 aptProbe(words: string, root: string) -> string =
   "export LC_ALL=C\n"
@@ -429,7 +405,7 @@ private onlyVersion(m: Manager, state: PackageState) -> string = state.candidate
 // What an error over a package missing from pacman's index adds: that no `package` refreshes it.
 private asOf(m: Manager, p: Probed) -> string =
   if m != Pacman then ""
-  else if p.get("index-age").isEmpty then "; it has no index, or lacks one of a repository: declare `upgrade \"full\"` before this, which fetches it"
+  else if p.get("index") == Some("missing") then "; it has no index, or lacks one of a repository: declare `upgrade \"full\"` before this, which fetches it"
   else
     "; only an `upgrade \"full\"` refreshes pacman's index: declare one before this if the package is new"
 
@@ -506,10 +482,6 @@ commandStep(m: Manager, line: string, wait: long, root: string = "") -> Step = m
   )
   Zypper -> Step(s"set -e\n$line || {\n$zypperDone}\n", Array.empty[byte](), line)
   _ -> lineStep(line)
-
-// The command that refreshes the index, for apt, apk and zypper.
-private refreshLine(m: Manager, wait: long) -> string =
-  managerCommand(m, if m == Zypper then "refresh" else "update", wait)
 
 // The line that installs `words`; `downgrade` lets apt, zypper and pkg go to an older exact version.
 // zypper installs no recommended package, as apt does not, and takes the licences of the packages
@@ -736,6 +708,24 @@ class PackageProvider(val root: string = ""): Provider
 
   override batches -> bool = true
 
+  override outdated(
+      node: Node,
+      printed: string,
+      ctx: Context,
+  ) -> Option[Result[Step, string]] =
+    managerOf(ctx).ok.flatMap(m -> outdatedIndex(m, node, printed, root))
+
+  // The version installed, where the refresh of an old index made it another than the plan named.
+  override notes(node: Node, found: Probed, ctx: Context) -> Vector[string]
+    val name = node.id.title
+    val m = managerOf(ctx) match
+      Ok(x) -> x
+      Err(_) -> return []
+    (ctx.pinned(s"planned:$name"), packageState(m, name, found).installed) match
+      (Some(p), Some(v)) if p != v and ctx.marked("index") ->
+        [s"installed $v, not the $p of the plan: the package index was refreshed first"]
+      _ -> []
+
   // One refresh of the index when something is installed or upgraded and the index is stale, or a
   // package to install is not in it and the repositories may have changed in this run, then one
   // removal, one installation and one upgrade, each of every package that needs it. Holds are
@@ -794,6 +784,13 @@ class PackageProvider(val root: string = ""): Provider
             installs += versioned(m, name, v)
             if state.installed.isDefined then downgrade = true
           None -> installs += name
+        // What the plan said it would install, which a try after a refresh does not replace.
+        val named = state.candidate.filter(c ->
+          not wanted.exists(v -> v != "latest") and state.installed != Some(c))
+        if ctx.pinned(s"planned:$name").isEmpty
+          named match
+            Some(c) -> ctx.pin(s"planned:$name", c)
+            None -> ()
         if refreshOf(node) < limit then limit = refreshOf(node)
     val out = Buffer[Step]()
     val installing = not installs.isEmpty or not upgrades.isEmpty
@@ -803,7 +800,7 @@ class PackageProvider(val root: string = ""): Provider
     if (installing
         and packageRefreshes(m)
         and (stale and not ctx.marked("index") or unlisted and repositoriesChanged(ctx)))
-      out += commandStep(m, refreshLine(m, wait), wait, root)
+      out += refreshStep(m, wait, root)
       ctx.mark("index")
     // apk's world takes the last word given for a package, so its releases come after an install.
     if m != Apk and not releases.isEmpty then out += holdStep(m, false, releases.toVector, wait)?
@@ -971,8 +968,9 @@ private val hashFunction: string = "hash() {\n"
 // pinned SHA-256 before anything is written, and kept as fetched in `<dir>/keyrings` (`.asc` when
 // ASCII-armored, `.gpg` otherwise).
 // Repositories next to each other in the order are written together, then the index is refreshed
-// once. `dir` is `/etc/apt` (a scratch directory in tests).
-class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
+// once. `dir` is `/etc/apt`, and `root` where the host's
+// files are (scratch directories in tests).
+class AptRepositoryProvider(val dir: string = "/etc/apt", val root: string = ""): Provider
   override steady(node: Node) -> bool = true
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
@@ -1051,7 +1049,7 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
       if delta.op != Remove then wrote = true
       if resourceTimeout(node) > timeout then timeout = resourceTimeout(node)
     if wrote
-      out += lineStep(refreshLine(Apt, lockWait(timeout)))
+      out += refreshStep(Apt, lockWait(timeout), root)
       ctx.mark("index")
     Ok(out.toVector)
 

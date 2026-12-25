@@ -1196,12 +1196,23 @@ class Engine(
             ExitCode(_) if step.okStatus != [0] ->
               s"${r.endingText}, which `okStatus = [${step.okStatus.mkString(", ")}]` does not accept"
             _ -> r.endingText
+          val printed = r.err + "\n" + r.out
+          val outdated = of.flatMap(n ->
+            providers(n.id.kind).flatMap(p -> p.outdated(n, printed, ctx)))
+          val (reason, passing) = (passingOf(printed), outdated) match
+            (Some(p), _) -> ("a command failed", Some(p))
+            (None, Some(Ok(s))) -> (
+              "a command failed",
+              Some(Passing(goneWhy, refresh = Some(Refresh(s.script, s.shown)))),
+            )
+            (None, Some(Err(why))) -> (why, None)
+            (None, None) -> ("a command failed", None)
           Some(Failure(
-            "a command failed",
+            reason,
             step.shown,
             ending,
             if step.withheld then hidden else lastLines(r.err, 20),
-            passing = passingOf(r.err + "\n" + r.out),
+            passing = passing,
           ))
         else if step.failText.nonEmpty and (r.out.contains(step.failText)
             or r.err.contains(step.failText))
@@ -1866,14 +1877,16 @@ class Engine(
     val began = clock.now()
     var attempt = 1
     var own = 0
+    val cures = Table[string, int]()
     while true
       val o = body()
       o match
         Failed(f) ->
-          automaticPause(node, f, own, clock.now() - began) match
+          automaticPause(node, f, cures.get(cureOf(f)).getOrElse(0), clock.now() - began) match
             Some(ms) ->
               tryAgain(Retry(node, a, attempt + own, 0, f, ms))
               own += 1
+              cures(cureOf(f)) = cures.get(cureOf(f)).getOrElse(0) + 1
               continue
             None -> ()
           if retriable(f) and attempt <= wanted
@@ -1886,15 +1899,23 @@ class Engine(
     Unchanged
 
   // Tells of the try `r`, waits its pause and runs what repairs the host before the next, if anything
-  // does; a repair that fails leaves the next try to say why.
+  // does; a repair that fails leaves the next try to say why. The marks of the run then
+  // say that the package index was refreshed.
   private tryAgain(r: Retry)
     retries += 1
     onRetry(r)
     clock.pause(r.delay)
     val repair = if r.attempts == 0 then r.failure.passing.map(p -> p.repair).getOrElse("") else ""
-    if repair.nonEmpty
-      val step = Step(s"set -e\n$repair\n", Array.empty[byte](), repair)
-      _ = timed(resourceTimeout(r.node), () -> run(step).map(f -> Failed(f)).getOrElse(Changed))
+    val refresh = r.failure.passing.flatMap(p -> p.refresh)
+    if refresh.isDefined then ctx.mark("index")
+    if repair.nonEmpty or refresh.isDefined
+      val step = refresh match
+        Some(r) -> Step(r.script, Array.empty[byte](), r.shown)
+        None -> Step(s"set -e\n$repair\n", Array.empty[byte](), repair)
+      _ = timed(
+        resourceTimeout(r.node),
+        () -> run(step, Some(r.node)).map(f -> Failed(f)).getOrElse(Changed),
+      )
 
   // What `body` answers, run for at most `ms` milliseconds; a failure past the time, or no answer in
   // it, is the timeout's failure naming the command at work.
@@ -2159,6 +2180,8 @@ class Engine(
     val wanted = group.map((k, _) -> retriesOf(g.nodes(k)).getOrElse(0)).max
     val began = clock.now()
     var own = 0
+    // The tries of `own` made for each cure (`cureOf`).
+    val cures = Table[string, int]()
     val delay = group.map((k, _) -> delayOf(g.nodes(k))).max
     val ended = Table[int, Outcome]()
     // The tries made at each resource's change.
@@ -2176,7 +2199,8 @@ class Engine(
           _ -> ()
       if failing.isEmpty then break
       // The try after this one is fettle's own where every failure passes, the longest pause first.
-      val pauses = failing.map((k, f) -> automaticPause(g.nodes(k), f, own, clock.now() - began))
+      val pauses = failing.map((k, f) ->
+        automaticPause(g.nodes(k), f, cures.get(cureOf(f)).getOrElse(0), clock.now() - began))
       val automatic = pauses.forall(p -> p.isDefined)
       val cut = failing.exists((_, f) -> f.lost)
       if not automatic and attempt > wanted and not cut then break
@@ -2197,16 +2221,24 @@ class Engine(
       val again = Buffer[(int, Delta)]()
       for (k, f) in failing
         probeOne(provider, g.nodes(k)) match
+          // The refreshed index says why by itself: it lacks the pinned version.
+          Err(e) if f.passing.exists(p -> p.refresh.isDefined) ->
+            ended(k) = Failed(f with {reason = e, passing = None})
           Err(e) -> ended(k) = Failed(Failure(s"it cannot be probed again: $e", "", "", []))
           Ok(d) if d.inSync -> ended(k) = settled(g, k, provider, d, triggers, fired)
           Ok(_) if not runsAgain -> ended(k) = Failed(f with {reason = lostUnknown})
           Ok(d) -> again += (k, d)
       left = again.toVector
-      if automatic then own += 1 else attempt += 1
+      if automatic
+        own += 1
+        for c in failing.map((_, f) -> cureOf(f)).toVector.distinct
+          cures(c) = cures.get(c).getOrElse(0) + 1
+      else attempt += 1
     group.map(
       (k, needed) -> ended(k) match
         Failed(f) ->
-          val why = explained(provider, g.nodes(k), needed, f)
+          val told = if f.passing.exists(p -> p.refresh.isDefined) then f with {reason = goneStill} else f
+          val why = explained(provider, g.nodes(k), needed, told)
           Failed(if tries(k) > 1 and retriable(f) then triedFailure(why, tries(k)) else why)
         o -> o
     )

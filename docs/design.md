@@ -1474,11 +1474,8 @@ user.
     `Context`. Review with the user.
 51. **The package index is refreshed at most once a run**, by the first step that installs or
     upgrades something when the index is older than the smallest `refresh` of those packages (one
-    hour by default) or of unknown age: `apt-get update` (age from the newest of
-    `/var/lib/apt/periodic/update-success-stamp`, which a hook some images install touches,
-    `/var/lib/apt/lists/partial`, which every update touches, and `/var/lib/apt/lists`; the index
-    files keep their servers' times, so an update that found nothing new changes no other file),
-    `apk update` (the newest `/var/cache/apk/APKINDEX.*`). dnf keeps its
+    hour by default) or of unknown age: `apt-get update`, `apk update` (how the age is read is
+    decision 436; what is done when the index is outdated all the same, 437). dnf keeps its
     metadata fresh itself, so it is never refreshed and `refresh` does nothing there. `latest` is the
     candidate in the host's index; a `latest` package that is current in an index older than
     `refresh` plans as a change (`2.8.4; refresh the index (older than 1h) for a newer version`), so
@@ -5419,10 +5416,9 @@ user.
     for a new repository (232). A host with no index, as a new image is, says so. (c) A `package`'s
     `refresh` is refused, as it could only be kept by a partial upgrade. (d) `version = "latest"` is the
     newest version in the index, which nothing but an `upgrade "full"` moves, so it is refused in a
-    program that declares none rather than be in sync for ever. (e) The index's age is that of the
-    directory `/var/lib/pacman/sync`, which every refresh writes to; the databases keep their servers'
-    times. A repository with no database yet makes the age unknown, so the next upgrade fetches it.
-    Review with the user.
+    program that declares none rather than be in sync for ever. (e) The index's age is that of
+    fettle's own last `-Syu` that succeeded (436). A repository with no database yet makes the age
+    unknown, so the next upgrade fetches it. Review with the user.
 
 332. **zypper's informational exit statuses: 102, 103 and 106 are success, 104, 105 and 107 failure**
     (2026-12-22). 102 (a reboot is suggested) and 103 (zypper itself was updated) follow work that is
@@ -6196,3 +6192,40 @@ stays out too, its `rescue` having run.
     left. (e) **The user copies the files, not root**, from a copy of the skeleton it may read, so a
     link in the home cannot lead root to write elsewhere. (f) **Not made good**: the subordinate ids
     (`/etc/subuid`), where the kill falls between the last two files the tool writes, before the home.
+
+436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
+    new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
+    and every install answered 404). (a) **What misled.** Tried on Debian 12 and 13 and Ubuntu 22.04,
+    24.04 and 26.04 (apt 2.4 to 3.2): the directory `/var/lib/apt/lists` changes when a file in it is
+    renamed or removed (cloud-init is thought to rename them when it sets a mirror; what touched the
+    directory on that host was not seen); `lists/partial` changes
+    at an `apt-get update` that reached no server, which also exits with 0; an unpacked image or a
+    rename gives the `InRelease` files a new change time; and their `Date:` is when the archive made
+    them, months ago for a stable release, so it proves no index old. (b) **apt**: the age is that of
+    `/var/lib/apt/periodic/update-success-stamp` alone. fettle's `apt-get update` is given a
+    `Post-Invoke-Success` hook that touches it, which apt runs only when a repository answered; it is
+    the file Ubuntu's own hook touches. (c) **zypper**: fettle's own probe wrote to
+    `/var/cache/zypp/raw`, so an index never grew old; the age is that of a stamp of fettle's,
+    `/var/cache/zypp/fettle-refreshed`. (d) **pacman**: `pacman -Fy` writes to `sync` and refreshes no
+    package index; the stamp is `/var/cache/pacman/fettle-refreshed`. (e) **apk** writes each
+    `APKINDEX` anew at a refresh that succeeds and never else, so the newest tells, now in
+    `/etc/apk/cache` too. (f) **Doubt refreshes**: no stamp, a stamp of the future, or no index (no
+    `*_Packages*`, as after `apt-get distclean` or `rm -rf /var/lib/apt/lists/*`) is of unknown age.
+    A host refreshed by hand with no hook of its own is therefore refreshed once more. Review with the
+    user.
+
+437. **An install or upgrade that fails because the archive no longer has a file its index lists is made
+    once more after a refresh** (2026-12-24). An index refreshed within the hour can still name a file
+    a new version has replaced. (a) **When**: the manager says that a package file is missing (a 404 or
+    410, `package mentioned in index not found`, a missing file of a local repository). A connection
+    that failed keeps its own tries (350), and an index file that is missing is a wrong repository.
+    (b) **What**: `apt-get update`, `apk update`, `zypper refresh`, `dnf clean expire-cache` (dnf then
+    fetches its metadata again) or `pkg update -f`, once for each change, then the resource is probed and
+    applied again. The progress says `the host's package index lists a file the archive no longer
+    has; refreshing the index`. It is done beside `retries` too, whose every try would fail alike. (c)
+    A note tells the version installed where it is not the one planned. (d) A pinned version that is
+    gone fails with `there is no version …`. (e) **pacman**: a `package` still never refreshes (331),
+    so it fails naming `upgrade "full"`, whose own second try is a whole `pacman -Syu`. (f) FreeBSD's
+    `pkg` has not been run. (g) **Each automatic cure has its own count**: the repair of dpkg (350) and
+    this refresh are each made once for a change, whatever it was tried again for before, where a lost
+    connection or a wait for a lock used to use up dpkg's repair. Review with the user.

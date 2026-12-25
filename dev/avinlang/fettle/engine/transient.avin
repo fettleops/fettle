@@ -8,9 +8,19 @@ import dev.avinlang.fettle.graph.{Node}
 import dev.avinlang.fettle.shell.{quote}
 
 // A failure that is likely to pass: why, in words for the report; whether it is another program
-// holding a lock, which is waited for longer; and the command that puts right what an interrupted
-// run left behind (empty for none), run before the next try.
-data Passing(why: string, lock: bool = false, repair: string = "")
+// holding a lock, which is waited for longer; the command that puts right what an interrupted run
+// left behind (empty for none), run before the next try; and the step that refreshes a package index
+// that lists what the archive no longer has (`Provider.outdated`), run once a change.
+data Passing(
+    why: string,
+    lock: bool = false,
+    repair: string = "",
+    refresh: Option[Refresh] = None,
+)
+
+// The step that refreshes a package index, which takes no input: its script, and the command as a
+// report shows it.
+data Refresh(script: string, shown: string)
 
 // The built-in kinds whose steps fetch something or take a lock of the system's, so that a failure
 // of theirs may pass. A `command` and a declared kind are never among them: what their programs do
@@ -136,19 +146,32 @@ private val networkPauses: Vector[long] = [2000, 8000, 30000]
 // How many times one change is made again because the connection was lost while it ran.
 private val lostTries: int = 3
 
+// What fettle does by itself about the failure `f`: each cure is counted apart (`automaticPause`), so
+// that none is used up by another before it.
+cureOf(f: Failure) -> string =
+  if f.lost then "connection"
+  else f.passing match
+    Some(p) if p.refresh.isDefined -> "index"
+    Some(p) if p.repair.nonEmpty -> "repair"
+    Some(p) if p.lock -> "lock"
+    _ -> "network"
+
 // How long is waited before the change of `node`, or an action on it, which failed with `f`, is made
 // again without the program asking for it, or `None` where it is not. `tries` is how many times it was
-// so far, and `spent` how long its tries have taken in all. A lock is waited for until half of the
-// resource's timeout is spent, as the package managers themselves are told to (`lockWait`). Where the
-// program gives `retries`, that decides alone, but for a lost connection.
+// made again so far for the same cure (`cureOf`), whatever else it was made again for, and `spent` how
+// long its tries have taken in all. A repair and a refresh of the package index are each made once. A
+// lock is waited for until half of the resource's timeout is spent, as the package managers themselves
+// are told to (`lockWait`). Where the program gives `retries`, that decides alone, but for a lost
+// connection and an outdated package index, with which every try would fail alike.
 automaticPause(node: Node, f: Failure, tries: int, spent: long) -> Option[long]
   if f.timedOut or f.stops then return None
   if f.lost then return if repeatable(node) and tries < lostTries then Some(0) else None
+  if f.passing.exists(p -> p.refresh.isDefined) then return if tries == 0 then Some(0) else None
   if node.field("retries").isDefined or not passingKinds.contains(node.id.kind) then return None
   f.passing match
+    Some(p) if p.repair.nonEmpty -> if tries == 0 then Some(0) else None
     Some(p) if p.lock -> if spent < lockWait(resourceTimeout(node)) * 1000 then Some((5000 * long(tries + 1)).min(15000))
     else None
-    Some(p) if p.repair.nonEmpty -> if tries == 0 then Some(0) else None
     Some(_) if tries < networkPauses.length -> Some(networkPauses(tries))
     _ -> None
 
