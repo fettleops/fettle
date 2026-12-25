@@ -1,0 +1,322 @@
+module dev.avinlang.fettle.engine
+
+// How a step runs on a host so that fettle always knows how it ended (decisions 426 to 428): apart from
+// what waits for it, in a cgroup of its own where it can have one, ended with everything it started when its
+// time is up, and with its exit code and output kept until fettle has them, whatever became of the
+// connection.
+
+import dev.avinlang.fettle.shell.{quote}
+import dev.avinlang.fettle.transport.{ExitCode, Ran}
+
+// The shell functions that end a step and all it started.
+//
+// `fettle_end <group> <pid> <mark>` ends the processes in the cgroup `<group>`; or, where that is empty,
+// the process `<pid>`, those it started, those they started, and every process with `FETTLE_STEP=<mark>`
+// in its environment, which a process keeps that left its parent. All are stopped first, so that none
+// starts another or goes on past a child of its that ended; then they are asked to end, and killed
+// five seconds later where they have not. It fails where one is still there twenty seconds after that.
+// `fettle_left` sets `r` to those there are now, never to 0, which `kill` takes for its own group; an ended process nobody has waited for is not one.
+//
+// `fettle_drop <group>` moves what is left in the cgroup to the one above it, where it would be had there
+// been no cgroup, and removes the cgroup.
+private val endingFunctions: string = raw"""
+  fettle_procs() {
+    if [ -r /proc/self/stat ]; then
+      for q in /proc/[0-9]*; do
+        l=; { IFS= read -r l <"$$q/stat"; } 2>/dev/null || continue
+        set -- $${l##*) }
+        [ "$$1" = Z ] || echo "$${q#/proc/} $$2"
+      done
+    else ps -A -o pid= -o ppid= -o stat= | while read -r q l t; do case $$t in Z*) ;; *) echo "$$q $$l" ;; esac; done; fi
+  }
+  fettle_left() {
+    r=
+    if [ -n "$$g" ]; then
+      r=$(find "$$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
+      return 0
+    fi
+    if [ -r /proc/self/stat ]; then
+      for q in $(grep -l "FETTLE_STEP=$$k" /proc/[0-9]*/environ 2>/dev/null); do
+        q=$${q#/proc/}; q=$${q%/environ}
+        case $$w in *" $$q "*) ;; *) w="$$w$$q " ;; esac
+      done
+    fi
+    l=$(fettle_procs); more=1
+    while [ -n "$$more" ]; do
+      more=; r=
+      while read -r c q; do
+        case $$w in *" $$c "*) r="$$r$$c "; continue ;; esac
+        case $$w in *" $$q "*) w="$$w$$c "; r="$$r$$c "; more=1 ;; esac
+      done <<EOF
+  $$l
+  EOF
+    done
+  }
+  fettle_nap() { sleep 0.2 2>/dev/null || sleep 1; }
+  fettle_end() (
+    g=$$1; k=$$3; w=" $$2 "; all=' '; more=1
+    while [ -n "$$more" ]; do
+      more=; fettle_left
+      for q in $$r; do
+        case $$all in *" $$q "*) continue ;; esac
+        all="$$all$$q "; more=1; kill -STOP "$$q"
+      done
+    done
+    kill -TERM $$all; kill -CONT $$all
+    n=0
+    while fettle_left; [ -n "$$r" ]; do
+      if [ "$$n" -ge 100 ]; then exit 1; fi
+      if [ "$$n" -ge 25 ]; then
+        if [ -n "$$g" ] && [ -e "$$g/cgroup.kill" ]; then echo 1 >"$$g/cgroup.kill"; else kill -9 $$r; fi
+      fi
+      fettle_nap; n=$((n + 1))
+    done
+  ) 2>/dev/null
+  fettle_drop() (
+    n=0
+    while ! rmdir "$$1" && [ "$$n" -lt 20 ]; do
+      r=$(cat "$$1/cgroup.procs") || exit 0
+      for q in $$r; do echo "$$q" >"$${1%/*}/cgroup.procs"; done
+      find "$$1" -mindepth 1 -depth -type d -exec rmdir {} \;
+      [ -n "$$r" ] || { fettle_nap; n=$((n + 3)); }
+      n=$((n + 1))
+    done
+  ) 2>/dev/null
+  """
+
+// The shell functions that run a step, whose script is the function `fettle_body`.
+//
+// `fettle_start` runs it and exits as it did. Its output goes to the connection and, for a step that handles
+// no secret, to `<step>.out` and `<step>.err` (`fettle_copy`), which go on taking it where the connection is
+// gone or the disk is full. `fettle_main` waits for it, writes how it ended in `<step>.code` (`fettle_note`), and
+// lets what it left behind go on. `fettle_watch` ends it when its time is up, whether or not fettle is
+// still there; its `sleep` is killed with -9, as a signal it could catch is lost where it has not begun yet. `fettle_group` makes the cgroup of the step below the one the login is in: with cgroup
+// v2, or in systemd's own hierarchy of v1, which any release may still boot with. Which it is, the host
+// says: v2 where /sys/fs/cgroup is one tree, else the line named `name=systemd`, whose number differs. It prints nothing where none can be made or entered.
+//
+// The step and what waits for it run as `( … )`, not as a function given redirections: for one of those a
+// shell keeps copies of what it redirects, and whoever has a copy of a pipe keeps the connection open.
+private val stepFunctions: string = raw"""
+  fettle_group() (
+    while IFS= read -r l; do
+      case $$l in
+        */../*|*/..) continue ;;
+        0::/*) [ -f /sys/fs/cgroup/cgroup.procs ] || continue; p=/sys/fs/cgroup$${l#0::} ;;
+        *:name=systemd:/*) p=/sys/fs/cgroup/systemd$${l#*:name=systemd:} ;;
+        *) continue ;;
+      esac
+      p=$${p%/}/fettle-$$1
+      mkdir "$$p" || exit 0
+      if ( echo 0 >"$$p/cgroup.procs" ); then printf %s "$$p"; else rmdir "$$p"; fi
+      exit 0
+    done </proc/self/cgroup
+  ) 2>/dev/null
+  fettle_copy() (
+    umask 077; trap '' PIPE HUP
+    if [ -n "$$fettle_secret" ]; then exec tee /dev/null; fi
+    exec tee "$$fettle_step.$$1"
+  ) 2>/dev/null 5>&-
+  fettle_note() { ( umask 077; printf '%s\n' "$$2" >"$$fettle_step.$$1.new" && mv -f "$$fettle_step.$$1.new" "$$fettle_step.$$1" ) 2>/dev/null; }
+  fettle_watch() {
+    trap 'kill -9 "$!"; exit' TERM; trap '' HUP
+    fettle_s=$(fettle_since "$$fettle_c")
+    sleep "$$fettle_time" &
+    wait "$!"
+    trap '' TERM
+    [ "$(fettle_since "$$fettle_c")" = "$$fettle_s" ] || exit 0
+    fettle_note over 1
+    fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"
+  }
+  fettle_main() {
+    fettle_h=; trap 'fettle_h=1' HUP
+    ( umask 077; : >"$$fettle_step" ) 2>/dev/null
+    fettle_m=
+    { read -r fettle_m fettle_h </proc/self/stat || {
+      sh -c 'echo "$$PPID"' >"$$fettle_step"; read -r fettle_m <"$$fettle_step"; }; } 2>/dev/null
+    fettle_g=; fettle_b=; fettle_k=
+    if [ -n "$$fettle_m" ]; then
+      fettle_b=$(fettle_since "$$fettle_m"); fettle_k=$$fettle_m-$$fettle_b
+      fettle_g=$(fettle_group "$$fettle_m")
+    fi
+    ( umask 077; { echo "$$fettle_m $$fettle_b$${fettle_time:+ $(($(date +%s) + fettle_time))}"
+      [ -z "$$fettle_g" ] || echo "group:$$fettle_g"
+      [ -z "$$fettle_keep" ] || echo keep; } >"$$fettle_step" ) 2>/dev/null
+    ( fettle_body ) <&3 3<&- 5>&- 6>&- 7>&- &
+    fettle_c=$!
+    { echo "child:$$fettle_c" >>"$$fettle_step"; } 2>/dev/null
+    fettle_w=
+    if [ -n "$$fettle_time" ] && [ -z "$$fettle_keep" ]; then
+      ( fettle_watch ) </dev/null >/dev/null 2>&1 3<&- 5>&- 6>&- 7>&- &
+      fettle_w=$!
+    fi
+    while :; do fettle_h=; wait "$$fettle_c"; fettle_r=$?; [ -n "$$fettle_h" ] || break; done
+    if [ -n "$$fettle_w" ]; then { kill "$$fettle_w"; wait "$$fettle_w"; } 2>/dev/null; fi
+    if [ -e "$$fettle_step.over" ]; then fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=over; fi
+    if [ -n "$$fettle_g" ]; then fettle_drop "$$fettle_g"; fi
+    fettle_note code "$$fettle_r $$fettle_id
+  $$fettle_what"
+    echo "$$fettle_r" >&5
+  }
+  fettle_start() {
+    rm -f "$$fettle_step" "$$fettle_step.code" "$$fettle_step.out" "$$fettle_step.err" "$$fettle_step.over" "$$fettle_step.id" 2>/dev/null
+    ( umask 077; echo "$$fettle_id" >"$$fettle_step.id" ) 2>/dev/null
+    exec 3<&0 6>&1 7>&2
+    fettle_r=$({ { ( fettle_main ) 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
+    case $$fettle_r in ''|*[!0-9]*) fettle_r=124 ;; esac
+    exit "$$fettle_r"
+  }
+  """
+
+// How a step is to be run: the step file (`stepFileBeside`), a shell word; a name of its own, without
+// spaces, by which its end is told from another's; how many bytes of input it is given (`takeInput`);
+// how many seconds it has before fettle gives it up; whether the scratch files it makes with `mktemp` are
+// noted, to be removed where it is cut off; whether it is left to go on past its time, as a package manager
+// is; whether it handles a secret, so that its output is written to no file; and the step as a report
+// shows it, for a later run (`earlierScript`).
+data Running(
+    file: string,
+    id: string,
+    input: int = 0,
+    left: Option[long] = None,
+    scratch: bool = false,
+    keep: bool = false,
+    withheld: bool = false,
+    shown: string = "",
+)
+
+// The kinds whose steps are a package manager's, which is not ended half way at its timeout: killed
+// while it unpacks or configures, it leaves packages half installed and its lock behind (decisions 350,
+// 352). It is left to finish, and ended only by an apply that has waited for it for as long as for the
+// lock.
+goesOnPastItsTime(kind: string) -> bool = kind == "package" or kind == "upgrade"
+
+// `script`, the script of a step, as it is run on a host (`r`). It exits as `script` does, or with 124
+// where it was ended when its time was up. Every process of the step is in its cgroup or has its mark,
+// the first process of all too.
+stepScript(r: Running, script: string) -> string
+  val shown = quote(r.shown.lines.mkString(" ")).getOrElse("''")
+  val flag = (b: bool) -> if b then "1" else ""
+  val noted = if not r.scratch then ""
+  else
+    "mktemp() { fettle_t=$(command mktemp \"$@\") || return; "
+      + "{ printf '%s\\n' \"$fettle_t\" >>\"$fettle_step\"; } 2>/dev/null || :; printf '%s\\n' \"$fettle_t\"; }\n"
+  s"fettle_input=${r.input}\nfettle_step=${r.file}\nfettle_id=${r.id}\n"
+    + s"fettle_time=${r.left.map(n -> n.toString).getOrElse("")}\nfettle_keep=${flag(r.keep)}\n"
+    + s"fettle_secret=${flag(r.withheld)}\nfettle_what=$shown\n"
+    + s"$runningFunction\n$endingFunctions\n$stepFunctions\n"
+    + "fettle_body() {\n"
+    + "if [ -n \"$fettle_g\" ]; then echo 0 >\"$fettle_g/cgroup.procs\"\n"
+    + "elif [ -n \"$fettle_k\" ]; then FETTLE_STEP=$fettle_k; export FETTLE_STEP; fi\n"
+    + s"$noted$script\n}\nfettle_start\n"
+
+// The shell functions that deal with the step the file `"$s"` names: `fettle_names` reads the file, and
+// `fettle_stop` ends the step, whose end is then recorded as past its time, and waits until it is.
+private val leftStepFunctions: string = raw"""
+  fettle_names() {
+    p=; b=; u=; g=; c=; keep=
+    { IFS=' ' read -r p b u || :
+      while IFS= read -r t; do
+        case $$t in
+          group:*/fettle-*) g=$${t#group:} ;;
+          child:*) c=$${t#child:} ;;
+          keep) keep=1 ;;
+        esac
+      done; } <"$$s"
+  }
+  fettle_stop() {
+    ( umask 077; echo 1 >"$$s.over" ) 2>/dev/null || :
+    fettle_end "$$g" "$$c" "$$p-$$b" || :
+    i=0
+    while [ "$$i" -lt 25 ] && fettle_running "$$s"; do fettle_nap; i=$((i + 1)); done
+  }
+  fettle_due() { [ -n "$$u" ] && [ "$(date +%s)" -ge "$$u" ]; }
+  """
+
+// All that is asked of a step on the host with `"$s"` its file: `runningFunction` and those above.
+val stepAskFunctions: string = s"$runningFunction\n$endingFunctions\n$leftStepFunctions"
+
+// The script that ends the step `file` names, given up at its timeout. It prints `ended` where the step was
+// ended for that, now or before, by the host itself; `left` where it cannot be; and nothing where the
+// step had ended by itself.
+endStepScript(file: string) -> string =
+  s"s=$file\n$stepAskFunctions\n" + raw"""
+    if fettle_running "$$s"; then
+      fettle_names
+      fettle_stop
+      if fettle_running "$$s"; then echo left; exit 0; fi
+    fi
+    r=; { read -r r i <"$$s.code"; } 2>/dev/null || :
+    if [ "$$r" = over ]; then echo ended; fi
+    """
+
+// The script that reads how the step `id` that `file` names ended, once the connection it ran over was
+// lost, waiting for it where it is still at work. Its first line is `ended` and the exit code, or `over`
+// for a step ended at its timeout, and then its output follows; `not begun`, where the host never ran it;
+// or `unknown`, where the host restarted or could not write it down.
+resultScript(file: string, id: string) -> string =
+  s"s=$file\nid=$id\n$stepAskFunctions\n" + raw"""
+    i=; { read -r i <"$$s.id"; } 2>/dev/null || :
+    if [ "$$i" != "$$id" ]; then
+      if [ -n "$$i" ]; then echo 'not begun'; else echo unknown; fi
+      exit 0
+    fi
+    while fettle_running "$$s"; do fettle_nap; done
+    r=; i=; { read -r r i <"$$s.code"; } 2>/dev/null || :
+    if [ "$$i" != "$$id" ]; then echo unknown; exit 0; fi
+    # What copies the output may be a moment behind.
+    fettle_nap
+    echo "ended $$r"
+    cat "$$s.out" 2>/dev/null
+    if [ -e "$$s.err" ]; then cat "$$s.err" >&2; fi
+    """
+
+// How a step whose connection was lost ended: with the exit code and output it had; ended at its
+// timeout; never begun; or nobody knows.
+data LostStep
+  LostEnded(ran: Ran)
+  LostOver
+  LostNotBegun
+  LostUnknown
+
+// What `resultScript` printed, read.
+readLost(r: Ran) -> LostStep
+  val nl = r.stdout.indexWhere(b -> b == byte(10))
+  if nl < 0 then return LostUnknown
+  string.fromUtf8Lossy(r.stdout.slice(0, nl)) match
+    "not begun" -> LostNotBegun
+    "ended over" -> LostOver
+    l if l.startsWith("ended ") -> l.stripPrefix("ended ").toIntOption match
+      Some(c) -> LostEnded(Ran(ExitCode(c), r.stdout.slice(nl + 1, r.stdout.length), r.stderr))
+      None -> LostUnknown
+    _ -> LostUnknown
+
+// The script that removes what is kept of the last step `file` names, once fettle knows how it ended. One
+// still at work is left alone.
+forgetStepScript(file: string) -> string =
+  s"s=$file\n$runningFunction\n"
+    + "fettle_running \"$s\" || rm -f \"$s\" \"$s.code\" \"$s.out\" \"$s.err\" \"$s.over\"\n"
+
+// The script that prints, for an apply that holds the lock, how the last step of an apply that was cut
+// off ended, and forgets it: the exit code or `over`, the step as a report shows it, and the last lines of
+// its error output. It prints nothing where no such step is known.
+earlierScript(file: string) -> string =
+  s"s=$file\n" + raw"""
+    r=; { read -r r i <"$$s.code"; } 2>/dev/null || exit 0
+    w=$(tail -n +2 "$$s.code")
+    if [ -n "$$w" ]; then
+      printf '%s\n%s\n' "$$r" "$$w"
+      tail -n 5 "$$s.err" 2>/dev/null
+    fi
+    rm -f "$$s.code" "$$s.out" "$$s.err"
+    """
+
+// What is told of what `earlierScript` printed, if it printed anything.
+earlierText(printed: string) -> Option[string]
+  val lines = printed.lines
+  if lines.length < 2 then return None
+  val how = lines(0) match
+    "0" -> "it went on to its end, and ended well"
+    "over" -> "it was ended at its timeout"
+    c -> s"it went on, and exited with status $c"
+  Some(s"an earlier apply was cut off while it ran `${lines(1)}`; $how"
+    + lines.drop(2).map(l -> s"\n    $l").mkString(""))

@@ -4,7 +4,7 @@ import avin.fs
 
 import dev.avinlang.fettle.engine.{
   Applied, Engine, Failed, Failure, Passing, automaticPause, builtinProvider, leftoverLines,
-  passingOf, repeatable, stepPrologue, takeInput
+  passingOf, repeatable, runningFunction, Running, stepScript, takeInput
 }
 
 import dev.avinlang.fettle.graph.{BoolV, Graph, IntV, Node, PathV, StrV}
@@ -36,6 +36,7 @@ class Lossy(
     if cuts < times and script.contains(at)
       cuts += 1
       down = true
+      asLocked(script)
       if ran then _ = inner.run(script, input)
       return Err(TransportError("the session broke"))
     inner.run(script, input)
@@ -86,13 +87,12 @@ lostAfter()
   val a = lossyApply(dir, graphOf([confAt(dir)]), t, clock, heard)
   assertEq(outcomesOf(a), "changed")
   assertEq(textAt(s"$dir/a.conf"), "hello\n")
-  assertEq((t.renewed, a.retried, a.reconnected), (1, 1, 1))
+  assertEq((t.renewed, a.retried, a.reconnected), (1, 0, 1))
   assertEq(
     heard.mkString(""),
-    "web1  retry   the connection was lost; connected again\n"
-      + "web1  retry   file /T/a.conf: the connection was lost while it ran; checking what it did\n",
+    "web1  retry   the connection was lost; connected again\n",
   )
-  assertEq(showApplied([a], 1).contains("changed 1, retried 1, reconnected 1"), true)
+  assertEq(showApplied([a], 1).contains("changed 1, reconnected 1"), true)
   _ = fs.removeDirAll(dir)
 
 @test("a file whose step never ran is written once connected again, however many tries that takes")
@@ -126,10 +126,31 @@ lostForGood()
   assertEq(t.renewed, 1)
   _ = fs.removeDirAll(dir)
 
-@test("a command cut off is never run again by itself, and the rest of the host goes on")
+@test("a command cut off is not run again: its exit code is read once connected again")
+lostCommandEnded()
+  val dir = pollHost("lost-ended")
+  val at = (script: string) -> graphOf([
+    command("c", [("run", shc(s"echo try >>${sq(dir)}/runs; $script")), ("always", BoolV(true))]),
+    confAt(dir),
+  ])
+  val lossy = () -> Lossy(dir, "echo try", true)
+  val a = lossyApply(dir, at("true"), lossy(), FakeClock(), Buffer[string]())
+  assertEq(outcomesOf(a), "changed changed")
+  val b = lossyApply(dir, at("echo why >&2; exit 7"), lossy(), FakeClock(), Buffer[string]())
+  assertEq(outcomesOf(b), "failed ok")
+  val f = failedAs(b, 0)
+  assertEq((f.reason, f.ending, f.stderr), ("a command failed", "exited with status 7", ["why"]))
+  assertEq(textAt(s"$dir/runs"), "try\ntry\n")
+  // One the host never got is sent again.
+  val c = lossyApply(dir, at("true"), Lossy(dir, "echo try", false), FakeClock(), Buffer[string]())
+  assertEq((outcomesOf(c), c.reconnected), ("changed ok", 1))
+  assertEq(textAt(s"$dir/runs"), "try\ntry\ntry\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a command nobody knows the end of is never run again by itself, and the rest of the host goes on")
 lostCommand()
   val dir = pollHost("lost-command")
-  val run = shc(s"echo try >>${sq(dir)}/runs")
+  val run = shc(s"echo try >>${sq(dir)}/runs; rm -f ${sq(dir)}/state/step.id")
   val g = graphOf([command("c", [("run", run), ("always", BoolV(true))]), confAt(dir)])
   val a = lossyApply(dir, g, Lossy(dir, "echo try", true), FakeClock(), Buffer[string]())
   assertEq(outcomesOf(a), "failed changed")
@@ -147,10 +168,10 @@ lostGuarded()
   assertEq(textAt(s"$dir/runs"), "try\n")
   _ = fs.removeDirAll(dir)
 
-@test("a command with `retries` is run again when it was cut off")
+@test("a command with `retries` is run again when nobody knows how it ended")
 lostWithRetries()
   val dir = pollHost("lost-retries")
-  val run = shc(s"echo try >>${sq(dir)}/runs")
+  val run = shc(s"echo try >>${sq(dir)}/runs; rm -f ${sq(dir)}/state/step.id")
   val g = graphOf([command("c", [("run", run), ("always", BoolV(true)), ("retries", IntV(1))])])
   val a = lossyApply(dir, g, Lossy(dir, "echo try", true), FakeClock(), Buffer[string]())
   assertEq(outcomesOf(a), "changed")
@@ -223,6 +244,10 @@ pausesGiven()
   assertEq(automaticPause(node("package"), busy, 0, 0), Some(long(5000)))
   assertEq(automaticPause(node("package"), busy, 9, 299999), Some(long(15000)))
   assertEq(automaticPause(node("package"), busy, 9, 300000), None)
+  // A repair is made once, however long the locks before it were waited for.
+  val cut = net with {passing = Some(Passing("cut", repair = "true"))}
+  assertEq(automaticPause(node("package"), cut, 0, 300000), Some(long(0)))
+  assertEq(automaticPause(node("package"), cut, 1, 0), None)
   assertEq(automaticPause(node("command"), net, 0, 0), None)
   assertEq(automaticPause(node("myKind"), net, 0, 0), None)
   assertEq(automaticPause(node("service"), net, 0, 0), None)
@@ -232,6 +257,68 @@ pausesGiven()
     (repeatable(node("file")), repeatable(node("command")), repeatable(node("myKind"))),
     (true, false, false),
   )
+
+// A stub Debian host whose `apt-get install` fails each time with the next line of `says`, empty for a
+// try that succeeds. `dpkg --configure -a` logs that it ran. The repository holds nginx.
+private failingApt(name: string, says: Vector[string]) -> string
+  val dir = stubHost(name)
+  freshApt(dir)
+  put(dir, "repo/nginx", "1.0")
+  _ = fs.writeText(s"$dir/says", says.map(l -> l + "\n").mkString(""))
+  _ = shOut(s"mv ${sq(dir)}/bin/apt-get ${sq(dir)}/bin/apt-get.real")
+  _ = fs.writeText(
+    s"$dir/bin/apt-get",
+    "#!/bin/sh\nif [ \"$1\" = install ]; then\n  l=$(head -n 1 \"$STUB/says\"); tail -n +2 \"$STUB/says\" >\"$STUB/says.new\"; mv \"$STUB/says.new\" \"$STUB/says\"\n"
+      + "  if [ -n \"$l\" ]; then echo install >>\"$STUB/log\"; echo \"$l\" >&2; exit 100; fi\nfi\nexec \"$STUB/bin/apt-get.real\" \"$@\"\n",
+  )
+  _ = fs.writeText(s"$dir/bin/dpkg", "#!/bin/sh\necho repair >>\"$STUB/log\"\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  dir
+
+private val dpkgCut: string = "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem."
+
+private val aptLocked: string =
+  "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 7 (apt)"
+
+private val fileMissing: string = "E: Failed to fetch http://deb.debian.org/nginx_1.0_amd64.deb  404  Not Found [IP: 203.0.113.10 80]"
+
+// nginx installed on the host `dir` through `t`: how it ended, and the first word or two of what ran.
+private aptTries(dir: string, t: Transport) -> (Applied, string)
+  val e = Engine(t, testContext(), pendingIn(dir), stubProviders(dir), clock = FakeClock())
+  val a = e.apply(stubPlan(e, graphOf([node("package", "nginx", 1)]), "debian12"))
+  val ran = logOf(dir).lines.map(l ->
+    if l.startsWith("apt-get install") then "installed" else if l.startsWith("apt-get update") then "update" else l)
+  (a, ran.mkString(" "))
+
+@test("each cure has a count of its own: dpkg is repaired after a lost connection and after a lock's wait")
+curesApart()
+  val a = failingApt("cure-lost", [dpkgCut, ""])
+  val (one, ranOne) = aptTries(a, Lossy(a, "apt-get install", false))
+  assertEq((outcomesOf(one), ranOne), ("changed", "install repair installed"))
+  _ = fs.removeDirAll(a)
+  val b = failingApt("cure-lock", [aptLocked, aptLocked, dpkgCut, ""])
+  val (two, ranTwo) = aptTries(b, StubTransport(b))
+  assertEq((outcomesOf(two), ranTwo), ("changed", "install install install repair installed"))
+  assertEq(two.retried, 3)
+  _ = fs.removeDirAll(b)
+  val c = failingApt("cure-gone", [dpkgCut, fileMissing, ""])
+  val (three, ranThree) = aptTries(c, StubTransport(c))
+  assertEq((outcomesOf(three), ranThree), ("changed", "install repair install update installed"))
+  _ = fs.removeDirAll(c)
+
+@test("the same cause twice is not cured twice, and the tries told are all that were made")
+cureOnce()
+  val a = failingApt("cure-twice", [aptLocked, dpkgCut, dpkgCut, ""])
+  val (one, ranOne) = aptTries(a, StubTransport(a))
+  assertEq(failedAs(one, 0).reason, "a command failed (tried 3 times)")
+  assertEq(failedAs(one, 0).stderr, [dpkgCut])
+  assertEq(ranOne, "install install repair install")
+  _ = fs.removeDirAll(a)
+  val b = failingApt("gone-twice", [fileMissing, dpkgCut, fileMissing, ""])
+  val (two, ranTwo) = aptTries(b, StubTransport(b))
+  assert(failedAs(two, 0).reason.endsWith("refreshing the index did not help (tried 3 times)"))
+  assertEq(ranTwo, "install update install repair install")
+  _ = fs.removeDirAll(b)
 
 // A stub `curl` that answers its `$STUB/fails` first tries with the status 503 (404 where
 // `$STUB/gone` exists) and then writes `hi`.
@@ -296,15 +383,18 @@ leftovers()
   val dir = pollHost("leftovers")
   val f = sq(s"$dir/step")
   // Killed with its staged file made, beside a file that only looks like one.
-  _ = shOut(stepPrologue(f, true, 0)
-    + s"t=$$(mktemp ${sq(dir)}/.fettle.XXXXXX)\nd=$$(mktemp -d ${sq(dir)}/.fettle.XXXXXX)\n"
-    + s"mktemp ${sq(dir)}/mine.XXXXXX\nkill -9 $$$$\n")
+  _ = shOut(stepScript(
+    Running(f, "a", scratch = true),
+    s"t=$$(mktemp ${sq(dir)}/.fettle.XXXXXX)\nd=$$(mktemp -d ${sq(dir)}/.fettle.XXXXXX)\n"
+      + s"mktemp ${sq(dir)}/mine.XXXXXX\nmktemp >${sq(dir)}/plain\nkill -9 $$fettle_m $$$$\n",
+  ))
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c '^.fettle'").trim, "2")
   _ = shOut("n=5\n" + leftoverLines(f, "echo busy", "exit 4"))
-  assertEq(shOut(s"ls -A ${sq(dir)} | grep -c -e '^.fettle' -e '^step'").trim, "0")
+  assertEq(shOut(s"ls -A ${sq(dir)} | grep -c -e '^.fettle' -e '^step' -e plain").trim, "2")
+  assertEq(shOut(s"ls -d $$(cat ${sq(dir)}/plain) 2>/dev/null"), "")
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c '^mine'").trim, "1")
   // One still at work is waited for, until the time is up.
-  _ = shOut(s"( exec sh -c ${sq(stepPrologue(f, true, 0) + "sleep 3")} ) >/dev/null 2>&1 &\nsleep 1")
+  _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", scratch = true), "sleep 3"))} ) >/dev/null 2>&1 &\nsleep 1")
   assertEq(shOut("n=0\n" + leftoverLines(f, "echo busy", "echo held; exit 4")), "busy\nheld\n")
   assertEq(
     shOut("n=9\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
@@ -312,36 +402,104 @@ leftovers()
   )
   _ = fs.removeDirAll(dir)
 
+@test("whether a step is at work: while its process runs, not once its end is recorded, nor without a step")
+stepAtWork()
+  val dir = pollHost("step-running")
+  val f = sq(s"$dir/step")
+  val asked = () -> shOut(s"$runningFunction\nif fettle_running $f; then echo yes; else echo no; fi").trim
+  assertEq(asked(), "no")
+  _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", left = Some(60)), "sleep 3"))} ) >/dev/null 2>&1 &\nsleep 1")
+  assertEq(asked(), "yes")
+  _ = fs.writeText(s"$dir/step.code", "0\n")
+  assertEq(asked(), "no")
+  _ = fs.remove(s"$dir/step.code")
+  _ = shOut("sleep 3")
+  assertEq(asked(), "no")
+  // A process of the same number that started at another time is another one.
+  assertEq(
+    shOut(s"$runningFunction\necho $$$$ 1 >$f\nif fettle_running $f; then echo yes; else echo no; fi").trim,
+    "no",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a step is known to be at work whatever the time zone and locale of the host or the login are by then")
+stepAtWorkInAnotherZone()
+  val dir = pollHost("step-zone")
+  val f = sq(s"$dir/step")
+  val under = (zone: string, locale: string) -> s"TZ=$zone LC_ALL=$locale\nexport TZ LC_ALL\n"
+  val step = under("America/New_York", "fr_FR.UTF-8") + stepScript(Running(f, "a"), "sleep 9")
+  _ = shOut(s"( exec sh -c ${sq(step)} ) >/dev/null 2>&1 &\nsleep 1")
+  for (zone, locale) in [
+    ("America/New_York", "fr_FR.UTF-8"),
+    ("Asia/Tokyo", "fr_FR.UTF-8"),
+    ("America/New_York", "C"),
+    ("Asia/Kolkata", "ja_JP.UTF-8"),
+    ("UTC0", "C"),
+  ]
+    assertEq(
+      (
+        zone,
+        locale,
+        shOut(under(zone, locale) + s"$runningFunction\nfettle_running $f && echo yes").trim,
+      ),
+      (zone, locale, "yes"),
+    )
+  // So the next apply waits for it, and runs nothing beside it.
+  assertEq(
+    shOut(under("Asia/Tokyo", "C")
+      + "n=20\n"
+      + leftoverLines(f, "echo busy", "echo held; exit 4")
+      + "\necho on"),
+    "busy\non\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+// FreeBSD 15's `ps` for one process: the lines it printed on a host in New York's time, with
+// `TZ=Asia/Tokyo` and in French, and the same instant in UTC.
+private val freeBsdPs: string = raw"""
+  ps() {
+    case "$$*" in *stat=*) echo Is; return ;; esac
+    case "$${TZ-}/$${LC_ALL-}" in
+      /) echo 'Thu Dec 24 21:13:32 2026' ;;
+      Asia/Tokyo/) echo 'Fri Dec 25 11:13:32 2026' ;;
+      /fr_FR.UTF-8) echo 'jeu. 24 déc. 21:13:32 2026' ;;
+      UTC0/C) echo 'Fri Dec 25 02:13:32 2026' ;;
+    esac
+  }
+  """
+
+@test("the start of a process on FreeBSD is one text in every time zone and locale")
+startOnFreeBsd()
+  // No system has a process of this number, so `/proc` is not read on Linux either.
+  val since = (setting: string) -> shOut(s"unset TZ LC_ALL\n$setting\n$freeBsdPs\n$runningFunction\nfettle_since 99999999")
+  for setting in ["", "TZ=Asia/Tokyo; export TZ", "LC_ALL=fr_FR.UTF-8; export LC_ALL"]
+    assertEq((setting, since(setting)), (setting, "Fri_Dec_25_02:13:32_2026"))
+
 // The processes running `sleep <seconds>` that `dir` started, `seconds` being the test's own.
 private asleep(seconds: string) -> int =
   shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
 
-@test("a step past its time is ended with all it started: at once by its own run, else after the wait")
+@test("a step past its time is ended with all it started, at once")
 leftoverPastItsTime()
   val dir = pollHost("leftover-late")
   val f = sq(s"$dir/step")
   val begin = (
       left: long,
       seconds: string,
-  ) -> _ = shOut(s"( exec sh -c ${sq(stepPrologue(f, true, 0, Some(left)) + s"sleep $seconds & sh -c 'sleep $seconds; :'; wait")} ) >/dev/null 2>&1 &\nsleep 1")
-  // This run's own, given up: nobody waits.
-  begin(1, "4301")
+  ) -> _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", left = Some(left)), s"sleep $seconds & sh -c 'sleep $seconds; :'; wait"))} ) >/dev/null 2>&1 &\nsleep 1")
+  // This run's own, given up.
+  begin(2, "4301")
   assertEq(asleep("4301"), 2)
   assertEq(
-    shOut("sleep 1; n=60\nmine=1\n"
+    shOut("sleep 2; n=60\nmine=1\n"
       + leftoverLines(f, "echo busy", "echo held; exit 4")
       + "\necho on"),
     "on\n",
   )
   assertEq(asleep("4301"), 0)
-  // Another run's is waited for first.
+  // Another run's too, and the host ends one by itself.
   begin(1, "4302")
-  assertEq(
-    shOut("sleep 1; n=1\nmine=\n"
-      + leftoverLines(f, "echo busy", "echo held; exit 4")
-      + "\necho on"),
-    "busy\non\n",
-  )
+  _ = shOut("sleep 2")
   assertEq(asleep("4302"), 0)
   // One within its time is never ended, whoever left it.
   begin(60, "4303")
