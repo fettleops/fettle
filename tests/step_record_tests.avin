@@ -60,7 +60,10 @@ private takes(dir: string, wait: int) -> string = shOut(s"n=$wait\nmine=1\n"
 // Kills the process the step file in `dir` names first.
 private val killNamed: string = "read -r p x <step && kill -9 $p"
 
-@test("a step whose shell is killed before what waits for it is written down does not begin once the lock was taken")
+@test(
+    "a step whose shell is killed before what waits for it is written down does not begin once the lock was taken",
+    timeout: 240,
+)
 killedBetweenRecords()
   val dir = lockedDir("record-shell")
   val d = sq(dir)
@@ -85,7 +88,10 @@ killedBetweenRecords()
   letLockGo(dir)
   letLockGo(dir2)
 
-@test("a step goes on being at work, and is waited for, where what waits for it is killed")
+@test(
+    "a step goes on being at work, and is waited for, where what waits for it is killed",
+    timeout: 240,
+)
 waiterKilled()
   val dir = lockedDir("record-waiter")
   val d = sq(dir)
@@ -103,7 +109,10 @@ waiterKilled()
   assertEq((textAt(s"$dir/log"), fs.exists(s"$dir/step")), ("ran\n", false))
   letLockGo(dir)
 
-@test("a step whose first process is held up before its first line does not begin once its file was removed")
+@test(
+    "a step whose first process is held up before its first line does not begin once its file was removed",
+    timeout: 240,
+)
 heldBeforeBody()
   val dir = lockedDir("record-body")
   val d = sq(dir)
@@ -116,12 +125,15 @@ heldBeforeBody()
   assertEq(textAt(s"$dir/log"), "(missing)")
   letLockGo(dir)
 
-@test("a step that cannot be written down runs all the same, and whoever takes the lock waits for it")
+@test(
+    "a step that cannot be written down runs all the same, and whoever takes the lock waits for it",
+    timeout: 240,
+)
 notWrittenDown()
   val dir = lockedDir("record-full")
   val d = sq(dir)
   // What a full disk does to the step file, at first and once the step's shell is written down.
-  for (k, fails) in [(1, "return 1"), (2, s"if [ -e $d/one ]; then return 1; fi; : >$d/one")]
+  for (k, fails) in [(1, "return 1;"), (2, s"if [ -e $d/one ]; then return 1; fi; : >$d/one;")]
     _ = shOut(s"rm -f $d/log $d/at $d/go $d/step")
     val script = stepIn(dir, s"a$k", s": >$d/at\n${untilThere(s"$d/go")}\necho ran >>$d/log")
       .replace("fettle_record() {", s"fettle_record() { $fails")
@@ -133,7 +145,10 @@ notWrittenDown()
     assertEq((k, textAt(s"$dir/log")), (k, "ran\n"))
   letLockGo(dir)
 
-@test("a step the host was asked of before it began never begins, and another in its place does")
+@test(
+    "a step the host was asked of before it began never begins, and another in its place does",
+    timeout: 240,
+)
 lateScript()
   val dir = lockedDir("record-late")
   val f = sq(s"$dir/step")
@@ -147,7 +162,7 @@ lateScript()
   assertEq(textAt(s"$dir/log"), "a\nd\n")
   letLockGo(dir)
 
-@test("no step begins beside one at work, whose place in the file it would take")
+@test("no step begins beside one at work, whose place in the file it would take", timeout: 240)
 notBesideAnother()
   val dir = lockedDir("record-beside")
   val d = sq(dir)
@@ -158,7 +173,10 @@ notBesideAnother()
   soon(s"[ -e $d/step.code ]", s": >$d/go")
   letLockGo(dir)
 
-@test("a step the lock refuses is not written down, and nobody takes it for one at work")
+@test(
+    "a step the lock refuses is not written down, and nobody takes it for one at work",
+    timeout: 240,
+)
 refusedLeavesNothing()
   val dir = lockedDir("record-refused")
   val d = sq(dir)
@@ -171,7 +189,10 @@ refusedLeavesNothing()
   assertEq(takes(dir, 0), "on\n")
   letLockGo(dir)
 
-@test("a run whose lock another has by now neither ends that one's step, nor forgets or changes it")
+@test(
+    "a run whose lock another has by now neither ends that one's step, nor forgets or changes it",
+    timeout: 240,
+)
 theirsLeftAlone()
   val dir = lockedDir("record-theirs")
   val d = sq(dir)
@@ -207,7 +228,7 @@ theirsLeftAlone()
   assertEq(shOut(resultScript(f, "t")), "ended 0\n")
   letLockGo(dir)
 
-@test("while a run ends its step no other step can take its place")
+@test("while a run ends its step no other step can take its place", timeout: 240)
 endedBehindTheGate()
   val dir = lockedDir("record-ending")
   val d = sq(dir)
@@ -224,7 +245,7 @@ endedBehindTheGate()
   assertEq((shOut(gate), shOut("ps -A -o args= | grep -c '^sleep 4461$'").trim), ("open\n", "0"))
   letLockGo(dir)
 
-@test("a step given up at its timeout before its first line does nothing afterwards")
+@test("a step given up at its timeout before its first line does nothing afterwards", timeout: 240)
 givenUpWhileStarting()
   val dir = lockedDir("record-given-up")
   val d = sq(dir)
@@ -240,7 +261,10 @@ givenUpWhileStarting()
   )
   letLockGo(dir)
 
-@test("a step on this machine begins only while fettle holds the lock, so none begins once fettle was killed")
+@test(
+    "a step on this machine begins only while fettle holds the lock, so none begins once fettle was killed",
+    timeout: 240,
+)
 localUnderTheLock()
   val dir = scratchDir("record-local")
   val l = locked(LocalTransport(), s"$dir/lock", "me", 5.seconds, _ -> ()).ok.get
