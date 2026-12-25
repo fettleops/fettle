@@ -1,0 +1,375 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{Engine, KernelModuleProvider, Provider}
+
+import dev.avinlang.fettle.facts.{Facts}
+
+import dev.avinlang.fettle.graph.{BoolV, MapV, Node, StrV, Value}
+
+// `kernelModule` on FreeBSD (decision 468): its probe and its steps really run on a stub host whose
+// `kldstat`, `kldload`, `kldunload`, `kldxref`, `sysctl` and `sysrc` print what FreeBSD's do. The lines
+// of files are those FreeBSD 15.0 printed; those of the modules in them are as `kldstat -v` and
+// `kldxref -d` of 15.0 write them by their source.
+
+// One file as `kldstat -v` prints it, with the modules `modules` in it.
+private kldLines(id: int, refs: int, place: string, file: string, modules: List[string]) -> string =
+  s"${if id < 10 then " " else ""}$id    $refs $place $file (/boot/kernel/$file)\n"
+    + "\tContains modules:\n\t\t Id Name\n"
+    + modules.map(m -> s"\t\t  5 $m\n").mkString("")
+
+// The stub `kldstat`: `kldstat -v` alone, from the loaded files' lines in `kld/`.
+private val kldstatStub: string = raw"""
+  #!/bin/sh
+  [ "$*" = -v ] || exit 2
+  echo 'Id Refs Address                Size Name'
+  cat "$STUB"/kld/*
+  """
+
+// `kldload NAME`: `loads/NAME` names the file that has it, whose lines are in `klds/`.
+private val kldloadStub: string = raw"""
+  #!/bin/sh
+  echo "kldload $*" >>"$STUB/log"
+  if [ -f "$STUB/inkernel/$1" ]; then echo "kldload: can't load $1: module already loaded or in kernel" >&2; exit 1; fi
+  [ -f "$STUB/loads/$1" ] || { echo "kldload: can't load $1: No such file or directory" >&2; exit 1; }
+  f=$(cat "$STUB/loads/$1")
+  cp "$STUB/klds/$f" "$STUB/kld/$f"
+  """
+
+// `kldunload FILE`, with or without its `.ko`; one named in `busy/` is in use.
+private val kldunloadStub: string = raw"""
+  #!/bin/sh
+  echo "kldunload $*" >>"$STUB/log"
+  f=${1%.ko}.ko
+  [ -f "$STUB/kld/$f" ] || { echo "kldunload: can't find file $1" >&2; exit 1; }
+  if [ -f "$STUB/busy/$f" ]; then echo "kldunload: can't unload file: Device busy" >&2; exit 1; fi
+  rm "$STUB/kld/$f"
+  """
+
+// `kldxref -d FILE…`: each path, then what `xref/` has of that file.
+private val kldxrefStub: string = raw"""
+  #!/bin/sh
+  [ "$1" = -d ] || exit 2
+  shift
+  for p in "$@"; do echo "$p"; cat "$STUB/xref/${p##*/}" 2>/dev/null; done; true
+  """
+
+private val bsdSysctlStub: string = raw"""
+  #!/bin/sh
+  [ "$1" = -n ] && [ -f "$STUB/sysctl/$2" ] || { echo "sysctl: unknown oid '$2'" >&2; exit 1; }
+  cat "$STUB/sysctl/$2"
+  """
+
+// `sysrc -s kld` on the value in the file `kld_list`, word by word as sysrc's own loops do it: a value
+// beginning with a space, a letter, a digit, `.` or `/` is a list of words.
+private val sysrcStub: string = raw"""
+  #!/bin/sh
+  [ "$1 $2" = '-s kld' ] || exit 2
+  shift 2
+  [ -f "$STUB/kld_list" ] || { echo "sysrc: unknown variable 'kld_list'" >&2; exit 1; }
+  old=$(cat "$STUB/kld_list"); new=
+  if [ "$*" = '-n kld_list' ]; then printf '%s\n' "$old"; exit 0; fi
+  echo "sysrc $*" >>"$STUB/log"
+  case "${1#*=}" in [\ a-zA-Z0-9./]*) ;; *) exit 3 ;; esac
+  case "$1" in
+    kld_list+=*)
+      new=$old
+      for a in ${1#*=}; do case " $old " in *" $a "*) ;; *) new="$new $a" ;; esac; done ;;
+    kld_list-=*)
+      for b in $old; do case " ${1#*=} " in *" $b "*) ;; *) new="$new $b" ;; esac; done ;;
+    *) exit 2 ;;
+  esac
+  new=${new# }
+  printf '%s\n' "$new" >"$STUB/kld_list"
+  echo "kld_list: $old -> $new"
+  """
+
+// A FreeBSD host for modules. The kernel holds `ufs`, `pci/em` and `if_tuntap`; `zfs` and `ipfw`,
+// which `ipfw_nat` needs, are loaded; `ipfw_nat`, `if_re` (which offers `re`) and `nvidia-modeset` are
+// there to load.
+private bsdModuleHost(name: string) -> string
+  val dir = stubHost(name)
+  for d in ["kld", "klds", "loads", "inkernel", "busy", "xref"]
+    _ = fs.createDirAll(s"$dir/$d")
+  val stubs = [
+    ("kldstat", kldstatStub),
+    ("kldload", kldloadStub),
+    ("kldunload", kldunloadStub),
+    ("kldxref", kldxrefStub),
+    ("sysctl", bsdSysctlStub),
+    ("sysrc", sysrcStub),
+  ]
+  for (n, text) in stubs
+    _ = fs.writeText(s"$dir/bin/$n", text)
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  put(dir, "sysctl/kern.module_path", "/boot/kernel;/boot/modules;/boot/firmware")
+  put(dir, "sysctl/security.jail.jailed", "0")
+  put(dir, "sysctl/kern.securelevel", "-1")
+  put(dir, "kld_list", "")
+  // The kernel sorts first, as `kldstat` prints it.
+  _ = fs.writeText(
+    s"$dir/kld/0kernel",
+    kldLines(1, 31, "0xffffffff80200000  1f3c6d0", "kernel", ["ufs", "pci/em", "if_tuntap"]),
+  )
+  val files = [
+    ("zfs.ko", kldLines(2, 1, "0xffffffff82140000   5e4a20", "zfs.ko", ["zfs", "zfsctrl"])),
+    ("ipfw_nat.ko", kldLines(8, 1, "0xffffffff831f8000     42f0", "ipfw_nat.ko", ["ipfw_nat"])),
+    ("ipfw.ko", kldLines(10, 2, "0xffffffff8320b000    26570", "ipfw.ko", ["ipfw"])),
+    ("if_re.ko", kldLines(11, 1, "0xffffffff83240000    1a1b8", "if_re.ko", ["pci/rtl"])),
+    (
+      "nvidia-modeset.ko",
+      kldLines(12, 1, "0xffffffff83260000   1b2f80", "nvidia-modeset.ko", ["nvidia-modeset"]),
+    ),
+  ]
+  for (f, lines) in files
+    _ = fs.writeText(s"$dir/klds/$f", lines)
+    put(dir, s"boot/kernel/$f", "")
+    put(dir, s"loads/${f.slice(0, f.byteLength - 3)}", f)
+  put(dir, "loads/re", "if_re.ko")
+  _ = shOut(s"cp ${sq(dir)}/klds/zfs.ko ${sq(dir)}/klds/ipfw.ko ${sq(dir)}/kld/")
+  // Files whose modules the kernel holds already.
+  for (f, m, i) in [("if_em", "pci/em", "em"), ("if_tap", "if_tuntap", "if_tap")]
+    put(dir, s"boot/kernel/$f.ko", "")
+    put(dir, s"inkernel/$f", "")
+    put(dir, s"xref/$f.ko", s"  depends on kernel.1500068 (1500068,1599999)\n  interface $i.1\n  module $m")
+  put(dir, "xref/if_re.ko", "  interface re.1\n  module pci/rtl")
+  put(dir, "xref/kernel", "  interface em.1\n  interface if_tap.1\n  interface tcpmd5.1")
+  put(dir, "boot/kernel/linker.hints", "\u0001re\u0002if_re.ko\u0001ipfw_nat")
+  dir
+
+private bsdModuleFacts() -> Facts =
+  facts("debian12") with {os = "FreeBsd", distro = "Other", init = "BsdRc"}
+
+private bsdModuleEngine(dir: string) -> Engine = Engine(
+  StubTransport(dir),
+  testContext(),
+  pendingIn(dir),
+  k -> if k == "kernelModule" then Some(KernelModuleProvider(dir)) else stubProviders(dir)(k),
+)
+
+// The plan's lines for `nodes` on the stub host `dir`, without its heading.
+private bsdModulePlan(dir: string, nodes: Vector[Node]) -> string
+  val lines = bsdModuleEngine(dir).plan("web1", bsdModuleFacts(), graphOf(nodes)) match
+    Ok(p) -> planText(p, dir).lines
+    Err(m) -> fail(s"the plan failed: $m")
+  var end = 1
+  while end < lines.length and lines(end).nonEmpty
+    end += 1
+  lines.slice(1, end).map(l -> l.trim).mkString("\n")
+
+private bsdModuleApply(dir: string, nodes: Vector[Node]) -> string
+  val e = bsdModuleEngine(dir)
+  e.plan("web1", bsdModuleFacts(), graphOf(nodes)) match
+    Ok(p) -> outcomesOf(e.apply(p))
+    Err(m) -> fail(s"the plan failed: $m")
+
+// What the module `n` needs on the host `dir`, by the output of its own probe run there.
+private bsdNeeds(dir: string, n: Node, before: Vector[Node] = []) -> string
+  val ctx = contextOn("debian12", graphOf(before ++ [n]))
+  ctx.facts = Some(bsdModuleFacts())
+  for b in before
+    ctx.toApply += b.id
+  val p: Provider = KernelModuleProvider(dir)
+  val out = outOf(StubTransport(dir), probeText(p, n, ctx))
+  planned(deltaOf(p, n, stubbed(out), ctx)).replace(dir, "/T")
+
+private val bsdAbsent: List[(string, Value)] = [("present", BoolV(false))]
+private val bsdNow: List[(string, Value)] = [("persistent", BoolV(false))]
+
+@test("kernelModule on FreeBSD: loaded and kept in kld_list, then nothing to do, then taken out alone")
+bsdModuleApplies()
+  val dir = bsdModuleHost("bsd-kmod-apply")
+  put(dir, "kld_list", "linux64 /boot/modules/i915kms.ko ipfw_nat_extra")
+  val nodes: Vector[Node] = [kmod("ipfw_nat"), kmod("nvidia-modeset", bsdNow), kmod("ipfw")]
+  assertEq(
+    bsdModulePlan(dir, nodes),
+    "+ kernelModule ipfw_nat load\n+ kernelModule nvidia-modeset load\n~ kernelModule ipfw at boot",
+  )
+  assertEq(bsdModuleApply(dir, nodes), "changed changed changed")
+  assertEq(
+    logOf(dir),
+    "kldload ipfw_nat\nsysrc kld_list+= ipfw_nat\nkldload nvidia-modeset\nsysrc kld_list+= ipfw\n",
+  )
+  assertEq(
+    textAt(s"$dir/kld_list"),
+    "linux64 /boot/modules/i915kms.ko ipfw_nat_extra ipfw_nat ipfw\n",
+  )
+  assertEq(bsdNeeds(dir, nodes(0)), "=")
+  assertEq(bsdNeeds(dir, nodes(1)), "=")
+  assertEq(bsdNeeds(dir, nodes(2)), "=")
+  // Declared absent: unloaded, and its own entry alone taken out.
+  val gone: Vector[Node] = [kmod("ipfw_nat", bsdAbsent)]
+  assertEq(bsdModulePlan(dir, gone), "- kernelModule ipfw_nat unload, remove from kld_list")
+  assertEq(bsdModuleApply(dir, gone), "changed")
+  assertEq(textAt(s"$dir/kld_list"), "linux64 /boot/modules/i915kms.ko ipfw_nat_extra ipfw\n")
+  assertEq(bsdNeeds(dir, gone(0)), "=")
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: an entry of kld_list may be the file or its path, and all of them go")
+bsdModuleEntries()
+  val dir = bsdModuleHost("bsd-kmod-entries")
+  for entry in ["ipfw", "ipfw.ko", "/boot/kernel/ipfw.ko"]
+    put(dir, "kld_list", s"a $entry b")
+    assertEq((entry, bsdNeeds(dir, kmod("ipfw"))), (entry, "="))
+  // Neither loaded nor to be unloaded: only the entries are left to take out.
+  put(dir, "kld_list", "a ipfw_nat b /boot/kernel/ipfw_nat.ko")
+  val gone = kmod("ipfw_nat", bsdAbsent)
+  assertEq(bsdNeeds(dir, gone), "- remove from kld_list")
+  assertEq(bsdModuleApply(dir, [gone]), "changed")
+  assertEq(textAt(s"$dir/kld_list"), "a b\n")
+  // A name the list is not split by.
+  _ = fs.writeText(
+    s"$dir/kld/_x.ko",
+    kldLines(13, 1, "0xffffffff83280000     2000", "_x.ko", ["_x"]),
+  )
+  assertEq(bsdModuleApply(dir, [kmod("_x")]), "changed")
+  assertEq(textAt(s"$dir/kld_list"), "a b _x\n")
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: a module of the kernel's own is loaded, by whichever name it is asked for")
+bsdModuleBuiltin()
+  val dir = bsdModuleHost("bsd-kmod-builtin")
+  // By its module's name, its driver's, its file's and its interface's.
+  for n in ["ufs", "em", "if_em", "if_tap", "tcpmd5"]
+    assertEq((n, bsdNeeds(dir, kmod(n))), (n, "="))
+    assertEq(
+      bsdNeeds(dir, kmod(n, bsdAbsent)),
+      s"error: `$n` is built into the kernel, so it cannot be unloaded",
+    )
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: a module whose file has another name is loaded, seen and unloaded")
+bsdModuleOtherName()
+  val dir = bsdModuleHost("bsd-kmod-alias")
+  val re = kmod("re")
+  assertEq(bsdNeeds(dir, re), "+ load")
+  assertEq(bsdModuleApply(dir, [re]), "changed")
+  assertEq(bsdNeeds(dir, re), "=")
+  // Kept for the boot under the file's name, it is not added again.
+  put(dir, "kld_list", "if_re")
+  assertEq(bsdNeeds(dir, re), "=")
+  val gone = kmod("re", bsdAbsent)
+  assertEq(bsdNeeds(dir, gone), "- unload if_re.ko, remove from kld_list")
+  assertEq(bsdModuleApply(dir, [gone]), "changed")
+  assertEq(logOf(dir).contains("kldunload if_re.ko\n"), true)
+  assertEq((textAt(s"$dir/kld_list"), bsdNeeds(dir, gone)), ("\n", "="))
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: a module the boot loader loads needs no kld_list, and is not said to be gone")
+bsdModuleLoader()
+  val dir = bsdModuleHost("bsd-kmod-loader")
+  val zfs = kmod("zfs")
+  val gone = kmod("zfs", bsdAbsent)
+  assertEq(bsdNeeds(dir, zfs), "~ at boot")
+  // As FreeBSD's own image writes it, with no quotes.
+  put(dir, "boot/loader.conf", "kern.geom.label.disk_ident.enable=0\nzfs_load=YES\nautoboot_delay=\"-1\"")
+  assertEq(bsdNeeds(dir, zfs), "=")
+  val says = "the boot loader loads `zfs` at every start, as /T/boot/loader.conf says"
+  assertEq(
+    bsdNeeds(dir, gone),
+    s"error: $says, and a `kernelModule` does not change that file: take the module out of it before this",
+  )
+  // What edits that file before it is waited for; what edits another is not.
+  val edit = (file: string) ->
+    node("lineInFile", file, 1, [("line", StrV("zfs_load=YES")), ("present", BoolV(false))])
+  assertEq(bsdNeeds(dir, gone, [edit(s"$dir/boot/loader.conf")]), "- unload")
+  assertEq(bsdNeeds(dir, gone, [edit("/etc/other.conf")]).startsWith("error: the boot loader"), true)
+  // The last line counts, over the files in the loader's order; a comment does not.
+  put(dir, "boot/loader.conf.d/10-fs.conf", "zfs_load = \"NO\" # not here")
+  assertEq(bsdNeeds(dir, gone), "- unload")
+  put(dir, "boot/loader.conf.local", "zfs_load=\"yes\"")
+  assertEq(bsdNeeds(dir, gone).contains("as /T/boot/loader.conf.local says"), true)
+  put(dir, "boot/loader.conf.local", "#zfs_load=\"YES\"\nzfsx_load=\"YES\"")
+  assertEq(bsdNeeds(dir, zfs), "~ at boot")
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: a module that is not there cannot be planned, unless a package may bring it")
+bsdModuleMissing()
+  val dir = bsdModuleHost("bsd-kmod-missing")
+  val n = kmod("nosuchmod")
+  assertEq(
+    bsdNeeds(dir, n),
+    "error: this host has no module `nosuchmod` (no nosuchmod.ko where its kernel looks for modules, kern.module_path): if a package brings it, declare that before this",
+  )
+  assertEq(bsdNeeds(dir, n, [node("package", "drm-kmod", 1)]), "+ load (not on the host yet)")
+  assertEq(bsdNeeds(dir, kmod("nosuchmod", bsdAbsent)), "=")
+  // One the hints seem to have, that the kernel refuses, fails and is not kept.
+  put(dir, "boot/modules/linker.hints", "\u0001nosuchmod2")
+  assertEq(bsdModuleApply(dir, [kmod("nosuchmod2")]), "failed")
+  assertEq(textAt(s"$dir/kld_list"), "\n")
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: a module in use is not unloaded, and stays in kld_list")
+bsdModuleBusy()
+  val dir = bsdModuleHost("bsd-kmod-busy")
+  // Another module needs it: known when it is planned.
+  val ipfw = kmod("ipfw", bsdAbsent)
+  assertEq(
+    bsdNeeds(dir, ipfw),
+    "error: `ipfw` cannot be unloaded, as another loaded module needs it (kldstat counts 2 references)",
+  )
+  // Unless what needs it is unloaded first.
+  assertEq(bsdNeeds(dir, ipfw, [kmod("ipfw_nat", bsdAbsent)]), "- unload")
+  assertEq(bsdNeeds(dir, ipfw, [kmod("ipfw_nat")]).startsWith("error:"), true)
+  // Something else uses it: the kernel says so.
+  put(dir, "busy/zfs.ko", "")
+  put(dir, "kld_list", "zfs")
+  assertEq(bsdModuleApply(dir, [kmod("zfs", bsdAbsent)]), "failed")
+  assertEq(textAt(s"$dir/kld_list"), "zfs\n")
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: a jail loads and unloads nothing, and its rc.conf is not said to")
+bsdModuleJail()
+  val dir = bsdModuleHost("bsd-kmod-jail")
+  put(dir, "sysctl/security.jail.jailed", "1")
+  assertEq(
+    bsdNeeds(dir, kmod("ipfw_nat")),
+    "error: `ipfw_nat` is not loaded, and this host is a jail, which can load no module: load it on the jail's host",
+  )
+  assertEq(
+    bsdNeeds(dir, kmod("zfs")),
+    "error: this host is a jail, which loads no modules when it starts: declare `zfs` on the jail's host, and here with `persistent = false`, which asks only that it is loaded",
+  )
+  assertEq(bsdNeeds(dir, kmod("zfs", bsdNow)), "=")
+  assertEq(bsdNeeds(dir, kmod("ufs")), "=")
+  assertEq(
+    bsdNeeds(dir, kmod("zfs", bsdAbsent)),
+    "error: `zfs` is loaded, and this host is a jail, which can unload no module: unload it on the jail's host",
+  )
+  assertEq(bsdNeeds(dir, kmod("ipfw_nat", bsdAbsent)), "=")
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: a raised securelevel, no kldstat, and a kld_list that cannot be read")
+bsdModuleCannot()
+  val dir = bsdModuleHost("bsd-kmod-cannot")
+  put(dir, "sysctl/kern.securelevel", "1")
+  val sealed =
+    "this host's kernel loads and unloads no modules until it restarts (kern.securelevel is 1)"
+  assertEq(bsdNeeds(dir, kmod("ipfw_nat")), s"error: `ipfw_nat` is not loaded, and $sealed")
+  assertEq(bsdNeeds(dir, kmod("zfs", bsdAbsent)), s"error: `zfs` is loaded, and $sealed")
+  // What is loaded may still be kept for the boot.
+  assertEq(bsdNeeds(dir, kmod("zfs")), "~ at boot")
+  _ = fs.remove(s"$dir/kld_list")
+  assertEq(
+    bsdNeeds(dir, kmod("zfs")),
+    "error: what this host loads at boot cannot be told: `sysrc -s kld kld_list` fails on it",
+  )
+  assertEq(bsdNeeds(dir, kmod("zfs", bsdNow)), "=")
+  put(dir, "bin/kldstat", "#!/bin/sh\nexit 1")
+  assertEq(
+    bsdNeeds(dir, kmod("zfs")),
+    "error: this host has no working `kldstat`, so it loads no kernel modules fettle can see",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("kernelModule on FreeBSD: `params` cannot be planned, as its modules take none")
+bsdModuleParams()
+  val dir = bsdModuleHost("bsd-kmod-params")
+  val params: List[(string, Value)] = [("params", MapV([(StrV("max_loop"), StrV("64"))]))]
+  assertEq(
+    bsdNeeds(dir, kmod("ipfw_nat", params)),
+    "error: FreeBSD's modules take no options when they are loaded, so `params` (max_loop=64) cannot be given: a module's settings are `sysctl`s, or tunables it reads from /boot/loader.conf",
+  )
+  assertEq(bsdNeeds(dir, kmod("ipfw_nat", [("params", MapV([]))])), "+ load")
+  _ = fs.removeDirAll(dir)

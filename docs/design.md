@@ -670,7 +670,7 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `timezone` | the zone | `/etc/localtime` and Debian's `/etc/timezone` (236) |
 | `mount` | mount point | `src`, `fstype`, `options`, `dump`, `passno`, `mounted`, `present`; its `/etc/fstab` line and the mount (236) |
 | `locale` | the locale | `default`, `present`; made by `locale-gen` (Debian, Ubuntu) or a langpack (RHEL), and `LANG` (240) |
-| `kernelModule` | module name | `params`, `persistent`, `present`; loaded by `modprobe`, and at boot by `/etc/modules-load.d` and `/etc/modprobe.d` (300) |
+| `kernelModule` | module name | `params`, `persistent`, `present`; loaded by `modprobe`, and at boot by `/etc/modules-load.d` and `/etc/modprobe.d` (300); by `kldload` and `kld_list` on FreeBSD (468) |
 | `selinux` | mode | `policy`; `/etc/selinux/config` and `setenforce` (301) |
 | `seboolean` | boolean | `value`, `persistent`; `setsebool` (301) |
 | `sefcontext` | path expression | `type`, `restore`, `present`; `semanage fcontext`, then `restorecon -R` (301) |
@@ -812,7 +812,7 @@ Chosen from facts per host; a program can force one (`package "x"` with `provide
 | `debconf` | debconf (Debian, Ubuntu) | |
 | `service` | systemd, openrc | launchd |
 | `user`/`group` | shadow utils (`useradd`…), busybox (`adduser`) | macOS `dscl` |
-| `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC) | |
+| `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC); FreeBSD's `kldload` and `kld_list` (468) | |
 | `selinux`/`seboolean`/`sefcontext` | libselinux-utils, policycoreutils, `semanage` (RHEL family, Fedora) | |
 
 Adjacent `package` resources with no ordering edge between them install in one command. A provider's
@@ -6428,3 +6428,26 @@ stays out too, its `rescue` having run.
     dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
     in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
     `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+468. **`kernelModule` on FreeBSD is `kldload` now and `kld_list` at boot** (2026-12-25; extends 300).
+    Review with the user. (a) **Seen by `kldstat -v`**, which lists each loaded file with the modules
+    in it, the kernel's own first. The title is any name `kldload` takes: the file's (`if_em`) or the
+    interface's (`em`), whose module may be called something else again (`pci/em`). What `kldstat -v`
+    does not show under the title is looked up with `kldxref -d`, in the loaded files and in the
+    module's own, as `kldload` fails on a module the kernel has under another name; its `-n` would
+    call that a success, so it is not given. A module built into the kernel is loaded, needs no entry,
+    and cannot be unloaded. (b) **The boot** is one word in `kld_list`, added and taken out by
+    `sysrc -s kld`, which works word by word on the value rc's `kld` script reads, `/etc/rc.conf.d/kld`
+    included. An entry that names the file or its path counts, and goes with `present = false`; the
+    others stay. (c) **A module the boot loader loads** (`zfs_load` in `/boot/loader.conf`,
+    `loader.conf.d` or `loader.conf.local`) needs no entry. `present = false` on it cannot be planned
+    while that line is there, since it would be back after the next start and fettle does not edit
+    the loader's files here; a resource before it that edits the file, or a `command`, is waited for.
+    (d) **`params` cannot be planned**: `kldload` takes none. A module's settings are `sysctl`s or
+    loader tunables. (e) **A module the host does not have cannot be planned**, unless a `package`, a
+    `command`, an `archive` or a `file` before it may bring it; Linux says so when it is applied. (f)
+    **In a jail** nothing can be loaded or unloaded, and rc's `kld` does not run, so `kld_list` there
+    would promise what never happens: a loaded module is as declared only with `persistent = false`.
+    (g) A module another one needs cannot be unloaded, which `kldstat`'s references tell the plan; one
+    in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
+    above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
