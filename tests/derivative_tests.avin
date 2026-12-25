@@ -1,0 +1,287 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Apt, Context, DebconfProvider, Dnf, LocaleProvider, PackageProvider, RebootProvider,
+  RpmRepositoryProvider, Safe, UpgradeProvider, dnfProbe, dnfUpgradeProbe, localeFamilyFor,
+  rebootNeedProbe, repositoryHost
+}
+
+import dev.avinlang.fettle.eval.{evaluate}
+
+import dev.avinlang.fettle.facts.{
+  Facts, factsJson, factsScript, managedAs, parseFacts, readFacts, showFacts
+}
+
+import dev.avinlang.fettle.graph.{Node, StrV}
+import dev.avinlang.fettle.project.{checkProject}
+import dev.avinlang.fettle.shell.{Shell}
+import dev.avinlang.fettle.transport.{ExitCode}
+
+// Systems made from a distribution fettle knows (decisions 448 and 449): each is `Other` with its own
+// id to a program, and its packages, locales and reboots are those of the distribution it is made from.
+//
+// `tests/fixtures/os-release` holds the systems' own files: CloudLinux's as read from a host, the
+// others from the collection at github.com/chef/os_release.
+
+// The lines of `/proc/self/mounts` of a host with one writable file system.
+private val writableRoot: string = "/dev/sda1 / ext4 rw,relatime,errors=remount-ro 0 0\n"
+
+// The facts of a Linux host whose `/etc/os-release` is the fixture `name` and whose mounts are
+// `mounts`, as the facts script, run here, gathers them.
+private factsOn(name: string, mounts: string = writableRoot) -> Facts
+  val dir = scratchDir("derivative")
+  _ = fs.writeText(s"$dir/mounts", mounts)
+  _ = fs.writeText(s"$dir/uname", "#!/bin/sh\necho Linux web1 5.14.0-611.el9.x86_64 x86_64\n")
+  _ = fs.setPermissions(s"$dir/uname", 0o755)
+  val release = shOut("pwd").trim + s"/tests/fixtures/os-release/$name.txt"
+  val script =
+    factsScript.replace("/etc/os-release", release).replace("/proc/self/mounts", s"$dir/mounts")
+  val out = shOut(s"PATH=$dir:$$PATH\n$script")
+  _ = fs.removeDirAll(dir)
+  parseFacts(out) match
+    Ok(f) -> f
+    Err(e) -> fail(s"$name: $e")
+
+// A context holding the facts `f` and a graph of `n` alone.
+private contextOf(f: Facts, n: Node) -> Context
+  val c = testContext()
+  c.facts = Some(f)
+  c.graph = Some(graphOf([n]))
+  c
+
+// What the string expression `e` gives in a program on a host with the facts `f`.
+private inProgram(f: Facts, e: string) -> string
+  val main = s"role r()\n  file \"/a\"\n    content = $e\n\ngroup web\n  host web1 at \"203.0.113.10\"\n\napply web -> r()\n"
+  val p = projectOf([("main.fettle", main)])
+  val checked = checkProject(p).filter(d -> not d.warning)
+  if not checked.isEmpty then return checked.map(d -> s"${d.code} ${d.message}").mkString("\n")
+  val r = evaluate(p.files, "web1", f)
+  if not r.diagnostics.isEmpty then return r.diagnostics.map(d -> d.message).mkString("\n")
+  r.graph.nodes.head.field("content") match
+    Some(StrV(t)) -> t
+    _ -> "(no content)"
+
+@test("a system fettle does not know is `Other` with its own id, and like the closest it knows in ID_LIKE")
+derivativesKnown()
+  for (name, id, like) in [
+    ("cloudlinux9", "cloudlinux", "Rhel"),
+    ("oracle9", "ol", "Fedora"),
+    ("amazon2023", "amzn", "Fedora"),
+    ("linuxmint22", "linuxmint", "Ubuntu"),
+    ("pop22", "pop", "Ubuntu"),
+    ("raspbian11", "raspbian", "Debian"),
+    ("kali2026", "kali", "Debian"),
+    ("manjaro", "manjaro", "Arch"),
+    // `ID_LIKE="manjaro arch"`: a name fettle does not know before one it does.
+    ("manjaro-arm", "manjaro-arm", "Arch"),
+  ]
+    val f = factsOn(name)
+    assertEq((name, f.distro, f.version, f.like), (name, "Other", id, like))
+    assertEq((name, managedAs(f)), (name, Ok(like)))
+
+@test("ID_LIKE is not read for a system fettle knows, and one of names it does not know says nothing")
+likeOnlyWhereUnknown()
+  val of = (id: string, like: string) ->
+    val lines = debianWith([s"os-release.ID=$id", s"os-release.ID_LIKE=$like"])
+    val f = parseFacts(lines.map(l -> s"$l\n").mkString("")).ok.get
+    s"${f.distro} ${f.version} ${f.like}".trim
+  assertEq(of("ubuntu", "debian"), "Ubuntu 12")
+  assertEq(of("rocky", "\"rhel centos fedora\""), "Rhel 12")
+  assertEq(of("nixos", ""), "Other nixos")
+  assertEq(of("openwrt", "\"lede openwrt\""), "Other openwrt")
+  assertEq(of("x", "'RHEL  fedora'"), "Other x Rhel")
+  assertEq(of("sled", "\"suse\""), "Other sled Suse")
+  assertEq(of("postmarketos", "alpine"), "Other postmarketos Alpine")
+
+@test("a program tells a derivative by its own id, and never as the distribution it is made from")
+derivativeInProgram()
+  val cloud = factsOn("cloudlinux9")
+  assertEq(inProgram(cloud, "\"${host.distro}\""), "Other(\"cloudlinux\")")
+  assertEq(inProgram(cloud, "if host.distro is Rhel(_) then \"rhel\" else \"no\""), "no")
+  assertEq(
+    inProgram(cloud, "if host.distro is Other(\"cloudlinux\") then \"yes\" else \"no\""),
+    "yes",
+  )
+
+@test("the codename is Ubuntu's or Debian's on a system made from one that says which, else its own")
+derivativeCodenames()
+  assertEq(factsOn("linuxmint22").codename, Some("noble"))
+  assertEq(factsOn("pop22").codename, Some("jammy"))
+  assertEq(factsOn("raspbian11").codename, Some("bullseye"))
+  assertEq(factsOn("kali2026").codename, Some("kali-rolling"))
+  assertEq(factsOn("cloudlinux9").codename, None)
+  assertEq(inProgram(factsOn("linuxmint22"), "host.codename.orElse(\"-\")"), "noble")
+  val of = (lines: Vector[string]) ->
+    parseFacts(debianWith(lines).map(l -> s"$l\n").mkString("")).ok.get.codename
+  // Linux Mint's edition made from Debian.
+  assertEq(
+    of([
+      "os-release.ID=linuxmint",
+      "os-release.ID_LIKE=debian",
+      "os-release.VERSION_CODENAME=elsie",
+      "os-release.DEBIAN_CODENAME=bullseye",
+    ]),
+    Some("bullseye"),
+  )
+  assertEq(
+    of([
+      "os-release.ID=linuxmint",
+      "os-release.ID_LIKE=ubuntu",
+      "os-release.VERSION_CODENAME=una",
+      "os-release.UBUNTU_CODENAME=\"\"",
+    ]),
+    Some("una"),
+  )
+  // A system fettle knows is read by its own.
+  assertEq(
+    of([
+      "os-release.ID=debian",
+      "os-release.VERSION_CODENAME=bookworm",
+      "os-release.UBUNTU_CODENAME=jammy",
+    ]),
+    Some("bookworm"),
+  )
+
+@test("a package on CloudLinux is planned, installed by dnf, and in sync after")
+cloudLinuxPackage()
+  val dir = stubHost("cloudlinux")
+  _ = fs.writeText(s"$dir/repo/tree", "1.8.0-10.el9\n")
+  val g = graphOf([pkg("tree", 1)])
+  val e = stubEngine(dir, StubTransport(dir))
+  val p = stubPlan(e, g, "cloudlinux9")
+  assertEq(planText(p, dir).lines(1), " + package tree install 1.8.0-10.el9")
+  assertEq(outcomesOf(e.apply(p)), "changed")
+  assertEq(logOf(dir), "dnf install -y tree\n")
+  assertEq(stubPlan(stubEngine(dir, StubTransport(dir)), g, "cloudlinux9").hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test("packages, upgrades, reboots and repositories of a derivative are those of what it is made from")
+derivativeProviders()
+  val cloud = factsOn("cloudlinux9")
+  val mint = factsOn("linuxmint22")
+  val tree = pkg("tree", 1)
+  assertEq(
+    PackageProvider().probes(tree, contextOf(cloud, tree)),
+    Ok([Shell(dnfProbe([("tree", "present")]))]),
+  )
+  assertEq(
+    PackageProvider().probes(tree, contextOf(mint, tree)),
+    PackageProvider().probes(tree, contextOf(facts("ubuntu2404"), tree)),
+  )
+  val safe = node("upgrade", "safe", 1)
+  assertEq(
+    UpgradeProvider().probes(safe, contextOf(cloud, safe)),
+    UpgradeProvider().probes(safe, contextOf(facts("rocky93"), safe)),
+  )
+  assertEq(
+    UpgradeProvider().probes(safe, contextOf(factsOn("manjaro"), safe)).err.exists(e ->
+      e.startsWith("pacman has no upgrade that promises to remove nothing")),
+    true,
+  )
+  val reboot = node("reboot", "if needed", 1)
+  assertEq(
+    RebootProvider().probes(reboot, contextOf(cloud, reboot)).map(cs -> cs(1)),
+    Ok(Shell(rebootNeedProbe(Dnf, ""))),
+  )
+  assertEq(repositoryHost("aptRepository", Apt, contextOf(mint, tree)), Ok(()))
+  assertEq(repositoryHost("rpmRepository", Dnf, contextOf(cloud, tree)), Ok(()))
+  assertEq(
+    repositoryHost("aptRepository", Apt, contextOf(cloud, tree)).err,
+    Some("an aptRepository is for apt hosts (Debian and Ubuntu); this host's packages come from dnf, whose repositories are an rpmRepository"),
+  )
+
+@test("locales and debconf's answers of a derivative are those of what it is made from")
+derivativeLocalesAndAnswers()
+  val answer =
+    node("debconf", "tzdata/Areas", 1, [("type", StrV("select")), ("value", StrV("Etc"))])
+  assertEq(DebconfProvider().probes(answer, contextOf(factsOn("linuxmint22"), answer)).isOk, true)
+  assertEq(
+    DebconfProvider().probes(answer, contextOf(factsOn("cloudlinux9"), answer)).err,
+    Some("a `debconf` answer is for Debian and Ubuntu, whose packages ask their questions through debconf; this host is cloudlinux"),
+  )
+  val locale = node("locale", "en_CA.UTF-8", 1)
+  val probes = (f: Facts) -> LocaleProvider().probes(locale, contextOf(f, locale))
+  assertEq(probes(factsOn("cloudlinux9")), probes(facts("rocky93")))
+  assertEq(probes(factsOn("raspbian11")), probes(facts("debian12")))
+  assertEq(
+    probes(factsOn("manjaro")).err,
+    Some("locales on Arch are not supported yet (Debian, Ubuntu, the RHEL family and Alpine are)"),
+  )
+  assertEq(
+    localeFamilyFor("Other", "nixos").err,
+    Some("locales on nixos are not supported yet (Debian, Ubuntu, the RHEL family and Alpine are)"),
+  )
+
+@test("a system made from none fettle knows is refused by its own name")
+unknownRefused()
+  val f = Facts("Linux", "Other", "nixos", "Amd64", "Systemd", 1, 1, "h", "u", false)
+  val tree = pkg("tree", 1)
+  assertEq(
+    PackageProvider().probes(tree, contextOf(f, tree)).err,
+    Some("packages on nixos are not supported yet (apt, dnf, apk, pacman, zypper and FreeBSD's pkg are)"),
+  )
+  assertEq(
+    repositoryHost("rpmRepository", Dnf, contextOf(f, tree)).err,
+    Some("an rpmRepository is for dnf hosts (the RHEL family and Fedora), not nixos"),
+  )
+
+@test("a derivative whose /usr is mounted read-only has no package planned, and the message says why")
+sealedRefused()
+  val tree = pkg("tree", 1)
+  val planned = (f: Facts) -> PackageProvider().probes(tree, contextOf(f, tree)).map(_ -> "planned")
+  val why = (id: string) ->
+    Err(s"`/usr` is mounted read-only on this host ($id), so no package manager can change its system")
+  val root = "/dev/sda3 / btrfs ro,relatime,subvol=/@/.snapshots/1/snapshot 0 0\n"
+  val micro = factsOn("suse-microos", root)
+  assertEq((micro.like, micro.sealed), ("Suse", true))
+  assertEq(planned(micro), why("suse-microos"))
+  assertEq(planned(factsOn("steamos", root)), why("steamos"))
+  assertEq(RpmRepositoryProvider().probes(tree, contextOf(micro, tree)).isErr, true)
+  // `/usr` on a mount of its own, whichever way the root is.
+  val usr = "/dev/sda2 /usr ext4 ro,nodev 0 0\n"
+  assertEq(planned(factsOn("cloudlinux9", writableRoot + usr)), why("cloudlinux"))
+  assertEq(planned(factsOn("cloudlinux9", root + usr.replace("ro,", "rw,"))), Ok("planned"))
+  // Another file system that is read-only, or an option that only names `ro`, is nothing.
+  assertEq(
+    planned(factsOn("cloudlinux9", writableRoot + "/dev/sr0 /mnt iso9660 ro 0 0\n")),
+    Ok("planned"),
+  )
+  // Mounted twice, the later one is seen.
+  assertEq(planned(factsOn("cloudlinux9", root + writableRoot)), Ok("planned"))
+
+@test("facts of a derivative read back from their JSON, and are shown with what it is like")
+derivativeFactsWritten()
+  val f = factsOn("cloudlinux9")
+  assertEq(readFacts(factsJson(f)), Ok(f))
+  assertEq(showFacts(f).split('\n')(1), "distro           Other(cloudlinux), like Rhel")
+  val micro = factsOn("suse-microos", "/dev/sda3 / btrfs ro 0 0\n")
+  assertEq(readFacts(factsJson(micro)), Ok(micro))
+  assertEq(
+    showFacts(micro).split('\n')(1),
+    "distro           Other(suse-microos), like Suse, /usr read-only",
+  )
+  // Facts of a system fettle knows, or of one like none, are written as they were.
+  assertEq(factsJson(facts("rocky93")).contains("\"like\""), false)
+  assertEq(factsJson(facts("rocky93")).contains("\"sealed\""), false)
+  val json = factsJson(f)
+  for bad in ["Macos", "Other", "Rehl"]
+    assertEq(
+      readFacts(json.replace("\"like\": \"Rhel\"", s"\"like\": \"$bad\"")).err,
+      Some(s"the fact `like` is not a distribution another is made from: `$bad`"),
+    )
+  assertEq(
+    readFacts(factsJson(facts("debian12")).stripSuffix("}") + ", \"like\": \"Rhel\"}").isErr,
+    true,
+  )
+
+@test("a host of the RHEL family without dnf is said to lack it, not to lack the package")
+withoutDnf()
+  val dir = scratchDir("no-dnf")
+  _ = fs.writeText(s"$dir/rpm", "#!/bin/sh\nexit 1\n")
+  _ = fs.setPermissions(s"$dir/rpm", 0o755)
+  for script in [dnfProbe([("tree", "present")]), dnfUpgradeProbe(Safe)]
+    val r = local(s"PATH=$dir\n$script")
+    assertEq((r.ending, r.err.trim), (ExitCode(1), "dnf is not on this host"))
+  _ = fs.removeDirAll(dir)
