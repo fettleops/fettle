@@ -100,8 +100,9 @@ private val endingFunctions: string = raw"""
 // gate again and names itself in its place, and `fettle_own`, in the step's own first process, does so once
 // more before the first line of the step runs. Each goes on only while the file still names the one before it
 // (`fettle_mine`): that one may have been killed, and whoever takes the lock then removes the file, behind
-// the gate too. Where the file cannot be written, on a full disk say, the gate stays shut until the step has
-// ended (`$fettle_held`), so whoever takes the lock waits there.
+// the gate too. Nor does a step begin that was given up at its timeout meanwhile (`endStepScript`). Where the
+// file cannot be written, on a full disk say, the gate stays shut until the step has ended
+// (`$fettle_held`), so whoever takes the lock waits there.
 //
 // Under a fence `fettle_start` begins nothing beside a step that is at work, nor a step fettle was told had not
 // begun (`fettle_void`): its script may be late, and another is sent in its place.
@@ -153,6 +154,7 @@ private val stepFunctions: string = raw"""
   fettle_own() {
     if [ -z "$$fettle_held" ]; then
       fettle_mine "$$fettle_m $$fettle_b" || exit $lostStatus
+      [ ! -e "$$fettle_step.over" ] || exit 124
       $letGateGo
     fi
   }
@@ -289,19 +291,21 @@ val stepAskFunctions: string = s"$runningFunction\n$endingFunctions\n$leftStepFu
 
 // The script that ends the step `file` names, given up at its timeout. It prints `ended` where the step was
 // ended for that, now or before, by the host itself; `left` where it cannot be; and nothing where the
-// step had ended by itself, or `id`, its name, never began, which it then never does.
+// step had ended by itself, or `id`, its name, never began, which it then never does. The file may name a
+// step of another run by now, which is left alone: whose it is is asked, and the step ended, with the gate
+// shut, so that no other step takes its place in between.
 endStepScript(file: string, id: string) -> string =
   s"s=$file\nid=$id\n$gateFunctions\n$stepAskFunctions\n" + raw"""
     fettle_door
     if fettle_void "$$id"; then exit 0; fi
-    $letGateGo
-    if fettle_running "$$s"; then
+    i=; { read -r i <"$$s.id"; } 2>/dev/null || :
+    if [ "$$i" = "$$id" ] && fettle_running "$$s"; then
       fettle_names
       fettle_stop
       if fettle_running "$$s"; then echo left; exit 0; fi
     fi
-    r=; { read -r r i <"$$s.code"; } 2>/dev/null || :
-    if [ "$$r" = over ]; then echo ended; fi
+    r=; i=; { read -r r i <"$$s.code"; } 2>/dev/null || :
+    if [ "$$r $$i" = "over $$id" ]; then echo ended; fi
     """
 
 // The script that reads how the step `id` that `file` names ended, once the connection it ran over was
@@ -346,14 +350,16 @@ readLost(r: Ran) -> LostStep
     _ -> LostUnknown
 
 // The script that removes what is kept of the last step `file` names, once fettle knows how it ended. One
-// still at work is left alone.
+// still at work is left alone. It is run behind the lines of `fenceOpens`, whose gate stays shut until it
+// ends: what is kept may be of another run's step once the lock is another's.
 forgetStepScript(file: string) -> string =
   s"s=$file\n$runningFunction\n"
     + "fettle_running \"$s\" || rm -f \"$s\" \"$s.code\" \"$s.out\" \"$s.err\" \"$s.over\"\n"
 
-// The script that prints, for an apply that holds the lock, how the last step of an apply that was cut
-// off ended, and forgets it: the exit code or `over`, the step as a report shows it, and the last lines of
-// its error output. It prints nothing where no such step is known.
+// The script that prints, for an apply that holds the lock and behind its gate, as `forgetStepScript` is
+// run, how the last step of an apply that was cut off ended, and forgets it: the exit code or `over`, the
+// step as a report shows it, and the last lines of its error output. It prints nothing where no such step
+// is known.
 earlierScript(file: string) -> string =
   s"s=$file\n" + raw"""
     r=; { read -r r i <"$$s.code"; } 2>/dev/null || exit 0

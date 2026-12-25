@@ -663,6 +663,44 @@ refusedRestart()
   assertEq(e.restarting, false)
   _ = fs.removeDirAll(dir)
 
+// The connection `inner` to a host whose lock another run takes just before the first script that holds `at`.
+private class TakenAt(val inner: Restarting, val at: string): Transport
+  private var taken = false
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if not taken and script.contains(at)
+      taken = true
+      _ = fs.writeText(s"${inner.dir}/state/lock", "ctl2, pid 5\n1\n")
+    inner.run(script, input)
+
+  override close() -> Result[unit, TransportError] = inner.close()
+
+  override renewable -> bool = true
+
+  override renew() -> Result[unit, TransportError] = inner.renew()
+
+@test("neither the pending record is written nor the host restarted once another run has its lock")
+restartsUnderTheLock()
+  // The restart itself, the pending record, and nothing at all.
+  for (at, count, record) in [
+    ("exec systemctl reboot", 0, true),
+    ("cat >\"$f.new\"", 0, false),
+    ("no such text", 1, false),
+  ]
+    val dir = restartable("rb-lock")
+    lockHost(dir)
+    val e = Engine(
+      heldOver(dir, TakenAt(backAtOnce(dir), at), if count == 0 then "ctl2, pid 5" else "me"),
+      rootContext(),
+      pendingIn(dir),
+      rebootKinds(dir),
+      clock = FakeClock(),
+    )
+    val a = e.apply(planOf(e, grubGraph(dir)))
+    assertEq((at, restarts(dir), a.severed), (at, count, count == 0))
+    assertEq((at, fs.exists(pendingIn(dir))), (at, record))
+    _ = fs.removeDirAll(dir)
+
 @test("a host where something failed is not rebooted, and a triggered restart stays pending")
 notAfterFailure()
   val dir = restartable("rb-failed")

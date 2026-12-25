@@ -734,7 +734,7 @@ class Engine(
     commands += Shell(s"f=$f\nif [ -f \"$$f\" ]; then cat \"$$f\"; fi")
     // Under the lock, what an apply that was cut off left at work has ended by now.
     val earlierAt = if onEarlier.isEmpty then None else stepWord.toOption.map(w ->
-      commands += Shell(earlierScript(w))
+      commands += Shell(gate.0 + earlierScript(w))
       commands.length - 1
     )
     val slots = Buffer[Result[Vector[int], string]]()
@@ -1719,12 +1719,13 @@ class Engine(
         _ -> None
     )
 
-  // Has the host forget how the last step ended, once nothing more is asked of it.
+  // Has the host forget how the last step ended, once nothing more is asked of it. Where another run has
+  // the lock by now, what is kept there is its own, and stays.
   private forgetStep()
     if not stepped or severed or cutOff then return
     stepped = false
     stepWord.toOption.foreach(f ->
-      _ = transport.run(underGate(gate.0, forgetStepScript(f)), Array.empty[byte]()))
+      _ = transport.run(gate.0 + forgetStepScript(f), Array.empty[byte]()))
 
   // How many seconds the step at work has left until fettle gives it up, rounded up: at the end of its
   // resource's or action's time, or of the host's (`cutOffAt`) where that is sooner.
