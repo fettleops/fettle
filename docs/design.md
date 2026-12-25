@@ -6384,3 +6384,23 @@ stays out too, its `rescue` having run.
     something nearly no file there has. The note comes with each apply that replaces a file; a host with the
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
+
+460. **The integration tests run on a real host where no container can stand for it** (2026-12-24).
+    Review with the user. `FETTLE_SSH_TARGETS=<dir>` has `tests/integration/run.zsh` use the hosts of
+    the `ssh_config` in that directory and bring no container up. (a) **A host is a target by its
+    alias**, the one a test already names, so a test needs nothing new to run on either. (b) **What the
+    configuration does not name is skipped, saying so**, though the run is `required`: a target that is
+    named must answer, and no other is looked for, by DNS or otherwise. A pattern names nothing.
+    (c) **Nothing is removed but the run's own state directory**, whose name is the run's process and
+    time, and only on hosts named `fettle-…`: a configuration may hold others. (d) **The host must be one
+    that may be thrown away**, which the documentation says; nothing asks. (e) `prepare-freebsd.sh`
+    makes on a fresh host what a container's image holds. `fettlepw` has a password everyone knows, so
+    sshd is first told to take a key and nothing else from both accounts.
+
+461. **The FreeBSD tests take turns, and say what is wrong as well as what works** (2026-12-24). Review
+    with the user. (a) One lock on the controller lets one of them on the host at a time, since one
+    restarts it and pkg serves one at a time. (b) What fettle is known to do wrong there has a test of what
+    is right, marked `ignore` with the bug's number. (c) What it refuses has a test of the refusal and its
+    words, one for each kind, so that a kind which starts to work fails that test and no other. (d) A
+    fettle killed in a step is acted by ending its connections from the host and sending nothing more: to
+    the host it is the same.

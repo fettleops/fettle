@@ -4,7 +4,9 @@ module tests
 // targets up (`tests/integration/targets.zsh up`), which writes `ssh_config` in its state directory;
 // where that file is missing or a target does not answer, the test says it is skipped and passes, so
 // `avin test .` stays green on a machine without them. `tests/integration/run.zsh` brings the targets
-// up and runs only these with `FETTLE_INTEGRATION=required`, under which a skip is a failure.
+// up and runs only these with `FETTLE_INTEGRATION=required`, under which a skip is a failure. With
+// `FETTLE_SSH_TARGETS` it runs them on real hosts instead, and a target the hosts' configuration does
+// not name is skipped all the same.
 import avin.fs
 import avin.process
 import avin.regex.{Regex}
@@ -59,6 +61,22 @@ targetConfig() -> Option[ssh.SshConfig]
     return None
   ssh.SshConfig.read(targetsConfig).ok
 
+// Whether a `Host` line of the SSH configuration `config` names `alias` itself, not by a pattern.
+namesHost(config: string, alias: string) -> bool = config.lines.exists(l ->
+  val words = l.split(' ').flatMap(w -> w.split('\t')).filter(w -> w.nonEmpty)
+  words.length > 1 and words(0).toLower == "host" and words.drop(1).contains(alias))
+
+// Whether the tests run on real hosts, whose configuration is in the directory the variable names
+// (`tests/integration/run.zsh`), and not on the containers.
+onRealHosts() -> bool = process.env("FETTLE_SSH_TARGETS").exists(d -> d.nonEmpty)
+
+// Whether the targets' SSH configuration names `alias`. Where it does not, it says the test is
+// skipped, whatever `FETTLE_INTEGRATION` is: there is no such host, and none is looked for by that name.
+hostNamed(alias: string) -> bool
+  val named = namesHost(fs.readText(targetsConfig).getOrElse(""), alias)
+  if not named then println(s"skipped: no host is named $alias in $targetsConfig")
+  named
+
 // Says the test is skipped because of `why`, or fails it where `FETTLE_INTEGRATION` is `required`.
 private skipping(why: string)
   assert(process.env("FETTLE_INTEGRATION") != Some("required"), s"skipped: $why")
@@ -73,6 +91,7 @@ private skippedFor(alias: string, e: TransportError) -> unit
 // A transport to the target `alias` (`fettle-debian12`, `fettle-alpine3-pw`, …), or `None` where it
 // is not up.
 onTarget(alias: string, timeout: Option[Duration] = None) -> Option[SshTransport]
+  if onRealHosts() and not hostNamed(alias) then return None
   val config = targetConfig() match
     Some(c) -> c
     None -> return None
@@ -85,6 +104,7 @@ onTarget(alias: string, timeout: Option[Duration] = None) -> Option[SshTransport
 // The target `alias` with everything spelled out (address, port, user, key) and its known hosts in
 // `knownHosts`, to be used with an empty configuration; `None` where the targets are not up.
 direct(alias: string, knownHosts: string) -> Option[SshTarget]
+  if onRealHosts() and not hostNamed(alias) then return None
   val h = targetConfig().flatMap(c -> c.host(alias).ok) match
     Some(x) -> x
     None -> return None
@@ -236,7 +256,7 @@ codenameRocky() = codenameOn("fettle-rocky9", None)
 
 @test("ssh target: fettle facts <alias> --json through the targets' SSH configuration")
 factsCommandOverSsh()
-  if targetConfig().isEmpty then return
+  if targetConfig().isEmpty or (onRealHosts() and not hostNamed("fettle-debian12")) then return
   factsText(["fettle-debian12", "--ssh-config", targetsConfig, "--json"]) match
     Ok(text) -> assertEq(
       text.contains("\"distro\": \"Debian\"") or text.contains("\"distro\":\"Debian\""),
