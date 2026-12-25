@@ -102,8 +102,9 @@ run_args() {
   esac
 }
 
+# Put in place whole, as tests of another run may be reading it.
 write_config() {
-  ssh_config_block > $stdir/ssh_config
+  ssh_config_block > $stdir/ssh_config.$$ && mv -f $stdir/ssh_config.$$ $stdir/ssh_config
 }
 
 ssh_config_block() {

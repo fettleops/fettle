@@ -909,11 +909,14 @@ bounding a host's planning; what it prints is the same at any `--parallel` (deci
 
 ### 5.6 Become
 
-The login user is `connect.user`. `become = Sudo | SudoPassword(secret) | Doas | NoBecome` sets how a
-resource runs as another user, `root` by default; `as "postgres"` changes the user for a lexical block.
+The login user is `connect.user`. `become = Sudo | SudoPassword(secret) | Doas | Su |
+SuPassword(secret) | NoBecome` sets how a resource runs as another user, `root` by default;
+`as "postgres"` changes the user for a lexical block.
 `Sudo` runs `sudo -n` (no password, failing at once rather than hanging on a prompt);
 `SudoPassword` passes the secret on standard input with `sudo -S -p ''`, once `sudo -n` has been
-refused, and keeps it from the script whether sudo reads it or not (decision 392). A file's content
+refused, and keeps it from the script whether sudo reads it or not (decision 392). `Su` runs `su` with
+nothing to read, for a host that lets the login user be root without a password, and `SuPassword` gives
+it root's password (decision 456); they need nothing installed. A file's content
 reaches a root-owned path through the same channel (4.3), so no SFTP permission question arises.
 
 ### 5.7 Connection and authentication
@@ -1259,8 +1262,9 @@ user.
 9. **A duplicate declaration that runs as another user (`as`) conflicts**, as a field difference
    does. Review with the user.
 10. **The architecture fact's type is `Cpu`** (`Amd64`, `Arm64`), since `Arch` is already a variant
-    of `Distro`; `Init` is `Systemd | OpenRc | Launchd | BsdRc | NoInit`, `Os` is `Linux | Darwin | FreeBsd`,
-    and `Become` is `Sudo | SudoPassword(secret) | Doas | NoBecome`, so no variant is named `None`
+    of `Distro`; `Init` is `Systemd | OpenRc | Launchd | BsdRc | NoInit`, `Os` is `Linux | Darwin |
+    FreeBsd`, and `Become` is `Sudo | SudoPassword(secret) | Doas | Su | SuPassword(secret) |
+    NoBecome`, so no variant is named `None`
     beside the value `none`. Review with the user.
 11. **A computed `string` may stand where a `path` is wanted**; the checker checks literals (absolute)
     and evaluation checks computed values, normalising `//`, `.` and `..`. The other way, a `path`
@@ -1350,8 +1354,8 @@ user.
     cut-off run. Review with the user.
 29. **The transport** is `run(script, input bytes) -> Ran(ending, stdout bytes, stderr bytes)` and
     `close()`; a script that ran and failed is a `Ran`, and only not reaching the host is an error.
-    The script is run by `/bin/sh`, never the login shell, which may not be POSIX. Review with the
-    user.
+    The script is run by `/bin/sh`, never the login shell, which may not be POSIX; what the login
+    shell reads of it is 457's. Review with the user.
 30. **Distributions**: `rocky`, `almalinux` and `centos` are `Rhel` by major version; Alpine's
     version is its release branch (`3.20` from `3.20.3`); Ubuntu keeps `24.04`. A Debian or Ubuntu
     without `VERSION_ID` (testing, unstable) and a Linux without `os-release` are refused with a
@@ -6618,6 +6622,47 @@ stays out too, its `rescue` having run.
     of that number is `wheel`. An existing file keeps the owner and group it has. No other place in fettle
     names an owner or a group the program does not.
 
+456. **`su` is a way to become root: `Su`, and `SuPassword(secret)` with root's password**
+    (2026-12-24). Review with the user. A fresh FreeBSD has neither sudo nor doas, so fettle could not
+    install either. The names and the shape are sudo's. (a) **No terminal is needed.** `su` has no
+    option to refuse rather than ask, but without a terminal each of them reads the password from its
+    standard input: util-linux's (Debian, Ubuntu, the Enterprise Linuxes, Fedora, Leap, Arch) and
+    busybox's by running them, FreeBSD's by its source (`openpam_ttyconv`). (b) **`su` never has the
+    script's input.** FreeBSD's reads more than its line, and one that asks although `Su` was declared
+    would take a file's content for a password. So su's standard input is the password's line or
+    `/dev/null`, and the script's is on descriptor 3. A su that asks is at the end of its input and
+    refuses, so nothing hangs, and a password it does not ask for goes nowhere. (c) **Root's login
+    shell reads the command**, a fixed line (457); the script itself is in the environment, which `su`
+    passes on and only root and the user can read. csh closes descriptor 3: the script then has not
+    started, and the call is made again with its input through a named pipe in a private `mktemp -d`
+    directory, as are all later ones. (d) **A marker on both outputs** tells the script's from the
+    prompt, which busybox and FreeBSD print on standard output, and from what root's `.cshrc` prints.
+    (e) **The script's end is a line of its own**, taken out again: FreeBSD's `su` answers 0 for a command
+    that a signal killed. A script killed by signal 9 so ends with status 137, not as killed. Where the
+    line is missing, how the script ended is not known, and it is an error, not a result. (f) **What
+    sudo sets and su does not** is set: the search path (sbin and /usr/local too), umask 022, `USER` and
+    `LOGNAME`. The rest of the login's environment stays. (g) **su speaks English** (`LC_ALL=C`, the
+    script has the login's locale), so that its refusals are told apart: a password wanted, a wrong one
+    or a locked account, a user outside the group that may use it. FreeBSD says `Sorry` for the last two,
+    and asks only before the first of them. busybox's su refuses an empty root password where there is no
+    terminal, so on Alpine only
+    `SuPassword` is of use. (h) **`su` is not chosen by itself** where sudo is
+    missing: how a host becomes root is declared.
+
+457. **A login shell is given only what all of them read alike** (2026-12-24). Review with the user. sshd
+    hands a command to the account's shell, which may be bash, zsh, fish, csh or tcsh. Scripts went as
+    one quoted word of several lines, which csh and tcsh cannot read: every connection failed, and the
+    message said that sudo was not installed. (a) **A short script of plain characters** goes as before,
+    `exec /bin/sh -c '…'`. **Any other goes as a `printf` format**, each line end, quote, backslash, `!`,
+    `%` and byte outside ASCII as `\ooo`, in words of at most 1000 characters, which `/bin/sh` puts
+    together: 4BSD's csh, Debian's `csh`, refuses long words. A script that does not fit so in one
+    request goes on standard input as before. (b) **Not every script on standard input**: it is read
+    a byte at a time, and on a terminal it cannot go there. On a terminal a script that fits only as one
+    quoted word is still sent as that. (c) **The same line is used for all**, as finding out the shell
+    takes a connection's round trip and a shell can be changed. (d) **`not installed` is said only where
+    the shell that looked for the program names it**; status 127 alone can come from anything.
+
+
 458. **FreeBSD's init system is `BsdRc`** (found 2026-12-24 on FreeBSD 15.0, where `host.init` was
     `NoInit` and `service` said the host runs no init system; extends 31). Review with the user. The
     name has the shape of `OpenRc`, which is another rc, and says whose it is. (a) **It is there where
@@ -6693,6 +6738,28 @@ stays out too, its `rescue` having run.
     in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
     above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
 
+469. **A FreeBSD host's boot is the time its kernel gave `/dev`** (2026-12-25; extends 255). Review with
+    the user. (a) **Why not `kern.boottime`**: it is the clock less the time the host has been up, so it
+    moves by as much as the clock is set (`ntpd` at its start, `date`), though not while the clock is
+    slewed. A clock set by an hour would look like a restart, and a tolerance as wide as that would miss
+    real ones. FreeBSD has no id of a boot (`kern.boot_id` and `kern.bootsessionuuid` are
+    unknown names). (b) **What is read**: the change time of the directory `/dev`, `stat -f %Fc /dev`.
+    `devfs` is mounted before the clock is set; at the first look after that the kernel writes the
+    boot's time into the directory, to the microsecond, and nothing writes it again before the next
+    boot, neither a set clock nor `touch` nor a new device (sys/fs/devfs/devfs_vnops.c,
+    `devfs_getattr`, and sys/kern/vfs_mountroot.c, the same in 14, 15 and main). Two answers are one
+    boot when they are equal. (c) **Else** `kern.boottime` as `time:<seconds>`, ten seconds of which may
+    go: where `mount -p` shows no `devfs` at `/dev`, as a plain directory's time would outlive a
+    restart. (d) **The restart** is `shutdown -r now`: `reboot` on 14 and 15 kills every process
+    without running `/etc/rc.shutdown`, so a database would not be stopped by its own script. (e) **The
+    boot's services are waited for**, as systemd's are: sshd answers while `/etc/rc` still starts others.
+    The host is `starting` while a child of process 1 that leads its process group runs `/etc/rc
+    autoboot`; what rc leaves in the background, as the disk check that waits a minute, does not lead
+    it. (f) **Needed** is as an `upgrade` notes it: `freebsd-version -k` is not `uname -r`. A kernel
+    built anew under the same name (`-STABLE`, `-CURRENT`) is not told. (g) **Known limits**: a jail is
+    refused as a container without an init; mounting another `devfs` over `/dev` looks like a restart.
+    What a set clock does to the start of a step at work is told in 471.
+
 470. **A step is known to the host from the moment it was asked for until its end is written down**
     (2026-12-25; completes 352, 428 and 430). Review with the user. What may not happen is a step run a
     second time while the first is at work. So whatever is killed on the way, whoever takes the lock
@@ -6741,3 +6808,32 @@ stays out too, its `rescue` having run.
     forgotten only under the lock**, and so is an earlier apply's told of, which forgets it (428d). The check
     and the removal are one act, as for a step. Where another run has the lock nothing is removed: what is
     there is its own, or it sees to it.
+
+480. **`mount` on FreeBSD mounts first and writes `/etc/fstab` after it, and plans nothing that would stop
+    the host at its next start** (2026-12-25; extends 236). Review with the user. A line rc cannot
+    mount leaves a FreeBSD host in single-user mode, where no ssh reaches it, so this decides most of
+    what follows. (a) **What is mounted** is read from `mount`. `mount -p` prints the same but waits
+    for the figures of every file system, for ever when an NFS server is gone. (b) **The line is
+    FreeBSD's.** One without `rw`, `ro` or `rq` is an error there and is skipped, so `rw` is put before
+    the options where none is given (`ro` for `cd9660` and `udf`), and `defaults`, which FreeBSD does
+    not know, is dropped. The words of other systems (`ext4`, `vfat`, `bind`, `nofail`, `_netdev`) are
+    refused with FreeBSD's own name for them; translating them would hide from the program what the host
+    has. (c) **What is mounted is compared**, not only the line: the type, the source, and the options
+    `mount` shows (`ro`, `sync`, `noexec`, `nosuid`, `noatime`, `nosymfollow`), so a change made by hand
+    is seen. Other options are known to differ only when the line does. (d) **Changed options** go by
+    `mount -u` for `ufs` and `ext2fs`, for `msdosfs` and `nfs` when only the options of (c) change, and
+    for a `tmpfs` that was mounted with no more than a size. Everything else is unmounted and mounted
+    again; the plan says so, and says that it empties a tmpfs. `noauto`, `late`, `failok` and the quota
+    options are read from the line alone, and change nothing that is mounted. (e) **The order**: the
+    file system is mounted with the options of the new line, and only then is the line written. When the
+    new one cannot be mounted, what was there before is mounted again from the old line. One in use is
+    not forced: `umount` fails and the line stays. (f) **Refused at plan time**, as it would fail at
+    boot: a mount point or a `nullfs` source on a ZFS dataset or an NFS mount without `late`, as rc
+    mounts `/etc/fstab` before those; `passno` for a type with no `fsck_<type>`; a type the kernel has
+    neither loaded nor as a module, and a `mount_<type>` or `mountprog=` that is not there, unless a
+    resource before it may bring them. (g) **ZFS** mounts a dataset by its own properties. One it mounts
+    by itself can neither be unmounted, covered nor written in `/etc/fstab` by a `mount`, as the next
+    start would undo it; the message gives the `zfs set` that hands it over, and a `command` before the
+    `mount` is waited for. (h) **A jail** mounts nothing from its `/etc/fstab`, so a `mount` is
+    declared on its host. `kern.securelevel` above 0 forbids only a type whose module is not loaded.
+    (i) The root file system's options and line are managed; it is never unmounted.
