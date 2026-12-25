@@ -273,15 +273,21 @@ val needsRestartingStub: string = "#!/bin/sh\n"
 
 // `systemctl`, the system's units under `units/`, a user's (`systemctl --user`, through `runuser`)
 // under `user-units/`. `mask` keeps the enablement it hides in `<unit>.hidden`, which `unmask` puts
-// back. `<name>.alias` holds the unit `<name>` is another name of.
+// back. `<name>.alias` holds the unit `<name>` is another name of. A unit with `<unit>.loops` ends as
+// soon as it is started and waits for its next try; one with `<unit>.limit` is refused until
+// `reset-failed`; `<unit>.grows` is how many more times it is started again, one each time it is asked.
+// `<unit>.first` holds the states it is first seen in once it was started, a line for each look.
 val systemctlStub: string = "#!/bin/sh\n"
   + "U=\"$STUB/units\"; scope=\n"
+  + "runs() { if [ -f \"$U/$1.loops\" ]; then echo activating >\"$U/$1.active\"; echo auto-restart >\"$U/$1.sub\"; else echo active >\"$U/$1.active\"; echo running >\"$U/$1.sub\"; fi; [ ! -f \"$U/$1.first\" ] || cp \"$U/$1.first\" \"$U/$1.subs\"; }\n"
+  + "stops() { echo inactive >\"$U/$1.active\"; echo dead >\"$U/$1.sub\"; }\n"
+  + "limited() { [ -f \"$U/$1.limit\" ] && { echo \"Job for $1 failed because start of the service was attempted too often.\" >&2; exit 1; }; }\n"
   + "if [ \"$1\" = --user ]; then U=\"$STUB/user-units\"; scope='--user '; shift; fi\n"
   + "get() { cat \"$U/$1.$2\" 2>/dev/null; }\n"
   + "named() { case \"$1\" in *.*) echo \"$1\" ;; *) echo \"$1.service\" ;; esac; }\n"
   + "unit() { n=$(named \"$1\"); get \"$n\" alias || echo \"$n\"; }\n"
   + "cmd=$1\n"
-  + "case \"$cmd\" in show|is-enabled|is-active) ;; *) echo \"systemctl $scope$*\" >>\"$STUB/log\" ;; esac\n"
+  + "case \"$cmd\" in show|is-enabled|is-active|reset-failed) ;; *) echo \"systemctl $scope$*\" >>\"$STUB/log\" ;; esac\n"
   + "case \"$cmd\" in\n"
   + "  show)\n"
   + "    u=$(unit \"$5\")\n"
@@ -289,7 +295,15 @@ val systemctlStub: string = "#!/bin/sh\n"
   + "      Id) echo \"$u\" ;;\n"
   + "      LoadState) if [ -f \"$U/$u.load\" ]; then get \"$u\" load; else echo not-found; fi ;;\n"
   + "      NeedDaemonReload) if [ -f \"$U/$u.reload\" ]; then get \"$u\" reload; else echo no; fi ;;\n"
+  + "      SubState) if [ -s \"$U/$u.subs\" ]; then head -n 1 \"$U/$u.subs\"; w=$(tail -n +2 \"$U/$u.subs\"); printf '%s' \"$w\" >\"$U/$u.subs\"; else get \"$u\" sub; fi ;;\n"
+  + "      Type) get \"$u\" type ;;\n"
+  + "      Restart) get \"$u\" restart ;;\n"
+  + "      Result) get \"$u\" result ;;\n"
+  + "      NRestarts)\n"
+  + "        c=$(get \"$u\" count); c=${c:-0}; g=$(get \"$u\" grows); echo \"$c\"\n"
+  + "        if [ \"${g:-0}\" -gt 0 ]; then echo $((c + 1)) >\"$U/$u.count\"; echo $((g - 1)) >\"$U/$u.grows\"; fi ;;\n"
   + "    esac ;;\n"
+  + "  reset-failed) rm -f \"$U/$(unit \"$2\").limit\" ;;\n"
   + "  is-enabled)\n"
   + "    [ -f \"$U/$(named \"$2\").alias\" ] && { echo alias; exit 0; }\n"
   + "    u=$(unit \"$2\")\n"
@@ -302,13 +316,13 @@ val systemctlStub: string = "#!/bin/sh\n"
   + "    [ -f \"$U/$u.load\" ] || { echo \"Failed to $cmd unit: Unit file $u does not exist.\" >&2; exit 1; }\n"
   + "    case $(get \"$u\" enabled) in masked*) [ \"$cmd\" = enable ] && { echo \"Failed to enable unit: Unit file $u is masked.\" >&2; exit 1; } ;; *)\n"
   + "    if [ \"$cmd\" = enable ]; then echo enabled; else echo disabled; fi >\"$U/$u.enabled\" ;; esac\n"
-  + "    if [ -n \"$now\" ]; then if [ \"$cmd\" = enable ]; then echo active; else echo inactive; fi >\"$U/$u.active\"; fi ;;\n"
+  + "    if [ -n \"$now\" ]; then if [ \"$cmd\" = enable ]; then limited \"$u\"; runs \"$u\"; else stops \"$u\"; fi; fi ;;\n"
   + "  mask)\n"
   + "    now=; word=masked; while :; do case \"$2\" in --now) now=1; shift ;; --runtime) word=masked-runtime; shift ;; *) break ;; esac; done\n"
   + "    u=$(unit \"$2\")\n"
   + "    case $(get \"$u\" enabled) in masked*) ;; *) get \"$u\" enabled >\"$U/$u.hidden\" ;; esac\n"
   + "    echo \"$word\" >\"$U/$u.enabled\"; echo masked >\"$U/$u.load\"\n"
-  + "    [ -n \"$now\" ] && echo inactive >\"$U/$u.active\"; true ;;\n"
+  + "    [ -n \"$now\" ] && stops \"$u\"; true ;;\n"
   + "  unmask)\n"
   + "    rt=; if [ \"$2\" = --runtime ]; then rt=1; shift; fi\n"
   + "    u=$(unit \"$2\")\n"
@@ -320,9 +334,14 @@ val systemctlStub: string = "#!/bin/sh\n"
   + "  start|restart|reload)\n"
   + "    u=$(unit \"$2\"); [ -f \"$STUB/fail\" ] && { echo \"Job for $u failed.\" >&2; exit 1; }\n"
   + "    [ \"$(get \"$u\" load)\" = masked ] && { echo \"Failed to start $u: Unit $u is masked.\" >&2; exit 1; }\n"
-  + "    echo active >\"$U/$u.active\" ;;\n"
-  + "  stop) u=$(unit \"$2\"); echo inactive >\"$U/$u.active\" ;;\n"
+  + "    limited \"$u\"; runs \"$u\" ;;\n"
+  + "  stop) u=$(unit \"$2\"); stops \"$u\" ;;\n"
   + "esac\n"
+
+// `journalctl …`: the lines in `journal`, its arguments going to `journal-args`.
+val journalctlStub: string = "#!/bin/sh\n"
+  + "echo \"$*\" >>\"$STUB/journal-args\"\n"
+  + "cat \"$STUB/journal\" 2>/dev/null\n"
 
 // `id -u` is 0, the login being root, and `id -u <name>` the uid in `users/<name>`; `id -u` of a
 // name not there, and every other use, is this machine's `id`.
@@ -352,13 +371,19 @@ val rcUpdateStub: string = "#!/bin/sh\n"
   + "  del) echo \"rc-update $*\" >>\"$STUB/log\"; rm -f \"$STUB/runlevel/$2\"; echo \" * service $2 removed from runlevel $3\" ;;\n"
   + "esac\n"
 
+// A service in `crashed/` is started, by OpenRC's records, and its process is gone; one in `dies/`
+// crashes as soon as it is started.
 val rcServiceStub: string = "#!/bin/sh\n"
   + "if [ \"$1\" = --exists ]; then [ -f \"$STUB/initd/$2\" ]; exit; fi\n"
   + "[ \"$2\" = status ] || echo \"rc-service $*\" >>\"$STUB/log\"\n"
   + "case \"$2\" in\n"
-  + "  status) if [ -f \"$STUB/started/$1\" ]; then echo ' * status: started'; else echo ' * status: stopped'; exit 3; fi ;;\n"
-  + "  start|restart|reload) touch \"$STUB/started/$1\"; echo \" * Starting $1 ... [ ok ]\" ;;\n"
-  + "  stop) rm -f \"$STUB/started/$1\"; echo \" * Stopping $1 ... [ ok ]\" ;;\n"
+  + "  status) if [ -f \"$STUB/crashed/$1\" ]; then echo ' * status: crashed'; exit 32; fi; if [ -f \"$STUB/started/$1\" ]; then echo ' * status: started'; else echo ' * status: stopped'; exit 3; fi ;;\n"
+  + "  start|restart|reload)\n"
+  + "    if [ \"$2\" = start ] && [ -f \"$STUB/crashed/$1\" ]; then echo \" * WARNING: $1 has already been started\"; exit 0; fi\n"
+  + "    rm -f \"$STUB/crashed/$1\"; touch \"$STUB/started/$1\"\n"
+  + "    if [ -f \"$STUB/dies/$1\" ]; then touch \"$STUB/crashed/$1\"; fi\n"
+  + "    echo \" * Starting $1 ... [ ok ]\" ;;\n"
+  + "  stop) rm -f \"$STUB/started/$1\" \"$STUB/crashed/$1\"; echo \" * Stopping $1 ... [ ok ]\" ;;\n"
   + "esac\n"
 
 // A scratch host for the stubs: its directory, with every stub installed in `bin` and the state
@@ -379,6 +404,8 @@ stubHost(name: string) -> string
     "initd",
     "runlevel",
     "started",
+    "crashed",
+    "dies",
     "root/lib/apk/db",
     "apt",
   ]
@@ -392,6 +419,7 @@ stubHost(name: string) -> string
     ("dnf", dnfStub),
     ("needs-restarting", needsRestartingStub),
     ("systemctl", systemctlStub),
+    ("journalctl", journalctlStub),
     ("rc-update", rcUpdateStub),
     ("rc-service", rcServiceStub),
     ("id", uidStub),

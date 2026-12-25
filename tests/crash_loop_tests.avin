@@ -1,0 +1,215 @@
+module tests
+
+// A service that does not stay up (decisions 446 and 447): one systemd waits to start again, or OpenRC
+// calls crashed, does not run, and a start, restart or reload that leads there fails with the last
+// lines of the service's journal.
+import avin.fs
+
+import dev.avinlang.fettle.engine.{Plan, ServiceProvider, readProbed, serviceState}
+import dev.avinlang.fettle.graph.{BoolV, Graph, GraphBuilder, StrV}
+import dev.avinlang.fettle.report.{showApplied}
+
+// What the probe prints of an enabled unit in the state `active` and `sub`.
+private seen(active: string, sub: string) -> string =
+  systemd("loaded", "enabled", active) + s"sub=$sub\n"
+
+private val waitsAgain = " (it keeps ending, and systemd is waiting to start it again)"
+
+@test("a service waiting for its next try does not run; a slow start does")
+loopStates()
+  // As systemd 239, 252 and 262 print them, and `auto-restart-queued` as 254 and later may.
+  for sub in ["auto-restart", "auto-restart-queued"]
+    val s = serviceState(readProbed(seen("activating", sub)))
+    assertEq((s.running, s.looping), (false, true))
+  for sub in ["start-pre", "start", "start-post", "condition"]
+    val s = serviceState(readProbed(seen("activating", sub)))
+    assertEq((s.running, s.looping), (true, false))
+  // The two are asked one after the other, and the wait may begin between them.
+  assertEq(serviceState(readProbed(seen("active", "auto-restart"))).running, false)
+  // The instant a loop's process runs, a timer, a listening socket, a finished oneshot that remains.
+  for sub in ["running", "waiting", "listening", "exited"]
+    assertEq(serviceState(readProbed(seen("active", sub))).running, true)
+  // Given up on: `start-limit-hit` is `failed`.
+  val given = serviceState(readProbed(seen("failed", "failed")))
+  assertEq((given.running, given.looping), (false, false))
+
+@test("a plan shows a service in a crash loop, and starts it afresh instead of waiting for its next try")
+loopDeltas()
+  val waits = seen("activating", "auto-restart")
+  val n = svc("caddy", 1, upAndOn)
+  assertEq(svcNeeds(n, "debian12", waits), s"~ start$waitsAgain")
+  assertEq(svcSteps(n, "debian12", waits), "systemctl restart caddy")
+  assertEq(svcNeeds(n, "debian12", seen("activating", "start-pre")), "=")
+  assertEq(
+    svcSteps(n, "debian12", systemd("loaded", "disabled", "activating") + "sub=auto-restart\n"),
+    "systemctl enable caddy; systemctl restart caddy",
+  )
+  // It is not stopped either: `running = false` ends the loop.
+  val off = svc("caddy", 1, [("running", BoolV(false))])
+  assertEq(svcNeeds(off, "debian12", waits), s"~ stop$waitsAgain")
+  assertEq(svcSteps(off, "debian12", waits), "systemctl stop caddy")
+  assertEq(svcNeeds(off, "debian12", seen("failed", "failed")), "=")
+  val masked = svc("caddy", 1, [("masked", BoolV(true))])
+  assertEq(svcSteps(masked, "debian12", waits), "systemctl mask --now caddy")
+  // What is not declared running is left alone.
+  assertEq(svcNeeds(svc("caddy", 1, [("enabled", BoolV(true))]), "debian12", waits), "=")
+
+@test("OpenRC: a crashed service is started by a restart, as a start of it does nothing")
+crashedDeltas()
+  val crashed = "load=loaded\nenabled=enabled\nactive=crashed\n"
+  val n = svc("chronyd", 1, upAndOn)
+  assertEq(svcNeeds(n, "alpine320", crashed), "~ start (it crashed)")
+  assertEq(svcSteps(n, "alpine320", crashed), "rc-service chronyd restart")
+  assertEq(svcNeeds(svc("chronyd", 1, [("running", BoolV(false))]), "alpine320", crashed), "=")
+
+// The unit `caddy.service`, enabled and stopped, of type `simple` and started again when it fails.
+private appHost(name: string) -> string
+  val dir = caddyHost(name)
+  put(dir, "units/caddy.service.active", "inactive")
+  put(dir, "units/caddy.service.type", "simple")
+  put(dir, "units/caddy.service.restart", "on-failure")
+  put(dir, "units/caddy.service.result", "exit-code")
+  put(dir, "journal", "error: no application module specified")
+  dir
+
+private val up: Graph = graphOf([svc("caddy", 1, upAndOn)])
+
+private planOn(dir: string, g: Graph, os: string = "debian12") -> Plan =
+  stubPlan(stubEngine(dir, StubTransport(dir)), g, os)
+
+// `g` planned and applied on `dir`, as the end of the apply prints it.
+private applied(dir: string, g: Graph, os: string = "debian12") -> string
+  val e = stubEngine(dir, StubTransport(dir))
+  showApplied([e.apply(stubPlan(e, g, os))], 0)
+
+// `applied`, which must change what it should and fail nowhere.
+private converges(dir: string, g: Graph, os: string = "debian12")
+  val out = applied(dir, g, os)
+  assert(out.contains("1 changed") and out.contains("0 failed"), out)
+
+@test("an apply that starts a service into a crash loop fails with the last lines of its journal")
+loopFailsApply()
+  val dir = appHost("loop-apply")
+  put(dir, "units/caddy.service.loops", "")
+  val out = applied(dir, up)
+  assertEq(out.contains("1 failed"), true)
+  for part in [
+    "systemctl start caddy",
+    "caddy.service does not stay up: systemd is waiting to start it again (exit-code)",
+    "the last lines of its journal:",
+    "error: no application module specified",
+  ]
+    assertEq((part, out.contains(part)), (part, true))
+  assertEq(textAt(s"$dir/journal-args").contains(" -u caddy.service"), true)
+  assertEq(planText(planOn(dir, up), dir).lines(1), s" ~ service caddy start$waitsAgain")
+  // Put right, the next apply starts it afresh.
+  _ = fs.remove(s"$dir/units/caddy.service.loops")
+  converges(dir, up)
+  assertEq(logOf(dir), "systemctl start caddy\nsystemctl restart caddy\n")
+  assertEq(planOn(dir, up).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test("a loop that runs whenever it is looked at is told by how often systemd started it again")
+loopTold()
+  val dir = appHost("loop-count")
+  put(dir, "units/caddy.service.grows", "50")
+  val out = applied(dir, up)
+  assertEq(out.contains("caddy.service does not stay up: systemd keeps starting it again"), true)
+  // One that needed a second try and then runs is up.
+  put(dir, "units/caddy.service.active", "inactive")
+  put(dir, "units/caddy.service.grows", "1")
+  converges(dir, up)
+  _ = fs.removeDirAll(dir)
+
+@test("a service whose first try ends just as it is looked at is given its second")
+secondTry()
+  // Running, then waiting for the next try, all before the two seconds are over.
+  for first in ["running\nauto-restart", "auto-restart\nauto-restart"]
+    val dir = appHost("loop-second")
+    put(dir, "units/caddy.service.first", first)
+    put(dir, "bin/sleep", "#!/bin/sh\nrm -f \"$STUB/units/caddy.service.subs\"")
+    _ = shOut(s"chmod +x ${sq(dir)}/bin/sleep")
+    converges(dir, up)
+    _ = fs.removeDirAll(dir)
+
+@test("only a service systemd calls started at once, and starts again, is waited for")
+loopWaits()
+  // `sleep` leaves a mark, so a wait shows.
+  val waited = (kind: string, restart: string) ->
+    val dir = appHost("loop-waits")
+    put(dir, "bin/sleep", "#!/bin/sh\necho nap >>\"$STUB/naps\"")
+    _ = shOut(s"chmod +x ${sq(dir)}/bin/sleep")
+    put(dir, "units/caddy.service.type", kind)
+    put(dir, "units/caddy.service.restart", restart)
+    converges(dir, up)
+    val naps = fs.exists(s"$dir/naps")
+    _ = fs.removeDirAll(dir)
+    naps
+  for kind in ["simple", "exec", "idle"]
+    assertEq((kind, waited(kind, "always")), (kind, true))
+  for kind in ["notify", "notify-reload", "forking", "dbus", "oneshot", ""]
+    assertEq((kind, waited(kind, "on-failure")), (kind, false))
+  assertEq(waited("simple", "no"), false)
+
+@test("a unit systemd gave up on is started once its count of failed starts is forgotten")
+limitForgotten()
+  val dir = appHost("loop-limit")
+  put(dir, "units/caddy.service.active", "failed")
+  put(dir, "units/caddy.service.sub", "failed")
+  put(dir, "units/caddy.service.limit", "")
+  converges(dir, up)
+  assertEq(logOf(dir), "systemctl start caddy\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a restart or a reload that leads to a crash loop fails, and stays owed")
+loopAfterAction()
+  for action in ["restart", "reload"]
+    val dir = appHost(s"loop-$action")
+    put(dir, "units/caddy.service.active", "active")
+    put(dir, "units/caddy.service.loops", "")
+    val b = GraphBuilder()
+    val f = b.add(node("file", s"$dir/caddy.env", 1, [("content", StrV("a\n"))]))
+    val s = b.add(svc("caddy", 2, upAndOn))
+    b.trigger([f], s, action, at(2))
+    val out = applied(dir, b.finish())
+    assertEq(out.contains(s"the action `$action` failed"), true)
+    assertEq(out.contains("error: no application module specified"), true)
+    assertEq(planText(planOn(dir, b.finish()), dir).contains(waitsAgain), true)
+    _ = fs.removeDirAll(dir)
+
+@test("a user's service in a crash loop fails with its lines of the journal, found by the user's id")
+userLoop()
+  val dir = stubHost("loop-user")
+  put(dir, "users/ana", "1001")
+  put(dir, "linger/ana", "")
+  put(dir, "units/user@1001.service.active", "active")
+  put(dir, "user-units/sync.service.load", "loaded")
+  put(dir, "user-units/sync.service.enabled", "enabled")
+  put(dir, "user-units/sync.service.loops", "")
+  put(dir, "journal", "sync: no such host")
+  val g = graphOf([svc("sync", 1, [("user", StrV("ana")), ("running", BoolV(true))])])
+  val out = applied(dir, g)
+  assertEq(out.contains("sync.service does not stay up"), true)
+  assertEq(out.contains("sync: no such host"), true)
+  assertEq(
+    textAt(s"$dir/journal-args").contains(" _UID=1001 _SYSTEMD_USER_UNIT=sync.service + _UID=1001 USER_UNIT=sync.service"),
+    true,
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("OpenRC: a service that crashes as it is started or restarted fails, and a crashed one is started again")
+crashOnOpenrc()
+  val dir = stubHost("loop-openrc")
+  put(dir, "initd/chronyd", "")
+  put(dir, "runlevel/chronyd", "")
+  put(dir, "dies/chronyd", "")
+  val g = graphOf([svc("chronyd", 1, upAndOn)])
+  assertEq(
+    applied(dir, g, "alpine320").contains("chronyd does not stay up: it crashed"),
+    true,
+  )
+  _ = fs.remove(s"$dir/dies/chronyd")
+  converges(dir, g, "alpine320")
+  assertEq(logOf(dir), "rc-service chronyd start\nrc-service chronyd restart\n")
+  assertEq(planOn(dir, g, "alpine320").hasWork, false)
+  _ = fs.removeDirAll(dir)

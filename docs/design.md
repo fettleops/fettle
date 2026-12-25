@@ -1511,7 +1511,7 @@ user.
     run `apt-get update` once after; a removed one (`rm -f` of its file and keys) does not refresh.
     Every `package` is ordered after every `aptRepository` (a known relationship, shown as "packages
     and upgrades come after package repositories", 241). Review with the user.
-54. **Services.** systemd's probe reads `LoadState`, `is-enabled`, `is-active` and
+54. **Services.** systemd's probe reads `LoadState`, `is-enabled`, `is-active`, `SubState` (446) and
     `NeedDaemonReload`. `enabled`, `enabled-runtime`, `linked` and `linked-runtime` are enabled.
     `is-enabled` answers `alias` for another name of a unit whether or not the unit is enabled
     (Fedora's `dnf-automatic.timer` is `dnf5-automatic.timer`), so the probe then asks about the
@@ -6384,3 +6384,32 @@ stays out too, its `rescue` having run.
     something nearly no file there has. The note comes with each apply that replaces a file; a host with the
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
+
+446. **A service waiting for its next try is not running** (found 2026-12-24: a crash loop planned as
+    `no changes`). Review with the user. systemd calls it `activating`, as it does a slow start; its
+    `SubState` tells them apart (`auto-restart` against `start-pre`, `start`, `start-post`). How the last
+    try ended does not matter: a program that goes to the background under `Restart=always` loops with a
+    success each time. (a) The plan says `start (it keeps ending, and systemd is waiting to start it
+    again)`, and the step is a `restart`, since a `start` would wait until the next try is due. (b) With
+    `running = false` it is not stopped either, so it is stopped. (c) A plan takes what it sees at that
+    moment: a loop caught while its process runs looks active, and one look cannot tell it from a service
+    that was started again once, last week. (d) A unit systemd gave up on (`start-limit-hit`) is
+    `failed`, which never counted as running. Before each start and restart fettle has systemd forget the
+    failed ones (`reset-failed`), or it refuses to start what has been put right since. (e) OpenRC's
+    `crashed` never counted as running, but `rc-service start` takes such a service for started and does
+    nothing, so it is restarted. A service `supervise-daemon` starts again and again is `started` to
+    OpenRC until it gives up, and counts as running until then.
+
+447. **A start, restart or reload fails when the service does not stay up** (2026-12-24). Review with the
+    user. The step looks at the unit once the command is done, a trigger's action as well as the
+    resource's own change: one that waits for its next try or has failed fails the step, with the last 15
+    lines its journal got since the step began. They are shown where `systemctl` itself fails too. (a)
+    **Only some services are waited for**: systemd calls a `Type=` of `simple`, `exec` or `idle` started as
+    soon as its process runs, so where `Restart=` would start it again, the step looks a second time after
+    two seconds. So it does where systemd already waits for the next try, which may be the one that lasts.
+    Every other type has said that it is ready, or has ended, when `systemctl` returns, and
+    costs nothing more. (b) **A loop that runs whenever it is looked at** is told by `NRestarts` (systemd
+    235): one that grew in those two seconds gives the service two more, three times in all, so a
+    service that needed a second try passes. (c) **Not seen**: a service that first ends after more than
+    two seconds, which the next plan shows. (d) On OpenRC the step asks for the status once, without a
+    wait, and fails on `crashed`; OpenRC keeps no journal to show.
