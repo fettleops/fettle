@@ -82,7 +82,7 @@ bsdNumbers(value: string) -> string
   else words.map(w -> w.getOrElse("")).mkString(" ")
 
 // `value` as a setting of the type `kind`, one of `sysctl -t`'s words, holds it.
-private bsdHeld(kind: string, value: string) -> string
+private bsdHeldValue(kind: string, value: string) -> string
   val spaced = spacedValue(value)
   if kind.isEmpty or kind == "string" then spaced else bsdNumbers(spaced)
 
@@ -208,13 +208,13 @@ class BsdSysctlProvider(
         Some(e) -> return Err(e)
         None -> ()
     val kind = p.value("type")
-    val value = bsdHeld(kind, declared)
+    val value = bsdHeldValue(kind, declared)
     if bsdSysctlText(key, value).isEmpty
       return Err(s"no line of $conf can give `$key` this value: it is too long, or `sysctl` would end it at a `#` or a quotation mark")
     val running = spacedValue(p.value("running"))
-    val runningOk = known and bsdHeld(kind, running) == value
+    val runningOk = known and bsdHeldValue(kind, running) == value
     val lasting = files.lastOption.map((_, v) -> spacedValue(v))
-    val fileOk = lasting.exists(v -> bsdHeld(kind, v) == value)
+    val fileOk = lasting.exists(v -> bsdHeldValue(kind, v) == value)
     if runningOk and fileOk then return Ok(Delta(InSync, "", [], None, p))
     val changes = Buffer[FieldChange]()
     if not runningOk then changes += FieldChange("value", if known then running else "none", value)
@@ -238,7 +238,7 @@ class BsdSysctlProvider(
           + rewritten(bsdKeyFunction + "key($0) != ENVIRON[\"K\"]", "\"$f\""))
         shown += s"remove $key from $file"
       return Ok([Step(script.text, Array.empty[byte](), shown.mkString("; "))])
-    val value = bsdHeld(delta.current.value("type"), sysctlValueOf(node)?)
+    val value = bsdHeldValue(delta.current.value("type"), sysctlValueOf(node)?)
     // The running value first, so a value the kernel refuses is never kept for the next boot.
     if delta.changes.exists(c -> c.field == "value")
       // `N` is the value as a setting of numbers prints it, for one whose type was not known.
