@@ -4,8 +4,8 @@ import avin.diff.{diffLines, renderUnified}
 
 import dev.avinlang.fettle.engine.{
   Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Failure, Held, Kept, Modify, Needed,
-  NotDone, NotTried, Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Retry, Run, Skipped,
-  Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, isBlock, tryPlans
+  NotDone, NotTried, Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Restart, Retry, Run,
+  Skipped, Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, isBlock, tryPlans
 }
 
 import dev.avinlang.fettle.facts.{Facts}
@@ -245,16 +245,29 @@ showHost(Err(u)) = s"${u.host}\n  ${u.why}\n"
 // were not reached or have no plan.
 planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   val plans = hosts.flatMap(h -> h.toOption.toVector)
-  val creates = plans.map(p -> p.count(Create)).sum
-  val changes = plans.map(p -> p.count(Modify)).sum
-  val removes = plans.map(p -> p.count(Remove)).sum
-  val actions = plans.map(p -> p.parts.map(x -> x.actions.length).sum + p.commandRuns).sum
   val errors = plans.map(p -> p.errors).sum
   val unreachable = troubled(hosts, Unreached)
   val unplanned = troubled(hosts, NotPlanned)
   val late = troubled(hosts, TimedOut)
   val out = StringWriter()
-  out.write(s"\nPlan: ${counted(hosts.length, "host")}; $creates to create, $changes to change, $removes to remove, ${counted(actions, "action")}.")
+  out.write(s"\nPlan: ${counted(hosts.length, "host")}; ${planCounts(plans)}")
+  if errors > 0 then out.write(s" ${counted(errors, "resource")} cannot be planned.")
+  val unselected = plans.map(p -> p.unselected).sum
+  if unselected > 0 then out.write(s" ${counted(unselected, "resource")} not selected.")
+  if unreachable > 0 then out.write(s" ${counted(unreachable, "host")} unreachable.")
+  if unplanned > 0 then out.write(s" ${counted(unplanned, "host")} not planned.")
+  if late > 0 then out.write(s" ${counted(late, "host")} timed out.")
+  out.write("\n")
+  out.text
+
+// What `plans` do, counted: `2 to create, 1 to change, 0 to remove, 1 action.`, and what may follow.
+private planCounts(plans: Vector[Plan]) -> string
+  val creates = plans.map(p -> p.count(Create)).sum
+  val changes = plans.map(p -> p.count(Modify)).sum
+  val removes = plans.map(p -> p.count(Remove)).sum
+  val actions = plans.map(p -> p.parts.map(x -> x.actions.length).sum + p.commandRuns).sum
+  val out = StringWriter()
+  out.write(s"$creates to create, $changes to change, $removes to remove, ${counted(actions, "action")}.")
   val waits = plans.map(p -> p.count(Wait)).sum
   if waits > 0 then out.write(s" ${counted(waits, "condition")} to wait for.")
   // What may change or run by what is applied before it (decision 260), counted apart from the rest.
@@ -269,13 +282,6 @@ planSummary(hosts: Vector[Result[Plan, Unplanned]]) -> string
   if will > 0 then out.write(s" ${counted(will, "host")} will reboot.")
   val may = plans.flatMap(p -> p.parts).count(p -> p.mayReboot)
   if may > 0 then out.write(s" ${counted(may, "host")} may reboot.")
-  if errors > 0 then out.write(s" ${counted(errors, "resource")} cannot be planned.")
-  val unselected = plans.map(p -> p.unselected).sum
-  if unselected > 0 then out.write(s" ${counted(unselected, "resource")} not selected.")
-  if unreachable > 0 then out.write(s" ${counted(unreachable, "host")} unreachable.")
-  if unplanned > 0 then out.write(s" ${counted(unplanned, "host")} not planned.")
-  if late > 0 then out.write(s" ${counted(late, "host")} timed out.")
-  out.write("\n")
   out.text
 
 // The plan text of a run: every host's part, in the order given, and the summary line.
@@ -333,6 +339,19 @@ reconnectedLine(host: string) -> string =
 rebootLine(host: string, node: Node, limit: long) -> string =
   s"$host  reboot  ${resourceLabel(node.id)}: waiting up to ${durationText(limit)} for the host to come back\n"
 
+// The progress line of a restart of `host` that fettle did not make, after which it is planned again for
+// the `n`th time of at most `most`: `web1  restart the host restarted while fettle was at work on
+// package nginx; planning it again (1 of at most 3)` (decision 440).
+restartLine(host: string, r: Restart, n: int, most: int) -> string
+  val who = if r.at.isEmpty then "the host" else r.at
+  val during = r.work.map(w -> s" while fettle was at work on ${workShown(w)}").getOrElse("")
+  val whom = if r.at.isEmpty then "it" else host
+  s"$host  restart $who restarted$during; planning $whom again ($n of at most $most)\n"
+
+// The progress line of the plan made after it, as the plan's summary counts it.
+replanLine(host: string, p: Plan) -> string =
+  s"$host  plan    ${if p.hasWork or not p.mayActions.isEmpty then planCounts([p]) else "nothing is left to do."}\n"
+
 // The outcome word of `o` in a column eight wide, a longer word followed by a space.
 private outcomeColumn(o: Outcome) -> string
   val w = outcomeWord(o)
@@ -364,8 +383,10 @@ private troubleWord(t: Trouble) -> string = t match
 // resource (a restart doing a reload's work) answers for it. Got to never exceeds the whole. An `at`
 // block is no item: those it holds are (decision 347).
 progress(a: Applied) -> (int, int)
-  var total = 0
-  var done = 0
+  // What was done by the plans a restart ended is not in the last one.
+  val before = a.earlier.map(x -> x.changed).sum
+  var total = before
+  var done = before
   var i = 0
   for e in a.plan.entries
     val skipped = a.outcomes(i).skipped
@@ -449,6 +470,8 @@ private failureText(head: string, f: Failure) -> string
 // because of one.
 private unapplied(a: Applied) -> string
   val out = StringWriter()
+  a.unplanned.foreach(why ->
+    out.write(s"\nfailed: ${a.plan.host} restarted, and could not be planned again: $why\n"))
   var i = 0
   for o in a.outcomes
     val node = a.plan.graph.nodes(i)
@@ -514,11 +537,15 @@ applyTimedOut(limit: long, work: Option[Working], restarting: bool) -> string
   work match
     None -> head
     Some(w) ->
-      val others = if w.others > 0 then s" and ${counted(w.others, "other")}" else ""
-      val action = if w.action.nonEmpty then s": ${w.action}" else ""
       val waiting = if restarting then ", waiting for the host to come back" else ""
-      val where = if w.target.nonEmpty then s" at ${w.target}" else ""
-      s"$head ${resourceLabel(w.node.id)}$others$action$where (${declaredAt(w.node)})$waiting"
+      s"$head ${workShown(w)} (${declaredAt(w.node)})$waiting"
+
+// What an apply is at work on, in words: `package nginx and 2 others at lb1`.
+private workShown(w: Working) -> string
+  val others = if w.others > 0 then s" and ${counted(w.others, "other")}" else ""
+  val action = if w.action.nonEmpty then s": ${w.action}" else ""
+  val where = if w.target.nonEmpty then s" at ${w.target}" else ""
+  s"${resourceLabel(w.node.id)}$others$action$where"
 
 // The apply's ending: one line per host, in the order given, with its counts, or saying that it was
 // not reached or not applied; the summary line, naming every host; then, host by host, why one timed
@@ -540,8 +567,11 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
         if a.failed > 0 then counts += s"failed ${a.failed}"
         if a.allowed > 0 then counts += s"allowed to fail ${a.allowed}"
         if a.skipped > 0 then counts += s"skipped ${a.skipped}"
-        if a.retried > 0 then counts += s"retried ${a.retried}"
-        if a.reconnected > 0 then counts += s"reconnected ${a.reconnected}"
+        val retried = (a.earlier :+ a).map(x -> x.retried).sum
+        val reconnected = (a.earlier :+ a).map(x -> x.reconnected).sum
+        if retried > 0 then counts += s"retried $retried"
+        if reconnected > 0 then counts += s"reconnected $reconnected"
+        if not a.earlier.isEmpty then counts += s"planned again ${a.earlier.length}"
         out.write(s"${a.plan.host.padEnd(width)}  [$done/$total]  ${counts.mkString(", ")}\n")
       Err(u) -> out.write(s"${u.host.padEnd(width)}  ${troubleWord(u.trouble)}\n")
   val results = hosts.flatMap(h -> h.toOption.toVector)
@@ -564,16 +594,30 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
       Err(u) if u.trouble == TimedOut ->
         out.write(s"\n${troubleWord(TimedOut)}: ${u.host}: ${u.why}\n")
       Err(_) -> ()
-  for a in results.flatMap(x -> [x] ++ x.blocks.map(b -> b.result))
-    for (k, n) in a.notes
-      out.write(s"\nnote: ${a.plan.host} ${resourceLabel(a.plan.graph.nodes(k).id)}: $n\n")
-    for x in a.plan.asides
-      x match
-        Held(h) if h.sources.exists(s -> a.outcomes(s).didChange) ->
-          val on = resourceLabel(a.plan.graph.nodes(h.target).id)
-          out.write(s"\nnote: ${a.plan.host} $on: ${h.action}: skipped, so it stays pending\n")
-        _ -> ()
+  for r in results
+    // A note may be found again by each plan a restart ended; one of a restart that is required is done.
+    val before =
+      r.earlier.flatMap(x -> [x] ++ x.blocks.map(b -> b.result)).flatMap(a -> notesOf(a, true))
+    val last = ([r] ++ r.blocks.map(b -> b.result)).flatMap(a -> notesOf(a, false))
+    for n in (before ++ last).distinct
+      out.write(n)
   out.text
+
+// The notes of `a`, each as the apply's ending has it; without those of an `upgrade`, which are of a
+// restart that is required, where the host has `restarted` since.
+private notesOf(a: Applied, restarted: bool) -> Vector[string]
+  val out = Buffer[string]()
+  for (k, n) in a.notes
+    val id = a.plan.graph.nodes(k).id
+    if not restarted or id.kind != "upgrade"
+      out += s"\nnote: ${a.plan.host} ${resourceLabel(id)}: $n\n"
+  for x in a.plan.asides
+    x match
+      Held(h) if h.sources.exists(s -> a.outcomes(s).didChange) ->
+        val on = resourceLabel(a.plan.graph.nodes(h.target).id)
+        out += s"\nnote: ${a.plan.host} $on: ${h.action}: skipped, so it stays pending\n"
+      _ -> ()
+  out.toVector
 
 // The apply's ending for hosts that were all applied.
 showApplied(

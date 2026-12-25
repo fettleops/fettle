@@ -7,8 +7,9 @@ import avin.time.{Duration}
 import avin.threads.{Mutex, withTimeout}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Checksums, Context, Draft, Engine, OnceBoard, Opening, Plan, Turns, applyLockAt, locked,
-  lockWait, pendingRecordAt, providersWith, reveal, thisBoot, thisRun, waitingLine
+  Applied, Checksums, Context, Draft, Engine, OnceBoard, Opening, Passes, Plan, Restart, Turns,
+  applyLockAt, locked, mostReplans, lockWait, pendingRecordAt, providersWith, reveal, thisBoot,
+  thisRun, waitingLine
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -18,8 +19,8 @@ import dev.avinlang.fettle.graph.{durationText}
 
 import dev.avinlang.fettle.report.{
   NotPlanned, NotRun, TimedOut, Unplanned, Unreached, applyTimedOut, progressLine, rebootLine,
-  reconnectedLine, retryLine, runApplyStatus, runPlanStatus, sectionLine, showRunApplied,
-  showRunPlan
+  reconnectedLine, replanLine, restartLine, retryLine, runApplyStatus, runPlanStatus, sectionLine,
+  showRunApplied, showRunPlan
 }
 
 import dev.avinlang.fettle.syntax.{GroupD}
@@ -397,7 +398,8 @@ contextOf(p: Project, vaults: Vaults, root: bool, checksums: Checksums) -> Conte
 // host's apply stops at its first failed resource. The whole program is evaluated, and `part` of it
 // planned. `login` is the account the host is logged in to as
 // (`host.login`), the facts' `user` where it is `None`. With `lockFor`, the engine works through the
-// transport it answers, which holds the host's apply lock.
+// transport it answers, which holds the host's apply lock. `passed` is what this apply did on the host by
+// the plans before this one, where it restarted in the middle of one.
 private drafted(
     p: Project,
     vaults: Vaults,
@@ -412,6 +414,7 @@ private drafted(
     board: OnceBoard = OnceBoard(),
     place: int = 0,
     others: Option[Reached] = None,
+    passed: Passes = Passes(),
 ) -> Result[(Engine, Draft), string]
   val gathered = gather(t).mapErr(e -> s"its facts could not be gathered: $e")?
   // The files `host.file(…)` asks for are read in a batch a round, and the program evaluated again
@@ -481,6 +484,7 @@ private drafted(
     others = others,
     onEarlier = if lockFor.isEmpty then None else Some(text -> eprintln(s"fettle: $name: $text")),
   )
+  engine.passed = passed
   Ok((engine, engine.draft(name, facts, e.graph, part)?))
 
 // Why a run could not start: the message, empty where it was reported already, and the exit status,
@@ -525,25 +529,118 @@ appliedWithin(
     engine: Engine,
     plan: Plan,
     limit: Option[Duration],
-) -> Result[Applied, Unplanned] = limit match
-  None -> Ok(engine.apply(plan))
-  Some(d) ->
-    engine.begin(plan)
-    var left = d
-    while true
+) -> Result[Applied, Unplanned] = appliedIn(engine, plan, HostTime(limit))
+
+// The time a host's applying may take, `limit` where it has one: what runs `within` it uses it up.
+private class HostTime(val limit: Option[Duration])
+  private var left = limit
+
+  // When it is over, by the monotonic clock, if no more than what runs now is to use it.
+  ends -> Option[Duration] = left.map(d -> time.monotonic() + d)
+
+  // What `body` answers, or `None` where the time ran out first.
+  within[T](body: () -> T) -> Option[T] = left match
+    None -> Some(body())
+    Some(d) ->
       val began = time.monotonic()
-      engine.cutOffAt = Some(began + left)
-      withTimeout(left, _ -> engine.proceed()) match
-        None -> return Err(Unplanned(
-          plan.host,
-          TimedOut,
-          applyTimedOut(d.toMillis, engine.atWork, engine.restarting),
-        ))
-        Some(None) -> return Ok(engine.applied)
-        Some(Some(wait)) ->
-          left = left - (time.monotonic() - began)
-          wait()
-    Ok(engine.applied)
+      val out = withTimeout(d, _ -> body())
+      left = Some(d - (time.monotonic() - began))
+      out
+
+  // Why the host `name` was cut off, `said` given the limit in milliseconds.
+  over(name: string, said: (long) -> string) -> Unplanned =
+    Unplanned(name, TimedOut, said(limit.map(d -> d.toMillis).getOrElse(0)))
+
+// `appliedWithin`, in what is left of `t`.
+private appliedIn(engine: Engine, plan: Plan, t: HostTime) -> Result[Applied, Unplanned]
+  engine.begin(plan)
+  while true
+    engine.cutOffAt = t.ends
+    t.within(() -> engine.proceed()) match
+      None ->
+        return Err(t.over(plan.host, ms -> applyTimedOut(ms, engine.atWork, engine.restarting)))
+      Some(None) -> return Ok(engine.applied)
+      Some(Some(wait)) -> wait()
+  Ok(engine.applied)
+
+// How a host that restarted in the middle of its apply is planned again (decision 440): `draft` finds it as
+// it stands, through the engine that lost it and after what the plans before did, and `onRestart` and
+// `onPlan` hear of the restart, with how often the host is planned again counting this time, and of the
+// plan made.
+data Replanning(
+    draft: (Engine, Restart, Passes) -> Result[(Engine, Draft), string],
+    onRestart: (Restart, int) -> unit = (_, _) -> (),
+    onPlan: (Plan) -> unit = _ -> (),
+)
+
+// What applying `plan`, and the plans made after it, gave, all of it in at most `limit`: where the host
+// restarts without having been told to by fettle, it is planned again and that plan applied, `mostReplans`
+// times at most, after which a restart is a failure like any other. It is one apply: the changes of every
+// plan count, the failures of the last.
+private appliedThrough(
+    engine: Engine,
+    plan: Plan,
+    limit: Option[Duration],
+    again: Option[Replanning],
+) -> Result[Applied, Unplanned]
+  val t = HostTime(limit)
+  var e = engine
+  var p = plan
+  var done: Vector[Applied] = []
+  while true
+    e.mayReplan = again.isDefined and done.length < mostReplans
+    e.replanned = done.length
+    val did = appliedIn(e, p, t)?
+    val a = did with {earlier = done}
+    val restart = a.restarted match
+      Some(r) -> r
+      None -> return Ok(a)
+    val r = again.get
+    done = done :+ (a with {earlier = []})
+    r.onRestart(restart, done.length)
+    val planned = t.within(() -> draftedAgain(r, e, restart, Passes(done))) match
+      Some(x) -> x
+      None -> return Err(t.over(
+        plan.host,
+        ms -> s"it ran longer than --host-timeout, ${durationText(ms)}, while it was planned again after a restart",
+      ))
+    // The hosts before this one said long ago what they do for all, so this waits for nobody.
+    val next = planned.map((x, d) ->
+      x.awaitClaims(d)
+      (x, x.planOf(d))
+    ).flatMap((x, n) -> unplannable(n) match
+      Some(why) -> Err(why)
+      None -> Ok((x, n))
+    )
+    next match
+      Err(why) -> return Ok(a with {unplanned = Some(why)})
+      Ok((x, n)) ->
+        r.onPlan(n)
+        e = x
+        p = n
+  Err(Unplanned(plan.host, NotPlanned, ""))
+
+// The host of `e` as `r` finds it once it is up after `restart`: found once more, `mostReplans` times at
+// most, where the connection was lost meanwhile.
+private draftedAgain(
+    r: Replanning,
+    e: Engine,
+    restart: Restart,
+    passed: Passes,
+) -> Result[(Engine, Draft), string]
+  var tries = 1
+  loop
+    e.awaitUp()?
+    val found = r.draft(e, restart, passed)
+    if found.isOk or tries == mostReplans or e.answers then return found
+    tries += 1
+
+// Why `p` may not be applied, if something in it cannot be planned.
+private unplannable(p: Plan) -> Option[string] =
+  p.entries.flatMap(x -> x.delta match
+    Err(why) -> [s"`${x.node.id.shown}` cannot be planned: $why"]
+    Ok(_) -> x.within.toVector.flatMap(b -> unplannable(b).toVector)
+  ).headOption
 
 // `t`, the host `name`, with the apply lock on it taken (decision 294), or why it was not: waiting
 // at most `lockWait(hostTimeout)`, and saying so at once on standard error where it waits. The lock
@@ -634,6 +731,28 @@ private hostWork(
         Err(why) ->
           end()
           Err(Unplanned(t.name, NotPlanned, why))
+  // The connection that found the restart is the one planned over, and holds the host's lock again.
+  val again = (e: Engine, r: Restart, passed: Passes) ->
+    shared.forget(t.name)
+    if r.at.nonEmpty then others.forget(r.at)
+    val held: Option[(bool) -> Result[Transport, string]] =
+      if lock then Some(_ -> Ok(e.transport)) else None
+    drafted(
+      p,
+      vaults,
+      t.name,
+      e.transport,
+      targetLogin(t, config),
+      out,
+      a.stopOnFailure,
+      a.part,
+      held,
+      checksums,
+      board,
+      place,
+      Some(others),
+      passed,
+    )
   hostStages(
     t.name,
     a.hostTimeout,
@@ -641,13 +760,20 @@ private hostWork(
     place,
     reachAndDraft,
     end,
+    Some(Replanning(
+      again,
+      (r, n) -> out.out(restartLine(t.name, r, n, mostReplans)),
+      n -> out.out(replanLine(t.name, n)),
+    )),
   )
 
 // The two stages of the work of the host `name`, at `place` in the run's order: `draft` reaches it and
 // probes it, and its plan is made once the hosts before it have said on `board` what they do for all
 // (decision 343); then it is applied, or let go, as its turn says. `draft`, and its applying, may each
 // take at most `limit`, in which its waiting for other hosts does not count. Whatever ends the host,
-// it leaves the board, so that no host goes on waiting for it, and `close` closes its transport.
+// it leaves the board, so that no host goes on waiting for it, and `close` closes its transport. With
+// `again`, a host that restarts by itself while it is applied is planned again, within the same stage
+// and the same `limit`.
 hostStages(
     name: string,
     limit: Option[Duration],
@@ -655,6 +781,7 @@ hostStages(
     place: int,
     draft: () -> Result[(Engine, Draft), Unplanned],
     close: () -> unit,
+    again: Option[Replanning] = None,
 ) -> (HostPlan, (Out, Turn) -> HostApplied)
   val drafted: Result[(Engine, Draft), Unplanned] = limit match
     None -> draft()
@@ -671,7 +798,7 @@ hostStages(
   val rest = (_: Out, turn: Turn) -> made match
     Ok((engine, plan)) ->
       val applied: HostApplied = turn match
-        Go -> Some(appliedWithin(engine, plan, limit))
+        Go -> Some(appliedThrough(engine, plan, limit, again))
         Held -> Some(Err(Unplanned(
           name,
           NotRun,
