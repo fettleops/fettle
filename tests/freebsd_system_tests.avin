@@ -1,0 +1,509 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  BsdHostnameProvider, BsdSysctlProvider, Context, Engine, HostnameProvider, Plan, Provider,
+  SysctlProvider, bsdNumbers, bsdSysctlLine, bsdSysctlText
+}
+
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.graph.{BoolV, CommandV, Node}
+
+// `sysctl` and `hostname` on FreeBSD (decisions 466 and 467), on stub hosts whose scripts really run.
+// What the stubs print is what FreeBSD 15.0 and 14.5 printed, or what the source of their `sysctl`
+// prints; the configuration is read as their `rc.subr` reads it.
+
+private val rcHost: Facts =
+  Facts("FreeBsd", "Other", "freebsd", "X86_64", "BsdRc", 1, 1, "web1", "root", true)
+
+// FreeBSD's `sysctl` over the directory `$STUB/oids`: a setting is a file named by its key, its type on
+// the first line, the letters of what it is on the second (`w` it can be set, `t` the loader can set
+// it), and its value on the third. A setting whose key ends in `.pages` keeps multiples of 4096, one
+// ending in `.locked` refuses every value. `log` holds what was set.
+private val bsdSysctlStub: string = [
+  "#!/bin/sh",
+  "names= bare= types= only=",
+  "while :; do case $1 in",
+  "  -N) names=1 ;;",
+  "  -n) bare=1 ;;",
+  "  -nt) bare=1; types=1 ;;",
+  "  -WN) names=1; only=w ;;",
+  "  -TN) names=1; only=t ;;",
+  "  -*) echo \"stub: $1\" >&2; exit 64 ;;",
+  "  *) break ;;",
+  "esac; shift; done",
+  "k=${1%%[=:]*}; f=$STUB/oids/$k",
+  "if [ -d \"$f.group\" ]; then echo \"$k.a\"; echo \"$k.b\"; exit 0; fi",
+  "if [ ! -f \"$f\" ]; then echo \"sysctl: unknown oid '$k'\" >&2; exit 1; fi",
+  "{ read -r type; read -r is; IFS= read -r old; } <\"$f\"",
+  "case $1 in",
+  "*=*)",
+  "  v=${1#*=}",
+  "  case $v in '\"'*) v=${v#?}; v=${v%'\"'} ;; esac",
+  "  case $is in",
+  "    *w*) ;;",
+  "    *t*) echo \"sysctl: oid '$k' is a read only tunable\" >&2; echo 'sysctl: Tunable values are set in /boot/loader.conf' >&2; exit 1 ;;",
+  "    *) echo \"sysctl: oid '$k' is read only\" >&2; exit 1 ;;",
+  "  esac",
+  "  case $k in",
+  "    *.locked) echo \"$k: $old\"; echo \"sysctl: $k=$v: Operation not permitted\" >&2; exit 1 ;;",
+  "    *.pages) v=$((v / 4096 * 4096)) ;;",
+  "  esac",
+  "  if [ \"$type\" = integer ]; then case $v in 0x*) v=$((v)) ;; *[!0-9\\ -]*) echo \"sysctl: invalid integer '$v'\" >&2; exit 1 ;; esac; fi",
+  "  echo \"$k=$v\" >>\"$STUB/log\"",
+  "  printf '%s\\n%s\\n%s\\n' \"$type\" \"$is\" \"$v\" >\"$f\"",
+  "  echo \"$k: $old -> $v\" ;;",
+  "*)",
+  "  if [ -n \"$only\" ]; then case $is in *$only*) ;; *) exit 0 ;; esac; fi",
+  "  if [ -n \"$names\" ]; then echo \"$k\"",
+  "  elif [ -n \"$types\" ]; then echo \"$type\"",
+  "  else echo \"$old\"; fi ;;",
+  "esac",
+].map(l -> l + "\n").mkString("")
+
+// `hostname [NAME]` over `$STUB/kernel-hostname`.
+private val bsdHostnameStub: string = [
+  "#!/bin/sh",
+  "if [ $# = 0 ]; then cat \"$STUB/kernel-hostname\"; exit; fi",
+  "echo \"hostname $*\" >>\"$STUB/log\"",
+  "printf '%s\\n' \"$1\" >\"$STUB/kernel-hostname\"",
+].map(l -> l + "\n").mkString("")
+
+// What `/etc/rc.subr` does for `load_rc_config NAME`: the defaults, `$rc_conf_files`, then
+// `rc.conf.d/NAME` under `/etc` and beside each directory of `$local_startup`.
+private val bsdRcStub: string = [
+  "load_rc_config() {",
+  "  rc_conf_files=\"$STUB/etc/rc.conf $STUB/etc/rc.conf.local\"",
+  "  local_startup=\"$STUB/local/etc/rc.d\"",
+  "  hostname=\"\"",
+  "  for _i in $rc_conf_files; do if [ -r $_i ]; then . $_i; fi; done",
+  "  for _d in $STUB/etc $local_startup; do",
+  "    _d=${_d%/rc.d}",
+  "    if [ -f $_d/rc.conf.d/$1 ]; then . $_d/rc.conf.d/$1",
+  "    elif [ -d $_d/rc.conf.d/$1 ]; then",
+  "      for _rc in $_d/rc.conf.d/$1/*; do if [ -f \"$_rc\" ]; then . \"$_rc\"; fi; done",
+  "    fi",
+  "  done",
+  "}",
+].map(l -> l + "\n").mkString("")
+
+// A stub FreeBSD host, named `freebsd` in its `rc.conf` and `web1` by nobody.
+private bsdStub(name: string) -> string
+  val dir = stubHost(name)
+  _ = fs.createDirAll(s"$dir/oids")
+  _ = fs.createDirAll(s"$dir/etc")
+  _ = fs.writeText(s"$dir/bin/sysctl", bsdSysctlStub)
+  _ = fs.writeText(s"$dir/bin/hostname", bsdHostnameStub)
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  _ = fs.writeText(s"$dir/etc/rc.subr", bsdRcStub)
+  put(dir, "kernel-hostname", "freebsd")
+  put(dir, "etc/rc.conf", "sshd_enable=\"YES\"\nhostname=\"freebsd\"\nzfs_enable=\"YES\"")
+  put(dir, "etc/sysctl.conf", bsdConf)
+  dir
+
+// The end of the file FreeBSD installs, which sets nothing.
+private val bsdConf: string =
+  "# Uncomment this to prevent users from seeing information about processes that\n# are being run under another UID.\n#security.bsd.see_other_uids=0"
+
+// Gives the stub host `dir` the setting `key`.
+private oid(dir: string, key: string, kind: string, letters: string, value: string) =
+  put(dir, s"oids/$key", s"$kind\n$letters\n$value")
+
+private oidValue(dir: string, key: string) -> string = textAt(s"$dir/oids/$key").lines.toVector(2)
+
+private bsdEngine(dir: string) -> Engine
+  val conf = BsdSysctlProvider(s"$dir/etc/sysctl.conf", s"$dir/etc/sysctl.conf.local")
+  val providers: (string) -> Option[Provider] = k -> k match
+    "sysctl" -> Some(SysctlProvider(bsd = conf))
+    "hostname" -> Some(HostnameProvider(bsd = BsdHostnameProvider(s"$dir/etc")))
+    _ -> stubProviders(dir)(k)
+  Engine(StubTransport(dir), testContext(), pendingIn(dir), providers)
+
+private bsdPlanned(e: Engine, nodes: Vector[Node]) -> Plan =
+  e.plan("web1", rcHost, graphOf(nodes)) match
+    Ok(p) -> p
+    Err(m) -> fail(s"the plan failed: $m")
+
+// The lines of the plan for `nodes` on the stub host `dir`, without its heading.
+private bsdPlan(dir: string, nodes: Vector[Node]) -> string =
+  planText(bsdPlanned(bsdEngine(dir), nodes), dir).lines.drop(1).takeWhile(l -> l.nonEmpty)
+    .mkString("\n")
+
+private bsdApply(dir: string, nodes: Vector[Node]) -> string
+  val e = bsdEngine(dir)
+  outcomesOf(e.apply(bsdPlanned(e, nodes)))
+
+// Why the first of `nodes` failed when they were applied.
+private bsdFailure(dir: string, nodes: Vector[Node]) -> string
+  val e = bsdEngine(dir)
+  failureOf(e.apply(bsdPlanned(e, nodes))).replace(dir, "/T")
+
+private bsdSettled(dir: string, nodes: Vector[Node]) -> bool =
+  not bsdPlanned(bsdEngine(dir), nodes).hasWork
+
+private bsdContext(n: Node) -> Context
+  val c = testContext()
+  c.facts = Some(rcHost)
+  c.graph = Some(graphOf([n]))
+  c
+
+// What `n` needs on FreeBSD when its probe printed `text`.
+private bsdNeeds(n: Node, text: string) -> string
+  val p: Provider = if n.id.kind == "sysctl" then SysctlProvider() else HostnameProvider()
+  planned(deltaOf(p, n, stubbed(text), bsdContext(n)))
+
+private val forwarding: string = "net.inet.ip.forwarding"
+
+private val forwardingSet: string =
+  "known=yes\nsingle=yes\ntype=integer\nwritable=yes\n"
+
+// --- sysctl ----------------------------------------------------------------------------------------
+
+@test("a line of sysctl.conf is read as FreeBSD's `sysctl -f` reads it")
+bsdSysctlLines()
+  for (line, key, value) in [
+    ("a.b=1", "a.b", "1"),
+    ("  a.b =  1  ", "a.b", "1"),
+    ("a.b: 1", "a.b", "1"),
+    ("a.b=1 # why", "a.b", "1"),
+    ("a.b=\"x # y\" # why", "a.b", "x # y"),
+    ("a.b='x # y'", "a.b", "x # y"),
+    ("a.b=x\\#y", "a.b", "x\\#y"),
+    ("a.b=c=d:e", "a.b", "c=d:e"),
+    ("a.b=\"x", "a.b", "x"),
+    ("a.b=", "a.b", ""),
+    ("a.b=\"", "a.b", ""),
+  ]
+    assertEq((line, bsdSysctlLine(line)), (line, Some((key, value))))
+  for line in ["", "  ", "# a.b=1", "#a.b=1", "a.b", "a.b # =1"]
+    assertEq((line, bsdSysctlLine(line)), (line, None))
+  // Written bare, and quoted only where the value would be read otherwise.
+  assertEq(bsdSysctlText("a.b", "4096 8192"), Some("a.b=4096 8192"))
+  assertEq(bsdSysctlText("a.b", "/var/%N #1"), Some("a.b=\"/var/%N #1\""))
+  assertEq(bsdSysctlText("a.b", "\"x\" #1"), Some("a.b='\"x\" #1'"))
+  assertEq(bsdSysctlText("a.b", "'x' \"y\" #1"), None)
+  assertEq(bsdSysctlText("a.b", "x".repeat(1018)), Some("a.b=" + "x".repeat(1018)))
+  assertEq(bsdSysctlText("a.b", "x".repeat(1019)), None)
+
+@test("numbers are the ones they stand for, in hexadecimal, in octal and with commas")
+bsdNumbersRead()
+  for (given, held) in [
+    ("10", "10"), ("0x10", "16"), ("0XfF", "255"), ("010", "8"), ("-1", "-1"), ("+5", "5"),
+    ("-0x10", "-16"), ("0", "0"), ("-0", "0"), ("1,2, 3", "1 2 3"), ("1 2", "1 2"),
+    ("18446744073709551615", "18446744073709551615"),
+    // None of these is all integers, and each stays as it is.
+    ("40.1C", "40.1C"), ("08", "08"), ("0x", "0x"), ("cubic", "cubic"), ("1 x", "1 x"),
+    ("0xffffffffffffffff", "0xffffffffffffffff"), (",", ","),
+  ]
+    assertEq((given, bsdNumbers(given)), (given, held))
+
+@test("sysctl on FreeBSD: what a setting needs in each state the probe finds")
+bsdSysctlDeltas()
+  val n = setting(forwarding, "1")
+  assertEq(bsdNeeds(n, forwardingSet + s"running=0\n--\nc #x\n"), "+ 0 -> 1")
+  assertEq(bsdNeeds(n, forwardingSet + s"running=1\n--\n"), "+ 1 at boot")
+  assertEq(bsdNeeds(n, forwardingSet + s"running=1\n--\nc $forwarding=1\n"), "=")
+  assertEq(bsdNeeds(n, forwardingSet + s"running=1\n--\nc $forwarding = 0x1 # on\n"), "=")
+  assertEq(bsdNeeds(n, forwardingSet + s"running=0\n--\nc $forwarding=1\n"), "~ 0 -> 1")
+  // The last line of a key decides, and the second file comes after the first.
+  assertEq(
+    bsdNeeds(n, forwardingSet + s"running=1\n--\nc $forwarding=1\nc $forwarding=0\n"),
+    "~ 1 at boot",
+  )
+  assertEq(
+    bsdNeeds(n, forwardingSet + s"running=1\n--\nc $forwarding=1\nl $forwarding=0\n"),
+    "~ 1 at boot",
+  )
+  assertEq(
+    bsdNeeds(n, forwardingSet + s"running=1\n--\nc $forwarding=0\nl $forwarding=1\n"),
+    "=",
+  )
+  // Declared absent: its lines go, whatever the kernel has.
+  val gone = setting(forwarding, "1", [("present", BoolV(false))])
+  assertEq(
+    bsdNeeds(gone, s"known=no\n--\nc $forwarding=0\nl $forwarding=1\n"),
+    "- remove from /etc/sysctl.conf and /etc/sysctl.conf.local",
+  )
+  assertEq(bsdNeeds(gone, s"known=no\n--\nc #$forwarding=0\n"), "=")
+
+@test("sysctl on FreeBSD: what cannot be set is refused before anything is changed, and says why")
+bsdSysctlRefusals()
+  assertEq(
+    bsdNeeds(setting("vm.swappiness", "10"), "known=no\n--\n"),
+    "error: the running kernel has no setting `vm.swappiness` (`sysctl vm.swappiness` does not find it)",
+  )
+  assertEq(
+    bsdNeeds(
+      setting("kern.ostype", "FreeBSD"),
+      "known=yes\nsingle=yes\ntype=string\nrunning=FreeBSD\n--\n",
+    ),
+    "error: the kernel setting `kern.ostype` cannot be set: it is read only, or a counter (`sysctl -W` does not list it)",
+  )
+  assertEq(
+    bsdNeeds(
+      setting("kern.maxproc", "10000"),
+      "known=yes\nsingle=yes\ntype=integer\nrunning=7348\ntunable=yes\n--\nc kern.maxproc=10000\n",
+    ),
+    "error: the kernel setting `kern.maxproc` can only be set when the host starts, by its loader: write `kern.maxproc=\"10000\"` in /boot/loader.conf (a `lineInFile`) and restart the host; it is `7348` now",
+  )
+  assertEq(
+    bsdNeeds(setting("net.inet", "1"), "known=yes\n--\n"),
+    "error: `net.inet` is a group of kernel settings and not one: `sysctl net.inet` lists them",
+  )
+  assertEq(
+    bsdNeeds(setting("a.b", "1"), "known=yes\nsingle=yes\ntype=opaque\nwritable=yes\n--\n"),
+    "error: the kernel setting `a.b` holds a structure, which `sysctl` cannot set",
+  )
+  // `sysctl -n a.b:c` would set `a.b`.
+  val colon = setting("a.b:c", "1")
+  assertEq(
+    probeText(SysctlProvider(), colon, bsdContext(colon)),
+    "error: `a.b:c` is no setting of FreeBSD, whose `sysctl` ends a name at a `:`",
+  )
+
+@test("sysctl on FreeBSD: a setting is set now and in sysctl.conf, then there is nothing to do")
+bsdSysctlApplies()
+  val dir = bsdStub("bsd-sysctl-apply")
+  oid(dir, forwarding, "integer", "w", "0")
+  oid(dir, "kern.corefile", "string", "wt", "%N.core")
+  oid(dir, "kern.coredump", "integer", "w", "1")
+  val nodes: Vector[Node] = [
+    setting(forwarding, "1"),
+    setting("kern.corefile", "/var/%N #1"),
+    setting("kern.coredump", "0x0"),
+  ]
+  assertEq(
+    bsdPlan(dir, nodes),
+    " + sysctl net.inet.ip.forwarding 0 -> 1\n + sysctl kern.corefile %N.core -> /var/%N #1\n + sysctl kern.coredump 1 -> 0",
+  )
+  assertEq(bsdApply(dir, nodes), "changed changed changed")
+  assertEq(oidValue(dir, "kern.corefile"), "/var/%N #1")
+  assertEq(
+    textAt(s"$dir/etc/sysctl.conf"),
+    s"$bsdConf\nnet.inet.ip.forwarding=1\nkern.corefile=\"/var/%N #1\"\nkern.coredump=0\n",
+  )
+  assertEq(modeOf(s"$dir/etc/sysctl.conf"), "644")
+  assertEq(bsdSettled(dir, nodes), true)
+  // A running value changed by hand is set back, the file left alone.
+  val before = inodeOf(s"$dir/etc/sysctl.conf")
+  oid(dir, forwarding, "integer", "w", "0")
+  assertEq(bsdApply(dir, nodes), "changed ok ok")
+  assertEq((oidValue(dir, forwarding), inodeOf(s"$dir/etc/sysctl.conf")), ("1", before))
+  // Declared absent, its line goes and the running value stays.
+  val gone: Vector[Node] = [setting(forwarding, "1", [("present", BoolV(false))])]
+  assertEq(
+    bsdPlan(dir, gone),
+    " - sysctl net.inet.ip.forwarding remove from /T/etc/sysctl.conf",
+  )
+  assertEq(bsdApply(dir, gone), "changed")
+  assertEq(
+    textAt(s"$dir/etc/sysctl.conf"),
+    s"$bsdConf\nkern.corefile=\"/var/%N #1\"\nkern.coredump=0\n",
+  )
+  assertEq((oidValue(dir, forwarding), bsdSettled(dir, gone)), ("1", true))
+  _ = fs.removeDirAll(dir)
+
+@test("sysctl on FreeBSD: the line that decides is changed where it stands, and no other")
+bsdSysctlLinesKept()
+  val dir = bsdStub("bsd-sysctl-lines")
+  oid(dir, forwarding, "integer", "w", "1")
+  val nodes: Vector[Node] = [setting(forwarding, "1")]
+  put(
+    dir,
+    "etc/sysctl.conf",
+    s"# mine\n$forwarding=1\n\n  $forwarding : 0   # a router\n#$forwarding=0\n${forwarding}6=0",
+  )
+  assertEq(bsdPlan(dir, nodes), " ~ sysctl net.inet.ip.forwarding 1 at boot")
+  assertEq(bsdApply(dir, nodes), "changed")
+  assertEq(
+    textAt(s"$dir/etc/sysctl.conf"),
+    s"# mine\n$forwarding=1\n\n$forwarding=1   # a router\n#$forwarding=0\n${forwarding}6=0\n",
+  )
+  assertEq(bsdSettled(dir, nodes), true)
+  // sysctl.conf.local is read last, so a line there is the one that decides.
+  val conf = textAt(s"$dir/etc/sysctl.conf")
+  put(dir, "etc/sysctl.conf.local", s"kern.coredump=0\n$forwarding=0")
+  assertEq(bsdApply(dir, nodes), "changed")
+  assertEq(textAt(s"$dir/etc/sysctl.conf.local"), s"kern.coredump=0\n$forwarding=1\n")
+  assertEq((textAt(s"$dir/etc/sysctl.conf"), bsdSettled(dir, nodes)), (conf, true))
+  // Declared absent, every line of it goes, from both.
+  assertEq(bsdApply(dir, [setting(forwarding, "1", [("present", BoolV(false))])]), "changed")
+  assertEq(textAt(s"$dir/etc/sysctl.conf"), s"# mine\n\n#$forwarding=0\n${forwarding}6=0\n")
+  assertEq(textAt(s"$dir/etc/sysctl.conf.local"), "kern.coredump=0\n")
+  // A host without the file gets one.
+  _ = fs.removeFile(s"$dir/etc/sysctl.conf")
+  assertEq(bsdApply(dir, nodes), "changed")
+  assertEq(textAt(s"$dir/etc/sysctl.conf"), s"$forwarding=1\n")
+  assertEq(modeOf(s"$dir/etc/sysctl.conf"), "644")
+  _ = fs.removeDirAll(dir)
+
+@test("sysctl on FreeBSD: a value the kernel refuses or alters fails, and is not kept for the next boot")
+bsdSysctlAltered()
+  val dir = bsdStub("bsd-sysctl-altered")
+  oid(dir, "vm.stub.pages", "unsigned long", "w", "8192")
+  val rounded: Vector[Node] = [setting("vm.stub.pages", "10000")]
+  assertEq(
+    bsdFailure(dir, rounded),
+    "the kernel made `8192` of the value `10000`, so every apply would set it again: declare the value as the kernel keeps it. It is `8192` now, and nothing was written for the next boot.",
+  )
+  oid(dir, "vm.stub.pages", "unsigned long", "w", "4096")
+  assertEq(bsdApply(dir, rounded), "failed")
+  assertEq(oidValue(dir, "vm.stub.pages"), "4096")
+  assertEq(textAt(s"$dir/etc/sysctl.conf"), bsdConf + "\n")
+  // Declared as the kernel keeps it, it settles.
+  assertEq(bsdApply(dir, [setting("vm.stub.pages", "0x2000")]), "changed")
+  assertEq(bsdSettled(dir, [setting("vm.stub.pages", "8192")]), true)
+  // The kernel's own words, where it refuses.
+  val conf = textAt(s"$dir/etc/sysctl.conf")
+  oid(dir, "kern.stub.locked", "integer", "w", "0")
+  assertEq(
+    bsdFailure(dir, [setting("kern.stub.locked", "1")]),
+    "sysctl: kern.stub.locked=1: Operation not permitted",
+  )
+  oid(dir, forwarding, "integer", "w", "0")
+  assertEq(
+    bsdFailure(dir, [setting(forwarding, "yes")]),
+    "sysctl: invalid integer 'yes'",
+  )
+  assertEq(textAt(s"$dir/etc/sysctl.conf"), conf)
+  _ = fs.removeDirAll(dir)
+
+@test("sysctl on FreeBSD: a setting a command before it brings is set once it is there")
+bsdSysctlSupplied()
+  val dir = bsdStub("bsd-sysctl-supplied")
+  put(dir, "bridge", "integer\nw\n1")
+  val load = s"mv ${sq(dir)}/bridge ${sq(dir)}/oids/net.link.bridge.pfil_member"
+  val nodes: Vector[Node] = [
+    node("command", "load if_bridge", 1, [("run", CommandV(load, [], None, true))]),
+    setting("net.link.bridge.pfil_member", "0x0"),
+  ]
+  assertEq(
+    bsdPlan(dir, nodes).contains("net.link.bridge.pfil_member 0x0 (not in the running kernel yet)"),
+    true,
+  )
+  assertEq(bsdApply(dir, nodes), "changed changed")
+  assertEq(oidValue(dir, "net.link.bridge.pfil_member"), "0")
+  assertEq(bsdSettled(dir, [setting("net.link.bridge.pfil_member", "0")]), true)
+  _ = fs.removeDirAll(dir)
+
+@test("sysctl on FreeBSD: a group of settings and a read-only one are told from one that can be set")
+bsdSysctlProbed()
+  val dir = bsdStub("bsd-sysctl-probed")
+  _ = fs.createDirAll(s"$dir/oids/net.inet.group")
+  oid(dir, "kern.ostype", "string", "-", "FreeBSD")
+  oid(dir, "kern.maxproc", "integer", "t", "7348")
+  val text = bsdPlan(
+    dir,
+    [
+      setting("net.inet", "1"),
+      setting("kern.ostype", "FreeBSD"),
+      setting("kern.maxproc", "7348"),
+    ],
+  )
+  assertEq(text.contains("`net.inet` is a group of kernel settings"), true)
+  assertEq(text.contains("`kern.ostype` cannot be set"), true)
+  assertEq(text.contains("`kern.maxproc` can only be set when the host starts"), true)
+  _ = fs.removeDirAll(dir)
+
+// --- hostname --------------------------------------------------------------------------------------
+
+private val web1: Vector[Node] = [node("hostname", "web1", 1)]
+
+@test("hostname on FreeBSD: what the name needs in each state the probe finds")
+bsdHostnameDeltas()
+  val n = web1(0)
+  val at = "at=/etc/rc.conf\n"
+  assertEq(bsdNeeds(n, s"running=web1\nrc=yes\nboot=web1\n$at"), "=")
+  assertEq(bsdNeeds(n, s"running=freebsd\nrc=yes\nboot=freebsd\n$at"), "~ freebsd -> web1")
+  assertEq(bsdNeeds(n, s"running=web1\nrc=yes\nboot=freebsd\n$at"), "~ web1 at boot")
+  assertEq(bsdNeeds(n, "running=web1\nrc=yes\nboot=\nat=\n"), "~ web1 at boot")
+  // A jail that may not name itself has its host's name for it, whatever its rc.conf says.
+  assertEq(bsdNeeds(n, s"running=web1\nlocked=yes\nrc=yes\nboot=x\n$at"), "=")
+  assertEq(
+    bsdNeeds(n, s"running=j1\nlocked=yes\nrc=yes\nboot=web1\n$at"),
+    "error: this jail may not set its host name, which is `j1`: name it on the jail's own host (`host.hostname`), or allow it there (`allow.set_hostname`)",
+  )
+  assertEq(
+    bsdNeeds(n, "running=web1\nrc=no\n"),
+    "error: this host has no /etc/rc.subr, so nothing would give it a name when it starts",
+  )
+  assertEq(
+    bsdNeeds(n, "running=web1\nrc=yes\n"),
+    "error: rc cannot read its own configuration, so the name it gives the host at boot is not known",
+  )
+
+@test("hostname on FreeBSD: rc.conf is changed where it names the host, and nothing else in it")
+bsdHostnameRcConf()
+  val dir = bsdStub("bsd-hostname-conf")
+  assertEq(bsdPlan(dir, web1), " ~ hostname web1 freebsd -> web1")
+  assertEq(bsdApply(dir, web1), "changed")
+  assertEq(
+    textAt(s"$dir/etc/rc.conf"),
+    "sshd_enable=\"YES\"\nhostname=\"web1\"\nzfs_enable=\"YES\"\n",
+  )
+  assertEq((textAt(s"$dir/kernel-hostname"), logOf(dir)), ("web1\n", "hostname web1\n"))
+  assertEq(bsdSettled(dir, web1), true)
+  // Only the file differs, or only the running name.
+  put(dir, "etc/rc.conf", "hostname=a # first\nhostname='b' # the image's\n# hostname=c")
+  assertEq(bsdPlan(dir, web1), " ~ hostname web1 web1 at boot")
+  assertEq(bsdApply(dir, web1), "changed")
+  assertEq(
+    textAt(s"$dir/etc/rc.conf"),
+    "hostname=a # first\nhostname=\"web1\" # the image's\n# hostname=c\n",
+  )
+  assertEq(logOf(dir), "hostname web1\n")
+  put(dir, "kernel-hostname", "x")
+  assertEq(bsdApply(dir, web1), "changed")
+  // A line that holds more than the name is kept, and a later one wins over it.
+  put(dir, "etc/rc.conf", "hostname=b; sshd_enable=YES")
+  assertEq(bsdApply(dir, web1), "changed")
+  assertEq(textAt(s"$dir/etc/rc.conf"), "hostname=b; sshd_enable=YES\nhostname=\"web1\"\n")
+  // No name anywhere: a line at the end of rc.conf.
+  put(dir, "etc/rc.conf", "sshd_enable=\"YES\"")
+  assertEq(bsdApply(dir, web1), "changed")
+  assertEq(textAt(s"$dir/etc/rc.conf"), "sshd_enable=\"YES\"\nhostname=\"web1\"\n")
+  assertEq(bsdSettled(dir, web1), true)
+  _ = fs.removeDirAll(dir)
+
+@test("hostname on FreeBSD: a cloud image's rc.conf.d/hostname wins over rc.conf, so it is the one written")
+bsdHostnameCloud()
+  val dir = bsdStub("bsd-hostname-cloud")
+  val conf = textAt(s"$dir/etc/rc.conf")
+  // rc.conf says web1 already, and the host would start as vps.
+  put(dir, "etc/rc.conf.local", "hostname=\"web1\"")
+  put(dir, "etc/rc.conf.d/hostname", "hostname=\"vps\"")
+  put(dir, "kernel-hostname", "web1")
+  assertEq(bsdPlan(dir, web1), " ~ hostname web1 web1 at boot")
+  assertEq(bsdApply(dir, web1), "changed")
+  assertEq(textAt(s"$dir/etc/rc.conf.d/hostname"), "hostname=\"web1\"\n")
+  assertEq(textAt(s"$dir/etc/rc.conf"), conf)
+  assertEq(bsdSettled(dir, web1), true)
+  // A directory of them, the last that names the host; and /usr/local/etc after /etc.
+  _ = fs.removeFile(s"$dir/etc/rc.conf.d/hostname")
+  put(dir, "etc/rc.conf.d/hostname/10-a", "hostname=a")
+  put(dir, "etc/rc.conf.d/hostname/20-b", "hostname=b")
+  put(dir, "etc/rc.conf.d/hostname/30-c", "# hostname=c")
+  assertEq(bsdApply(dir, web1), "changed")
+  assertEq(textAt(s"$dir/etc/rc.conf.d/hostname/20-b"), "hostname=\"web1\"\n")
+  assertEq(textAt(s"$dir/etc/rc.conf.d/hostname/10-a"), "hostname=a\n")
+  put(dir, "local/etc/rc.conf.d/hostname", "hostname=d")
+  assertEq(bsdApply(dir, web1), "changed")
+  assertEq(textAt(s"$dir/local/etc/rc.conf.d/hostname"), "hostname=\"web1\"\n")
+  assertEq(bsdSettled(dir, web1), true)
+  _ = fs.removeDirAll(dir)
+
+@test("hostname on FreeBSD: a name rc takes from elsewhere, and a configuration it cannot read, are told")
+bsdHostnameUnheld()
+  val dir = bsdStub("bsd-hostname-unheld")
+  put(dir, "etc/other", "hostname=x")
+  put(dir, "etc/rc.conf.local", ". $STUB/etc/other")
+  assertEq(
+    bsdFailure(dir, web1),
+    "wrote /T/etc/rc.conf, and rc would still name the host `x` at boot: something else it reads sets the name",
+  )
+  // The running name is left where the one at boot could not be set.
+  assertEq(textAt(s"$dir/kernel-hostname"), "freebsd\n")
+  put(dir, "etc/rc.conf.local", "hostname=\"x")
+  assertEq(bsdPlan(dir, web1).contains("rc cannot read its own configuration"), true)
+  _ = fs.removeDirAll(dir)

@@ -665,8 +665,8 @@ before acting on it, because an earlier resource may have changed it (a package 
 | `npmPackage` | name | `version` (exact or `latest`), `present`; installed for the whole host (256) |
 | `command` | name | `run`, and one of `creates`, `removes`, `unless`, `onlyIf`, or `on … -> run`; `always = true` says so; `okStatus` (`[0]`), `failIfOutputHas`; `dir`, `environment` (string or secret values), `user` (311) |
 | `waitFor` | `port <n>`, an `http(s)://` URL, or a path | `address` (a port's host, `127.0.0.1`), `status` (a URL's, one or a list; any 2xx), `contains`, `insecure` (an `https` URL's certificate unverified, 286); `timeout` (`5m`) and `delay` (`1s`) bound and pace the wait (235) |
-| `sysctl` | key | `value`, `present`; the running value and a drop-in in `/etc/sysctl.d` (236) |
-| `hostname` | the name | the running name and `/etc/hostname` (236) |
+| `sysctl` | key | `value`, `present`; the running value and a drop-in in `/etc/sysctl.d` (236), on FreeBSD a line of `/etc/sysctl.conf` (466) |
+| `hostname` | the name | the running name and `/etc/hostname` (236), on FreeBSD rc's configuration (467) |
 | `timezone` | the zone | `/etc/localtime` and Debian's `/etc/timezone` (236) |
 | `mount` | mount point | `src`, `fstype`, `options`, `dump`, `passno`, `mounted`, `present`; its `/etc/fstab` line and the mount (236) |
 | `locale` | the locale | `default`, `present`; made by `locale-gen` (Debian, Ubuntu) or a langpack (RHEL), and `LANG` (240) |
@@ -6428,3 +6428,34 @@ stays out too, its `rescue` having run.
     dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
     in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
     `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+466. **`sysctl` on FreeBSD keeps its value as a line of `/etc/sysctl.conf`** (2026-12-25; found on
+    FreeBSD 15.0 and 14.5, where it was refused as there is no `/proc`; extends 236). Review with the
+    user. (a) **The running value** is read and set by the base system's `sysctl`. (b) **The one at
+    boot** is decided by the last line that sets the key, as rc gives `sysctl` `/etc/sysctl.conf` and
+    then `/etc/sysctl.conf.local`, once early and once more after the services. That line is changed
+    where it stands; with none, one is added at the end of `/etc/sysctl.conf`. All other lines, their
+    order and the comment after the value stay. There is no directory of drop-ins, and
+    `/etc/sysctl.kld.d/<module>.conf` is no place for one: it is read only when rc loads that module,
+    and `/etc/sysctl.conf` comes after it. `present = false` removes every line of the key from both
+    files. (c) **What cannot be set cannot be planned**, whatever its value now: a key that is read
+    only, one that is a group of settings, and one only the loader sets, whose message gives the line
+    of `/boot/loader.conf`. fettle does not write that line itself, as it would hold only after a
+    restart, and a `sysctl` holds now. (d) **Numbers are compared as numbers** where `sysctl -t` says
+    the setting is one, so `0x10` is 16 and `1,2` is `1 2`. (e) **A value the kernel keeps as another**
+    (rounded to a page, held to a limit) fails the resource and names what the kernel made of it. The
+    old value is set back and nothing is written for the boot. Taking it as done would hide that the
+    program and the host differ, and every plan would show the change again.
+
+467. **`hostname` on FreeBSD asks rc which name the host gets at boot, and writes the file that decides**
+    (2026-12-25; extends 236). Review with the user. (a) rc's `hostname` script reads `/etc/rc.conf`,
+    `/etc/rc.conf.local`, then `rc.conf.d/hostname`, a file or a directory of them, under `/etc` and
+    `/usr/local/etc`, the last one winning. A cloud image's first boot writes
+    `/etc/rc.conf.d/hostname`, so there `sysrc hostname` gives a name the host does not start with.
+    The probe therefore loads the configuration with rc's own `load_rc_config hostname`. (b) The name
+    is written in the last of those files that gives one, in `/etc/rc.conf` when none does: the line
+    is changed where it stands, or one is added after it when it holds more than the name. (c) rc is
+    asked again once it is written; where another file it reads still sets another name, the resource
+    fails and says so. (d) The running name is set by `hostname`. A jail that may not name itself is
+    in order when it has the name, and cannot be planned when it has not, as only its own host can
+    name it.

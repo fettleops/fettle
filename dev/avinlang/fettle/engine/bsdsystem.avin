@@ -1,0 +1,367 @@
+module dev.avinlang.fettle.engine
+
+import dev.avinlang.fettle.graph.{Node, removal}
+import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
+
+// `sysctl` and `hostname` on FreeBSD (decisions 466 and 467), which `SysctlProvider` and
+// `HostnameProvider` hand a FreeBSD host's resources to. FreeBSD has no `/proc`: the running values are
+// `sysctl`'s and `hostname`'s, and those of the next boot are what its rc reads.
+
+// Whether the host whose facts `ctx` holds runs FreeBSD.
+onFreeBsd(ctx: Context) -> bool = ctx.facts.exists(f -> f.os == "FreeBsd")
+
+// --- sysctl ----------------------------------------------------------------------------------------
+
+// The key and the value a line of `sysctl.conf` gives, read as FreeBSD's `sysctl -f` reads it: a `#`
+// begins a comment unless a backslash is before it or a quotation is, the key ends at the first `=` or
+// `:`, and a value that begins with a quotation mark loses it and the same one at its end. `None` for
+// a line that sets nothing.
+bsdSysctlLine(line: string) -> Option[(string, string)]
+  val single = line.indexOf("'")
+  val double = line.indexOf("\"")
+  var text = line
+  var at = line.indexOf("#")
+  while at >= 0
+    val mark = if 0 <= single < at then "'" else if 0 <= double < at then "\"" else ""
+    if mark.nonEmpty
+      val close = line.indexOf(mark, (if mark == "'" then single else double) + 1)
+      if close >= 0 then text = line.slice(0, close + 1)
+      at = -1
+    else if at == 0 or line.slice(at - 1, at) != "\\"
+      text = line.slice(0, at)
+      at = -1
+    else at = line.indexOf("#", at + 1)
+  text = text.trim
+  val equals = text.indexOf("=")
+  val colon = text.indexOf(":")
+  val cut = if equals < 0 or 0 <= colon < equals then colon else equals
+  if cut < 0 then return None
+  val value = text.slice(cut + 1, text.byteLength).trim
+  val mark = value.take(1)
+  val bare =
+    if mark != "'" and mark != "\"" then value
+    else if value.byteLength > 1 and value.endsWith(mark) then value.slice(1, value.byteLength - 1)
+    else value.slice(1, value.byteLength)
+  Some((text.slice(0, cut).trim, bare))
+
+// The line of `sysctl.conf` that gives `key` the value `value`, quoted only where it must be, or `None`
+// when no line `sysctl -f` reads (at most 1022 bytes) gives it.
+bsdSysctlText(key: string, value: string) -> Option[string] =
+  [s"$key=$value", s"$key=\"$value\"", s"$key='$value'"].find(l ->
+    l.byteLength <= 1022 and bsdSysctlLine(l) == Some((key, value)))
+
+// The value of the digit `c` in a number, 99 for what is none.
+private digitValue(c: char) -> int =
+  if '0' <= c <= '9' then int(c) - int('0')
+  else if 'a' <= c <= 'f' then int(c) - int('a') + 10
+  else if 'A' <= c <= 'F' then int(c) - int('A') + 10
+  else 99
+
+// `word` in decimal where it is an integer as C's `strtol` takes one with base 0: hexadecimal after
+// `0x`, octal after another leading 0. `None` for what is none, or is too large to say.
+private decimalOf(word: string) -> Option[string]
+  val negative = word.startsWith("-")
+  val body = if negative or word.startsWith("+") then word.slice(1, word.byteLength) else word
+  val hex = body.startsWith("0x") or body.startsWith("0X")
+  val octal = not hex and body.startsWith("0") and body.byteLength > 1
+  val digits = if hex then body.slice(2, body.byteLength) else body
+  val base = if hex then 16 else if octal then 8 else 10
+  if digits.isEmpty or not digits.forall(c -> digitValue(c) < base) then return None
+  if base == 10 then return Some(if negative and digits != "0" then s"-$digits" else digits)
+  if digits.byteLength > (if hex then 15 else 20) then return None
+  var n: long = 0
+  for c in digits
+    n = n * base + digitValue(c)
+  Some(if negative and n != 0 then s"-$n" else s"$n")
+
+// `value` as `sysctl -n` prints it for a setting of numbers: each in decimal, single spaces between
+// them. A value that is not all integers (a temperature) stays as it is.
+bsdNumbers(value: string) -> string
+  val words = value.replace(",", " ").split(" ").filter(w -> w.nonEmpty).map(w -> decimalOf(w))
+  if words.isEmpty or words.exists(w -> w.isEmpty) then value
+  else words.map(w -> w.getOrElse("")).mkString(" ")
+
+// `value` as a setting of the type `kind`, one of `sysctl -t`'s words, holds it.
+private bsdHeld(kind: string, value: string) -> string
+  val spaced = spacedValue(value)
+  if kind.isEmpty or kind == "string" then spaced else bsdNumbers(spaced)
+
+// The probe of the setting `key`, with `/etc/sysctl.conf` at `conf` and `/etc/sysctl.conf.local` at
+// `local` (shell words): `known=` (whether the kernel has the name), `single=` (whether it is one
+// setting and not a group), and of one its `type=`, `running=`, `writable=` and `tunable=` (whether
+// the loader can set it). After `--` the lines of both files, `c ` before the first's and `l ` before
+// the second's.
+bsdSysctlProbe(key: string, conf: string, local: string) -> string = [
+  "export LC_ALL=C",
+  s"K=$key",
+  "if n=$(sysctl -N \"$K\" 2>/dev/null); then",
+  "  echo known=yes",
+  "  if [ \"$n\" = \"$K\" ]; then",
+  "    echo single=yes",
+  "    printf 'type=%s\\n' \"$(sysctl -nt \"$K\")\"",
+  "    printf 'running=%s\\n' \"$(sysctl -n \"$K\" | tr '\\t\\n' '  ')\"",
+  "    if [ -n \"$(sysctl -WN \"$K\")\" ]; then echo writable=yes; fi",
+  "    if [ -n \"$(sysctl -TN \"$K\")\" ]; then echo tunable=yes; fi",
+  "  fi",
+  "else echo known=no; fi",
+  "echo --",
+  s"if [ -r $conf ]; then awk '{ print \"c \" $$0 }' $conf; fi",
+  s"if [ -r $local ]; then awk '{ print \"l \" $$0 }' $local; fi",
+].mkString("\n")
+
+// The awk function that gives the key a line of `sysctl.conf` sets, empty for one that sets none; it
+// agrees with `bsdSysctlLine`, as a key holds no `#` and no quotation mark.
+private val bsdKeyFunction: string =
+  "function key(s) { sub(/^[ \\t]+/, \"\", s); if (!match(s, /[=:]/)) return \"\"; s = substr(s, 1, RSTART - 1); sub(/[ \\t]+$/, \"\", s); return s } "
+
+// The awk program that gives the last line setting `$K` the text `$L`, or adds it at the end; the file
+// is read twice. A comment after the value is kept where neither line has a quotation mark, which a
+// comment's place depends on.
+private val bsdSetLine: string = bsdKeyFunction
+  + "NR == FNR { if (key($0) == ENVIRON[\"K\"]) n = FNR; next } "
+  + "FNR == n { l = ENVIRON[\"L\"]; if ((l $0) !~ /[\"\\047\\\\]/ && match($0, /[ \\t]*#/)) l = l substr($0, RSTART); print l; next } "
+  + "{ print } END { if (!n) print ENVIRON[\"L\"] }"
+
+// The script lines that replace the file `$f` by what `awk`, given `words`, prints. The script has
+// `stageFunctions` before them.
+private rewritten(awk: string, words: string) -> string =
+  stageLines("s", "\"$f\"") + s"awk '$awk' $words >\"$$s\"\n" + newModeLine("s", "0644") + placeLines(
+    "s", "\"$f\"",
+  )
+
+// The provider of `sysctl` on FreeBSD. The running value is read and set by `sysctl`. The one of the
+// next boot is what rc's `sysctl` and `sysctl_lastload` leave: they give `sysctl` `conf`
+// (`/etc/sysctl.conf`) and then `local` (`/etc/sysctl.conf.local`), so the last line of a key decides,
+// and that line is the one written, or a new one at the end of `conf`. Every other line is left alone.
+//
+// A setting that cannot be set, or only by the loader, cannot be planned. One the kernel keeps in
+// another form than the one declared (a rounded number) fails, is set back, and is not kept for the
+// next boot; numbers written in hexadecimal, in octal or with commas are the ones they stand for.
+class BsdSysctlProvider(
+    val conf: string = "/etc/sysctl.conf",
+    val local: string = "/etc/sysctl.conf.local",
+): Provider
+  override steady(node: Node) -> bool = true
+
+  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
+    val key = bsdKeyOf(node)?
+    Ok([Shell(bsdSysctlProbe(quote(key)?, quote(conf)?, quote(local)?))])
+
+  // The key, which `sysctl` would cut at a `:` and set what is before it.
+  private bsdKeyOf(node: Node) -> Result[string, string]
+    val key = sysctlKeyOf(node)?
+    if key.contains(":")
+      return Err(s"`$key` is no setting of FreeBSD, whose `sysctl` ends a name at a `:`")
+    Ok(key)
+
+  // The files with a line setting `key`, in the order rc reads them, each with the last value it gives.
+  private saved(p: Probed, key: string) -> Vector[(string, string)]
+    val lines = p.rest.getOrElse("").lines
+    val last = (mark: string) -> lines.filter(l -> l.startsWith(mark))
+      .flatMap(l -> bsdSysctlLine(l.slice(2, l.byteLength)))
+      .filter((k, _) -> k == key)
+      .lastOption
+      .map((_, v) -> v)
+    val found = Buffer[(string, string)]()
+    for v in last("c ")
+      found += (conf, v)
+    for v in last("l ")
+      found += (local, v)
+    found.toVector
+
+  // Why the setting `key`, which the kernel has, cannot be set while the host runs, if it cannot.
+  private unsettable(key: string, value: string, p: Probed) -> Option[string]
+    val kind = p.value("type")
+    if p.value("single") != "yes"
+      Some(s"`$key` is a group of kernel settings and not one: `sysctl $key` lists them")
+    else if p.value("writable") == "yes"
+      if kind == "opaque" or kind == "unknown"
+        Some(s"the kernel setting `$key` holds a structure, which `sysctl` cannot set")
+      else None
+    else if p.value("tunable") == "yes"
+      Some(s"the kernel setting `$key` can only be set when the host starts, by its loader: write `$key=\"$value\"` in /boot/loader.conf (a `lineInFile`) and restart the host; it is `${spacedValue(p.value("running"))}` now")
+    else
+      Some(s"the kernel setting `$key` cannot be set: it is read only, or a counter (`sysctl -W` does not list it)")
+
+  override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    val p = probedOnce(outputs)?
+    val key = bsdKeyOf(node)?
+    val files = saved(p, key)
+    if not flag(node, "present").getOrElse(true)
+      if files.isEmpty then return Ok(Delta(InSync, "", [], None, p))
+      val from = files.map((f, _) -> f).mkString(" and ")
+      return Ok(Delta(
+        Remove,
+        s"remove from $from",
+        [FieldChange("present", "true", "false")],
+        None,
+        p,
+      ))
+    val declared = spacedValue(sysctlValueOf(node)?)
+    val known = p.value("known") == "yes"
+    val absent = s"the running kernel has no setting `$key` (`sysctl $key` does not find it)"
+    // A module loaded before it brings its settings (`if_bridge`'s `net.link.bridge.*`).
+    val loads = (n: Node) -> mayInstall(n) or n.id.kind == "kernelModule" and not removal(n)
+    if not known then leftToEarlier(node, ctx, Lack(absent, loads), absent)?
+    if known
+      unsettable(key, declared, p) match
+        Some(e) -> return Err(e)
+        None -> ()
+    val kind = p.value("type")
+    val value = bsdHeld(kind, declared)
+    if bsdSysctlText(key, value).isEmpty
+      return Err(s"no line of $conf can give `$key` this value: it is too long, or `sysctl` would end it at a `#` or a quotation mark")
+    val running = spacedValue(p.value("running"))
+    val runningOk = known and bsdHeld(kind, running) == value
+    val lasting = files.lastOption.map((_, v) -> spacedValue(v))
+    val fileOk = lasting.exists(v -> bsdHeld(kind, v) == value)
+    if runningOk and fileOk then return Ok(Delta(InSync, "", [], None, p))
+    val changes = Buffer[FieldChange]()
+    if not runningOk then changes += FieldChange("value", if known then running else "none", value)
+    if not fileOk then changes += FieldChange("file", lasting.getOrElse("none"), value)
+    val summary =
+      if runningOk then s"$value at boot"
+      else if known then s"$running -> $value"
+      else s"$value (not in the running kernel yet)"
+    Ok(Delta(if files.isEmpty then Create else Modify, summary, changes.toVector, None, p))
+
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
+    val key = bsdKeyOf(node)?
+    val files = saved(delta.current, key)
+    val script = StringWriter()
+    val shown = Buffer[string]()
+    script.write(s"set -e\numask 022\nexport LC_ALL=C\nK=${quote(key)?}\nexport K\n"
+      + stageFunctions)
+    if delta.op == Remove
+      for (file, _) in files
+        script.write(s"f=${quote(file)?}\n"
+          + rewritten(bsdKeyFunction + "key($0) != ENVIRON[\"K\"]", "\"$f\""))
+        shown += s"remove $key from $file"
+      return Ok([Step(script.text, Array.empty[byte](), shown.mkString("; "))])
+    val value = bsdHeld(delta.current.value("type"), sysctlValueOf(node)?)
+    // The running value first, so a value the kernel refuses is never kept for the next boot.
+    if delta.changes.exists(c -> c.field == "value")
+      // `N` is the value as a setting of numbers prints it, for one whose type was not known.
+      script.write(s"V=${quote(value)?}\nN=${quote(bsdNumbers(value))?}\n"
+        + [
+          "fettle_value() { sysctl -n \"$K\" 2>/dev/null | tr '\\t\\n' '  ' | tr -s ' ' | sed 's/^ //; s/ $//'; }",
+          "was=$(fettle_value)",
+          "sysctl \"$K=\\\"$V\\\"\" >/dev/null",
+          "now=$(fettle_value)",
+          "if [ \"$now\" != \"$V\" ] && { [ \"$now\" != \"$N\" ] || [ \"$(sysctl -nt \"$K\")\" = string ]; }; then",
+          "  sysctl \"$K=\\\"$was\\\"\" >/dev/null 2>&1 || :",
+          "  printf 'the kernel made `%s` of the value `%s`, so every apply would set it again: declare the value as the kernel keeps it. It is `%s` now, and nothing was written for the next boot.\\n' \"$now\" \"$V\" \"$(fettle_value)\" >&2",
+          "  exit 1",
+          "fi",
+        ].map(l -> l + "\n").mkString(""))
+      shown += s"set $key = $value"
+    if delta.changes.exists(c -> c.field == "file")
+      val file = files.lastOption.map((f, _) -> f).getOrElse(conf)
+      val line = bsdSysctlText(key, value).getOrElse("")
+      script.write(s"f=${quote(file)?}\nL=${quote(line)?}\nexport L\n"
+        + "if [ -f \"$f\" ]; then o=$f; else o=/dev/null; fi\n"
+        + rewritten(bsdSetLine, "\"$o\" \"$o\""))
+      shown += s"write $key's line in $file"
+    Ok([Step(script.text, Array.empty[byte](), shown.mkString("; "))])
+
+// --- hostname --------------------------------------------------------------------------------------
+
+// The shell function `fettle_rc`, which prints `boot=`, the name rc gives the host at boot, and `at=`,
+// the last file rc reads for it that names one. rc itself reads its configuration, as its `hostname`
+// script does: `/etc/rc.conf`, `/etc/rc.conf.local`, then `rc.conf.d/hostname`, a file or a directory
+// of them, under `/etc` and under `/usr/local/etc`, a later one over an earlier. `etc` is `/etc`, a
+// shell word.
+private bsdRcFunction(etc: string) -> string = [
+  "fettle_names() {",
+  "  if [ -f \"$1\" ] && grep -Eq '^([^#]*[[:space:];])?hostname=' \"$1\"; then fettle_at=$1; fi",
+  "}",
+  "fettle_rc() (",
+  "  set +e",
+  s"  fettle_etc=$etc",
+  "  . \"$fettle_etc/rc.subr\" >/dev/null",
+  "  unset hostname",
+  "  load_rc_config hostname >/dev/null",
+  "  printf 'boot=%s\\n' \"$hostname\"",
+  "  fettle_at=",
+  "  for fettle_f in $rc_conf_files; do fettle_names \"$fettle_f\"; done",
+  "  for fettle_d in \"$fettle_etc\" $local_startup; do",
+  "    fettle_d=${fettle_d%/rc.d}/rc.conf.d/hostname",
+  "    if [ -d \"$fettle_d\" ]; then for fettle_f in \"$fettle_d\"/*; do fettle_names \"$fettle_f\"; done",
+  "    else fettle_names \"$fettle_d\"; fi",
+  "  done",
+  "  printf 'at=%s\\n' \"$fettle_at\"",
+  ")",
+].map(l -> l + "\n").mkString("")
+
+// The probe of the host name with `/etc` at `etc` (a shell word): `running=`, `locked=` (whether this
+// is a jail that may not name itself), `rc=` (whether rc is there) and what `fettle_rc` prints.
+bsdHostnameProbe(etc: string) -> string = "export LC_ALL=C\n"
+  + bsdRcFunction(etc)
+  + [
+    "printf 'running=%s\\n' \"$(hostname)\"",
+    "if [ \"$(sysctl -n security.jail.jailed 2>/dev/null)\" = 1 ] && [ \"$(sysctl -n security.jail.set_hostname_allowed 2>/dev/null)\" = 0 ]; then echo locked=yes; fi",
+    s"if [ -r $etc/rc.subr ]; then echo rc=yes; fettle_rc; else echo rc=no; fi",
+    ":",
+  ].mkString("\n")
+
+// The awk program that gives the last line naming the host the text `$L`, or adds it at the end where
+// that line holds more than the name; the file is read twice. A comment after the name is kept.
+private val bsdNameLine: string =
+  "function rest(s) { if (sub(/^[ \\t]*(export[ \\t]+)?hostname=(\"[^\"]*\"|\\047[^\\047]*\\047|[^ \\t;&|<>\"\\047#$`()\\\\]*)/, \"\", s) && s ~ /^[ \\t]*$|^[ \\t]+#/) return s; return \"no\" } "
+    + "NR == FNR { if ($0 ~ /^([^#]*[ \\t;])?hostname=/) n = rest($0) == \"no\" ? 0 : FNR; next } "
+    + "FNR == n { print ENVIRON[\"L\"] rest($0); next } { print } END { if (!n) print ENVIRON[\"L\"] }"
+
+// The provider of `hostname` on FreeBSD: the name the kernel runs with, set by `hostname`, and the one
+// rc gives it at boot (`fettle_rc`). The file written is the one that decides, which on a cloud image is
+// `/etc/rc.conf.d/hostname`, as its first boot made it, and `rc.conf` under `etc` where none names the
+// host. rc is asked again once it is written. A jail that may not name itself has the name its own
+// host gives it.
+class BsdHostnameProvider(val etc: string = "/etc"): Provider
+  override steady(node: Node) -> bool = true
+
+  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
+    _ = hostnameOf(node)?
+    Ok([Shell(bsdHostnameProbe(quote(etc)?))])
+
+  override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    val p = probedOnce(outputs)?
+    val name = hostnameOf(node)?
+    val running = p.value("running")
+    if p.value("locked") == "yes"
+      if running == name then return Ok(Delta(InSync, "", [], None, p))
+      return Err(s"this jail may not set its host name, which is `$running`: name it on the jail's own host (`host.hostname`), or allow it there (`allow.set_hostname`)")
+    if p.value("rc") != "yes"
+      return Err(s"this host has no $etc/rc.subr, so nothing would give it a name when it starts")
+    if p.get("at").isEmpty
+      val why = outputs(0).stderr.trim
+      return Err(s"rc cannot read its own configuration, so the name it gives the host at boot is not known${if why.isEmpty then "" else s": $why"}")
+    val saved = p.value("boot")
+    if running == name and saved == name then return Ok(Delta(InSync, "", [], None, p))
+    val changes = Buffer[FieldChange]()
+    if running != name then changes += FieldChange("running", running, name)
+    if saved != name
+      changes += FieldChange("file", if saved.isEmpty then "none" else saved, name)
+    val summary = if running != name then s"$running -> $name" else s"$name at boot"
+    Ok(Delta(Modify, summary, changes.toVector, None, p))
+
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
+    val name = hostnameOf(node)?
+    val script = StringWriter()
+    val shown = Buffer[string]()
+    script.write("set -e\numask 022\nexport LC_ALL=C\n")
+    if delta.changes.exists(c -> c.field == "file")
+      val at = delta.current.value("at")
+      val file = if at.isEmpty then s"$etc/rc.conf" else at
+      script.write(s"f=${quote(file)?}\nH=${quote(name)?}\nL=${quote(s"hostname=\"$name\"")?}\nexport L\n"
+        + stageFunctions
+        + bsdRcFunction(quote(etc)?)
+        + "if [ -f \"$f\" ]; then o=$f; else o=/dev/null; fi\n"
+        + rewritten(bsdNameLine, "\"$o\" \"$o\"")
+        + "b=$(fettle_rc | awk 'sub(/^boot=/, \"\")')\n"
+        + "if [ \"$b\" != \"$H\" ]; then printf 'wrote %s, and rc would still name the host `%s` at boot: something else it reads sets the name\\n' \"$f\" \"$b\" >&2; exit 1; fi\n")
+      shown += s"write hostname in $file"
+    if delta.changes.exists(c -> c.field == "running")
+      val line = s"hostname ${quote(name)?}"
+      script.write(line + "\n")
+      shown += line
+    Ok([Step(script.text, Array.empty[byte](), shown.mkString("; "))])
