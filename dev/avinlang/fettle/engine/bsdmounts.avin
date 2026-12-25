@@ -1,0 +1,527 @@
+module dev.avinlang.fettle.engine
+
+import dev.avinlang.fettle.graph.{Node}
+import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
+
+// `mount` on FreeBSD (decision 480), which `MountProvider` hands a FreeBSD host's resources to. `mount`
+// tells what is mounted, `/etc/fstab` what is mounted at boot. A line there that cannot be mounted
+// leaves the host in single-user mode, out of reach, so what fettle can see would fail is not planned,
+// and a file system is mounted before its line is written.
+
+// --- what a mount declares -------------------------------------------------------------------------
+
+// A `mount` as FreeBSD takes it: its `line` in `/etc/fstab`, that line's `src` without its escapes, the
+// type, the options as words, and the program its `mountprog=` names, empty for none.
+data BsdMountSpec(
+    path: string,
+    present: bool,
+    mounted: bool,
+    line: Vector[string],
+    src: string,
+    kind: string,
+    options: Vector[string],
+    program: string,
+)
+
+// The names other systems give a type of file system FreeBSD has, and its own name.
+private val bsdTypeNames: Vector[(string, string)] = [
+  ("ext2", "ext2fs"),
+  ("ext3", "ext2fs"),
+  ("ext4", "ext2fs"),
+  ("ffs", "ufs"),
+  ("vfat", "msdosfs"),
+  ("fat", "msdosfs"),
+  ("msdos", "msdosfs"),
+  ("iso9660", "cd9660"),
+  ("bind", "nullfs"),
+  ("none", "nullfs"),
+  ("overlay", "unionfs"),
+  ("proc", "procfs"),
+  ("ramfs", "tmpfs"),
+  ("cifs", "smbfs"),
+]
+
+// What to do about an option of Linux's that FreeBSD does not take, by the option.
+private val bsdOptionAdvice: Vector[(string, string)] = [
+  ("nofail", "its name there is `failok`"),
+  ("_netdev", "its name there is `late`"),
+  ("bind", "a directory is mounted at another place by `fstype = \"nullfs\"`"),
+  ("rbind", "a directory is mounted at another place by `fstype = \"nullfs\"`"),
+  ("remount", "fettle changes a mounted file system by itself"),
+  ("nodev", "leave it out, as only devfs has device nodes there"),
+  ("relatime", "leave it out, or give `noatime`"),
+  ("strictatime", "leave it out, as it is what FreeBSD does"),
+  ("lazytime", "leave it out, or give `noatime`"),
+  ("nodiratime", "leave it out, or give `noatime`"),
+  ("user", "leave it out, as root mounts it"),
+  ("users", "leave it out, as root mounts it"),
+  ("nouser", "leave it out, as root mounts it"),
+]
+
+// The types that are always read only.
+private val bsdReadOnly: Vector[string] = ["cd9660", "udf"]
+
+// The types `mount` leaves to a program of their own, `mount_<type>`.
+private val bsdPrograms: Vector[string] =
+  ["cd9660", "mfs", "msdosfs", "nfs", "nullfs", "smbfs", "udf", "unionfs"]
+
+// The types rc mounts once the network is up, after ZFS's datasets.
+private val bsdNetwork: Vector[string] = ["nfs", "smbfs"]
+
+// The types whose source `mount` shows as it was given.
+private val bsdSourced: Vector[string] =
+  ["ufs", "ext2fs", "msdosfs", "cd9660", "udf", "nullfs", "zfs"]
+
+// The types with no source: what is written for it means nothing.
+private val bsdSourceless: Vector[string] =
+  ["tmpfs", "procfs", "fdescfs", "devfs", "linprocfs", "linsysfs", "mqueuefs"]
+
+// The types whose flags `mount` shows as the options gave them; a ZFS dataset's come from its
+// properties too.
+private val bsdFlagged: Vector[string] = ["ufs", "ext2fs", "msdosfs", "nullfs", "tmpfs", "nfs"]
+
+// The options `mount` shows once they are in force: the word for the option, the one for its opposite,
+// and what `mount` calls it.
+private val bsdFlags: Vector[(string, string, string)] = [
+  ("ro", "rw", "read-only"),
+  ("sync", "nosync", "synchronous"),
+  ("noexec", "exec", "noexec"),
+  ("nosuid", "suid", "nosuid"),
+  ("noatime", "atime", "noatime"),
+  ("nosymfollow", "symfollow", "nosymfollow"),
+]
+
+// The word of the option `o` before its value.
+private optionName(o: string) -> string = o.split("=")(0)
+
+// Whether the option `o` is only read from `/etc/fstab` and never reaches the file system.
+private bsdOnlyInFstab(o: string) -> bool =
+  ["noauto", "late", "failok", "userquota", "groupquota"].contains(optionName(o))
+
+// The options `text`, comma between them, as FreeBSD needs them: a line without `rw` or `ro` is an
+// error there, which rc skips, and it knows no `defaults`.
+bsdMountOptions(kind: string, text: string) -> Vector[string]
+  val words = text.split(",").filter(w -> w.nonEmpty and w != "defaults").toVector
+  if words.exists(w -> w == "rw" or w == "ro" or w == "rq") then words
+  else [if bsdReadOnly.contains(kind) then "ro" else "rw"] ++ words
+
+// A word of `/etc/fstab` with its escapes undone, as `strunvis` does for those a blank, a tab, a `#` and
+// a backslash are written as.
+private unescaped(word: string) -> string =
+  word.replace("\\040", " ").replace("\\011", "\t").replace("\\043", "#").replace("\\134", "\\")
+
+// Why FreeBSD can have no such mount whatever the host holds, if it cannot.
+private bsdImpossible(s: BsdMountSpec) -> Option[string]
+  if s.path == "/" and not s.present
+    return Some("the root file system cannot be unmounted, and without its /etc/fstab line it stays read only at boot")
+  if s.path == "/" and not s.mounted then return Some("the root file system cannot be unmounted")
+  if not s.present then return None
+  if s.kind == "swap"
+    return Some("swap has no mount point: write its line with a `lineInFile \"/etc/fstab\"`")
+  if s.program.isEmpty
+    if s.kind == "nfs4"
+      return Some("FreeBSD has no file system `nfs4`: it is `fstype = \"nfs\"` with `nfsv4` among the `options`")
+    for (theirs, own) in bsdTypeNames
+      if s.kind == theirs
+        return Some(s"FreeBSD has no file system `$theirs`: its name there is `$own`")
+    for (o, advice) in bsdOptionAdvice
+      if s.options.contains(o)
+        return Some(s"FreeBSD has no mount option `$o`: $advice")
+    if bsdReadOnly.contains(s.kind) and s.options.contains("rw")
+      return Some(s"`${s.kind}` is always read only: declare `options = \"ro\"`")
+  for o in ["sw", "xx"]
+    if s.options.contains(o)
+      return Some(s"with the option `$o` FreeBSD mounts nothing for an /etc/fstab line")
+  if s.line.mkString(" ").byteLength > 1022
+    return Some("FreeBSD reads at most 1022 bytes of an /etc/fstab line, and this one is longer")
+  None
+
+// What the mount `node` declares, or why FreeBSD cannot have it.
+bsdMountSpec(node: Node) -> Result[BsdMountSpec, string]
+  val m = mountSpecOf(node)?
+  val spec =
+    if not m.present then BsdMountSpec(m.path, false, false, [], "", "", [], "")
+    else
+      val kind = m.line(2)
+      val options = bsdMountOptions(kind, m.line(3))
+      val program = options.filter(o -> o.startsWith("mountprog=")).lastOption
+        .map(o -> o.slice(10, o.byteLength))
+        .getOrElse("")
+      BsdMountSpec(
+        m.path,
+        true,
+        m.mounted,
+        [m.line(0), m.path, kind, options.mkString(","), m.line(4), m.line(5)],
+        unescaped(m.line(0)),
+        kind,
+        options,
+        program,
+      )
+  bsdImpossible(spec) match
+    Some(e) -> Err(e)
+    None -> Ok(spec)
+
+// --- what the host has -----------------------------------------------------------------------------
+
+// A mounted file system: what `mount` prints as `SOURCE on PATH (TYPE, FLAG, FLAG)`.
+data BsdMounted(source: string, path: string, kind: string, flags: Vector[string])
+
+// A line `mount` prints, read; the source and the path may hold blanks. A union's source is what is
+// after its `<above>:`.
+bsdMountedLine(line: string) -> Option[BsdMounted]
+  val on = line.indexOf(" on /")
+  val open = line.lastIndexOf(" (")
+  if on < 0 or open < on or not line.endsWith(")") then return None
+  val words = line.slice(open + 2, line.byteLength - 1).split(", ").toVector
+  val source = line.slice(0, on).replace("<above>:", "").replace("<below>:", "")
+  Some(BsdMounted(source, line.slice(on + 4, open), words(0), words.drop(1)))
+
+// The one of `mounts` that holds the path `path`.
+private holding(mounts: Vector[BsdMounted], path: string) -> Option[BsdMounted]
+  var best: Option[BsdMounted] = None
+  for m in mounts
+    if m.path == "/" or m.path == path or path.startsWith(m.path + "/")
+      if best.forall(b -> m.path.byteLength >= b.path.byteLength) then best = Some(m)
+  best
+
+// The probe of a mount, every file of the host under `root`: `at=`, the mount point with its links
+// followed, as `mount` shows it; `up=`, the deepest directory above it that is there; `own=`, the
+// `mountpoint` and `canmount` of the ZFS dataset mounted there; `jail=` and `securelevel=`. For a
+// mount that is present: whether the kernel has its type (`loaded=`), has a module for it
+// (`module=`), has the program that mounts it (`program=`) and the one that checks it (`fsck=`), where
+// its source really is (`from=`, `fromup=`), and `src=`, the properties of its dataset. After `--`
+// what `mount` prints, each line after `m `, and the lines of `/etc/fstab`, after `f `.
+//
+// `mount -p` prints the same, but waits for each file system's figures, for ever for one whose server
+// is gone; `mount` does not. For the same reason a mount point is not looked at when `mount` shows it.
+bsdMountProbe(root: string, s: BsdMountSpec) -> Result[string, string]
+  val program =
+    if s.program.nonEmpty then s.program
+    else if bsdPrograms.contains(s.kind) then s"mount_${s.kind}"
+    else ""
+  val module = if s.kind == "nfs" then "nfscl" else s.kind
+  val bound = s.kind == "nullfs" or s.kind == "unionfs"
+  val head = s"export LC_ALL=C\nr=${quote(root)?}\nP=${quote(s.path)?}\nexport P\nm=$$(mount)\n"
+    + [
+      "fettle_up() {",
+      "  u=$1",
+      "  while [ ! -e \"$u\" ]; do case $u in /*/*) u=${u%/*} ;; *) u=/ ;; esac; done",
+      "  realpath \"$u\"",
+      "}",
+      "fettle_zfs() { zfs get -H -o value mountpoint,canmount \"$1\" 2>/dev/null | tr '\\n' ' '; }",
+      "a=$P",
+      "if ! printf '%s\\n' \"$m\" | awk 'index($0, \" on \" ENVIRON[\"P\"] \" (\") { f = 1 } END { exit !f }'; then",
+      "  a=$(realpath \"$P\" 2>/dev/null) || a=$P",
+      "fi",
+      "case $P in /*/*) d=${P%/*} ;; *) d=/ ;; esac",
+      "printf 'at=%s\\nup=%s\\n' \"$a\" \"$(fettle_up \"$d\")\"",
+      "d=$(printf '%s\\n' \"$m\" | A=$a awk '{ i = index($0, \" on \" ENVIRON[\"A\"] \" (\"); if (i) { t = substr($0, i + length(ENVIRON[\"A\"]) + 6); s = t ~ /^zfs[,)]/ ? substr($0, 1, i - 1) : \"\" } } END { print s }')",
+      "if [ -n \"$d\" ]; then printf 'own=%s\\n' \"$(fettle_zfs \"$d\")\"; fi",
+      "printf 'jail=%s\\n' \"$(sysctl -n security.jail.jailed 2>/dev/null)\"",
+      "printf 'securelevel=%s\\n' \"$(sysctl -n kern.securelevel 2>/dev/null)\"",
+    ].map(l -> l + "\n").mkString("")
+  val body =
+    if not s.present then ""
+    else
+      s"T=${quote(s.kind)?}\nS=${quote(s.src)?}\nK=${quote(module)?}\nG=${quote(program)?}\n"
+        + [
+          "fettle_there() {",
+          "  case $1 in",
+          "    /*) [ -x \"$r$1\" ] ;;",
+          "    *) [ -x \"$r/sbin/$1\" ] || [ -x \"$r/usr/sbin/$1\" ] ;;",
+          "  esac",
+          "}",
+          "l=no; if lsvfs \"$T\" >/dev/null 2>&1; then l=yes; fi",
+          "k=no; dirs=$(sysctl -n kern.module_path 2>/dev/null)",
+          "IFS=';'",
+          "for d in $dirs; do if [ -f \"$r${d%/}/$K.ko\" ]; then k=yes; fi; done",
+          "unset IFS",
+          "printf 'loaded=%s\\nmodule=%s\\n' \"$l\" \"$k\"",
+          "if [ -z \"$G\" ] || fettle_there \"$G\"; then echo program=yes; else echo program=no; fi",
+          "if fettle_there \"fsck_$T\"; then echo fsck=yes; else echo fsck=no; fi",
+          "case $S in /*) printf 'from=%s\\n' \"$(realpath \"$S\" 2>/dev/null)\" ;; esac",
+        ].map(l -> l + "\n").mkString("")
+        + (if bound then "case $S in /*) printf 'fromup=%s\\n' \"$(fettle_up \"$S\")\" ;; esac\n" else "")
+        + (if s.kind == "zfs" then "if [ \"$l\" = yes ]; then printf 'src=%s\\n' \"$(fettle_zfs \"$S\")\"; fi\n"
+          else "")
+  Ok(head
+    + body
+    + "echo --\nprintf '%s\\n' \"$m\" | awk '{ print \"m \" $0 }'\n"
+    + s"f=${quote(s"$root/etc/fstab")?}\n"
+    + "if [ -r \"$f\" ]; then awk '$1 !~ /^#/ && NF > 1 { print \"f \" $0 }' \"$f\"; fi")
+
+// Where ZFS mounts a dataset by itself at every start, by its `mountpoint` and `canmount` as the
+// probe printed them; `None` where it does not.
+private zfsMounts(properties: string) -> Option[string]
+  val cut = properties.lastIndexOf(" ")
+  if cut < 0 then return None
+  val point = properties.slice(0, cut).trim
+  if properties.slice(cut + 1, properties.byteLength) == "on" and point.startsWith("/") then Some(point)
+  else None
+
+// Of the options `words`, those `mount` shows once in force, in its words.
+private bsdShown(words: Vector[string]) -> Vector[string] = bsdFlags.filter((o, not_, _) ->
+  words.filter(w -> w == o or w == not_).lastOption == Some(o)).map((_, _, shown) -> shown)
+
+// Of the options `words`, those a mounted file system has and `mount` does not show, in one order.
+private bsdOthers(words: Vector[string]) -> Vector[string] = words.filter(w ->
+  not bsdOnlyInFstab(w) and not bsdFlags.exists((o, not_, _) -> w == o or w == not_)).distinct.sortBy(w -> w)
+
+// Whether the file system `s` declares, mounted, can be given other options where it is. `others` says
+// whether options change that `mount` does not show. A tmpfs refuses any change once it was mounted with
+// more than a size, and its size stays.
+private bsdUpdatable(s: BsdMountSpec, others: bool) -> bool =
+  if s.path == "/" then true
+  else if s.program.nonEmpty then false
+  else s.kind match
+    "ufs" | "ext2fs" -> true
+    "msdosfs" | "nfs" -> not others
+    "tmpfs" ->
+      not others and bsdOthers(s.options).forall(o ->
+        ["size", "easize", "nomtime"].contains(optionName(o)))
+    _ -> false
+
+// --- the provider ----------------------------------------------------------------------------------
+
+// The provider of `mount` on FreeBSD, every file of the host under `root`.
+//
+// The line of `/etc/fstab` is FreeBSD's: its options begin with `rw` or `ro` where none says which. What
+// is mounted is compared with what is declared: its type, its source, and the options `mount` shows; the
+// others are known to differ only when the line changes. `mount -u` changes the options where the type
+// takes that; else the file system is unmounted and mounted again.
+//
+// What cannot hold at the next start cannot be planned: a jail's mounts, a dataset ZFS mounts by itself,
+// a line that rc comes to before ZFS has mounted what is under it, and one to be checked by an `fsck`
+// that is not there.
+class BsdMountProvider(val root: string = ""): Provider
+  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
+    val spec = bsdMountSpec(node)?
+    Ok([Shell(bsdMountProbe(root, spec)?)])
+
+  // The lines of the probe's text that begin with `mark` and a blank, without it.
+  private marked(p: Probed, mark: string) -> Vector[string] =
+    p.rest.getOrElse("").lines.filter(l -> l.startsWith(s"$mark ")).map(l ->
+      l.slice(2, l.byteLength)).toVector
+
+  private mounts(p: Probed) -> Vector[BsdMounted] = marked(p, "m").flatMap(l -> bsdMountedLine(l))
+
+  // The words of the lines of `/etc/fstab`, a comment after them left out.
+  private table(p: Probed) -> Vector[Vector[string]] =
+    marked(p, "f").map(l -> fstabWords(l.split("#")(0)).take(6)).filter(w -> w.length > 1)
+
+  // Leaves it to a `command` before `node` to change the ZFS dataset `name`, which ZFS mounts at `point`
+  // by itself.
+  private leftToZfs(
+      node: Node,
+      ctx: Context,
+      name: string,
+      point: string,
+      help: string,
+  ) -> Result[unit, string]
+    val says = s"ZFS mounts its dataset `$name` at $point by itself at every start"
+    leftToEarlier(
+      node,
+      ctx,
+      Lack(says, n -> n.id.kind == "command" and mayInstall(n)),
+      s"$says, whatever /etc/fstab holds: $help",
+    )
+
+  // Whether the host can mount the type `s` declares, now and at boot.
+  private mountable(node: Node, s: BsdMountSpec, p: Probed, ctx: Context) -> Result[unit, string]
+    if p.value("program") != "yes"
+      val program = if s.program.nonEmpty then s.program else s"mount_${s.kind}"
+      val says = s"`$program`, which mounts `${s.kind}`, is not on this host"
+      leftToEarlier(
+        node,
+        ctx,
+        Lack(says, n -> mayInstall(n) or mayWrite(n, [program])),
+        s"$says: declare what brings it before this",
+      )?
+    if s.program.isEmpty and p.value("loaded") != "yes"
+      if p.value("module") != "yes"
+        val says = s"this host has no file system `${s.kind}`"
+        leftToEarlier(
+          node,
+          ctx,
+          Lack(says, n -> mayInstall(n) or mayWrite(n, [s"${s.kind}.ko"])),
+          s"$says: its kernel does not know it (`lsvfs`) and has no module for it. One that a package brings through FUSE is mounted by a program, which `options` names: `mountprog=/usr/local/bin/ntfs-3g`",
+        )?
+      val level = p.value("securelevel").toIntOption.getOrElse(0)
+      if s.mounted and level > 0
+        return Err(s"the kernel module of the file system `${s.kind}` is not loaded, and this host's kernel loads none until it restarts (kern.securelevel is $level)")
+    if s.line(5) != "0" and p.value("fsck") != "yes"
+      return Err(s"`passno = ${s.line(5)}` asks for a check by `fsck_${s.kind}` at every start, and this host has none, so it would stop in single-user mode: leave `passno` out")
+    if s.kind == "zfs"
+      zfsMounts(p.value("src")) match
+        Some(point) ->
+          leftToZfs(
+            node,
+            ctx,
+            s.src,
+            point,
+            s"run `zfs set mountpoint=legacy ${s.src}` before this to have it mounted from there, or `zfs set mountpoint=${s.path} ${s.src}` and no `mount`",
+          )?
+        None -> ()
+    Ok(())
+
+  // Why rc would come to the line of `s` too early at boot, if it would: it mounts what `/etc/fstab`
+  // holds before ZFS's datasets and before what is on the network, and what is marked `late` after both.
+  private early(s: BsdMountSpec, p: Probed) -> Option[string]
+    if bsdNetwork.contains(s.kind) or s.options.contains("late") or s.options.contains("noauto")
+      return None
+    val all = mounts(p)
+    val lines = table(p)
+    for (path, what) in [(p.value("up"), "the mount point"), (p.value("fromup"), "the source")]
+      if path.nonEmpty and holding(all.filter(m -> m.path != p.value("at")), path) is Some(h)
+        val after =
+          if h.kind == "zfs"
+            h.path != "/" and not lines.exists(w -> w(1) == h.path)
+          else bsdNetwork.contains(h.kind)
+        if after
+          return Some(s"$what is on ${h.path} (${h.kind}), which is mounted later than /etc/fstab's own lines at every start, so this mount would fail there and the host stop in single-user mode: add `late` to `options`")
+    None
+
+  override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    val p = probedOnce(outputs)?
+    val s = bsdMountSpec(node)?
+    val all = mounts(p)
+    if all.isEmpty then return Err("this host's `mount` does not say what is mounted")
+    val there = all.filter(m -> m.path == p.value("at")).lastOption
+    val lines = table(p).filter(w -> w(1) == s.path)
+    val current: Vector[string] = if lines.isEmpty then [] else lines(0)
+    val shown = (words: Vector[string]) -> if words.isEmpty then "none" else words.mkString(" ")
+    val jail = p.value("jail") == "1"
+    if jail and s.present
+      return Err("this host is a jail, which mounts nothing from its /etc/fstab when it starts: declare the mount on the jail's own host, at the path the jail has there")
+    if jail and there.isDefined
+      return Err(s"`${s.path}` is mounted, and this host is a jail: unmount it on the jail's own host")
+    val changes = Buffer[FieldChange]()
+    val words = Buffer[string]()
+    // ZFS would mount its dataset there again at the next start.
+    val sameDataset = s.kind == "zfs" and there.exists(m -> m.source == s.src)
+    if there.isDefined and not sameDataset
+      zfsMounts(p.value("own")) match
+        Some(point) ->
+          val name = there.map(m -> m.source).getOrElse("")
+          leftToZfs(
+            node,
+            ctx,
+            name,
+            point,
+            s"run `zfs set canmount=noauto $name` or `zfs set mountpoint=none $name` before this to be rid of it there",
+          )?
+        None -> ()
+    if not s.present
+      if lines.nonEmpty
+        changes += FieldChange("fstab", shown(current), "none")
+        words += "remove from /etc/fstab"
+      if there.isDefined
+        changes += FieldChange("mounted", "true", "false")
+        words += "unmount"
+      if changes.isEmpty then return Ok(Delta(InSync, "", [], None, p))
+      return Ok(Delta(Remove, words.mkString(", "), changes.toVector, None, p))
+    mountable(node, s, p, ctx)?
+    early(s, p) match
+      Some(e) -> return Err(e)
+      None -> ()
+    if lines.length != 1 or current != s.line
+      changes += FieldChange("fstab", shown(current), shown(s.line))
+      words += (if lines.isEmpty then s"${s.line(0)} (${s.kind})" else "change /etc/fstab")
+    there match
+      None ->
+        if s.mounted
+          changes += FieldChange("mounted", "false", "true")
+          words += "mount"
+      Some(m) ->
+        if not s.mounted
+          changes += FieldChange("mounted", "true", "false")
+          words += "unmount"
+        else
+          val old: Vector[string] = if current.length < 4 then s.options
+            else bsdMountOptions(s.kind, current(3))
+          val others = bsdOthers(old) != bsdOthers(s.options)
+          val sameKind = s.program.nonEmpty or m.kind == s.kind
+          val sameSource =
+            if s.path == "/" then true
+            else if s.program.isEmpty and bsdSourced.contains(s.kind)
+              m.source == s.src or m.source == p.value("from")
+            else
+              current.length < 3
+                or bsdSourceless.contains(s.kind)
+                or current(0) == s.line(0) and current(2) == s.kind
+          val flags = m.flags.filter(f -> bsdFlags.exists((_, _, shownAs) -> shownAs == f))
+          val wanted = bsdShown(s.options)
+          val differ = s.program.isEmpty
+            and bsdFlagged.contains(s.kind)
+            and not (flags.length == wanted.length and flags.forall(f -> wanted.contains(f)))
+          if s.path == "/" and not sameKind
+            return Err(s"the root file system is `${m.kind}` and not `${s.kind}`, which cannot change while the host runs")
+          val empties = if m.kind == "tmpfs" then ", which empties the tmpfs" else ""
+          if not sameKind or not sameSource
+            changes += FieldChange(
+              "mounted",
+              s"${m.source} (${m.kind})",
+              s"${s.line(0)} (${s.kind})",
+            )
+            words += s"unmount and mount again$empties"
+          else if others or differ
+            val before = if others then old.mkString(",")
+              else if flags.isEmpty then "rw"
+              else flags.mkString(",")
+            if bsdUpdatable(s, others)
+              changes += FieldChange("options", before, s.line(3))
+              words += "remount"
+            else
+              changes += FieldChange("mounted", before, s.line(3))
+              words += s"unmount and mount again$empties"
+    if changes.isEmpty then return Ok(Delta(InSync, "", [], None, p))
+    Ok(Delta(if lines.isEmpty then Create else Modify, words.mkString(", "), changes.toVector, None, p))
+
+  // What is mounted changes first and the line of `/etc/fstab` after it, so neither a file system that
+  // cannot be mounted nor one in use leaves a line that says otherwise.
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
+    val s = bsdMountSpec(node)?
+    val p = delta.current
+    val change = (field: string) -> delta.changes.find(c -> c.field == field)
+    val mounted = change("mounted")
+    val mount = mounted.exists(c -> c.after != "false")
+    val unmount = mounted.exists(c -> c.before != "false")
+    val fstab = s"$root/etc/fstab"
+    val script = StringWriter()
+    val shown = Buffer[string]()
+    script.write(s"set -e\numask 022\nexport LC_ALL=C\nP=${quote(s.path)?}\nexport P\nR=${quote(p.value("at"))?}\nf=${quote(fstab)?}\n")
+    if unmount
+      script.write("umount \"$R\"\n")
+      shown += s"umount ${p.value("at")}"
+    if mount
+      val line = s"mount -t ${quote(s.kind)?} -o ${quote(s.line(3))?} ${quote(s.src)?} \"$$P\""
+      script.write("[ -e \"$P\" ] || mkdir -p \"$P\"\n")
+      // What was mounted there before is mounted again from its line, which is still the old one.
+      if unmount and table(p).exists(w -> w(1) == s.path)
+        script.write(s"if ! $line; then\n"
+          + "  if mount \"$P\"; then printf 'what was mounted at %s before is mounted there again\\n' \"$P\" >&2; fi\n"
+          + "  exit 1\nfi\n")
+      else script.write(line + "\n")
+      shown += s"mount -t ${s.kind} -o ${s.line(3)} ${s.line(0)} ${s.path}"
+    if change("options").isDefined
+      // A tmpfs is given no size again: it keeps the one it has.
+      val options =
+        if s.kind == "tmpfs"
+          s.options.filter(o -> bsdFlags.exists((a, b, _) -> o == a or o == b)).mkString(",")
+        else s.line(3)
+      script.write(s"mount -u -o ${quote(options)?} \"$$R\"\n")
+      shown += s"mount -u -o $options ${p.value("at")}"
+    if change("fstab").isDefined
+      val l = if s.present then s.line.mkString(" ") else ""
+      script.write(s"L=${quote(l)?}\nexport L\n"
+        + stageFunctions
+        + "if [ -f \"$f\" ]; then o=$f; else o=/dev/null; fi\n"
+        + rewritten(bsdFstabLine, "\"$o\""))
+      shown += if s.present then s"write ${s.path}'s line in $fstab" else s"remove ${s.path}'s line from $fstab"
+    Ok([Step(script.text, Array.empty[byte](), shown.mkString("; "))])
+
+// The awk program that gives the first line of `/etc/fstab` for `$P` the text `$L`, or adds it at the end,
+// and takes out every other line for it; with `$L` empty it takes out them all.
+private val bsdFstabLine: string =
+  "$1 !~ /^#/ && $2 == ENVIRON[\"P\"] { if (ENVIRON[\"L\"] != \"\" && !done) { print ENVIRON[\"L\"]; done = 1 } next } "
+    + "{ print } END { if (ENVIRON[\"L\"] != \"\" && !done) print ENVIRON[\"L\"] }"
