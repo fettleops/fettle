@@ -1,0 +1,174 @@
+module tests
+
+import avin.fs
+import avin.time.{seconds}
+
+import dev.avinlang.fettle.engine.{
+  Running, endStepScript, fenceOpens, leftoverLines, locked, lockFunctions, lockLost, resultScript,
+  runningFunction, stepScript
+}
+
+import dev.avinlang.fettle.transport.{LocalTransport}
+
+// A step is known to whoever takes the lock from the moment it was asked for until it is written down as
+// ended (decision 470), whatever of it is killed on the way. The lock and its gate are the real ones, of
+// `flock` or `lockf`, held here by a process of the test's own.
+
+// A scratch directory whose lock the run `me` holds until `letLockGo`.
+private lockedDir(name: string) -> string
+  val dir = scratchDir(name)
+  _ = fs.writeText(s"$dir/lock", "me\n1\n")
+  soon(
+    s"[ -e ${sq(dir)}/held ]",
+    s"( cd ${sq(dir)} && exec 9>>lock\n$lockFunctions\nfettle_try 9 && : >held\n"
+      + "i=0; until [ -e free ] || [ $i -gt 3000 ]; do sleep 0.1; i=$((i + 1)); done ) </dev/null >/dev/null 2>&1 &",
+  )
+  dir
+
+private letLockGo(dir: string) -> unit =
+  _ = shOut(s": >${sq(dir)}/free\nsleep 0.5")
+  _ = fs.removeDirAll(dir)
+
+// The step `id` of the run `me`, `body`, in `dir`.
+private stepIn(dir: string, id: string, body: string) -> string =
+  stepScript(
+    Running(
+      sq(s"$dir/step"),
+      id,
+      left = Some(600),
+      fence = fenceOpens(s"$dir/lock", "me").ok.get,
+      by = "me",
+    ),
+    body,
+  )
+
+// `script` held up at the start of its shell function `name`, which makes the file `at` and goes on once
+// the file `go` is there.
+private heldUpIn(dir: string, script: string, name: string) -> string
+  val begins = s"$name() {\n"
+  assertEq(script.split(begins).length, 2)
+  script.replace(begins, s"$begins: >${sq(dir)}/at\n${untilThere(sq(s"$dir/go"))}\n")
+
+private inBackground(script: string) -> string =
+  s"( exec sh -c ${sq(script)} ) </dev/null >/dev/null 2>&1 &"
+
+// What whoever takes the lock in `dir` meets there, waiting `wait` seconds at most.
+private takes(dir: string, wait: int) -> string = shOut(s"n=$wait\nmine=1\n"
+  + leftoverLines(sq(s"$dir/step"), sq(s"$dir/lock.gate"), "echo busy", "echo held; exit 4")
+  + "\necho on")
+
+// Kills the process the step file in `dir` names first.
+private val killNamed: string = "read -r p x <step && kill -9 $p"
+
+@test("a step whose shell is killed before what waits for it is written down does not begin once the lock was taken")
+killedBetweenRecords()
+  val dir = lockedDir("record-shell")
+  val d = sq(dir)
+  soon(
+    s"[ -e $d/at ]",
+    inBackground(heldUpIn(dir, stepIn(dir, "a", s"echo ran >>$d/log"), "fettle_main")),
+  )
+  _ = shOut(s"cd $d && $killNamed")
+  assertEq(takes(dir, 60).endsWith("on\n"), true)
+  _ = shOut(s": >$d/go\nsleep 2")
+  assertEq((textAt(s"$dir/log"), fs.exists(s"$dir/step")), ("(missing)", false))
+  // Nobody took the lock: the step goes on, and is written down.
+  val dir2 = lockedDir("record-shell-on")
+  val d2 = sq(dir2)
+  soon(
+    s"[ -e $d2/at ]",
+    inBackground(heldUpIn(dir2, stepIn(dir2, "a", s"echo ran >>$d2/log"), "fettle_main")),
+  )
+  _ = shOut(s"cd $d2 && $killNamed")
+  soon(s"[ -e $d2/step.code ]", s": >$d2/go")
+  assertEq(textAt(s"$dir2/log"), "ran\n")
+  letLockGo(dir)
+  letLockGo(dir2)
+
+@test("a step goes on being at work, and is waited for, where what waits for it is killed")
+waiterKilled()
+  val dir = lockedDir("record-waiter")
+  val d = sq(dir)
+  leftAtWork(
+    stepIn(dir, "a", s": >$d/at\n${untilThere(s"$d/go")}\necho ran >>$d/log"),
+    s"$d/step",
+    s"[ -e $d/at ]",
+  )
+  _ = shOut(s"cd $d && $killNamed")
+  assertEq(shOut(s"$runningFunction\nfettle_running $d/step && echo yes"), "yes\n")
+  assertEq(takes(dir, 0), "busy\nheld\n")
+  assertEq(textAt(s"$dir/log"), "(missing)")
+  _ = shOut(s": >$d/go")
+  assertEq(takes(dir, 60).endsWith("on\n"), true)
+  assertEq((textAt(s"$dir/log"), fs.exists(s"$dir/step")), ("ran\n", false))
+  letLockGo(dir)
+
+@test("a step whose first process is held up before its first line does not begin once its file was removed")
+heldBeforeBody()
+  val dir = lockedDir("record-body")
+  val d = sq(dir)
+  leftAtWork(
+    heldUpIn(dir, stepIn(dir, "a", s"echo ran >>$d/log"), "fettle_own"),
+    s"$d/step",
+    s"[ -e $d/at ]",
+  )
+  _ = shOut(s"cd $d && $killNamed; rm -f step; : >go; sleep 2")
+  assertEq(textAt(s"$dir/log"), "(missing)")
+  letLockGo(dir)
+
+@test("a step that cannot be written down runs all the same, and whoever takes the lock waits for it")
+notWrittenDown()
+  val dir = lockedDir("record-full")
+  val d = sq(dir)
+  // What a full disk does to the step file, at first and once the step's shell is written down.
+  for (k, fails) in [(1, "return 1"), (2, s"if [ -e $d/one ]; then return 1; fi; : >$d/one")]
+    _ = shOut(s"rm -f $d/log $d/at $d/go $d/step")
+    val script = stepIn(dir, s"a$k", s": >$d/at\n${untilThere(s"$d/go")}\necho ran >>$d/log")
+      .replace("fettle_record() {", s"fettle_record() { $fails")
+    soon(s"[ -e $d/at ]", inBackground(script))
+    assertEq((k, takes(dir, 0)), (k, "busy\nheld\n"))
+    assertEq((k, textAt(s"$dir/log")), (k, "(missing)"))
+    _ = shOut(s": >$d/go")
+    assertEq((k, takes(dir, 60).endsWith("on\n")), (k, true))
+    assertEq((k, textAt(s"$dir/log")), (k, "ran\n"))
+  letLockGo(dir)
+
+@test("a step the host was asked of before it began never begins, and another in its place does")
+lateScript()
+  val dir = lockedDir("record-late")
+  val f = sq(s"$dir/step")
+  val ran = (id: string) -> local(stepIn(dir, id, s"echo $id >>${sq(dir)}/log"))
+  assertEq(ran("a").succeeded, true)
+  assertEq(shOut(resultScript(f, "b")), "not begun\n")
+  assertEq(shOut(endStepScript(f, "c")), "")
+  assertEq((ran("d").succeeded, lockLost(ran("b")), lockLost(ran("c"))), (true, true, true))
+  // What is known of the step that did run is kept.
+  assertEq(shOut(resultScript(f, "d")), "ended 0\n")
+  assertEq(textAt(s"$dir/log"), "a\nd\n")
+  letLockGo(dir)
+
+@test("no step begins beside one at work, whose place in the file it would take")
+notBesideAnother()
+  val dir = lockedDir("record-beside")
+  val d = sq(dir)
+  leftAtWork(stepIn(dir, "a", untilThere(s"$d/go")), s"$d/step")
+  val named = textAt(s"$dir/step")
+  assertEq(lockLost(local(stepIn(dir, "b", s"echo ran >>$d/log"))), true)
+  assertEq((textAt(s"$dir/log"), textAt(s"$dir/step")), ("(missing)", named))
+  soon(s"[ -e $d/step.code ]", s": >$d/go")
+  letLockGo(dir)
+
+@test("a step on this machine begins only while fettle holds the lock, so none begins once fettle was killed")
+localUnderTheLock()
+  val dir = scratchDir("record-local")
+  val l = locked(LocalTransport(), s"$dir/lock", "me", 5.seconds, _ -> ()).ok.get
+  val (fence, by) = l.gate.ok.get
+  val step = (id: string) ->
+    local(stepScript(
+      Running(sq(s"$dir/step"), id, fence = fence, by = by),
+      s"echo $id >>${sq(dir)}/log",
+    ))
+  assertEq((step("a").succeeded, by), (true, "me"))
+  _ = l.close()
+  assertEq((lockLost(step("b")), textAt(s"$dir/log")), (true, "a\n"))
+  _ = fs.removeDirAll(dir)

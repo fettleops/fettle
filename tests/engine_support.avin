@@ -77,6 +77,22 @@ planText(p: Plan, dir: string) -> string = squeeze(showPlan([p]).replace(dir, "/
 // What `script` prints when `/bin/sh` runs it here.
 shOut(script: string) -> string = local(script).out
 
+// Waits until the shell command `cond` succeeds, a minute at most, and fails the test where it never does.
+// `after` is run first, in the same shell.
+soon(cond: string, after: string = ":") -> unit =
+  assertEq(
+    shOut(s"$after\ni=0\nuntil $cond; do\n  i=$$((i + 1)); if [ $$i -gt 600 ]; then echo 'not in a minute'; break; fi\n  sleep 0.1\ndone"),
+    "",
+  )
+
+// The step `script`, whose step file is `file` (a shell word), left running by itself, once it is written
+// down with its first process and `ready` succeeds too.
+leftAtWork(script: string, file: string, ready: string = "true") -> unit =
+  soon(
+    s"{ grep -q '^child:[0-9]* .' $file 2>/dev/null && $ready; }",
+    s"rm -f $file\n( exec sh -c ${sq(script)} ) </dev/null >/dev/null 2>&1 &",
+  )
+
 // The permission bits of `file`, in octal as `stat` prints them (`640`).
 modeOf(file: string) -> string =
   shOut(s"stat -c %a ${sq(file)} 2>/dev/null || stat -f %Lp ${sq(file)}").trim

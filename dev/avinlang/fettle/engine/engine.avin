@@ -588,6 +588,9 @@ class Engine(
   // How many steps were named (`nextStepId`).
   private var ids = 0
 
+  // The name of the last step run, by which the host is asked of it.
+  private var stepId = ""
+
   // Whether a step was run since `begin`, so that the host still keeps how the last one ended.
   private var stepped = false
 
@@ -1574,6 +1577,7 @@ class Engine(
     while true
       sent += 1
       val id = nextStepId()
+      stepId = id
       val how = Running(
         file,
         id,
@@ -1707,7 +1711,10 @@ class Engine(
           return None
       rejoined = true
     stepWord.toOption.flatMap(f ->
-      withTimeout(60000.millis, _ -> transport.run(endStepScript(f), Array.empty[byte]())) match
+      withTimeout(
+        60000.millis,
+        _ -> transport.run(endStepScript(f, stepId), Array.empty[byte]()),
+      ) match
         Some(Ok(r)) if r.succeeded -> Some(r.out.trim)
         _ -> None
     )

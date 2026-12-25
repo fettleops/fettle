@@ -19,9 +19,8 @@ import dev.avinlang.fettle.transport.{ExitCode}
 private sleeping(seconds: string) -> int =
   shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
 
-// `script` left running by itself, for a second at first.
-private leftRunning(script: string) -> unit =
-  _ = shOut(s"( exec sh -c ${sq(script)} ) </dev/null >/dev/null 2>&1 &\nsleep 1")
+// The gate of the lock in `dir`, a shell word.
+gateIn(dir: string) -> string = sq(s"$dir/lock.gate")
 
 private asked(file: string, id: string) -> LostStep = readLost(local(resultScript(file, id)))
 
@@ -54,20 +53,24 @@ endedByTheHost()
   assertEq(r.ending, ExitCode(124))
   assertEq((sleeping("4411"), textAt(s"$dir/mark")), (0, "(missing)"))
   assertEq(said(asked(f, "a")), "over")
-  assertEq(shOut(endStepScript(f)), "ended\n")
+  assertEq(shOut(endStepScript(f, "a")), "ended\n")
   _ = fs.removeDirAll(dir)
 
 @test("a step given up is ended when asked, and one that ended by itself is not said to have been")
 endedWhenAsked()
   val dir = scratchDir("step-asked")
   val f = sq(s"$dir/step")
-  leftRunning(stepScript(Running(f, "a", left = Some(600)), s"sleep 4412\ntouch ${sq(dir)}/mark"))
+  leftAtWork(
+    stepScript(Running(f, "a", left = Some(600)), s"sleep 4412\ntouch ${sq(dir)}/mark"),
+    f,
+    "ps -A -o args= | grep -q '^sleep 4412$'",
+  )
   assertEq(sleeping("4412"), 1)
-  assertEq(shOut(endStepScript(f)), "ended\n")
+  assertEq(shOut(endStepScript(f, "a")), "ended\n")
   assertEq((sleeping("4412"), textAt(s"$dir/mark")), (0, "(missing)"))
   _ = local(stepScript(Running(f, "b"), "exit 3"))
-  assertEq(shOut(endStepScript(f)), "")
-  assertEq(shOut(endStepScript(sq(s"$dir/none"))), "")
+  assertEq(shOut(endStepScript(f, "b")), "")
+  assertEq(shOut(endStepScript(sq(s"$dir/none"), "a")), "")
   _ = fs.removeDirAll(dir)
 
 @test("a package manager's step goes on past its time, and is ended once an apply has waited for it")
@@ -78,11 +81,17 @@ packageGoesOn()
   )
   val dir = scratchDir("step-keep")
   val f = sq(s"$dir/step")
-  leftRunning(stepScript(Running(f, "a", left = Some(1), keep = true), "sleep 4413"))
+  leftAtWork(
+    stepScript(Running(f, "a", left = Some(1), keep = true), "sleep 4413"),
+    f,
+    "ps -A -o args= | grep -q '^sleep 4413$'",
+  )
   _ = shOut("sleep 2")
   assertEq(sleeping("4413"), 1)
   assertEq(
-    shOut("n=2\nmine=1\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
+    shOut("n=2\nmine=1\n"
+      + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
+      + "\necho on"),
     "busy\non\n",
   )
   assertEq((sleeping("4413"), said(asked(f, "a"))), (0, "over"))
@@ -183,7 +192,7 @@ daemonStays()
   ))
   assertEq(r.ending, ExitCode(0))
   assertEq(shOut(s"$runningFunction\nfettle_running $f && echo yes"), "")
-  assertEq(shOut("n=0\n" + leftoverLines(f, "echo busy", "echo held; exit 4")), "")
+  assertEq(shOut("n=0\n" + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")), "")
   // Nor does its time, once the step is over, end it.
   _ = shOut("sleep 4")
   assertEq(sleeping("4414"), 1)
