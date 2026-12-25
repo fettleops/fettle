@@ -138,6 +138,7 @@ private pacmanDir(name: string, holds: string = "") -> string
   )
   _ = fs.createDirAll(s"$dir/root/var/lib/pacman/sync")
   put(dir, "root/var/lib/pacman/sync/core.db", "x")
+  put(dir, "root/var/cache/pacman/fettle-refreshed", "")
   dir
 
 @test("pacman's probe: installed, provided, missing, pinned and latest packages, a group, and what is held")
@@ -209,7 +210,7 @@ pacmanNeeds()
     s"error: there is no package `nosuch` in the host's repositories$archOnlyUpgrade",
   )
   assertEq(
-    need(archHost, [pkg("nosuch", 1)], ""),
+    need(archHost, [pkg("nosuch", 1)], "index=missing\n"),
     "error: there is no package `nosuch` in the host's repositories; it has no index, or lacks one of a repository: declare `upgrade \"full\"` before this, which fetches it",
   )
   assertEq(
@@ -335,7 +336,7 @@ pacmanUpgrades()
   )
   // With a repository's database missing nothing is simulated, and the index has no age.
   _ = fs.remove(s"$dir/root/var/lib/pacman/sync/core.db")
-  assertEq(ran(dir, pacmanUpgradeProbe(s"$dir/root")), "")
+  assertEq(ran(dir, pacmanUpgradeProbe(s"$dir/root")), "index=missing")
   _ = fs.removeDirAll(dir)
   assertEq(
     upgradeNeeds(archHost, "full", ageless(out) + "\nindex-age=60"),
@@ -391,7 +392,8 @@ private zypperDir(name: string, uid: int = 0) -> string
     name,
     [("zypper", zypperStub), ("rpm", rpmListStub), ("id", s"echo $uid")],
   )
-  _ = fs.createDirAll(s"$dir/root/var/cache/zypp/raw")
+  put(dir, "root/var/cache/zypp/solv/base/cookie", "x")
+  put(dir, "root/var/cache/zypp/fettle-refreshed", "")
   dir
 
 @test("zypper's probe: installed, provided, missing, pinned and latest packages, and its locks, taking no lock")

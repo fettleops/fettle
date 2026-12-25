@@ -484,6 +484,7 @@ private class Dropping(at: string, back: bool): Transport
     if not dropped and script.contains(at) and script.contains("log")
       dropped = true
       down = true
+      asLocked(script)
     if down then Err(TransportError("the connection was reset")) else inner.run(script, input)
 
   override close() -> Result[unit, TransportError] = inner.close()
@@ -502,9 +503,10 @@ reconnects()
   val dir = scratchDir("reconnects")
   val t = Dropping("echo migrate", true)
   val r = tryRun(dir, maintenance("true"), t)
-  assertEq(logged(dir), "on off")
+  // The migration never reached the host, so it is sent again.
+  assertEq(logged(dir), "on migrate off")
   assertEq(t.renewed, 1)
-  assertEq(applyStatus([r.applied]), 1)
+  assertEq(applyStatus([r.applied]), 0)
   assertEq(record(dir), "")
   _ = fs.removeDirAll(dir)
 
@@ -768,7 +770,13 @@ mayFailWait()
 
 // This machine, over a connection that is lost at the first step holding each of `words`, which has run
 // in full by then where `ran`; `back` says whether it can be made again.
-class Cuts(val words: Vector[string], val ran: bool, val back: bool = true): Transport
+// Where `forgets`, the host does not know then how the script ended.
+class Cuts(
+    val words: Vector[string],
+    val ran: bool,
+    val back: bool = true,
+    val forgets: bool = false,
+): Transport
   private val inner = LocalTransport()
   private val met = Buffer[string]()
   private var down = false
@@ -781,7 +789,10 @@ class Cuts(val words: Vector[string], val ran: bool, val back: bool = true): Tra
         if script.contains(w) and not met.contains(w)
           met += w
           down = true
+          asLocked(script)
           if ran then _ = inner.run(script, input)
+          if forgets
+            _ = inner.run(script.lines(1) + "\nrm -f \"$fettle_step.id\"\n", Array.empty[byte]())
           return Err(TransportError("the session broke"))
     inner.run(script, input)
 
@@ -891,16 +902,17 @@ private val releasing: string = "  before\n" + step("on") + "  try\n"
 @test("a connection lost in a `try` and made again: the block goes on and nothing is rescued")
 cutInTry()
   // The file's step, and a command whose guard shows that it ran.
-  for (word, ran, retried) in [
-    ("/release", true, 1),
-    ("/release", false, 1),
-    ("echo migrate", true, 0),
+  for (word, ran) in [
+    ("/release", true),
+    ("/release", false),
+    ("echo migrate", true),
+    ("echo migrate", false),
   ]
     val dir = scratchDir("cut-try")
     val a = tryRun(dir, releasing, Cuts([word], ran)).applied
     assertEq(logged(dir), "on migrate off next")
     assertEq(textAt(s"$dir/release"), "v2")
-    assertEq((applyStatus([a]), a.reconnected, a.retried), (0, 1, retried))
+    assertEq((applyStatus([a]), a.reconnected, a.retried), (0, 1, 0))
     assertEq(record(dir), "")
     _ = fs.removeDirAll(dir)
 
@@ -939,15 +951,15 @@ cutInSection()
     val a = tryRun(dir, recovering, Cuts(["/previous", "/mode"], ran)).applied
     assertEq(logged(dir), "bad undo off")
     assertEq((textAt(s"$dir/previous"), textAt(s"$dir/mode")), ("v1", "off"))
-    assertEq((a.failed, a.reconnected, a.retried), (1, 2, 2))
+    assertEq((a.failed, a.reconnected, a.retried), (1, 2, 0))
     assertEq(record(dir), "")
     _ = fs.removeDirAll(dir)
 
-@test("a command of `always` cut off is not run again blindly: `always` stays owed until it is done")
+@test("a command of `always` whose end nobody knows is not run again blindly: `always` stays owed until it is done")
 cutInAlways()
   val dir = scratchDir("cut-always")
   val body = maintenance("touch D/migrated")
-  val a = tryRun(dir, body, Cuts(["echo off"], true)).applied
+  val a = tryRun(dir, body, Cuts(["echo off"], true, forgets = true)).applied
   assertEq(logged(dir), "on migrate off")
   assertEq((a.failed, a.reconnected), (1, 1))
   assertEq(record(dir), "{\"always\":\"command off\"}")
@@ -959,7 +971,7 @@ cutInAlways()
 @test("a connection lost while the debt of `always` is written or cleared leaves a true record")
 cutAtRecord()
   val body = maintenance("touch D/migrated")
-  for (word, ran) in [("$f.new", true), ("$f.new", false), ("rm -f ", true), ("rm -f ", false)]
+  for (word, ran) in [("$f.new", true), ("$f.new", false), ("rm -f /", true), ("rm -f /", false)]
     val dir = scratchDir("cut-record")
     val a = tryRun(dir, body, Cuts([word], ran)).applied
     assertEq((word, logged(dir)), (word, "on migrate off"))
@@ -967,7 +979,7 @@ cutAtRecord()
     _ = fs.removeDirAll(dir)
   // Lost for good before the record is cleared: `always` ran, and runs again rather than never.
   val dir = scratchDir("cut-record-lost")
-  val a = tryRun(dir, body, Cuts(["rm -f "], false, false)).applied
+  val a = tryRun(dir, body, Cuts(["rm -f /"], false, false)).applied
   assertEq((a.failed, record(dir)), (1, "{\"always\":\"command off\"}"))
   _ = tryRun(dir, body)
   assertEq(logged(dir), "on migrate off off")
@@ -989,12 +1001,12 @@ cutInRescueForGood()
   assertEq(applyStatus([a]), 1)
   _ = fs.removeDirAll(dir)
 
-@test("`mayFail` allows a command cut off, but not a connection that is lost for good")
+@test("`mayFail` allows a command whose end nobody knows, but not a connection that is lost for good")
 cutMayFail()
   val body = "  command \"warm\"\n    run = sh\"echo warm >>D/log\"\n    always = true\n    mayFail = true\n"
     + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n"
   val dir = scratchDir("cut-may-fail")
-  val a = tryRun(dir, body, Cuts(["echo warm"], true)).applied
+  val a = tryRun(dir, body, Cuts(["echo warm"], true, forgets = true)).applied
   assertEq(logged(dir), "warm next")
   assertEq((a.failed, a.allowed, a.reconnected), (0, 1, 1))
   _ = fs.removeDirAll(dir)
