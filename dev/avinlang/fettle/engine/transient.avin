@@ -275,7 +275,9 @@ val freeLockFunction: string = [
 // with all it started (`endingFunctions`) and not waited for further, as the host itself does unless
 // what waits for the step there was killed; a package manager's only once the wait is over
 // (`goesOnPastItsTime`). How the step ended is left for `resultScript` or `earlierScript` to read.
-// `$mine` is not empty where this very run left the step.
+// `$mine` is not empty where this very run left the step. One that `$me` left, the name of the run that takes
+// the lock, is ended where it still waits for its input (`fettle_unfed`): that run sends it again. `busy` and
+// `held` find `$w` set to `input` where a step of another run does, and else to `step`.
 //
 // Whether a step is at work is asked, and what one left removed, behind the gate `gate` (a shell word;
 // `shutLines`): a step that is just beginning names itself there, or finds its name gone and does not begin
@@ -298,7 +300,9 @@ leftoverLines(file: string, gate: string, busy: string, held: string) -> string 
     s"    if fettle_running \"$$s\"; then $held; fi",
     "    continue",
     "  fi",
-    s"  if [ -z \"$$told\" ]; then told=1; $busy; fi",
+    "  if [ -n \"${me-}\" ] && [ \"$y\" = \"$me\" ] && fettle_unfed; then continue; fi",
+    "  if [ -e \"$s.taking\" ]; then w=input; fi",
+    s"  if [ \"$$told\" != \"$$w\" ]; then told=$$w; $busy; fi",
     s"  if [ \"$$n\" -le 0 ]; then $held; fi",
     "  sleep 1",
     "  n=$((n - 1))",
@@ -315,11 +319,11 @@ leftoverLines(file: string, gate: string, busy: string, held: string) -> string 
     "  while IFS= read -r t; do",
     "    case $t in lock:*) k=${t#lock:} ;; unlocked) k= ;; esac",
     "    case ${t##*/} in",
-    "      .fettle.??????|fettle.??????|tmp.??????|tmp.??????????) rm -rf \"$t\" ;;",
+    s"      $scrapNames) rm -rf \"$$t\" ;;",
     "    esac",
     "  done <\"$s\"",
     "  if [ -n \"$k\" ]; then fettle_free \"$k\"; fi",
-    "  rm -f \"$s\" \"$s.over\"",
+    "  rm -f \"$s\" \"$s.over\" \"$s.taking\" \"$s.cut\" \"$s.took\" \"$s.in\"",
     "fi",
     // A step the host never ran is told by the name of another being here (`resultScript`). The steps
     // an earlier run gave up before they began (`void`) are kept from beginning by the lock's new name.
@@ -329,14 +333,18 @@ leftoverLines(file: string, gate: string, busy: string, held: string) -> string 
     letGateGo,
   ].mkString("\n")
 
-// What a step that looks (`takeInput`) says where not all of its input came.
+// The names of the scratch files a step makes with `mktemp`, as the patterns of a shell's `case`.
+val scrapNames: string = ".fettle.??????|fettle.??????|tmp.??????|tmp.??????????"
+
+// What a step says where not all of its input came.
 val inputCutShort: string = "fettle: the input was cut short"
 
 // The lines that write a step's input to the file in the shell variable `name`, and fail unless all of
 // it came: a connection lost while the input is sent ends it early, as its end does. `fettle_input`
-// is the input's length, which the engine sets (`stepScript`).
+// is the input's length, which the engine sets (`stepScript`). A step changes nothing before these lines but
+// what doing twice does no harm to, as the host may end it for want of input until they are through.
 takeInput(name: string) -> string =
-  s"cat >\"$$$name\"\nif [ $$(wc -c <\"$$$name\") -ne \"$${fettle_input:-$$(wc -c <\"$$$name\")}\" ]; then echo '$inputCutShort' >&2; exit 1; fi\n"
+  s"$${fettle_step:+fettle_taking \"$$$name\"}\ncat >\"$$$name\" || { $${fettle_step:+fettle_took}; exit 1; }\nif [ $$(wc -c <\"$$$name\") -ne \"$${fettle_input:-$$(wc -c <\"$$$name\")}\" ]; then echo '$inputCutShort' >&2; exit 1; fi\n$${fettle_step:+fettle_took} || exit 1\n"
 
 // The command that fetches `url`, a shell word, into the file in the shell variable `into` with
 // `fetcher`, `curl`, FreeBSD's `fetch` or another for `wget`. A server that stops sending is given up on
