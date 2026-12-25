@@ -4,7 +4,8 @@ import dev.avinlang.fettle.graph.{BoolV, Node, ResourceId, StrV}
 import dev.avinlang.fettle.kinds.{serviceMaskedConflict}
 import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
-// The provider of `service`, on systemd or OpenRC as the host's `init` fact says (decision 243). Its
+// The provider of `service`, on systemd, OpenRC or FreeBSD's rc as the host's `init` fact says
+// (decisions 243 and 462). Its
 // probe prints `load=` (`loaded`, `masked` or `not-found`), `enabled=` (systemd's `is-enabled` word,
 // or `enabled` or `disabled` for OpenRC's default runlevel), `active=` (`is-active`'s word, or
 // `active` or `inactive` from `rc-service … status`) and, on systemd, `reload=yes` when the unit's
@@ -16,16 +17,22 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // A unit file written in the run (a `file`, a drop-in, a link, … under a directory systemd reads
 // units from) makes the next service of the same manager reload its units first, so one reload
 // follows any number of unit files, and a service or action after it starts the new definition.
+//
+// On FreeBSD's rc, which records no state of its own, the probe asks the service's script, by
+// `service <name> …`: `load=` is `unreadable` for a script that does not answer as rc's do, `enabled=` is
+// `always` for one without a variable in rc.conf, and `active=` is `unknown` for one without a
+// `status`. A start is looked at once it is done (decision 463).
 
-// The init system of the host whose facts `ctx` holds: `Systemd` or `OpenRc`.
+// The init system of the host whose facts `ctx` holds: `Systemd`, `OpenRc` or `BsdRc`.
 private initOf(ctx: Context) -> Result[string, string] = ctx.facts match
   None -> Err("the host's facts are not known")
   Some(f) -> f.init match
     "Systemd" -> Ok("Systemd")
     "OpenRc" -> Ok("OpenRc")
+    "BsdRc" -> Ok("BsdRc")
     "NoInit" -> Err("the host runs no init system (its `init` is `NoInit`), so it has no services to manage")
-    "BsdRc" -> Err("services under FreeBSD's rc are not supported yet (systemd and OpenRC are)")
-    other -> Err(s"services under $other are not supported yet (systemd and OpenRC are)")
+    other ->
+      Err(s"services under $other are not supported yet (systemd, OpenRC and FreeBSD's rc are)")
 
 // Whether `name` may be a service's name: not empty, not starting with `-`, and no white space or
 // control character or `/`.
@@ -145,9 +152,26 @@ openrcProbe(s: string) -> string =
     + "if rc-update show default 2>/dev/null | awk -v u=\"$u\" '$1 == u { found = 1 } END { exit !found }'; then echo enabled=enabled; else echo enabled=disabled; fi\n"
     + "if rc-service \"$u\" status >/dev/null 2>&1; then echo active=active; else echo active=inactive; fi"
 
+// The probe of the service `s` on FreeBSD's rc. `service` answers for a script it cannot find in words,
+// with the status of one that is stopped; `rcvar` prints a comment and then the variables of rc.conf
+// the script reads, the one that enables it first; `enabled` reads them as the start of the system
+// does, a default in the script and the files under rc.conf.d included. A script that names no program
+// to look for has no `status`, and says so with the status of a stopped service too.
+rcProbe(s: string) -> string =
+  s"export LC_ALL=C\nu=$s\n"
+    + "v=$(service \"$u\" rcvar 2>&1 </dev/null)\n"
+    + "case $v in *\"$u does not exist in /etc/rc.d or the local startup\"*) echo load=not-found; exit 0 ;; esac\n"
+    + "if ! printf '%s\\n' \"$v\" | grep -q '^# '; then echo load=unreadable; exit 0; fi\n"
+    + "echo load=loaded\n"
+    + "if ! printf '%s\\n' \"$v\" | grep -q '^[A-Za-z_][A-Za-z0-9_]*='; then echo enabled=always\n"
+    + "elif service \"$u\" enabled >/dev/null 2>&1 </dev/null; then echo enabled=enabled; else echo enabled=disabled; fi\n"
+    + "if a=$(service \"$u\" onestatus 2>&1 </dev/null); then echo active=active\n"
+    + "else case $a in *\"unknown directive 'status'\"*) echo active=unknown ;; *) echo active=inactive ;; esac; fi"
+
 // What the probe found of a service: whether its unit or script exists, whether it is masked and
 // whether only until the next boot (`runtime`, a mask under `/run`), whether it is enabled (`None`
-// where the init system decides: a static, indirect, generated or transient unit), whether it runs,
+// where the init system decides: a static, indirect, generated or transient unit, or a script of
+// FreeBSD's that no variable of rc.conf turns off), whether it runs,
 // whether systemd must reload its units first, and whether its mask is the one its package left when
 // it was removed (`leftover`), which installing the package takes away.
 data ServiceState(
@@ -168,7 +192,7 @@ serviceState(p: Probed) -> ServiceState
   val masked = load == "masked" or word == "masked" or word == "masked-runtime"
   val enabled = word match
     "enabled" | "enabled-runtime" | "alias" | "linked" | "linked-runtime" -> Some(true)
-    "static" | "indirect" | "generated" | "transient" -> None
+    "static" | "indirect" | "generated" | "transient" | "always" -> None
     _ -> Some(false)
   val active = p.value("active")
   val running = active == "active"
@@ -213,11 +237,72 @@ private serviceWord(field: string, to: bool) -> string = (field, to) match
   (_, true) -> "enable"
   _ -> "disable"
 
+// The shell functions that change the service `s` (a shell word) on FreeBSD's rc and look at what came
+// of it.
+//
+// `rc` runs `service <s> <verb>`. Its output goes to a file and not to the step's own: a program rc
+// starts keeps what it was given open for as long as it runs, and the step would not end before it.
+//
+// `says` asks for the status: `$r` is 0 for a service that runs, 1 for one that does not and 2 for a
+// script without a `status`, `$a` is the answer, and `$p` the number of its process where it names one.
+//
+// `up` fails unless the service stays up. rc says of a program that `daemon` started that it started,
+// whatever became of it, so `up` looks again after two seconds; a program may write the file that
+// names its process a moment late, so it is first given five to be seen. One whose process is another
+// at the second look was started again meanwhile and is given two seconds more, three times at most.
+//
+// `gone` fails while the service still runs five seconds after its stop. `boot` turns its start with
+// the system on or off, and fails where a file rc reads later says otherwise.
+private rcFunctions(s: string) -> string =
+  "o=$(mktemp)\ntrap 'rm -f \"$o\"' EXIT\n"
+    + "rc() {\n"
+    + s"  k=0; service $s \"$$1\" >\"$$o\" 2>&1 </dev/null || k=$$?\n"
+    + "  cat \"$o\" >&2\n"
+    + "  return \"$k\"\n"
+    + "}\n"
+    + "says() {\n"
+    + s"  r=0; a=$$(service $s onestatus 2>&1 </dev/null) || r=1\n"
+    + "  if [ \"$r\" = 1 ]; then case $a in *\"unknown directive 'status'\"*) r=2 ;; esac; fi\n"
+    + "  p=${a##* is running as pid }; p=${p%.}\n"
+    + "  case $p in *[!0-9]*) p= ;; esac\n"
+    + "}\n"
+    + s"down() { printf '%s does not stay up: %s\\n' $s \"$$a\" >&2; exit 1; }\n"
+    + "up() {\n"
+    + "  says\n"
+    + "  for k in 1 2 3 4 5; do [ \"$r\" = 1 ] || break; sleep 1; says; done\n"
+    + "  [ \"$r\" != 2 ] || return 0\n"
+    + "  [ \"$r\" = 0 ] || down\n"
+    + "  for k in 1 2 3; do\n"
+    + "    q=$p\n"
+    + "    sleep 2\n"
+    + "    says\n"
+    + "    [ \"$r\" = 0 ] || down\n"
+    + "    [ \"$p\" != \"$q\" ] || return 0\n"
+    + "  done\n"
+    + "  a='its process is a new one each time'\n"
+    + "  down\n"
+    + "}\n"
+    + "gone() {\n"
+    + "  says\n"
+    + "  for k in 1 2 3 4 5; do [ \"$r\" = 0 ] || return 0; sleep 1; says; done\n"
+    + s"  [ \"$$r\" != 0 ] || { printf '%s was told to stop and still runs: %s\\n' $s \"$$a\" >&2; exit 1; }\n"
+    + "}\n"
+    + "boot() {\n"
+    + "  rc \"$1\"\n"
+    + s"  if service $s enabled >/dev/null 2>&1 </dev/null; then now=enable; else now=disable; fi\n"
+    + s"  [ \"$$now\" = \"$$1\" ] || { printf '%s is still %sd: another file sets its variable of rc.conf\\n' $s \"$$now\" >&2; exit 1; }\n"
+    + "}\n"
+
 // The commands a service's steps and actions run: `script` for the host, `shown` as a failure
 // names them, the manager's `systemctl` being `runs` in the one and `shownAs` in the other.
 private class Lines(val runs: string, val shownAs: string)
   val script = Buffer[string]()
   val shown = Buffer[string]()
+
+  // `service <s> <verb>` on FreeBSD's rc, done by the lines `run`, which use `rcFunctions`.
+  rc(s: string, verb: string, run: string)
+    script += run
+    shown += s"service $s $verb"
 
   // A command run as it is shown.
   add(line: string)
@@ -240,6 +325,12 @@ private linesFor(user: Option[string]) -> Result[(Lines, string), string] = user
     val who = quote(w)?
     Ok((Lines("sc", s"runuser -u $who -- systemctl --user"), userPrelude(who, false)))
 
+// The lines of a service on a host whose init is `init`, and what precedes them in a script; `s` is its
+// name and `user` the user whose manager runs it.
+private linesOn(init: string, s: string, user: Option[string]) -> Result[(Lines, string), string] =
+  if init == "BsdRc" then linesFor(None).map((lines, _) -> (lines, rcFunctions(s)))
+  else linesFor(user)
+
 // The mask the removed package of the service `name` left, which installing it takes away.
 private leftoverMask(name: string) -> Lack =
   Lack(s"the removal of its package left `$name` masked", n -> mayInstall(n), titled([name]))
@@ -259,6 +350,7 @@ class ServiceProvider(
       "Systemd" -> user match
         Some(w) -> Ok([Shell(userProbe(s, quote(w)?, quote(lingerDir)?, quote(records)?))])
         None -> Ok([Shell(systemdProbe(s, quote(records)?))])
+      "BsdRc" -> Ok([Shell(rcProbe(s))])
       _ -> Ok([Shell(openrcProbe(s))])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
@@ -317,6 +409,12 @@ class ServiceProvider(
           words += serviceWord("enabled", e)
         None -> ()
       return Ok(Delta(Modify, words.mkString(", ") + note, changes.toVector, None, p))
+    if p.value("load") == "unreadable"
+      return Err(s"the script of `$name` does not answer `service $name rcvar` as FreeBSD's rc scripts do, so its state cannot be told")
+    if running.isDefined and p.value("active") == "unknown"
+      return Err(s"the script of `$name` has no `status`, so whether it runs cannot be told; leave `running` out, and run it by an action (`start`, `restart`) where a change calls for it")
+    if enabled == Some(false) and p.value("enabled") == "always"
+      return Err(s"`$name` cannot be disabled: no variable of rc.conf turns its script off, so it is run at every start of the system")
     val state = serviceState(p)
     if masked.isEmpty and state.masked and (running == Some(true) or enabled == Some(true))
       if not state.leftover
@@ -379,7 +477,7 @@ class ServiceProvider(
     val user = serviceUser(node)?
     val change = (field: string) -> delta.changes.find(c -> c.field == field)
     val to = (field: string) -> change(field).map(c -> c.after == "true")
-    val (lines, prelude) = linesFor(user)?
+    val (lines, prelude) = linesOn(init, s, user)?
     if change("linger").isDefined
       lines.add(s"loginctl enable-linger ${quote(user.getOrElse(""))?}")
     if change("linger").isDefined or change("manager").isDefined
@@ -406,6 +504,14 @@ class ServiceProvider(
         _ ->
           enable.foreach(e -> lines.ctl(s"${if e then "enable" else "disable"} $s"))
           run.foreach(r -> lines.ctl(s"${if r then "start" else "stop"} $s"))
+    elif init == "BsdRc"
+      enable.foreach(e ->
+        val verb = if e then "enable" else "disable"
+        lines.rc(s, verb, s"boot $verb"))
+      // Without `one`, rc does nothing for a service that is not enabled, and says that it went well.
+      run.foreach(r ->
+        if r then lines.rc(s, "onestart", "rc onestart\nup")
+        else lines.rc(s, "onestop", "rc onestop\ngone"))
     else
       enable.foreach(e -> lines.add(s"rc-update ${if e then "add" else "del"} $s default"))
       run.foreach(r -> lines.add(s"rc-service $s ${if r then "start" else "stop"}"))
@@ -413,17 +519,31 @@ class ServiceProvider(
 
   // `start`, `stop`, `restart` or `reload`, after the manager reloads its units when a unit file
   // changed in the run since it last did.
+  //
+  // On FreeBSD's rc a `start` of a service that runs and a `stop` of one that does not are failures, and
+  // are left out, as the other two do. A script that does a task and ends has a `status` too, which says
+  // that it does not run: so a service that is not seen running after a start fails the action only where
+  // it ran before or is declared `running = true`.
   override action(node: Node, action: string, ctx: Context) -> Result[Vector[Step], string]
     if not (action == "start" or action == "stop" or action == "restart" or action == "reload")
       return Err(s"`service` has no action `$action`")
     val s = quote(node.id.title)?
     val user = serviceUser(node)?
-    val (lines, prelude) = linesFor(user)?
-    if initOf(ctx)? == "Systemd"
+    val init = initOf(ctx)?
+    val (lines, prelude) = linesOn(init, s, user)?
+    if init == "Systemd"
       if unitsChanged(ctx, user)
         lines.ctl("daemon-reload")
         ctx.mark(reloadMark(user))
       lines.ctl(s"$action $s")
+    elif init == "BsdRc"
+      val verb = s"one$action"
+      val look = if flag(node, "running") == Some(true) then "up" else "[ \"$was\" != 0 ] || up"
+      val run = action match
+        "start" -> s"[ \"$$was\" = 0 ] || { rc $verb; $look; }"
+        "stop" -> s"[ \"$$was\" = 1 ] || { rc $verb; gone; }"
+        _ -> s"rc $verb\n$look"
+      lines.rc(s, verb, s"says; was=$$r\n$run")
     else lines.add(s"rc-service $s $action")
     Ok([lines.step(prelude)])
 

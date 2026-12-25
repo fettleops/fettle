@@ -810,7 +810,7 @@ Chosen from facts per host; a program can force one (`package "x"` with `provide
 | `package` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | brew |
 | `upgrade` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | |
 | `debconf` | debconf (Debian, Ubuntu) | |
-| `service` | systemd, openrc | launchd |
+| `service` | systemd, openrc, FreeBSD's rc | launchd |
 | `user`/`group` | shadow utils (`useradd`…), busybox (`adduser`) | macOS `dscl` |
 | `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC) | |
 | `selinux`/`seboolean`/`sefcontext` | libselinux-utils, policycoreutils, `semanage` (RHEL family, Fedora) | |
@@ -1525,8 +1525,8 @@ user.
     unit file changed in this run since the last reload (243); an action reloads first under the
     same rule. On OpenRC, enabled means
     in the `default` runlevel (`rc-update add|del <name> default`), running is `rc-service <name>
-    status`, and existence `rc-service --exists`. A host whose `init` is `NoInit`, `Launchd` or
-    `BsdRc` cannot plan a service, and says so. Actions run as named (`systemctl reload`, `rc-service <name>
+    status`, and existence `rc-service --exists`. FreeBSD's rc is 462. A host whose `init` is `NoInit`
+    or `Launchd` cannot plan a service, and says so. Actions run as named (`systemctl reload`, `rc-service <name>
     reload`), so a reload of a stopped service fails. Review with the user.
 55. **A restart does what a reload or a start would**: when one run asks for a restart and a reload
     of one service (from triggers or the pending record), the plan shows one restart with the
@@ -6413,8 +6413,7 @@ stays out too, its `rescue` having run.
     name has the shape of `OpenRc`, which is another rc, and says whose it is. (a) **It is there where
     `/etc/rc.subr` is.** rc runs its scripts at the start and ends, so no process and no directory
     under `/run` shows it, and its services are managed by those scripts, in a jail too. A jail made
-    for one program, without them, is `NoInit`. (b) `service` is refused, as under launchd:
-    `services under FreeBSD's rc are not supported yet`. (c) A program whose `match` on `host.init`
+    for one program, without them, is `NoInit`. (b) `service` works by them (462). (c) A program whose `match` on `host.init`
     names every variant and has no `_` needs one case more, which `fettle check` says.
 
 459. **The disk and machine facts on FreeBSD, and ZFS on every system** (2026-12-24; extends 249).
@@ -6428,3 +6427,38 @@ stays out too, its `rescue` having run.
     dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
     in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
     `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+462. **`service` on FreeBSD's rc asks the service's script** (2026-12-25; extends 54, 243, 458). Review with
+    the user. rc keeps no record of what runs, so everything is asked through `service <name> …`. (a)
+    **Every start, stop, restart and reload is the `one` form** (`service nginx onerestart`). Without it
+    rc does nothing for a service that is not enabled, prints `Cannot 'restart' nginx. Set nginx_enable to
+    YES …` and exits 0. `running` and `enabled` are two fields, so the one must not need the other. (b)
+    **`enabled` is what `service <name> enabled` says**, which reads the script's variable as the start of
+    the system does: /etc/defaults/rc.conf, rc.conf, rc.conf.d and a default in the script. `enable` and
+    `disable` write it where it is set already, else in rc.conf; the step asks again afterwards and fails
+    where another file still wins. (c) **A script no variable turns off** (`hostname`) is run at every
+    start: `enabled = true` holds, and `enabled = false` is refused by the plan. (d) **A script without
+    a `status`** (`netif`) says so with the exit status of a stopped service. `running` is refused for it,
+    both ways, since it would be started at every apply; its actions work. (e) A script that is not
+    there plans as `not installed yet`, by `service`'s words, as its exit status is that of a stopped
+    service too. One that does not answer `rcvar` as rc's do is refused. (f) `masked = true` and `user` are
+    systemd's and refused, as on OpenRC. (g) `service` exits 1 for a start of what runs and a stop of
+    what does not; the actions leave those out, as systemd and OpenRC do. A reload of a stopped service
+    fails, as there.
+
+463. **On FreeBSD a start is looked at again after two seconds** (2026-12-25; the counterpart of 447). Review
+    with the user. rc calls a program started that ended at once under `daemon`, and has nobody who would
+    say so later. (a) After a start, and after a restart or reload of what ran before, the step asks for the
+    status, waiting up to five seconds for a program that writes the number of its process late, and once
+    more two seconds later. One that does not run then fails the step: `nginx does not stay up: nginx is not
+    running.` Every start costs those two seconds, since rc does not tell a program that said it is ready
+    from one that did not. (b) **A program `daemon -r` starts again and again** is told by the number of
+    its process: a new one gives the service two seconds more, three times in all. Where the script
+    names the process of `daemon` itself, or several, a loop is not seen. (c) **A script that does a task
+    and ends** (`sysctl`, `newsyslog`) has a `status` too, always `is not running`. An action on a service that
+    did not run before, and is not declared `running = true`, is therefore not failed for it; with
+    `running = true` such a script fails, as nothing of it runs. (d) A stop is looked at in the same
+    way, and fails where the service runs five seconds later. (e) **What rc starts gets a file as its
+    output**, not the step's: a program that keeps it open would hold the step until its time is up. The
+    file is removed at the step's end, so what such a program prints later is lost, and takes room on the
+    disk until it ends.
