@@ -6223,3 +6223,6 @@ stays out too, its `rescue` having run.
     not a gap, since the refusal is what is tested, and gives the reason for each `n/a` and `no`.
     (d) `FETTLE_TARGET_SET` names a set of targets of a run's own, so that a changed image is tested
     without a reset of the shared targets under other runs.
+    (e) On SUSE, `useradd` fills a new home from `/usr/etc/skel` as well, which `-k` does not replace, so
+    259(d)'s home for a checkout was not empty and the checkout refused it. There the account is made
+    with `-M`, and fettle makes the home itself, by the lines that finish an interrupted account (412).

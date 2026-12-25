@@ -452,7 +452,9 @@ class UserProvider(): Provider
     val changed = (f: string) -> delta.op == Create or delta.changes.exists(c -> c.field == f)
     if delta.op == Create
       val bare = homeIsCheckout(node, ctx)
-      val create = if busybox then busyboxCreate(n, w, bare)? else shadowCreate(n, w, bare)?
+      val ownHome = bare and makesHome(w) and not busybox and skeletonStays(ctx)
+      val create =
+        if busybox then busyboxCreate(n, w, bare)? else shadowCreate(n, w, bare, ownHome)?
       val joins = if busybox then busyboxJoins(
         n,
         others(w.groups.getOrElse([]), w.group.getOrElse("")),
@@ -467,7 +469,8 @@ class UserProvider(): Provider
         + joins
         // The home may be left of a try that was cut off, which the tools then do not fill; and
         // busybox's `adduser` ends well where it could not make the home or copy a file.
-        + (if cut or busybox and makesHome(w) then homeLines(busybox, bare, w.system) else "")
+        + (if cut or ownHome or busybox and makesHome(w) then homeLines(busybox, bare, w.system)
+          else "")
         + "rm -f \"$r\"\n"
       val shown = (create + "\n" + joins).trim.replace("\n", "; ")
       out += Step(script(body), Array.empty[byte](), shown)
@@ -477,7 +480,8 @@ class UserProvider(): Provider
         val bare = homeIsCheckout(node, ctx)
         val again = w with {uid = Some(w.uid.getOrElse(found.get.entry.uid))}
         val create =
-          if busybox then busyboxCreate(n, again, bare)? else shadowCreate(n, again, bare)?
+          if busybox then busyboxCreate(n, again, bare)?
+          else shadowCreate(n, again, bare, skeletonStays(ctx))?
         val body = s"n=$n\nr=${accountRecord(name, ctx)?}\n"
           + finishLines(create, busybox, bare, w.system)
         out += Step(script(body), Array.empty[byte](), s"finish the interrupted account $n")
@@ -528,8 +532,18 @@ private makesHome(w: WantedUser) -> bool =
 private homeIsCheckout(node: Node, ctx: Context) -> bool = ctx.graph.exists(g ->
   g.nodes.exists(n -> n.id.kind == "gitCheckout" and not removal(n) and n.id.title == homeOf(node)))
 
-// `useradd` for a new user, `n` its name as a shell word, its home left empty when `bare`.
-private shadowCreate(n: string, w: WantedUser, bare: bool) -> Result[string, string]
+// Whether the host's `useradd` fills a home whatever skeleton it is given: SUSE's has a second one,
+// `/usr/etc/skel`, which `-k` does not replace.
+private skeletonStays(ctx: Context) -> bool = ctx.facts.exists(f -> f.distro == "Suse")
+
+// `useradd` for a new user, `n` its name as a shell word, its home left empty when `bare`: made so by
+// `useradd`, or not made by it where `ownHome` says that fettle makes it (`homeLines`).
+private shadowCreate(
+    n: string,
+    w: WantedUser,
+    bare: bool,
+    ownHome: bool,
+) -> Result[string, string]
   val words = Buffer[string]()
   words += "useradd"
   if w.system then words += "-r"
@@ -546,8 +560,9 @@ private shadowCreate(n: string, w: WantedUser, bare: bool) -> Result[string, str
   w.home match
     Some(h) -> words ++= ["-d", quote(h)?]
     None -> ()
-  words += if makesHome(w) then "-m" else "-M"
-  if makesHome(w) and bare then words ++= ["-k", "/dev/null"]
+  val leaves = not makesHome(w) or bare and ownHome
+  words += if leaves then "-M" else "-m"
+  if bare and not leaves then words ++= ["-k", "/dev/null"]
   words += n
   Ok(words.mkString(" "))
 

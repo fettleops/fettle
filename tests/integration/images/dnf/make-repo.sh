@@ -20,11 +20,12 @@ mkdir -p "$out/base" "$out/signed"
 # The distribution's packages, with the dependencies the target lacks. This comes before the build
 # tools are installed, as what is installed here is taken to be installed there. dnf4 downloads with a
 # plugin, dnf5 by itself. dnf4's `versionlock` is a plugin too (dnf5 has it itself), which needs what
-# the download plugin brought, so that is downloaded with it.
+# the download plugin brought, so that is downloaded with it. What a package only recommends is left out:
+# git's would bring `unzip`, and a target is to lack it.
 rpm -qa --qf '%{NAME}\n' | sort >/root/before
 dnf download --help >/dev/null 2>&1 || dnf -y install 'dnf-command(download)'
 rpm -qa --qf '%{NAME}\n' | sort >/root/after
-dnf download --resolve --destdir "$out/base" nginx tree cronie glibc-langpack-fr git
+dnf download --setopt=install_weak_deps=False --resolve --destdir "$out/base" nginx tree cronie glibc-langpack-fr git
 if ! command -v dnf5 >/dev/null; then
   dnf download --resolve --destdir "$out/base" python3-dnf-plugin-versionlock dnf-utils \
     $(comm -13 /root/before /root/after)

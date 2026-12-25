@@ -6,7 +6,7 @@ on the system, `n/a` that the system has no such thing, `no` that fettle refuses
 nothing tests it there. A number says that a test exists, not that it passes:
 `tests/integration/run.zsh` says that.
 
-Gaps: 153.
+Gaps: 94.
 
 ## Kinds
 
@@ -14,8 +14,8 @@ Gaps: 153.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | package | 7 | 6 | 6 | 5 | 8 | 8 | 6 | 5 | 6 | 6 | 8 | 8 | 8 | 3 | 3 | 3 |
 | upgrade | **gap** | **gap** | **gap** | **gap** | 2 | 2 | 1 | 2 | **gap** | **gap** | 2 | 2 | 2 | 1 | 1 | 1 |
-| reboot | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
-| service | 3 | 2 | 2 | 1 | 3 | 3 | 1 | 1 | 2 | 2 | 3 | 3 | 3 | 2 | 2 | 2 |
+| reboot | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| service | 3 | 2 | 2 | 1 | 3 | 3 | 2 | 2 | 2 | 2 | 3 | 3 | 3 | 2 | 2 | 2 |
 | user | 3 | 3 | 3 | 4 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 2 | 2 | 2 |
 | group | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | groupMember | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
@@ -29,18 +29,18 @@ Gaps: 153.
 | replaceInFile | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | iniSetting | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | command | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
-| download | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
+| download | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | archive | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | **gap** |
-| aptRepository | **gap** | **gap** | **gap** | n/a | n/a | n/a | n/a | n/a | **gap** | **gap** | n/a | n/a | n/a | n/a | n/a | n/a |
+| aptRepository | 1 | 1 | 1 | n/a | n/a | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a | n/a | n/a | n/a |
 | rpmRepository | n/a | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a | n/a | 1 | 1 | 1 | 1 | 1 | 1 |
-| cron | 2 | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
-| gitCheckout | 2 | 2 | 2 | 2 | **gap** | **gap** | **gap** | **gap** | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | **gap** |
-| waitFor | 2 | 2 | 2 | 2 | **gap** | 2 | **gap** | **gap** | 2 | 2 | **gap** | 2 | **gap** | **gap** | **gap** | **gap** |
+| cron | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
+| gitCheckout | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
+| waitFor | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | sysctl | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | hostname | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | timezone | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | mount | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
-| locale | 1 | 1 | 1 | 1 | 1 | 1 | no | no | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
+| locale | 1 | 1 | 1 | 1 | 1 | 1 | no | no | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | kernelModule | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | selinux | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | seboolean | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
@@ -66,7 +66,7 @@ Gaps: 153.
 | triggers | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | the package manager's own lock | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | the apply lock | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
-| a killed apply finished | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** | **gap** | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| a killed apply finished | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | a killed account finished | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | try, rescue, always | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | timeout of a change | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
