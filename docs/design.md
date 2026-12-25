@@ -6482,3 +6482,25 @@ stays out too, its `rescue` having run.
     `pkg` has not been run. (g) **Each automatic cure has its own count**: the repair of dpkg (350) and
     this refresh are each made once for a change, whatever it was tried again for before, where a lost
     connection or a wait for a lock used to use up dpkg's repair. Review with the user.
+
+469. **A FreeBSD host's boot is the time its kernel gave `/dev`** (2026-12-25; extends 255). Review with
+    the user. (a) **Why not `kern.boottime`**: it is the clock less the time the host has been up, so it
+    moves by as much as the clock is set (`ntpd` at its start, `date`), though not while the clock is
+    slewed. A clock set by an hour would look like a restart, and a tolerance as wide as that would miss
+    real ones. FreeBSD has no id of a boot (`kern.boot_id` and `kern.bootsessionuuid` are
+    unknown names). (b) **What is read**: the change time of the directory `/dev`, `stat -f %Fc /dev`.
+    `devfs` is mounted before the clock is set; at the first look after that the kernel writes the
+    boot's time into the directory, to the microsecond, and nothing writes it again before the next
+    boot, neither a set clock nor `touch` nor a new device (sys/fs/devfs/devfs_vnops.c,
+    `devfs_getattr`, and sys/kern/vfs_mountroot.c, the same in 14, 15 and main). Two answers are one
+    boot when they are equal. (c) **Else** `kern.boottime` as `time:<seconds>`, ten seconds of which may
+    go: where `mount -p` shows no `devfs` at `/dev`, as a plain directory's time would outlive a
+    restart. (d) **The restart** is `shutdown -r now`: `reboot` on 14 and 15 kills every process
+    without running `/etc/rc.shutdown`, so a database would not be stopped by its own script. (e) **The
+    boot's services are waited for**, as systemd's are: sshd answers while `/etc/rc` still starts others.
+    The host is `starting` while a child of process 1 that leads its process group runs `/etc/rc
+    autoboot`; what rc leaves in the background, as the disk check that waits a minute, does not lead
+    it. (f) **Needed** is as an `upgrade` notes it: `freebsd-version -k` is not `uname -r`. A kernel
+    built anew under the same name (`-STABLE`, `-CURRENT`) is not told. (g) **Known limits**: a jail is
+    refused as a container without an init; mounting another `devfs` over `/dev` looks like a restart.
+    The start of a step at work (453) still moves with a set clock.
