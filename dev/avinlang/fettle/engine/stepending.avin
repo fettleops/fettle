@@ -15,7 +15,7 @@ import dev.avinlang.fettle.transport.{ExitCode, Ran}
 // in its environment, which a process keeps that left its parent. All are stopped first, so that none
 // starts another or goes on past a child of its that ended; then they are asked to end, and killed
 // five seconds later where they have not. It fails where one is still there twenty seconds after that.
-// `fettle_left` sets `r` to those there are now; an ended process nobody has waited for is not one.
+// `fettle_left` sets `r` to those there are now, never to 0, which `kill` takes for its own group; an ended process nobody has waited for is not one.
 //
 // `fettle_ungroup <group>` moves what is left in the cgroup to the one above it, where it would be had there
 // been no cgroup, and removes the cgroup.
@@ -32,7 +32,7 @@ private val endingFunctions: string = raw"""
   fettle_left() {
     r=
     if [ -n "$$g" ]; then
-      r=$(find "$$g" -name cgroup.procs -exec cat {} + 2>/dev/null | tr '\n' ' ')
+      r=$(find "$$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
       return 0
     fi
     if [ -r /proc/self/stat ]; then
@@ -91,7 +91,8 @@ private val endingFunctions: string = raw"""
 // gone or the disk is full. `fettle_main` waits for it, writes how it ended in `<step>.code` (`fettle_note`), and
 // lets what it left behind go on. `fettle_watch` ends it when its time is up, whether or not fettle is
 // still there; its `sleep` is killed with -9, as a signal it could catch is lost where it has not begun yet. `fettle_group` makes the cgroup of the step below the one the login is in: with cgroup
-// v2, or in systemd's own hierarchy of v1. It prints nothing where none can be made or entered.
+// v2, or in systemd's own hierarchy of v1, which any release may still boot with. Which it is, the host
+// says: v2 where /sys/fs/cgroup is one tree, else the line named `name=systemd`, whose number differs. It prints nothing where none can be made or entered.
 //
 // `fettle_record` writes the step file, whole or not at all. Under a fence (`fenceOpens`) `fettle_start`
 // writes it first, naming its own shell, and only then lets the gate go: whoever takes the lock from then

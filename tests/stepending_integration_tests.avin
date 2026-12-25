@@ -2,6 +2,7 @@ module tests
 
 import avin.fs
 import dev.avinlang.fettle.cli.{apply as applyCommand}
+import dev.avinlang.fettle.engine.{Running, stepScript}
 
 // How a step ends on real hosts (decisions 426 to 428), each on a container of its own: past its timeout,
 // after its connection was lost, and with a daemon left behind.
@@ -25,7 +26,8 @@ hangingTree(seconds: string) -> string =
 
 // What steps left on `b`: cgroups of theirs, scratch files, and anything of the last one's beside the
 // apply lock but its name.
-stepLeavings(b: Box) -> string = b.out("find /sys/fs/cgroup -name 'fettle-*' 2>/dev/null; ls -A /tmp | grep -e fettle -e '^tmp[.]'; "
+stepLeavings(b: Box) -> string = b.out("own=$(sed -n 's,^0::\\(/docker/[^/]*\\).*,\\1,p' /proc/1/cgroup); "
+  + "find \"/sys/fs/cgroup$own\" -name 'fettle-[0-9]*' 2>/dev/null; ls -A /tmp | grep -e fettle -e '^tmp[.]'; "
   + "ls /var/lib/fettle/step* /var/lib/fettle/*/step* 2>/dev/null | grep -v 'step[.]id$'; true")
 
 // How many processes run `sleep <seconds>` on `b`.
@@ -140,6 +142,18 @@ private stepsOn(image: string, systemd: bool)
       [],
     )
     assertEq((image, c9, asleepOn(b, "4423"), asleepOn(b, "4424")), (image, 1, 1, 0), t9)
+
+  // With cgroup v1 there is no `cgroup.kill`: what ignores SIGTERM is killed one by one.
+  val v1 = b.out(stepScript(
+      Running("/opt/at/step", "v1", left = Some(2)),
+      "sh /opt/at/tree",
+    ).replace("cgroup.kill", "cgroup.none").replace(
+      "fettle_start\n",
+      "( fettle_start ) >/dev/null 2>&1; echo $?\n",
+    )
+    + "\ncat /opt/at/step.code")
+  assertEq((image, v1.lines.headOption), (image, Some("124")), v1)
+  assertEq((image, asleepOn(b, "4421"), stepLeavings(b)), (image, 0, ""))
 
   // Without root there is no cgroup: all are found but the one that left its parent and dropped its
   // environment (decision 427).

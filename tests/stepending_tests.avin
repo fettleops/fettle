@@ -107,6 +107,49 @@ readAfterwards()
   assertEq(said(asked(f, "c")), "unknown")
   _ = fs.removeDirAll(dir)
 
+// The cgroup a step is given on a host whose /proc/self/cgroup holds `lines` and whose /sys/fs/cgroup has the
+// directories `dirs`, and is one tree (v2) where `unified`; `-` for none.
+private groupOn(lines: Vector[string], dirs: Vector[string], unified: bool) -> string
+  val dir = scratchDir("step-cgroup")
+  for d in dirs
+    _ = fs.createDirAll(s"$dir/sys/$d")
+  if unified then _ = fs.writeText(s"$dir/sys/cgroup.procs", "")
+  _ = fs.writeText(s"$dir/self", lines.map(l -> l + "\n").mkString(""))
+  val script = stepScript(Running(sq(s"$dir/step"), "a"), "echo \"${fettle_g:--}\"")
+  val out = shOut(script.replace(
+    "/proc/self/cgroup",
+    s"$dir/self",
+  ).replace("/sys/fs/cgroup", s"$dir/sys")).trim
+  _ = fs.removeDirAll(dir)
+  out.replace(s"$dir/sys", "").replace("fettle-", "").split('/').filter(w ->
+    w.toIntOption.isEmpty).mkString("/")
+
+@test("a step's cgroup is found on v2 and on v1, whichever release boots it and whatever the numbers")
+whichCgroup()
+  val session = "/user.slice/user-1000.slice/session-3.scope"
+  val v1 = (own: int) -> Vector.tabulate(13, k ->
+    if k + 1 == own then s"$own:name=systemd:$session"
+    else s"${k + 1}:${["memory", "pids", "devices", "freezer", "cpu,cpuacct"](k rem 5)}:/user.slice")
+  val tree: Vector[string] = [
+    s"systemd$session",
+    "memory/user.slice",
+    "pids/user.slice",
+    "devices/user.slice",
+  ]
+  // As EL8 and CloudLinux 9 boot, systemd's line numbered 1; and with another number.
+  for own in [1, 7, 12]
+    assertEq((own, groupOn(v1(own), tree, false)), (own, s"/systemd$session"))
+  // v2 beside v1, for systemd alone: the one tree is not at the top.
+  assertEq(
+    groupOn(v1(1) ++ [s"0::$session"], tree ++ [s"unified$session"], false),
+    s"/systemd$session",
+  )
+  assertEq(groupOn([s"0::$session"], [session.stripPrefix("/")], true), session)
+  // None: v1 without systemd's hierarchy, a cgroup outside the container's own tree, and no such directory.
+  assertEq(groupOn(["4:memory:/", "2:pids:/"], ["memory", "pids"], false), "-")
+  assertEq(groupOn(["0::/../other"], ["other"], true), "-")
+  assertEq(groupOn(["0::/not/shown"], [], true), "-")
+
 @test("where what waits for a step is killed with it, nothing holds the connection open until its time is up")
 killedLetsGo()
   val dir = scratchDir("step-killed")
