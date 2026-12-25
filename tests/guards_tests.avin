@@ -2,7 +2,7 @@ module tests
 
 import avin.fs
 
-import dev.avinlang.fettle.engine.{Provider, builtinProvider, resourceGuards}
+import dev.avinlang.fettle.engine.{Provider, builtinProvider, resourceGuards, withRunAs}
 import dev.avinlang.fettle.graph.{CommandV, Graph, GraphBuilder, MapV, Node, PathV, StrV, Value}
 import dev.avinlang.fettle.project.{checkProject}
 import dev.avinlang.fettle.shell.{Shell}
@@ -120,7 +120,10 @@ guardsKeepTheirUser()
   assertEq(
     resourceGuards(Node(cron.id, cron.fields, cron.span, "postgres")).map(cs ->
       cs.length == 1
-        and cs(0) == Shell("su -s /bin/sh postgres -c '/bin/sh -c '\\''test -e /off'\\'''")),
+        and cs(0) == Shell(withRunAs(
+            "postgres",
+            "fettle_as postgres '/bin/sh -c '\\''test -e /off'\\'''",
+        ))),
     Ok(true),
   )
   // A `command` judges its own guards, in its own setting.

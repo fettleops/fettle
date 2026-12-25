@@ -1,0 +1,209 @@
+module tests
+
+import avin.fs
+import dev.avinlang.fettle.facts.{Facts, factsJson, factsScript, parseFacts, readFacts}
+import dev.avinlang.fettle.transport.{LocalTransport}
+
+// The facts of a FreeBSD host (decisions 458 and 459): the facts script run here with programs first on
+// `PATH` that print what FreeBSD 15.0 on ZFS and 14.5 on UFS printed, and the mounts of ZFS on Linux
+// and macOS, which print them otherwise.
+
+// `mount` on FreeBSD 15.0, its root on ZFS.
+private val zfsMounts: string = """
+  zroot/ROOT/default on / (zfs, local, nfsv4acls)
+  devfs on /dev (devfs)
+  /dev/gpt/efiboot0 on /boot/efi (msdosfs, local)
+  zroot/tmp on /tmp (zfs, local, nosuid, nfsv4acls)
+  zroot/var/crash on /var/crash (zfs, local, noexec, nosuid, nfsv4acls)
+  zroot/home on /home (zfs, local, nfsv4acls)
+  """
+
+// `mount` on FreeBSD 14.5, its root on UFS.
+private val ufsMounts: string = """
+  /dev/gpt/rootfs on / (ufs, local, soft-updates)
+  devfs on /dev (devfs)
+  /dev/gpt/efiesp on /boot/efi (msdosfs, local)
+  """
+
+// What `sysctl -n` prints of the names the script asks for, on that host.
+private val guestSysctls: List[(string, string)] = [
+  ("hw.physmem", "2048569344"),
+  ("hw.model", "AMD EPYC-Milan Processor"),
+  ("vm.swap_total", "1073741824"),
+  ("kern.vm_guest", "kvm"),
+  ("security.jail.jailed", "0"),
+]
+
+// `guestSysctls` with the values of `changed` in place of those of the same name, and without those
+// it gives as empty, which the host then does not know.
+private sysctlsWith(changed: List[(string, string)]) -> List[(string, string)] =
+  (guestSysctls.filter((k, _) -> not changed.exists((c, _) -> c == k)) ++ changed).filter((_, v) ->
+    v.nonEmpty)
+
+// The facts of a FreeBSD host whose `mount` prints `mounts` and whose `sysctl` knows `known`. It has
+// rc's scripts where `rc`.
+private bsdFacts(
+    mounts: string,
+    known: List[(string, string)] = guestSysctls,
+    rc: bool = true,
+) -> Facts
+  val dir = scratchDir("bsd-facts")
+  _ = fs.createDirAll(s"$dir/bin")
+  if rc then _ = fs.writeText(s"$dir/rc.subr", "")
+  _ = fs.writeText(s"$dir/mounts", mounts)
+  val values = known.map((k, v) -> s"  $k) echo '$v' ;;\n").mkString("")
+  val bodies = [
+    ("uname", "echo 'FreeBSD web1 15.0-RELEASE-p12 amd64'"),
+    ("getconf", "echo 2"),
+    ("mount", s"cat ${sq(dir)}/mounts"),
+    (
+      "sysctl",
+      s"case \"$$2\" in\n$values  *) echo \"sysctl: unknown oid '$$2'\" >&2; exit 1 ;;\nesac",
+    ),
+    (
+      "df",
+      "echo 'Filesystem         1024-blocks    Used    Avail Capacity  Mounted on'\n"
+        + "echo \"some/device 36700160 5033164 31666996    14%    $2\"",
+    ),
+    ("ifconfig", ":"),
+    ("route", "echo 'route: route has not been found' >&2; exit 1"),
+  ]
+  for (n, body) in bodies
+    _ = fs.writeText(s"$dir/bin/$n", s"#!/bin/sh\n$body\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  val script = factsScript.replace("/etc/rc.subr", s"$dir/rc.subr")
+  val text = outOf(LocalTransport(), s"PATH=${sq(dir)}/bin:$$PATH\nexport PATH\n$script")
+  _ = fs.removeDirAll(dir)
+  parseFacts(text) match
+    Ok(f) -> f
+    Err(e) -> fail(s"$e in $text")
+
+// `path device type` of each mount of `f`.
+private mountsOf(f: Facts) -> List[string] = f.mounts.map(m -> s"${m.path} ${m.device} ${m.fstype}")
+
+// The mounts of a Linux host whose script printed the `disk.mount` values `mounts`, each with a size.
+private linuxMounts(mounts: Vector[string]) -> List[string]
+  val lines = mounts.flatMap(m -> [s"disk.mount=$m", "disk.df=x 10 4 6 40% /"])
+  parseFacts((debianWith([]) ++ lines).map(l -> s"$l\n").mkString("")) match
+    Ok(f) -> mountsOf(f)
+    Err(e) -> fail(e)
+
+@test("FreeBSD on ZFS: the root and the datasets are mounts, devfs is none, each with its size")
+bsdZfsMounts()
+  val f = bsdFacts(zfsMounts)
+  assertEq(
+    mountsOf(f),
+    [
+      "/ zroot/ROOT/default zfs",
+      "/boot/efi /dev/gpt/efiboot0 msdosfs",
+      "/home zroot/home zfs",
+      "/tmp zroot/tmp zfs",
+      "/var/crash zroot/var/crash zfs",
+    ],
+  )
+  assertEq(f.mounts.head.size, long(36700160) * 1024)
+  assertEq(f.mounts.head.free, long(31666996) * 1024)
+
+@test("FreeBSD on UFS: the mounts are its disks'")
+bsdUfsMounts()
+  assertEq(
+    mountsOf(bsdFacts(ufsMounts)),
+    ["/ /dev/gpt/rootfs ufs", "/boot/efi /dev/gpt/efiesp msdosfs"],
+  )
+
+@test("on FreeBSD and macOS, what is no file system of the host's disks is no mount, unless it is at `/`")
+bsdOtherMounts()
+  val lines = """
+    /usr/jails/base on / (nullfs, local, read-only)
+    fdescfs on /dev/fd (fdescfs)
+    procfs on /proc (procfs, local)
+    tmpfs on /var/run (tmpfs, local)
+    /usr/ports on /jails/www/usr/ports (nullfs, local)
+    nas.example.com:/export/zfs on /mnt/nas (nfs)
+    //guest@nas/share on /Volumes/share (smbfs, nodev, nosuid)
+    map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+    /dev/fuse on /mnt/remote (fusefs)
+    zroot/containers/abc on /var/db/containers/storage/zfs/graph/abc (zfs, local, nfsv4acls)
+    """
+  assertEq(mountsOf(bsdFacts(lines)), ["/ /usr/jails/base nullfs"])
+  // A type with nothing after it, as `devfs` has.
+  assertEq(mountsOf(bsdFacts("base on / (nullfs)\n")), ["/ base nullfs"])
+
+@test("a ZFS dataset and a mount point with blanks, ` on ` and brackets in their names")
+bsdOddNames()
+  val lines = """
+    zroot/my data on /srv/my data (zfs, local, nfsv4acls)
+    zroot/on call on /srv/on call (1) (zfs, local, nfsv4acls)
+    /dev/disk5s2 on /Volumes/Backup Disk (1) (hfs, local, nodev, nosuid, journaled, noowners)
+    tank on /Volumes/tank (zfs, local, nodev, nosuid, journaled)
+    """
+  val f = bsdFacts(lines)
+  assertEq(
+    f.mounts.map(m -> s"${m.path}|${m.device}|${m.fstype}"),
+    [
+      "/Volumes/Backup Disk (1)|/dev/disk5s2|hfs",
+      "/Volumes/tank|tank|zfs",
+      "/srv/my data|zroot/my data|zfs",
+      "/srv/on call (1)|zroot/on call|zfs",
+    ],
+  )
+
+@test("a ZFS snapshot the kernel mounts under `.zfs` is no mount, and one mounted by hand is")
+snapshots()
+  assertEq(
+    mountsOf(bsdFacts("zroot/home@day on /home/.zfs/snapshot/day (zfs, local, read-only)\nzroot/home on /home (zfs, local)\n")),
+    ["/home zroot/home zfs"],
+  )
+  assertEq(
+    linuxMounts([
+      "zfs rpool/ROOT/debian /",
+      "zfs rpool/home /home",
+      "zfs rpool/home@day /home/.zfs/snapshot/day",
+      "zfs rpool/home@day /mnt/day",
+      "zfs rpool/my\\040data /srv/my\\040data",
+      "ext4 /dev/sdb1 /srv/.zfs/snapshot/x",
+    ]),
+    [
+      "/ rpool/ROOT/debian zfs",
+      "/home rpool/home zfs",
+      "/mnt/day rpool/home@day zfs",
+      "/srv/.zfs/snapshot/x /dev/sdb1 ext4",
+      "/srv/my data rpool/my data zfs",
+    ],
+  )
+
+@test("FreeBSD's swap, in bytes, and 0 where there is none or the kernel does not say")
+bsdSwap()
+  val swap = (v: string) -> bsdFacts(ufsMounts, sysctlsWith([("vm.swap_total", v)])).swap
+  assertEq(swap("1073741824"), long(1073741824))
+  assertEq(swap("0"), long(0))
+  assertEq(swap(""), long(0))
+
+@test("FreeBSD's hypervisor, in the names `systemd-detect-virt` uses")
+bsdHypervisors()
+  val vm = (v: string) -> bsdFacts(ufsMounts, sysctlsWith([("kern.vm_guest", v)])).vm
+  assertEq(vm("kvm"), Some("kvm"))
+  assertEq(vm("bhyve"), Some("bhyve"))
+  assertEq(vm("hv"), Some("microsoft"))
+  assertEq(vm("vbox"), Some("oracle"))
+  assertEq(vm("generic"), Some("vm-other"))
+  assertEq(vm("none"), None)
+  assertEq(vm(""), None)
+
+@test("a FreeBSD jail is a container, and its host is none")
+bsdJail()
+  val jailed = (v: string) ->
+    bsdFacts(zfsMounts, sysctlsWith([("security.jail.jailed", v)])).container
+  assertEq(jailed("1"), Some("jail"))
+  assertEq(jailed("0"), None)
+  assertEq(jailed(""), None)
+
+@test("FreeBSD's init system is BsdRc, and a jail without rc's scripts has none")
+bsdInit()
+  val f = bsdFacts(zfsMounts)
+  assertEq((f.os, f.distro, f.version), ("FreeBsd", "Other", "freebsd"))
+  assertEq(f.kernel, "15.0-RELEASE-p12")
+  assertEq(f.memory, long(2048569344))
+  assertEq(f.init, "BsdRc")
+  assertEq(readFacts(factsJson(f)), Ok(f))
+  assertEq(bsdFacts(zfsMounts, rc = false).init, "NoInit")
