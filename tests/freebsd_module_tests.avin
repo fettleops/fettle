@@ -6,7 +6,7 @@ import dev.avinlang.fettle.engine.{Engine, KernelModuleProvider, Provider}
 
 import dev.avinlang.fettle.facts.{Facts}
 
-import dev.avinlang.fettle.graph.{BoolV, MapV, Node, StrV, Value}
+import dev.avinlang.fettle.graph.{BoolV, MapV, Node, StrV, Value, removal}
 
 // `kernelModule` on FreeBSD (decision 468): its probe and its steps really run on a stub host whose
 // `kldstat`, `kldload`, `kldunload`, `kldxref`, `sysctl` and `sysrc` print what FreeBSD's do. The lines
@@ -168,9 +168,13 @@ private bsdModuleApply(dir: string, nodes: Vector[Node]) -> string
     Ok(p) -> outcomesOf(e.apply(p))
     Err(m) -> fail(s"the plan failed: $m")
 
-// What the module `n` needs on the host `dir`, by the output of its own probe run there.
+// What the module `n` needs on the host `dir`, by the output of its own probe run there, with
+// `before` still to be applied ahead of it. A removal ahead of another is declared after it.
 private bsdNeeds(dir: string, n: Node, before: Vector[Node] = []) -> string
-  val ctx = contextOn("debian12", graphOf(before ++ [n]))
+  val ctx = contextOn(
+    "debian12",
+    graphOf(before.filter(b -> not removal(b)) ++ [n] ++ before.filter(b -> removal(b))),
+  )
   ctx.facts = Some(bsdModuleFacts())
   for b in before
     ctx.toApply += b.id
@@ -276,7 +280,7 @@ bsdModuleLoader()
   val says = "the boot loader loads `zfs` at every start, as /T/boot/loader.conf says"
   assertEq(
     bsdNeeds(dir, gone),
-    s"error: $says, and a `kernelModule` does not change that file: take the module out of it before this",
+    s"error: $says, and a `kernelModule` does not change that file: take the module out of it first",
   )
   // What edits that file before it is waited for; what edits another is not.
   val edit = (file: string) ->
@@ -318,7 +322,7 @@ bsdModuleBusy()
   val ipfw = kmod("ipfw", bsdAbsent)
   assertEq(
     bsdNeeds(dir, ipfw),
-    "error: `ipfw` cannot be unloaded, as another loaded module needs it (kldstat counts 2 references)",
+    "error: `ipfw` cannot be unloaded, as another loaded module needs it (kldstat counts 2 references): unload that one first, by a `kernelModule` declared after this one, as removals run in reverse",
   )
   // Unless what needs it is unloaded first.
   assertEq(bsdNeeds(dir, ipfw, [kmod("ipfw_nat", bsdAbsent)]), "- unload")
