@@ -1,5 +1,7 @@
 module dev.avinlang.fettle.engine
 
+import dev.avinlang.fettle.facts.{distroName, managedAs}
+
 import dev.avinlang.fettle.graph.{
   BoolV, DurationV, ListV, Node, ResourceId, StrV, durationText, removal
 }
@@ -50,7 +52,7 @@ managerFor(distro: string, id: string = "") -> Result[Manager, string] = distro 
 
 // The manager of the host whose facts `ctx` holds.
 private managerOf(ctx: Context) -> Result[Manager, string] = ctx.facts match
-  Some(f) -> managerFor(f.distro, f.version)
+  Some(f) -> managedAs(f).flatMap(d -> managerFor(d, f.version))
   None -> Err("the host's facts are not known")
 
 managerName(m: Manager) -> string = m match
@@ -104,12 +106,12 @@ repositoryHost(kind: string, m: Manager, ctx: Context) -> Result[unit, string]
     Some(x) -> x
     None -> return Err("the host's facts are not known")
   val want = s"an $kind is for ${managerName(m)} hosts (${familyOf(m)})"
-  managerFor(f.distro, f.version) match
+  managerFor(managedAs(f)?, f.version) match
     Ok(h) if h == m -> Ok(())
     Ok(h) ->
       val other = repositoryKindOf(h).map(k -> s", whose repositories are an $k").getOrElse("")
       Err(s"$want; this host's packages come from ${managerName(h)}$other")
-    Err(_) -> Err(s"$want, not ${f.distro}")
+    Err(_) -> Err(s"$want, not ${distroName(f)}")
 
 // Whether `c` may stand in a package name or version: ASCII letters and digits and `. + _ -`, and
 // in a version also `~`, `:` and `,` (which FreeBSD writes before an epoch: `1.26.2_1,3`).
@@ -294,6 +296,7 @@ private val dnfFunctions: string = rpmInstalled
 dnfProbe(packages: Vector[(string, string)], locks: bool = false) -> string =
   "export LC_ALL=C\n"
     + "command -v rpm >/dev/null 2>&1 || { echo 'rpm is not on this host' >&2; exit 1; }\n"
+    + "command -v dnf >/dev/null 2>&1 || { echo 'dnf is not on this host' >&2; exit 1; }\n"
     + dnfFunctions
     + packages.map((name, state) -> s"pkg '$name' '$state'\n").mkString("")
     + "while [ -n \"$need\" ]; do\n"

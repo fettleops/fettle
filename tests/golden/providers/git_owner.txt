@@ -9,7 +9,27 @@ trap 'rm -rf "$t"' EXIT
 chmod "$(umask -S)" "$t"
 chown app:web "$t"
 cd "$t"
-su -s /bin/sh app -c 'set -e
+fettle_as() {
+  fettle_no= fettle_c=0 fettle_r=
+  if [ "$(uname -s)" = Linux ]; then
+    { fettle_r=$(su -s /bin/sh "$1" -c "echo + >&9 || exit 126; exec 9>&-; $2" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1
+  elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then
+    fettle_h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
+    if [ -z "$fettle_h" ]; then case $1 in *[!A-Za-z0-9_.-]*) fettle_h=/ ;; *) eval "fettle_h=~$1" ;; esac; fi
+    if chmod 0711 "$fettle_d" && true >"$fettle_d/s" && chown "$1" "$fettle_d/s"; then
+      fettle_s=$2 fettle_u=$1 fettle_h=$fettle_h fettle_m=$fettle_d/s su -fm "$1" -c 'exec /bin/sh -c '\''echo + >"$fettle_m" || exit 126; HOME=$fettle_h; USER=$fettle_u; LOGNAME=$fettle_u; SHELL=/bin/sh; export HOME USER LOGNAME SHELL; fettle_t=$fettle_s; fettle_f=$fettle_m; unset fettle_s fettle_h fettle_u fettle_m; /bin/sh -c "$fettle_t"; fettle_c=$?; echo "$fettle_c" >>"$fettle_f"; exit "$fettle_c"'\''' || fettle_c=$?
+      fettle_r=$(cat "$fettle_d/s")
+      if [ "$fettle_r" = + ] && [ "$fettle_c" = 0 ]; then fettle_c=137; fi
+    fi
+    rm -rf "$fettle_d"
+  fi
+  if [ -n "$fettle_r" ]; then return "$fettle_c"; fi
+  if id -u "$1" >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
+  else fettle_no="there is no user \`$1\` on the host"; fi
+  printf 'fettle: not run: %s\n' "$fettle_no" >&2
+  return 126
+}
+fettle_as app 'set -e
 GIT_TERMINAL_PROMPT=0
 export GIT_TERMINAL_PROMPT
 GIT_SSH_COMMAND='\''ssh -o BatchMode=yes'\''
@@ -49,7 +69,27 @@ set -e
 d=/srv/app
 if ! command -v git >/dev/null 2>&1; then printf '%s\n' 'the host has no `git`: declare `package "git"` (a checkout comes after it), or order the package that brings it before this checkout' >&2; exit 1; fi
 chown -hR app:web "$d"
-su -s /bin/sh app -c 'set -e
+fettle_as() {
+  fettle_no= fettle_c=0 fettle_r=
+  if [ "$(uname -s)" = Linux ]; then
+    { fettle_r=$(su -s /bin/sh "$1" -c "echo + >&9 || exit 126; exec 9>&-; $2" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1
+  elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then
+    fettle_h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
+    if [ -z "$fettle_h" ]; then case $1 in *[!A-Za-z0-9_.-]*) fettle_h=/ ;; *) eval "fettle_h=~$1" ;; esac; fi
+    if chmod 0711 "$fettle_d" && true >"$fettle_d/s" && chown "$1" "$fettle_d/s"; then
+      fettle_s=$2 fettle_u=$1 fettle_h=$fettle_h fettle_m=$fettle_d/s su -fm "$1" -c 'exec /bin/sh -c '\''echo + >"$fettle_m" || exit 126; HOME=$fettle_h; USER=$fettle_u; LOGNAME=$fettle_u; SHELL=/bin/sh; export HOME USER LOGNAME SHELL; fettle_t=$fettle_s; fettle_f=$fettle_m; unset fettle_s fettle_h fettle_u fettle_m; /bin/sh -c "$fettle_t"; fettle_c=$?; echo "$fettle_c" >>"$fettle_f"; exit "$fettle_c"'\''' || fettle_c=$?
+      fettle_r=$(cat "$fettle_d/s")
+      if [ "$fettle_r" = + ] && [ "$fettle_c" = 0 ]; then fettle_c=137; fi
+    fi
+    rm -rf "$fettle_d"
+  fi
+  if [ -n "$fettle_r" ]; then return "$fettle_c"; fi
+  if id -u "$1" >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
+  else fettle_no="there is no user \`$1\` on the host"; fi
+  printf 'fettle: not run: %s\n' "$fettle_no" >&2
+  return 126
+}
+fettle_as app 'set -e
 GIT_TERMINAL_PROMPT=0
 export GIT_TERMINAL_PROMPT
 GIT_SSH_COMMAND='\''ssh -o BatchMode=yes'\''
