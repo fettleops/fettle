@@ -1,0 +1,341 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Context, Engine, Plan, ServiceProvider, rcProbe, readProbed, serviceState
+}
+
+import dev.avinlang.fettle.graph.{BoolV, Graph, GraphBuilder, Node, StrV, Value}
+import dev.avinlang.fettle.shell.{Shell}
+
+// The `service` provider on FreeBSD's rc (decisions 462 and 463). The stub `service` prints what
+// FreeBSD 15.0 and 14.5 printed, and what their rc.subr prints where nothing was recorded.
+
+// `service <name> <verb>`. A script is the file `rcd/<name>`, whose lines are what is odd about it, its
+// variable of rc.conf is `rcconf/<name>`, and the process it runs is `run/<name>`. The commands that
+// change something are written in the log.
+private val serviceStub: string = "#!/bin/sh\n"
+  + "n=$1 c=$2 st=$STUB/run/$1\n"
+  + "if ! [ -f \"$STUB/rcd/$n\" ]; then\n"
+  + "  echo \"$n does not exist in /etc/rc.d or the local startup\"\n"
+  + "  echo 'directories (/usr/local/etc/rc.d), or is not executable'\n"
+  + "  exit 1\n"
+  + "fi\n"
+  + "has() { grep -qx \"$1\" \"$STUB/rcd/$n\"; }\n"
+  + "if has foreign; then echo \"Usage: $n {start|stop}\"; exit 1; fi\n"
+  + "on=$(cat \"$STUB/rcconf/$n\" 2>/dev/null) || on=NO\n"
+  + "case $c in rcvar|enabled|onestatus) ;; *) echo \"service $n $c\" >>\"$STUB/log\" ;; esac\n"
+  + "case $c in\n"
+  + "  one*) c=${c#one} ;;\n"
+  + "  start|restart|reload) if [ \"$on\" != YES ]; then\n"
+  + "    echo \"Cannot '$c' $n. Set ${n}_enable to YES in /etc/rc.conf or use 'one$c' instead of '$c'.\"; exit 0; fi ;;\n"
+  + "esac\n"
+  + "pid=$(cat \"$st\" 2>/dev/null)\n"
+  + "start() {\n"
+  + "  if has badconf; then echo \"nginx: [emerg] unknown directive \\\"lisen\\\" in /usr/local/etc/nginx/nginx.conf:3\" >&2; exit 1; fi\n"
+  + "  echo \"Starting $n.\"\n"
+  + "  has task && return\n"
+  + "  if has real; then /bin/sleep 60 & echo $! >\"$st\"; else echo 21010 >\"$st\"; fi\n"
+  + "  if has slow; then mv \"$st\" \"$st.late\"; fi\n"
+  + "}\n"
+  + "case $c in\n"
+  + "  rcvar) echo \"# $n\"; echo '#'; has always || { echo \"${n}_enable=\\\"$on\\\"\"; echo '#   (default: \"\")'; }; echo ;;\n"
+  + "  enabled) [ \"$on\" = YES ] ;;\n"
+  + "  enable) has overridden || echo YES >\"$STUB/rcconf/$n\"; echo \"$n enabled in /etc/rc.conf\" ;;\n"
+  + "  disable) has overridden || echo NO >\"$STUB/rcconf/$n\"; echo \"$n disabled in /etc/rc.conf\" ;;\n"
+  + "  status)\n"
+  + "    if has nostatus; then\n"
+  + "      echo \"/etc/rc.d/$n: unknown directive 'status'.\" >&2\n"
+  + "      echo \"Usage: /etc/rc.d/$n [fast|force|one|quiet](start|stop|restart|rcvar|enable|disable|delete|enabled|describe|extracommands)\" >&2\n"
+  + "      exit 1\n"
+  + "    fi\n"
+  + "    if [ -z \"$pid\" ]; then echo \"$n is not running.\"; [ ! -f \"$st.late\" ] || mv \"$st.late\" \"$st\"; exit 1; fi\n"
+  + "    echo \"$n is running as pid $pid.\"\n"
+  + "    if has dies; then rm -f \"$st\"; fi\n"
+  + "    if has flaps; then echo $((pid + 1)) >\"$st\"; fi ;;\n"
+  + "  start) if [ -n \"$pid\" ]; then echo \"$n already running?  (pid=$pid).\" >&2; exit 1; fi; start ;;\n"
+  + "  stop)\n"
+  + "    if [ -z \"$pid\" ]; then echo \"$n not running? (check /var/run/$n.pid).\" >&2; exit 1; fi\n"
+  + "    echo \"Stopping $n.\"; echo \"Waiting for PIDS: $pid.\"\n"
+  + "    has stubborn || rm -f \"$st\" ;;\n"
+  + "  restart) rm -f \"$st\"; start ;;\n"
+  + "  reload)\n"
+  + "    if has noreload; then echo \"/usr/local/etc/rc.d/$n: unknown directive 'reload'.\" >&2; exit 1; fi\n"
+  + "    if [ -z \"$pid\" ] && ! has task; then echo \"$n not running? (check /var/run/$n.pid).\" >&2; exit 1; fi ;;\n"
+  + "esac\n"
+
+// A FreeBSD stub host whose service `nginx` has the oddities `odd`, is enabled or not, and runs or not.
+// Its waits take no time.
+private rcHost(
+    name: string,
+    odd: string = "",
+    enabled: bool = false,
+    running: bool = false,
+) -> string
+  val dir = stubHost(name)
+  _ = fs.createDirAll(s"$dir/run")
+  _ = fs.createDirAll(s"$dir/rcconf")
+  put(dir, "rcd/nginx", odd)
+  if enabled then put(dir, "rcconf/nginx", "YES")
+  if running then put(dir, "run/nginx", "20638")
+  _ = fs.writeText(s"$dir/bin/service", serviceStub)
+  _ = fs.writeText(s"$dir/bin/sleep", "#!/bin/sh\nexit 0\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/service ${sq(dir)}/bin/sleep")
+  dir
+
+private rcPlan(e: Engine, g: Graph) -> Plan =
+  e.plan("web1", withInit(facts("debian12"), "BsdRc"), g) match
+    Ok(p) -> p
+    Err(m) -> fail(s"the plan failed: $m")
+
+private rcContext(n: Node) -> Context
+  val c = contextOn("debian12", graphOf([n]))
+  c.facts = Some(withInit(facts("debian12"), "BsdRc"))
+  c
+
+private web(fields: List[(string, Value)] = upAndOn) -> Node = svc("nginx", 1, fields)
+
+// The plan's line for `n` on the stub host `dir`.
+private planned(dir: string, n: Node) -> string =
+  planText(rcPlan(stubEngine(dir, StubTransport(dir)), graphOf([n])), dir)
+
+// `n` applied on the stub host `dir`: the outcome, with what a failure printed.
+private applied(dir: string, n: Node) -> string
+  val e = stubEngine(dir, StubTransport(dir))
+  outcomesOf(e.apply(rcPlan(e, graphOf([n]))))
+
+// The script of the action `action` on `n`, run on the stub host `dir`: its status and what it printed.
+private acted(dir: string, n: Node, action: string) -> (int, string)
+  ServiceProvider().action(n, action, rcContext(n)) match
+    Err(e) -> fail(e)
+    Ok(steps) -> StubTransport(dir).run(steps(0).script, Array.empty[byte]()) match
+      Err(e) -> fail(e.message)
+      Ok(r) -> (
+        if r.succeeded then 0 else 1,
+        string.fromUtf8Lossy(r.stdout) + string.fromUtf8Lossy(r.stderr),
+      )
+
+// What the probe of `n` prints on the stub host `dir`.
+private probed(dir: string) -> string =
+  StubTransport(dir).run(rcProbe("nginx"), Array.empty[byte]()) match
+    Ok(r) -> string.fromUtf8Lossy(r.stdout)
+    Err(e) -> fail(e.message)
+
+@test("rc's probe tells a script, its variable of rc.conf and its status, and what each of them lacks")
+rcProbes()
+  val n = web()
+  assertEq(ServiceProvider().probes(n, rcContext(n)), Ok([Shell(rcProbe("nginx"))]))
+  val on = rcHost("rc-probe-on", enabled = true, running = true)
+  assertEq(probed(on), "load=loaded\nenabled=enabled\nactive=active\n")
+  val off = rcHost("rc-probe-off")
+  assertEq(probed(off), "load=loaded\nenabled=disabled\nactive=inactive\n")
+  // `netif` and `hostname`: no `status`, which has the exit status of a service that is stopped.
+  val bare = rcHost("rc-probe-bare", "nostatus\nalways")
+  assertEq(probed(bare), "load=loaded\nenabled=always\nactive=unknown\n")
+  val foreign = rcHost("rc-probe-foreign", "foreign")
+  assertEq(probed(foreign), "load=unreadable\n")
+  _ = shOut(s"rm ${sq(off)}/rcd/nginx")
+  assertEq(probed(off), "load=not-found\n")
+  // Reading changes nothing.
+  assertEq(logOf(on) + logOf(off) + logOf(bare) + logOf(foreign), "")
+  for d in [on, off, bare, foreign]
+    _ = fs.removeDirAll(d)
+
+@test("rc: what a service needs, and what cannot be told or done is refused at the plan")
+rcDeltas()
+  val needs = (fields: List[(string, Value)], text: string) ->
+    svcNeedsIn(web(fields), rcContext(web(fields)), text)
+  assertEq(needs(upAndOn, "load=loaded\nenabled=disabled\nactive=inactive\n"), "~ start, enable")
+  assertEq(needs(upAndOn, "load=loaded\nenabled=enabled\nactive=active\n"), "=")
+  assertEq(needs(upAndOn, "load=not-found\n"), "~ start, enable (not installed yet)")
+  val stopped: List[(string, Value)] = [("running", BoolV(false)), ("enabled", BoolV(false))]
+  assertEq(needs(stopped, "load=loaded\nenabled=enabled\nactive=active\n"), "~ stop, disable")
+  val bare = "load=loaded\nenabled=always\nactive=unknown\n"
+  assertEq(needs([], bare), "=")
+  assertEq(needs([("enabled", BoolV(true))], bare), "=")
+  assertEq(
+    needs([("enabled", BoolV(false))], bare),
+    "error: `nginx` cannot be disabled: no variable of rc.conf turns its script off, so it is run at every start of the system",
+  )
+  for r in [true, false]
+    assertEq(
+      needs([("running", BoolV(r))], bare),
+      "error: the script of `nginx` has no `status`, so whether it runs cannot be told; leave `running` out, and run it by an action (`start`, `restart`) where a change calls for it",
+    )
+  assertEq(
+    needs(upAndOn, "load=unreadable\n"),
+    "error: the script of `nginx` does not answer `service nginx rcvar` as FreeBSD's rc scripts do, so its state cannot be told",
+  )
+  val idle = "load=loaded\nenabled=disabled\nactive=inactive\n"
+  assertEq(
+    needs([("masked", BoolV(true))], idle),
+    "error: `masked` is systemd's, and this host's init is BsdRc, which has no masking",
+  )
+  assertEq(needs([("masked", BoolV(false))], idle), "=")
+  assertEq(
+    needs([("running", BoolV(true)), ("user", StrV("app"))], idle),
+    "error: `user` runs the service in the user's own systemd manager, and this host's init is BsdRc",
+  )
+  assertEq(serviceState(readProbed(bare)).enabled, None)
+
+@test("a service on an rc stub host is enabled and started, then stopped and disabled, each converging")
+rcConverges()
+  val dir = rcHost("rc-converge")
+  assertEq(planned(dir, web()).lines(1), " ~ service nginx start, enable")
+  assertEq(applied(dir, web()), "changed")
+  assertEq(logOf(dir), "service nginx enable\nservice nginx onestart\n")
+  assertEq(textAt(s"$dir/rcconf/nginx"), "YES\n")
+  assertEq(rcPlan(stubEngine(dir, StubTransport(dir)), graphOf([web()])).hasWork, false)
+  val off = web([("running", BoolV(false)), ("enabled", BoolV(false))])
+  _ = fs.writeText(s"$dir/log", "")
+  assertEq(applied(dir, off), "changed")
+  assertEq(logOf(dir), "service nginx disable\nservice nginx onestop\n")
+  assertEq(rcPlan(stubEngine(dir, StubTransport(dir)), graphOf([off])).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test("a service rc is not told to start with the system is started, restarted and reloaded all the same")
+rcNotEnabled()
+  val dir = rcHost("rc-one")
+  val up = web([("running", BoolV(true))])
+  assertEq(applied(dir, up), "changed")
+  assertEq(acted(dir, up, "restart").0, 0)
+  assertEq(acted(dir, up, "reload").0, 0)
+  // Without `one` rc would do nothing, say `Cannot 'restart' nginx` and exit 0.
+  assertEq(
+    logOf(dir),
+    "service nginx onestart\nservice nginx onerestart\nservice nginx onereload\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("rc: a service that dies after its start, one that keeps being started again and one refused by its program fail the step")
+rcDoesNotStayUp()
+  val step = (dir: string) ->
+    val n = web([("running", BoolV(true))])
+    val c = rcContext(n)
+    val d = ServiceProvider().delta(n, stubbed(probed(dir)), c).ok.get
+    val s = ServiceProvider().steps(n, d, c).ok.get
+    val r = StubTransport(dir).run(s(0).script, Array.empty[byte]()).ok.get
+    (r.succeeded, string.fromUtf8Lossy(r.stderr))
+  val dies = rcHost("rc-dies", "dies")
+  assertEq(step(dies), (false, "Starting nginx.\nnginx does not stay up: nginx is not running.\n"))
+  assert(applied(dies, web()).startsWith("failed"))
+  val flaps = rcHost("rc-flaps", "flaps")
+  assertEq(
+    step(flaps),
+    (false, "Starting nginx.\nnginx does not stay up: its process is a new one each time\n"),
+  )
+  val bad = rcHost("rc-badconf", "badconf")
+  assertEq(
+    step(bad),
+    (false, "nginx: [emerg] unknown directive \"lisen\" in /usr/local/etc/nginx/nginx.conf:3\n"),
+  )
+  // One that writes the number of its process a moment late is waited for.
+  val slow = rcHost("rc-slow", "slow")
+  assertEq(step(slow), (true, "Starting nginx.\n"))
+  // A script that does a task and ends has nothing that could stay up.
+  val task = rcHost("rc-task", "task")
+  assertEq(step(task), (false, "Starting nginx.\nnginx does not stay up: nginx is not running.\n"))
+  for d in [dies, flaps, bad, slow, task]
+    _ = fs.removeDirAll(d)
+
+@test("rc: a variable another file sets, and a service that does not stop, are told")
+rcNotDone()
+  val dir = rcHost("rc-overridden", "overridden")
+  val on = applied(dir, web([("enabled", BoolV(true))]))
+  assert(on.startsWith("failed"), on)
+  val n = web([("enabled", BoolV(true))])
+  val c = rcContext(n)
+  val d = ServiceProvider().delta(n, stubbed(probed(dir)), c).ok.get
+  val r = StubTransport(dir).run(
+    ServiceProvider().steps(n, d, c).ok.get(0).script,
+    Array.empty[byte](),
+  ).ok.get
+  assertEq(r.succeeded, false)
+  assertEq(
+    string.fromUtf8Lossy(r.stderr),
+    "nginx enabled in /etc/rc.conf\nnginx is still disabled: another file sets its variable of rc.conf\n",
+  )
+  val stubborn = rcHost("rc-stubborn", "stubborn", running = true)
+  val (code, text) = acted(stubborn, web([]), "stop")
+  assertEq(code, 1)
+  assert(
+    text.contains("nginx was told to stop and still runs: nginx is running as pid 20638."),
+    text,
+  )
+  _ = fs.removeDirAll(dir)
+  _ = fs.removeDirAll(stubborn)
+
+@test("rc's actions: a start of what runs and a stop of what does not do nothing, and a restart is looked at where it ran")
+rcActions()
+  val n = web([])
+  for act in ["start", "stop", "restart", "reload"]
+    assertEq(
+      ServiceProvider().action(n, act, rcContext(n)).map(s -> s.map(x -> x.shown).mkString("")),
+      Ok(s"service nginx one$act"),
+    )
+  val up = rcHost("rc-act-up", running = true)
+  assertEq(acted(up, n, "start"), (0, ""))
+  assertEq(logOf(up), "")
+  assertEq(acted(up, n, "stop").0, 0)
+  assertEq(acted(up, n, "stop"), (0, ""))
+  assertEq(logOf(up), "service nginx onestop\n")
+  assertEq(acted(up, n, "start").0, 0)
+  // A reload of a service that is stopped fails, as on systemd.
+  assertEq(acted(up, n, "stop").0, 0)
+  assertEq(
+    acted(up, n, "reload"),
+    (1, "nginx not running? (check /var/run/nginx.pid).\n"),
+  )
+  val dies = rcHost("rc-act-dies", "dies")
+  put(dies, "run/nginx", "20638")
+  assertEq(acted(dies, n, "restart").0, 1)
+  // Stopped before, and not declared to run: it may be a task that ends, as `sysctl` and `newsyslog`.
+  val task = rcHost("rc-act-task", "task")
+  assertEq(acted(task, n, "restart").0, 0)
+  assertEq(acted(task, n, "start").0, 0)
+  assertEq(acted(task, n, "reload").0, 0)
+  assertEq(acted(task, web([("running", BoolV(true))]), "restart").0, 1)
+  // Without a `status`, as `netif`, every action is run and none is looked at.
+  val bare = rcHost("rc-act-bare", "nostatus", running = true)
+  assertEq(acted(bare, n, "restart").0, 0)
+  assertEq(acted(bare, n, "stop").0, 0)
+  assertEq(logOf(bare), "service nginx onerestart\nservice nginx onestop\n")
+  val rigid = rcHost("rc-act-rigid", "noreload", running = true)
+  assertEq(
+    acted(rigid, n, "reload"),
+    (1, "/usr/local/etc/rc.d/nginx: unknown directive 'reload'.\n"),
+  )
+  for d in [up, dies, task, bare, rigid]
+    _ = fs.removeDirAll(d)
+
+@test("rc: a change of its file restarts the service, by a trigger", timeout: 120)
+rcTriggered()
+  val dir = rcHost("rc-trigger", enabled = true, running = true)
+  val b = GraphBuilder()
+  val c = b.add(node("file", s"$dir/nginx.conf", 1, [("content", StrV("a\n"))]))
+  val s = b.add(svc("nginx", 2, upAndOn))
+  b.trigger([c], s, "restart", at(2))
+  val g = b.finish()
+  val e = stubEngine(dir, StubTransport(dir))
+  val a = e.apply(rcPlan(e, g))
+  assertEq(outcomesOf(a), "changed ok")
+  assertEq(a.actions.length, 1)
+  assertEq(logOf(dir), "service nginx onerestart\n")
+  assertEq(rcPlan(stubEngine(dir, StubTransport(dir)), g).hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "rc: a daemon that keeps the output it was given open does not hold the step, and outlives it",
+    timeout: 120,
+)
+rcDaemonOutlives()
+  val dir = rcHost("rc-daemon", "real")
+  val before = shOut("date +%s").trim.toLongOption.get
+  assertEq(applied(dir, web()), "changed")
+  val took = shOut("date +%s").trim.toLongOption.get - before
+  // The stub's daemon ends by itself after 60 seconds.
+  assert(took < 45, s"the step took $took s")
+  assertEq(shOut(s"kill -0 $$(cat ${sq(dir)}/run/nginx) && echo alive").trim, "alive")
+  _ = shOut(s"kill $$(cat ${sq(dir)}/run/nginx)")
+  _ = fs.removeDirAll(dir)
