@@ -1,0 +1,201 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{UserProvider, VenvProvider, timezoneProbe, userProbe}
+import dev.avinlang.fettle.facts.{factsScript, parseFacts}
+import dev.avinlang.fettle.transport.{Ran}
+
+// What fettle's scripts do on a host that lacks a small program (decision 479). A script runs here
+// with a `PATH` that has every program of this machine but the ones a host is to lack, so a program is
+// missing as it is there: the shell does not find it.
+
+// The line that puts on `PATH` a directory below `dir` of this machine's programs without `missing`.
+private hostWithout(dir: string, missing: Vector[string]) -> string
+  _ = shOut(s"mkdir ${sq(dir)}/programs && ln -s /bin/* /sbin/* /usr/sbin/* /usr/bin/* ${sq(dir)}/programs/ 2>/dev/null")
+  for m in missing
+    _ = shOut(s"rm -f ${sq(dir)}/programs/$m")
+  s"PATH=${sq(dir)}/programs\nexport PATH\n"
+
+// Puts a program `name` that runs `body` among those of `hostWithout`.
+private standIn(dir: string, name: string, body: string)
+  _ = shOut(s"rm -f ${sq(dir)}/programs/$name")
+  _ = fs.writeText(s"$dir/programs/$name", s"#!/bin/sh\n$body")
+  _ = fs.setPermissions(s"$dir/programs/$name", 0o755)
+
+@test("a copied /etc/localtime is compared without `cmp`")
+timezoneWithoutCmp()
+  val dir = scratchDir("nocmp")
+  _ = shOut(s"cd ${sq(dir)} && mkdir zones && echo Paris >zones/Paris && echo Lagos >zones/Lagos && cp zones/Paris localtime")
+  val lacking = hostWithout(dir, ["cmp"])
+  val probe = (zone: string) -> local(lacking
+    + timezoneProbe(zone, sq(s"$dir/zones"), sq(s"$dir/localtime"), sq(s"$dir/timezone")))
+  val same = probe("Paris")
+  assertEq((same.err, same.out.contains("copy=yes\nsame=yes\n")), ("", true))
+  // Of the same size, and another zone.
+  val other = probe("Lagos")
+  assertEq((other.err, other.out.contains("copy=yes\nsame=no\n")), ("", true))
+  // One that is not in the zone data is not the same as a file that is not there.
+  assertEq(probe("Rome").out.contains("copy=yes\nsame=no\n"), true)
+  _ = fs.removeDirAll(dir)
+  assertGolden(
+    "timezone-probe.txt",
+    timezoneProbe("Europe/Paris", "/usr/share/zoneinfo", "/etc/localtime", "/etc/timezone") + "\n",
+  )
+
+// The names a skeleton's files have in these tests.
+private val oddNames: List[string] = [
+  ".hidden", "..two", "...three", "with blank", "new\nline", "-dash", "*", "[a]", "sub dir/.deep",
+  "sub dir/-n"
+]
+
+// Runs in `dir` the step that finishes the account `ana` on a host without `find`: its passwd entry
+// has this login's uid, `$dir/home` is its home, which `homeUid` owns as far as `stat` says, and
+// `$dir/skel` the skeleton. `chown` only writes what it is given to `$dir/chowned`.
+private finishedWithoutFind(dir: string, homeUid: string) -> Ran
+  val uid = shOut("id -u").trim
+  val gid = shOut("id -g").trim
+  val home = s"$dir/home"
+  _ = fs.writeText(s"$dir/passwd", s"ana:x:$uid:$gid::$home:/bin/sh\n")
+  _ = fs.writeText(s"$dir/group", s"ana:x:$gid:\n")
+  _ = fs.writeText(s"$dir/user-ana", s"home $home\n")
+  val lacking = hostWithout(dir, ["find"])
+  standIn(dir, "useradd", s"echo SKEL=${sq(dir)}/skel\n")
+  standIn(dir, "chown", s"for a; do :; done\nprintf '%s\\n' \"$$a\" >>${sq(dir)}/chowned\n")
+  standIn(dir, "su", "exec /bin/sh -c \"$5\"\n")
+  // GNU's `stat`, by this machine's own.
+  standIn(
+    dir,
+    "stat",
+    s"case $$2 in\n%u) echo $homeUid ;;\n%a) exec /usr/bin/stat -f %Lp \"$$3\" ;;\n%s) exec /usr/bin/stat -f %z \"$$3\" ;;\nesac\n",
+  )
+  val found = printed(s"tools=shadow\ncut=home $home\npasswd=ana:x:$uid:$gid::$home:/bin/sh\nprimary=ana\ngroups=ana\n")
+  val p = UserProvider()
+  val n = user("ana")
+  deltaOf(p, n, [found]).flatMap(d -> p.steps(n, d, rootContext())) match
+    Ok(s) -> local(lacking
+      + s(0).script.replace(
+        "/etc/passwd",
+        s"$dir/passwd",
+      ).replace("/etc/shadow", s"$dir/shadow").replace("/etc/group", s"$dir/group").replace(
+        "/var/lib/fettle/user-ana",
+        s"$dir/user-ana",
+      ))
+    Err(e) -> fail(e)
+
+// A skeleton in `dir` with a file of each of `oddNames` that holds its name, a link into itself, one
+// to a directory, and one whose target begins with a dash.
+private oddSkeleton(dir: string)
+  _ = fs.createDirAll(s"$dir/skel/sub dir")
+  for n in oddNames
+    _ = fs.writeText(s"$dir/skel/$n", s"$n\n")
+  _ = shOut(s"cd ${sq(dir)}/skel && chmod 750 'sub dir' && chmod 600 .hidden && ln -s \"$$PWD/sub dir\" .into && ln -s 'sub dir' to && ln -s -- -dash -link")
+
+private hasSkeleton(dir: string)
+  for n in oddNames
+    assertEq((n, textAt(s"$dir/home/$n")), (n, s"$n\n"))
+  assertEq(linkOf(s"$dir/home/.into"), s"$dir/home/sub dir")
+  assertEq(linkOf(s"$dir/home/to"), "sub dir")
+  assertEq(linkOf(s"$dir/home/-link"), "-dash")
+  assertEq(shOut(s"cd ${sq(dir)}/home && stat -f %Lp 'sub dir' .hidden"), "750\n600\n")
+  assertEq(fs.exists(s"$dir/user-ana"), false)
+
+@test("an interrupted account gets its skeleton files on a host without `find`, whatever they are named")
+unfinishedWithoutFind()
+  val dir = scratchDir("nofind")
+  oddSkeleton(dir)
+  // A file cut short is copied again; one the user has, and one the skeleton does not know, stay.
+  _ = fs.createDirAll(s"$dir/home")
+  _ = fs.writeText(s"$dir/home/with blank", "with")
+  _ = fs.writeText(s"$dir/home/mine", "mine\n")
+  val ran = finishedWithoutFind(dir, shOut("id -u").trim)
+  assertEq((ran.succeeded, ran.err), (true, ""))
+  hasSkeleton(dir)
+  assertEq(textAt(s"$dir/home/mine"), "mine\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a home still root's is given to its user without `find`, a directory after what it holds")
+unfinishedGivenWithoutFind()
+  val dir = scratchDir("nofindroot")
+  oddSkeleton(dir)
+  _ = fs.createDirAll(s"$dir/home/sub dir")
+  _ = fs.writeText(s"$dir/home/sub dir/-n", "sub dir/-n\n")
+  _ = shOut(s"cd ${sq(dir)}/home && chmod 750 'sub dir' && ln -s 'sub dir' to")
+  val ran = finishedWithoutFind(dir, "0")
+  assertEq((ran.succeeded, ran.err), (true, ""))
+  hasSkeleton(dir)
+  assertEq(
+    textAt(s"$dir/chowned").replace(dir, "/T").split("/T/home\n")(0),
+    "/T/home/sub dir/-n\n/T/home/sub dir\n/T/home/to\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a home still root's that holds what the skeleton does not is left, without `find` too")
+unfinishedLeftWithoutFind()
+  val dir = scratchDir("nofindleft")
+  oddSkeleton(dir)
+  _ = fs.createDirAll(s"$dir/home/sub dir")
+  _ = fs.writeText(s"$dir/home/sub dir/new\nline", "somebody's\n")
+  val ran = finishedWithoutFind(dir, "0")
+  assertEq((ran.succeeded, ran.err), (true, ""))
+  assertEq(fs.exists(s"$dir/chowned"), false)
+  assertEq(shOut(s"ls -A ${sq(dir)}/home"), "sub dir\n")
+  _ = fs.removeDirAll(dir)
+
+// The facts that this machine gives without `missing`, or why it gives none; `dir` holds the programs
+// `lacking` puts on `PATH`, and has them all again after.
+private factsWithout(dir: string, lacking: string, missing: Vector[string]) -> string
+  val widened = "PATH=$PATH:/usr/sbin:/sbin:/usr/bin:/bin\n"
+  assertEq(factsScript.contains(widened), true)
+  val names = missing.mkString(" ")
+  _ = shOut(s"cd ${sq(dir)} && mkdir -p away && for p in $names; do mv programs/$$p away/ 2>/dev/null; done")
+  val ran = local(factsScript.replace(widened, lacking))
+  _ = shOut(s"mv ${sq(dir)}/away/* ${sq(dir)}/programs/")
+  parseFacts(ran.out) match
+    Ok(f) -> f.os
+    Err(e) -> e
+
+@test("a host without a program every script relies on is refused by name, not read wrongly")
+factsNameMissing()
+  val dir = scratchDir("factsless")
+  val lacking = hostWithout(dir, [])
+  val without = (missing: Vector[string]) -> factsWithout(dir, lacking, missing)
+  for p in ["awk", "cksum", "cut", "grep", "head", "od", "sed", "stat", "tr", "wc"]
+    assertEq(
+      without([p]),
+      s"the host has no `$p`, which fettle's scripts need: install what is missing",
+    )
+  assertEq(
+    without(["uname", "awk"]),
+    "the host has no `awk`, `uname`, which fettle's scripts need: install what is missing",
+  )
+  // Any one of the three programs that hash will do, and what a supported system may lack is not asked for.
+  assertEq(without(["sha256sum", "shasum", "cmp", "find", "ps", "hostname"]), "Darwin")
+  assertEq(
+    without(["sha256sum", "shasum", "openssl"]),
+    "the host has no `sha256sum`, which fettle's scripts need: install what is missing",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a user's service on a host without `runuser` stops the probe, not reads as a unit that is not there")
+userServiceWithoutRunuser()
+  val dir = scratchDir("norunuser")
+  val lacking = hostWithout(dir, ["runuser"])
+  standIn(dir, "systemctl", "echo active\n")
+  val ran = local(lacking + userProbe("sync", "root", sq(s"$dir/linger")))
+  assertEq((ran.succeeded, ran.err), (false, "fettle: the host has no `runuser`\n"))
+  // The login's own manager needs none.
+  val me = shOut("id -un").trim
+  val own = local(lacking + userProbe("sync", me, sq(s"$dir/linger")))
+  assertEq((own.succeeded, own.out.contains("load=active\n")), (true, true))
+  _ = fs.removeDirAll(dir)
+
+@test("another account's environment on a host without `su` stops the probe, not reads as one to make again")
+venvWithoutSu()
+  val dir = scratchDir("nosu")
+  val lacking = hostWithout(dir, ["su"])
+  _ = shOut(s"mkdir -p ${sq(dir)}/venv/bin && touch ${sq(dir)}/venv/pyvenv.cfg && ln -s /usr/bin/true ${sq(dir)}/venv/bin/python")
+  standIn(dir, "id", "case $1 in -u) echo 0 ;; *) echo root ;; esac\n")
+  val ran = local(lacking + probeText(VenvProvider(), resourceOf("venv", s"$dir/venv")))
+  assertEq((ran.succeeded, ran.err), (false, "fettle: the host has no `su`\n"))
+  _ = fs.removeDirAll(dir)

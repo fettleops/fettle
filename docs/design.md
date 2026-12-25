@@ -828,7 +828,8 @@ command that takes the package manager's lock waits for it for half the resource
 ### 5.1 Facts
 
 One script, one round trip, read-only, POSIX `sh` plus `uname`, `id` and `/etc/os-release`; it
-checks which tools exist with `command -v`. The result is typed:
+checks which tools exist with `command -v`. A host that lacks one of the programs every script relies
+on is refused by the name of it (479). The result is typed:
 
 ```fettle
 data Host[V](name: string, address: string, vars: V, os: Os, distro: Distro, arch: Arch,
@@ -3533,7 +3534,7 @@ user.
     the file system mounted there`). The mount point and the words of the line hold no white
     space, `#` or `\`, which fstab would need escaped, and `dump` and `passno` are not negative
     (`E0302`). Swap has no mount point and is a `lineInFile` of `/etc/fstab`. (f) Every probe is
-    POSIX `sh` with `awk`, `head`, `cmp` and `readlink`, as BusyBox has them, reads only and takes
+    POSIX `sh` with `awk`, `head`, `cksum` and `readlink`, as BusyBox has them, reads only and takes
     no lock. Codes are checked where written out and, computed, at plan in the same words. (g)
     `locale` is not among them: it is a mechanism of each family (Debian's `/etc/locale.gen` and
     `locale-gen`, Ubuntu's `locale-gen <name>`, RHEL's `localectl` and a langpack package), and
@@ -6210,3 +6211,20 @@ stays out too, its `rescue` having run.
 422. **Systems beyond the shared ones run two at a time, for their tests only** (2026-12-24). Review with
     the user. The targets' virtual machine has 4 GiB and is shared, so `run.zsh --on` starts what is not
     up and removes it after. A test of a system the run does not have is counted as not run.
+
+479. **A program a host lacks never gives a false answer** (2026-12-25). Review with the user. A script
+    runs a program inside a pipe, a condition or `$(…)`, where the shell passes over that it is not
+    there: without `cmp` a right `/etc/localtime` planned as another zone's. (a) **What every
+    supported system has in its smallest installation is relied on, and asked for once**: `awk`, `cat`,
+    `cksum`, `cut`, `date`, `dirname`, `grep`, `head`, `id`, `ls`, `mktemp`, `od`, `readlink`, `sed`,
+    `sort`, `stat`, `tail`, `tr`, `uname`, `wc`, and one of `sha256sum`, `shasum` and `openssl`. The
+    facts script, which goes before every other, names what is missing, and the host is refused: `the
+    host has no `awk`, which fettle's scripts need: install what is missing`. Asking starts no process,
+    and a guard at each use would be forgotten at the next. (b) **What a supported system may lack is
+    done without where the shell can**: `cksum` compares two files instead of `cmp`, and the shell's own
+    patterns walk a directory instead of `find` (openSUSE Leap 16 and Rocky Linux 8 have none), for a
+    stripped archive (138) and for the home of an interrupted account (413) alike. (c) **Otherwise the
+    script stops and names it**: `runuser` for a user's service and `su` for another account's `venv`,
+    which Fedora's smallest installation lacks, would have read as a unit that is not there and an
+    environment to make again. `recurse` and the making of a `venv` still need `find`, and fail with
+    the shell's `find: not found`.

@@ -11,24 +11,26 @@ tar -xf /srv/app.tar -C "$d"
 chown -hR app "$d"
 got=
 LC_ALL=C
-fettle_into() {
+fettle_walk() {
   if [ ! -r "$1" ] || [ ! -x "$1" ]; then
-    printf 'fettle: the unpacked directory %s cannot be read\n' "$1" >&2
+    printf 'fettle: the directory %s cannot be read\n' "$1" >&2
     exit 1
   fi
-  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-    if [ ! -e "$e" ] && [ ! -h "$e" ]; then continue; fi
-    if [ "$2" -gt 0 ]; then
-      if [ -d "$e" ] && [ ! -h "$e" ]; then fettle_into "$e" $(($2 - 1)); fi
-      continue
-    fi
-    if [ ! -d "$i" ]; then mkdir "$i"; fi
-    got=1
-    n=${e##*/}
-    if [ -e "$i/$n" ] || [ -h "$i/$n" ]; then cp -a "$e" "$i/"; else mv "$e" "$i/"; fi
+  for fettle_e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$fettle_e" ] || [ -L "$fettle_e" ]; then fettle_entry "$fettle_e" "$2"; fi
   done
 }
-fettle_into "$d" 0
+fettle_entry() {
+  if [ "$2" -gt 0 ]; then
+    if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1" $(($2 - 1)); fi
+    return 0
+  fi
+  if [ ! -d "$i" ]; then mkdir "$i"; fi
+  got=1
+  n=${1##*/}
+  if [ -e "$i/$n" ] || [ -L "$i/$n" ]; then cp -a "$1" "$i/"; else mv "$1" "$i/"; fi
+}
+fettle_walk "$d" 0
 if [ ! -d "$i" ]; then mkdir "$i"; fi
 chown app /srv/app.tar
 rm -rf "$d"

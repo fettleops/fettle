@@ -17,6 +17,22 @@ u=$(printf '%s\n' "$e" | cut -d: -f3)
 g=$(printf '%s\n' "$e" | cut -d: -f4)
 h=$(printf '%s\n' "$e" | cut -d: -f6)
 if [ "$(cat "$r")" = "home $h" ]; then
+fettle_walk() {
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf 'fettle: the directory %s cannot be read\n' "$1" >&2
+    exit 1
+  fi
+  for fettle_e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$fettle_e" ] || [ -L "$fettle_e" ]; then fettle_entry "$fettle_e" "$2"; fi
+  done
+}
+fettle_give() {
+  fettle_entry() {
+    if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1"; fi
+    chown -h "$u:$g" "$1"
+  }
+  fettle_entry "$1"
+}
 k=$(useradd -D | awk -F= '$1 == "SKEL" || $1 == "USRSKEL" { print $2 }')
 defs() { cat /usr/etc/login.defs /etc/login.defs /etc/login.defs.d/*.defs 2>/dev/null | awk -v k="$1" '$1 == k { v = $2 } END { print v }'; }
 m=$(defs HOME_MODE)
@@ -28,13 +44,15 @@ if [ -z "$m" ]; then m=$(defs UMASK); m=$(printf '%o' $((0777 & ~0${m:-022}))); 
   o=
   if [ -d "$h" ] && [ ! -L "$h" ]; then o=$(stat -c %u "$h"); fi
   if [ "$o" = 0 ] && [ "$u" != 0 ]; then
-    x=$(cd "$h" && find . | while IFS= read -r p; do
-      f=; for d in $k; do if [ -e "$d/$p" ] || [ -L "$d/$p" ]; then f=1; fi; done
-      if [ -z "$f" ] && [ "$p" != . ]; then echo "$p"; fi
-    done)
+    fettle_entry() {
+      f=; for d in $k; do if [ -e "$d/$1" ] || [ -L "$d/$1" ]; then f=1; fi; done
+      if [ -z "$f" ]; then echo "$1"; fi
+      if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1"; fi
+    }
+    x=$(cd "$h" && fettle_walk .)
     if [ -z "$x" ]; then
       chmod "$m" "$h"
-      find "$h" -depth -exec chown -h "$u:$g" {} +
+      fettle_give "$h"
       o=$u
     fi
   elif [ "$o" = "$u" ] && [ "$(stat -c %a "$h")" = 0 ]; then chmod "$m" "$h"
@@ -44,34 +62,48 @@ if [ -z "$m" ]; then m=$(defs UMASK); m=$(printf '%o' $((0777 & ~0${m:-022}))); 
       if [ ! -d "$d" ]; then continue; fi
       s=$(mktemp -d /tmp/fettle.XXXXXX)
       cp -RpP "$d/." "$s"
-      find "$s" -depth -exec chown -h "$u:$g" {} +
+      fettle_give "$s"
       fettle_skel=$d fettle_from=$s fettle_to=$h su -s /bin/sh "$n" -c 'set -e
-cd "$fettle_from"
-find . | while IFS= read -r p; do
-  if [ "$p" = . ]; then continue; fi
-  t=$fettle_to/${p#./}
-  if [ ! -w "${t%/*}" ]; then continue; fi
-  if [ -L "$p" ]; then
-    if [ -e "$t" ] || [ -L "$t" ]; then continue; fi
-    l=$(readlink "$p")
+LC_ALL=C
+fettle_walk() {
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf '\''fettle: the directory %s cannot be read\n'\'' "$1" >&2
+    exit 1
+  fi
+  for fettle_e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$fettle_e" ] || [ -L "$fettle_e" ]; then fettle_entry "$fettle_e" "$2"; fi
+  done
+}
+fettle_put() {
+  t=$fettle_to/${1#./}
+  if [ ! -w "${t%/*}" ]; then return 0; fi
+  if [ -L "$1" ]; then
+    if [ -e "$t" ] || [ -L "$t" ]; then return 0; fi
+    l=$(readlink "$1")
     case $l in "$fettle_skel"/*) l=$fettle_to${l#"$fettle_skel"} ;; esac
-    ln -s "$l" "$t"
-  elif [ -d "$p" ]; then
+    ln -s -- "$l" "$t"
+  elif [ -d "$1" ]; then
     if [ -d "$t" ] && [ ! -L "$t" ] && [ ! -O "$t" ]; then rmdir "$t" 2>/dev/null || :; fi
-    if [ -e "$t" ] || [ -L "$t" ]; then continue; fi
+    if [ -e "$t" ] || [ -L "$t" ]; then return 0; fi
     mkdir "$t"
-    chmod "$(stat -c %a "$p")" "$t"
-  elif [ -f "$p" ]; then
+    chmod "$(stat -c %a "$1")" "$t"
+  elif [ -f "$1" ]; then
     if [ -f "$t" ] && [ ! -L "$t" ]; then
       s=$(stat -c %s "$t")
-      if [ "$s" -ge "$(stat -c %s "$p")" ]; then continue; fi
-      if [ "$s" != 0 ] && [ "$(head -c "$s" "$p" | cksum)" != "$(cksum <"$t")" ]; then continue; fi
+      if [ "$s" -ge "$(stat -c %s "$1")" ]; then return 0; fi
+      if [ "$s" != 0 ] && [ "$(head -c "$s" "$1" | cksum)" != "$(cksum <"$t")" ]; then return 0; fi
       rm -f "$t"
     fi
-    if [ -e "$t" ] || [ -L "$t" ]; then continue; fi
-    cp -p "$p" "$t"
+    if [ -e "$t" ] || [ -L "$t" ]; then return 0; fi
+    cp -p "$1" "$t"
   fi
-done'
+}
+fettle_entry() {
+  fettle_put "$1"
+  if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1"; fi
+}
+cd "$fettle_from"
+fettle_walk .'
       rm -rf "$s"
     done
     if selinuxenabled 2>/dev/null; then restorecon -R "$h"; fi

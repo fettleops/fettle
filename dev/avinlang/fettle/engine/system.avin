@@ -222,13 +222,14 @@ class HostnameProvider(
 // The probe of the zone `z`, with the zone data under `d`, the link `/etc/localtime` at `l` and
 // Debian's `/etc/timezone` at `t` (shell words): `data=` (whether `d` is there), `zone=` (whether it
 // holds `z`), `link=` (where `l` points), or `copy=` and `same=` (whether `l` is a file holding `z`'s
-// bytes), or `none=yes`; `file=` and `saved=` for `t`, and `ctl=` (whether `timedatectl` is there).
+// bytes, which their `cksum`s say, as many a small installation has no `cmp`), or `none=yes`; `file=`
+// and `saved=` for `t`, and `ctl=` (whether `timedatectl` is there).
 timezoneProbe(z: string, d: string, l: string, t: string) -> string =
   s"export LC_ALL=C\nz=$z\nd=$d\nl=$l\nt=$t\n"
     + "if [ -d \"$d\" ]; then echo data=yes; else echo data=no; fi\n"
     + "if [ -f \"$d/$z\" ]; then echo zone=yes; else echo zone=no; fi\n"
     + "if [ -L \"$l\" ]; then printf 'link=%s\\n' \"$(readlink \"$l\")\"\n"
-    + "elif [ -f \"$l\" ]; then echo copy=yes; if [ -f \"$d/$z\" ] && cmp -s \"$l\" \"$d/$z\"; then echo same=yes; else echo same=no; fi\n"
+    + "elif [ -f \"$l\" ]; then echo copy=yes; if [ -f \"$d/$z\" ] && [ \"$(cksum <\"$l\")\" = \"$(cksum <\"$d/$z\")\" ]; then echo same=yes; else echo same=no; fi\n"
     + "else echo none=yes; fi\n"
     + "if [ -f \"$t\" ]; then echo file=yes; printf 'saved=%s\\n' \"$(head -n 1 \"$t\")\"; else echo file=no; fi\n"
     + "if command -v timedatectl >/dev/null 2>&1; then echo ctl=yes; else echo ctl=no; fi"

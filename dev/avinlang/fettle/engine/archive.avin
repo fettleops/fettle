@@ -322,27 +322,18 @@ class ArchiveProvider(): Provider
     body.write("trap - EXIT\n")
     Ok([Step(script(body.text), input, s"$shown and unpack it into ${quote(spec.into)?}")])
 
-// The shell function `fettle_into`, which puts into `"$i"`, made when the first is found, each
-// entry `$2` components below the top of the directory `$1`, and sets `got`: a new entry is moved,
-// one over an entry already there copied. The shell's own patterns list a directory, so the host
-// needs no `find`: the three of them give every name but `.` and `..`, one with a blank, a newline
-// or a leading dot as it is, and a pattern that matched nothing names no file. A symlink to a
-// directory is not descended into. A directory that cannot be read would list as empty, so it stops
-// the script.
-private val moveLines: string = "fettle_into() {\n"
-  + "  if [ ! -r \"$1\" ] || [ ! -x \"$1\" ]; then\n"
-  + "    printf 'fettle: the unpacked directory %s cannot be read\\n' \"$1\" >&2\n"
-  + "    exit 1\n  fi\n"
-  + "  for e in \"$1\"/* \"$1\"/.[!.]* \"$1\"/..?*; do\n"
-  + "    if [ ! -e \"$e\" ] && [ ! -h \"$e\" ]; then continue; fi\n"
-  + "    if [ \"$2\" -gt 0 ]; then\n"
-  + "      if [ -d \"$e\" ] && [ ! -h \"$e\" ]; then fettle_into \"$e\" $(($2 - 1)); fi\n"
-  + "      continue\n    fi\n"
-  + "    if [ ! -d \"$i\" ]; then mkdir \"$i\"; fi\n"
-  + "    got=1\n"
-  + "    n=${e##*/}\n"
-  + "    if [ -e \"$i/$n\" ] || [ -h \"$i/$n\" ]; then cp -a \"$e\" \"$i/\"; else mv \"$e\" \"$i/\"; fi\n"
-  + "  done\n}\n"
+// The shell function `fettle_entry` for `fettle_walk` (`walkFunction`), which puts into `"$i"`, made
+// when the first is found, each entry `$2` components below, and sets `got`: a new entry is moved, one
+// over an entry already there copied. A symlink to a directory is not descended into.
+private val moveLines: string = "fettle_entry() {\n"
+  + "  if [ \"$2\" -gt 0 ]; then\n"
+  + "    if [ -d \"$1\" ] && [ ! -L \"$1\" ]; then fettle_walk \"$1\" $(($2 - 1)); fi\n"
+  + "    return 0\n  fi\n"
+  + "  if [ ! -d \"$i\" ]; then mkdir \"$i\"; fi\n"
+  + "  got=1\n"
+  + "  n=${1##*/}\n"
+  + "  if [ -e \"$i/$n\" ] || [ -L \"$i/$n\" ]; then cp -a \"$1\" \"$i/\"; else mv \"$1\" \"$i/\"; fi\n"
+  + "}\n"
 
 // The steps of an archive unpacked through a directory of its own beside `into`: one that strips
 // leading path components or is given an owner or a group. The archive is unpacked there, given the
@@ -375,8 +366,9 @@ private stagedSteps(
   body.write(unpackLines(spec.format, if fetch then "\"$t\"" else a, a))
   body.write(ownerLines(node, "-hR ", "\"$d\"")?)
   body.write("got=\nLC_ALL=C\n")
+  body.write(walkFunction)
   body.write(moveLines)
-  body.write(s"fettle_into \"$$d\" ${spec.strip}\n")
+  body.write(s"fettle_walk \"$$d\" ${spec.strip}\n")
   if spec.strip > 0
     body.write("if [ -z \"$got\" ]; then\n")
     body.write(s"  printf 'fettle: %s holds nothing below its first %s path components (stripComponents = %s)\\n' $a ${spec.strip} ${spec.strip} >&2\n")
