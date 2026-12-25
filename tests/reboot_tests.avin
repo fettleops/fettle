@@ -79,13 +79,14 @@ private cameBack(dir: string, boot: string = "two")
 private val rememberedMarker = Regex("fettle[0-9]{6,}")
 
 // A connection to the stub host `dir` that can be made again: `onTry(n)` is what the `n`th try to make
-// it gives, changing the host first as it likes. The facts are Debian 12's. Where `remembers`, a
+// it gives, changing the host first as it likes. The facts are those of `fixture`. Where `remembers`, a
 // script run before is answered as it was then, without running it, so that a try takes no time: only
 // for a host nothing changes.
 private class Restarting(
     val dir: string,
     val onTry: (int) -> Result[unit, TransportError],
     val remembers: bool = false,
+    val fixture: string = "debian12",
 ): Transport
   private val inner = StubTransport(dir)
   private val answered = Buffer[(string, string, Ran)]()
@@ -95,7 +96,7 @@ private class Restarting(
     if script == factsScript
       return Ok(Ran(
         ExitCode(0),
-        fs.readBytes("tests/fixtures/facts/debian12.txt").getOrElse([].toArray()),
+        fs.readBytes(s"tests/fixtures/facts/$fixture.txt").getOrElse([].toArray()),
         [].toArray(),
       ))
     if not remembers then return inner.run(script, input)
@@ -280,6 +281,128 @@ bootProbed()
   assertEq(outOf(LocalTransport(), bootProbe()).contains("boot="), true)
   _ = fs.removeDirAll(dir)
 
+// The programs of a FreeBSD host, by what FreeBSD 15.0 printed: `mount -p`, `sysctl -n kern.boottime`,
+// `ps`, and `stat -f %Fc /dev` as its kernel's source has it. The files `boottime`, `dev`, `mounts` and
+// `ps` change what they print.
+private val bsdRestartPrograms: Vector[(string, string)] = [
+  (
+    "sysctl",
+    "[ \"$*\" = '-n kern.boottime' ] || { echo \"sysctl: unknown oid '$2'\" >&2; exit 1; }\ncat \"$STUB/boottime\"",
+  ),
+  ("mount", "[ \"$*\" = -p ] && cat \"$STUB/mounts\""),
+  (
+    "stat",
+    "if [ \"$*\" = '-f %Fc /dev' ]; then cat \"$STUB/dev\"; else exec /usr/bin/stat \"$@\"; fi",
+  ),
+  (
+    "ps",
+    "if [ \"$*\" = '-axo ppid=,pid=,pgid=,args=' ]; then cat \"$STUB/ps\"; else exec /bin/ps \"$@\"; fi",
+  ),
+  ("uname", "if [ \"$1\" = -r ]; then echo 15.0-RELEASE-p10; else echo FreeBSD; fi"),
+  ("freebsd-version", "cat \"$STUB/kernel\""),
+  ("shutdown", "echo \"shutdown $*\" >>\"$STUB/log\"; echo 'shutdown: [pid 2210]' >&2"),
+  ("reboot", "echo reboot >>\"$STUB/log\""),
+]
+
+private val bsdDevMounts: string =
+  "zroot/ROOT/default\t/\t\t\tzfs\trw,noatime \t0 0\ndevfs\t\t\t/dev\t\t\tdevfs\trw\t\t0 0"
+
+// Makes the stub host `dir` run a boot of FreeBSD that began at the second `at`.
+private bsdBootInto(dir: string, at: string)
+  put(dir, "boottime", s"{ sec = $at, usec = 617836 } Fri Dec 25 02:13:31 2026")
+  put(dir, "dev", s"$at.617836000")
+
+// A stub FreeBSD host, with no `/proc`.
+private bsdRestartable(name: string) -> string
+  val dir = stubHost(name)
+  for (n, body) in bsdRestartPrograms
+    _ = fs.writeText(s"$dir/bin/$n", s"#!/bin/sh\n$body\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  put(dir, "mounts", bsdDevMounts)
+  put(dir, "ps", "   0     1     1 /sbin/init")
+  put(dir, "kernel", "15.0-RELEASE-p10")
+  bsdBootInto(dir, "1798164811")
+  dir
+
+@test("FreeBSD's boot is the time its kernel gave /dev, which a set clock leaves and a restart changes")
+bsdDevTold()
+  val dir = bsdRestartable("rb-bsd")
+  val probe = () -> readProbed(outOf(StubTransport(dir), bootProbe(s"$dir/root")))
+  val one = probe().value("boot")
+  assertEq(one, "dev:1798164811.617836000")
+  assertEq(probe().get("state"), None)
+  // The clock is set an hour on, and then back: `kern.boottime` goes with it.
+  for at in ["1798168411", "1798161211"]
+    put(dir, "boottime", s"{ sec = $at, usec = 617836 } Fri Dec 25 03:13:31 2026")
+    assertEq(sameBoot(one, probe().value("boot")), true)
+  // A restart is one however soon it is, and with a clock that went back to the same second.
+  put(dir, "dev", "1798164820.100000000")
+  assertEq(sameBoot(one, probe().value("boot")), false)
+  put(dir, "dev", "1798164811.617837000")
+  assertEq(sameBoot(one, probe().value("boot")), false)
+  // A `/dev` that is a directory of the disk, or whose time cannot be read, tells nothing.
+  put(dir, "boottime", "{ sec = 1798164811, usec = 617836 } Fri Dec 25 02:13:31 2026")
+  put(dir, "mounts", bsdDevMounts.lines(0))
+  assertEq(probe().value("boot"), "time:1798164811")
+  put(dir, "mounts", bsdDevMounts)
+  for unread in ["", "0.000000000", "stat: illegal option"]
+    put(dir, "dev", unread)
+    assertEq(probe().value("boot"), "time:1798164811")
+  // What is no time at all is no boot.
+  put(dir, "boottime", "1798164811")
+  assertEq(probe().get("boot"), None)
+  _ = fs.removeDirAll(dir)
+
+@test("FreeBSD still starts while process 1's own /etc/rc runs, and not for what that left behind")
+bsdRcRuns()
+  val dir = bsdRestartable("rb-bsd-rc")
+  val state = (ps: string) ->
+    put(dir, "ps", s"    0     1     1 /sbin/init\n$ps")
+    readProbed(outOf(StubTransport(dir), bootProbe(s"$dir/root"))).get("state")
+  assertEq(state("    1    24    24 /bin/sh /etc/rc autoboot"), Some("starting"))
+  assertEq(state("    1    24    24 sh /etc/rc autoboot"), Some("starting"))
+  // A background check waiting for its minute, its parent gone.
+  assertEq(state("    1   912    24 /bin/sh /etc/rc autoboot"), None)
+  assertEq(state("    1    24    24 /bin/sh /etc/rc.shutdown reboot"), None)
+  assertEq(state("  700   701   701 grep /etc/rc autoboot"), None)
+  _ = fs.removeDirAll(dir)
+
+@test("a FreeBSD host whose kernel was upgraded is restarted by shutdown, once, and gone on with")
+bsdShutdownRestarts()
+  val dir = bsdRestartable("rb-bsd-go")
+  val g = graphOf([reboot("if needed")])
+  assertEq(planLines(dir, g, "freebsd15").lines(0), "no changes")
+  put(dir, "kernel", "15.0-RELEASE-p12")
+  assertEq(
+    planLines(dir, g, "freebsd15").lines(0),
+    "> reboot if needed the host will reboot: a reboot is required (the running kernel, 15.0-RELEASE-p10, is not the installed one)",
+  )
+  // The first try meets the host still going down, its clock just set; the second the new boot.
+  val t = Restarting(
+    dir,
+    n ->
+      if n == 1 then put(dir, "boottime", "{ sec = 1798168411, usec = 1 } Fri Dec 25 03:13:31 2026")
+      else
+        bsdBootInto(dir, "1798168500")
+        put(
+          dir,
+          "bin/uname",
+          "#!/bin/sh\nif [ \"$1\" = -r ]; then echo 15.0-RELEASE-p12; else echo FreeBSD; fi",
+        )
+      Ok(()),
+    fixture = "freebsd15",
+  )
+  val e = rebootEngine(t)
+  val a = e.apply(stubPlan(e, g, "freebsd15"))
+  assertEq(outcomesOf(a), "changed")
+  assertEq(t.tries, 2)
+  assertEq(
+    logOf(dir).lines.filter(l -> l.startsWith("shutdown") or l == "reboot").toVector,
+    ["shutdown -r now"],
+  )
+  assertEq(planLines(dir, g, "freebsd15").lines(0), "no changes")
+  _ = fs.removeDirAll(dir)
+
 @test("a host asks for a reboot as an upgrade notes it: Debian's file, needs-restarting, Alpine's modules")
 needEachFamily()
   val dir = restartable("rb-need")
@@ -375,6 +498,13 @@ rebootRefusals()
   assertEq(
     planned("sshd"),
     Some("the host is a container (docker) with no init (its first process is `sshd`), which only its manager can restart"),
+  )
+  // A FreeBSD jail sees no process 1.
+  val jail = reachableContext("freebsd15", g)
+  jail.facts = Some(facts("freebsd15") with {container = Some("jail")})
+  assertEq(
+    RebootProvider().delta(g.nodes(0), stubbed("boot=dev:1.0\nfirst="), jail).err,
+    Some("the host is a container (jail) with no init, which only its manager can restart"),
   )
   assertEq(planned("systemd"), None)
   assertEq(planned("init"), None)

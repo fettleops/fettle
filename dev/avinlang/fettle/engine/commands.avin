@@ -30,14 +30,16 @@ import dev.avinlang.fettle.shell.{Command, Fed, Output, Program, Shell, feedLine
 // it (`checksums.avin`).
 
 // The line of shell running the command `c` (a `cmd(…)` or an `sh"…"`) as `user` (empty for the
-// login): a program as its quoted words, shell text through `/bin/sh -c`, and for a user `su -s
-// /bin/sh <user> -c <line>`.
+// login): a program as its quoted words, shell text through `/bin/sh -c`, and for a user a call of
+// `fettle_as`, in a script made by `withRunAs`.
 commandLine(c: Value, user: string) -> Result[string, string]
   val line = bareLine(c)?
-  if user.isEmpty
-    Ok(line)
-  else
-    Ok(s"su -s /bin/sh ${quote(accountName(user)?)?} -c ${quote(line)?}")
+  if user.isEmpty then Ok(line) else asUser(user, line)
+
+// The same line as a report shows it.
+commandShown(c: Value, user: string, ctx: Context) -> Result[string, string]
+  val line = bareLine(c)?
+  if user.isEmpty then Ok(line) else asUserShown(user, line, ctx)
 
 // The line of shell running the command `c` as the shell finds it: a program as its quoted words,
 // shell text through `/bin/sh -c`.
@@ -119,10 +121,22 @@ private secretInput(s: Setting, ctx: Context) -> Result[string, string]
   Ok(out.text)
 
 // The line of shell running `c` in the setting `s`: as `commandLine` gives it where `s` adds no
-// directory or variable, otherwise a shell (as the user, through `su`) that enters the directory,
-// exports the variables, a secret one from its carrier, and then runs the command in its place.
+// directory or variable, otherwise a shell (as the user, where there is one) that enters the
+// directory, exports the variables, a secret one from its carrier, and then runs the command in its
+// place.
 private settledLine(c: Value, s: Setting) -> Result[string, string]
   if s.bare then return commandLine(c, s.user)
+  val inner = settledText(c, s)?
+  if s.user.isEmpty then Ok(s"/bin/sh -c ${quote(inner)?}") else asUser(s.user, inner)
+
+// The same line as a report shows it.
+private settledShown(c: Value, s: Setting, ctx: Context) -> Result[string, string]
+  if s.user.isEmpty then settledLine(c, s)
+  else if s.bare then commandShown(c, s.user, ctx)
+  else asUserShown(s.user, settledText(c, s)?, ctx)
+
+// The text of the shell that enters the directory of `s`, exports its variables and runs `c`.
+private settledText(c: Value, s: Setting) -> Result[string, string]
   val inner = StringWriter()
   s.dir match
     Some(d) -> inner.write(s"cd ${quote(d)?} || exit 1; ")
@@ -139,24 +153,19 @@ private settledLine(c: Value, s: Setting) -> Result[string, string]
     inner.write(s"export ${words.mkString(" ")}; ")
     if not carriers.isEmpty then inner.write(s"unset ${carriers.mkString(" ")}; ")
   inner.write(s"exec ${bareLine(c)?}")
-  val shell = quote(inner.text)?
-  if s.user.isEmpty
-    Ok(s"/bin/sh -c $shell")
-  else
-    Ok(s"su -s /bin/sh ${quote(accountName(s.user)?)?} -c $shell")
+  Ok(inner.text)
 
 // The line of shell that succeeds when the user of the setting `s`, or the login without one, can
 // enter the directory `d`.
 private entersLine(s: Setting, d: string) -> Result[string, string]
   val enter = s"cd ${quote(d)?}"
-  val line =
-    if s.user.isEmpty then s"( $enter )"
-    else s"su -s /bin/sh ${quote(accountName(s.user)?)?} -c ${quote(enter)?}"
+  val line = if s.user.isEmpty then s"( $enter )" else asUser(s.user, enter)?
   Ok(s"$line </dev/null >/dev/null 2>&1")
 
 // The probes of the setting `s`: whether its user exists (`account=yes`), and whether its directory
 // is there and the user can enter it (`dir=yes`), is there and closed to the user (`dir=closed`, with
-// the login's name as `login` when `s` has no user) or is not there (`dir=no`).
+// the login's name as `login` when `s` has no user), is not there (`dir=no`), or is there and the
+// host did not let the login become the user (`dir=unasked`, and why as `refused`).
 private settingProbes(s: Setting) -> Result[Vector[Command], string]
   val out = Buffer[Command]()
   if s.user.nonEmpty
@@ -164,26 +173,32 @@ private settingProbes(s: Setting) -> Result[Vector[Command], string]
   s.dir match
     Some(d) ->
       val who = if s.user.isEmpty then "; echo \"login=$(id -un)\"" else ""
-      out += Shell(s"if ! [ -d ${quote(d)?} ]; then echo dir=no; elif ${entersLine(s, d)?}; then echo dir=yes; else echo dir=closed$who; fi")
+      val unasked =
+        if s.user.isEmpty then ""
+        else
+          "elif [ -n \"$fettle_no\" ]; then printf 'dir=unasked\\nrefused=%s\\n' \"$fettle_no\"; "
+      out += Shell(withRunAs(
+        s.user,
+        s"if ! [ -d ${quote(d)?} ]; then echo dir=no; elif ${entersLine(s, d)?}; then echo dir=yes; ${unasked}else echo dir=closed$who; fi",
+      ))
     None -> ()
   Ok(out.toVector)
 
 // The lines that stop a command's script, before anything runs, when its user or its directory is
-// not on the host or the user cannot enter the directory.
+// not on the host or the user cannot enter the directory. They say that the command was not run
+// (`notRunMark`), so no `okStatus` takes their status for the command's.
 private settingChecks(s: Setting) -> Result[string, string]
   val out = StringWriter()
   if s.user.nonEmpty
-    val why = quote(s"fettle: ${noUser(s.user)}")?
-    out.write(s"id -u ${quote(s.user)?} >/dev/null 2>&1 || { echo $why >&2; exit 1; }\n")
+    out.write(s"id -u ${quote(s.user)?} >/dev/null 2>&1 || ${notRunLines(noUser(s.user))?}\n")
   s.dir match
     Some(d) ->
-      val why = quote(s"fettle: ${noDirectory(d)}")?
-      out.write(s"[ -d ${quote(d)?} ] || { echo $why >&2; exit 1; }\n")
-      // Without a user the login is named by the host, as the program may not say who it is.
-      val closed =
-        if s.user.nonEmpty then s"echo ${quote(s"fettle: ${closedTo(s.user, d)}")?}"
-        else s"printf 'fettle: `%s` cannot enter `%s`\\n' \"$$(id -un)\" ${quote(d)?}"
-      out.write(s"${entersLine(s, d)?} || { $closed >&2; exit 1; }\n")
+      out.write(s"[ -d ${quote(d)?} ] || ${notRunLines(noDirectory(d))?}\n")
+      if s.user.nonEmpty
+        out.write(s"if ! ${entersLine(s, d)?}; then\n$stopNotRun${notRunLines(closedTo(s.user, d))?}\nfi\n")
+      else
+        // The login is named by the host, as the program may not say who it is.
+        out.write(s"${entersLine(s, d)?} || { printf '$notRunMark`%s` cannot enter `%s`\\n' \"$$(id -un)\" ${quote(d)?} >&2; exit $notRunStatus; }\n")
     None -> ()
   Ok(out.text)
 
@@ -253,7 +268,8 @@ stdinOf(c: Value, ctx: Context) -> Result[(Array[byte], bool), string] = c match
 
 // A command's guards, each as a line of shell: the `creates` and `removes` paths as shell words,
 // and the `unless` and `onlyIf` commands, in the command's setting. A probe of `unless` or
-// `onlyIf` whose setting has a secret first runs `reads` over its own input, `input`.
+// `onlyIf` whose setting has a secret first runs `reads` over its own input, `input`. `user` is the
+// one they run as, empty for the login.
 private data Guards(
     creates: Option[string],
     removes: Option[string],
@@ -261,6 +277,7 @@ private data Guards(
     onlyIf: Option[string],
     reads: string = "",
     input: string = "",
+    user: string = "",
 )
 
 // The shell test that a path, a shell word, exists: anything at it, a dangling link included.
@@ -278,17 +295,22 @@ impl Guards
         out += Shell(s"if ${exists(p)}; then echo $name=yes; else echo $name=no; fi"))
     for line in [unless, onlyIf]
       line.foreach(l ->
-        out += (if reads.isEmpty then Shell(l) else Fed(s"$reads$l </dev/null", input)))
+        out += (if reads.isEmpty then Shell(withRunAs(user, l))
+          else Fed(withRunAs(user, s"$reads$l </dev/null"), input)))
     out.toVector
 
   // The lines that end a script with status `skip` (one the command accepts) when a guard says the
-  // command is not to run.
+  // command is not to run. A guard whose user was not become says nothing, and nothing is run.
   skipLines(skip: int) -> string
     val out = StringWriter()
+    val stop = if user.isEmpty then "" else stopNotRun
+    val held = if user.isEmpty then "" else "\n" + stopNotRun
     creates.foreach(p -> out.write(s"if ${exists(p)}; then exit $skip; fi\n"))
     removes.foreach(p -> out.write(s"if ! { ${exists(p)}; }; then exit $skip; fi\n"))
-    unless.foreach(l -> out.write(s"if $l </dev/null >/dev/null 2>&1; then exit $skip; fi\n"))
-    onlyIf.foreach(l -> out.write(s"if ! $l </dev/null >/dev/null 2>&1; then exit $skip; fi\n"))
+    unless.foreach(l ->
+      out.write(s"if $l </dev/null >/dev/null 2>&1; then exit $skip; fi\n$stop"))
+    onlyIf.foreach(l ->
+      out.write(s"if ! $l </dev/null >/dev/null 2>&1; then$held exit $skip; fi\n"))
     out.text
 
 // The guard commands of a resource of any kind but `command` (decision 303): its `unless`, then its
@@ -300,7 +322,7 @@ resourceGuards(node: Node) -> Result[Vector[Command], string]
   val s = Setting(None, [], node.user)
   val out = Buffer[Command]()
   for name in ["unless", "onlyIf"]
-    guardLine(node, name, s)?.foreach(l -> out += Shell(l))
+    guardLine(node, name, s)?.foreach(l -> out += Shell(withRunAs(s.user, l)))
   Ok(out.toVector)
 
 // What a resource's own `unless` and `onlyIf` decide in the plan (decision 303).
@@ -310,8 +332,9 @@ data Guarded
   // Its `unless` succeeds or its `onlyIf` fails: nothing changes it and no action runs on it.
   GuardedOff
   // A guard could not be run (status 126 or 127) and something still to run before the resource may
-  // install the guard's program: the guards run again once it has (decisions 229 and 411).
-  GuardsDeferred(program: Option[string])
+  // install the guard's program, or make the user it runs as: the guards run again once it has
+  // (decisions 229, 411 and 454). `note` says so in the plan's line.
+  GuardsDeferred(note: string)
 
 // What a resource's guards decide, from their outputs in `resourceGuards`' order: off where `unless`
 // succeeds or `onlyIf` fails. A guard that could not be run at all (status 126 or 127) defers them
@@ -329,6 +352,16 @@ guardVerdict(
       if at >= outputs.length then return Err("the guards gave no output")
       val o = outputs(at)
       at += 1
+      notRunWhy(o.code, o.stderr) match
+        Some(why) ->
+          leftToEarlier(
+            node,
+            ctx,
+            becomeLack(node.user, why),
+            s"its `$name` command could not be run: $why",
+          )?
+          return Ok(GuardsDeferred(becomeNote(node.user)))
+        None -> ()
       if couldNotRun(o.code)
         val why = s"its `$name` command could not be run (status ${o.code}): ${o.stderr.trim}"
         val program = missingProgram(o.stderr, node.field(name))
@@ -338,7 +371,7 @@ guardVerdict(
           guardPrograms(node, node.field(name), program),
         )
         leftToEarlier(node, ctx, lack, why)?
-        return Ok(GuardsDeferred(program))
+        return Ok(GuardsDeferred(notInstalledNote(program)))
       if name == "unless" and o.succeeded then return Ok(GuardedOff)
       if name == "onlyIf" and not o.succeeded then return Ok(GuardedOff)
   Ok(Unguarded)
@@ -356,6 +389,7 @@ private guardsOf(node: Node, s: Setting, ctx: Context) -> Result[Guards, string]
     onlyIf,
     if fed then secretReads(s) else "",
     if fed then secretInput(s, ctx)? else "",
+    s.user,
   ))
 
 // The path guard `name` of `node` as a shell word, if set.
@@ -419,9 +453,9 @@ private runStep(node: Node, guarded: bool, ctx: Context) -> Result[Step, string]
   val ok = okStatusOf(node)?
   val before = if guarded then guardsOf(node, s, ctx)?.skipLines(ok(0)) else ""
   Ok(Step(
-    secretReads(s) + settingChecks(s)? + before + line + "\n",
+    withRunAs(s.user, secretReads(s) + settingChecks(s)? + before + line + "\n"),
     input.toArray(),
-    line,
+    settledShown(c, s, ctx)?,
     secret or s.secret,
     ok,
     failTextOf(node)?,
@@ -466,6 +500,10 @@ class CommandProvider(): Provider
     s.dir match
       Some(d) ->
         val found = readProbed(outputs(at).stdout)
+        if found.value("dir") == "unasked"
+          val why = found.value("refused")
+          leftToEarlier(node, ctx, becomeLack(s.user, why), why)?
+          return Ok(deferred(becomeNote(s.user), why))
         if found.value("dir") == "closed"
           val who = if s.user.isEmpty then found.value("login") else s.user
           leftToEarlier(node, ctx, entryLack(who, s.user, d), closedTo(who, d))?
@@ -496,6 +534,11 @@ class CommandProvider(): Provider
       if line.isDefined
         val o = outputs(at)
         at += 1
+        notRunWhy(o.code, o.stderr) match
+          Some(why) ->
+            leftToEarlier(node, ctx, becomeLack(s.user, why), why)?
+            return Ok(deferred(becomeNote(s.user), why))
+          None -> ()
         if couldNotRun(o.code)
           // The error output of a guard given a secret is withheld, as its step's is.
           val said = if s.secret then "(not shown: the guard is given a secret)" else o.stderr.trim

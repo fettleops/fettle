@@ -1,0 +1,372 @@
+module tests
+
+import avin.fs
+import avin.time
+
+import dev.avinlang.fettle.engine.{
+  CommandProvider, Context, Engine, Failed, GitCheckoutProvider, GuardsDeferred, OwnKindProvider,
+  VenvProvider, asUser, asUserShown, builtinProvider, finishLines, guardVerdict, notRunWhy,
+  resourceGuards, withRunAs
+}
+
+import dev.avinlang.fettle.graph.{
+  BoolV, CommandV, Graph, IntV, ListV, Node, PathV, SecretV, StrV, Value
+}
+
+import dev.avinlang.fettle.shell.{Fed, Output, Shell}
+import dev.avinlang.fettle.transport.{Ran}
+
+// Running a line as another user (decision 454). The shell function runs here with stubs of `uname`,
+// `getent` and `su`: Linux's `su`, which takes the shell, and FreeBSD's, which runs the caller's, here
+// `csh` where the machine has one. Each becomes nobody, as only root could, and refuses where the
+// file `refuse` of its host is there, with the text in it.
+
+private val linuxSu: string = "#!/bin/sh\n"
+  + "if [ -f \"$STUB/refuse\" ]; then cat \"$STUB/refuse\" >&2; exit 1; fi\n"
+  + "if [ \"$1 $2 $4\" != '-s /bin/sh -c' ]; then echo 'su: unrecognized options' >&2; exit 1; fi\n"
+  + "echo \"$3\" >>\"$STUB/became\"\n"
+  + "exec /bin/sh -c \"$5\"\n"
+
+// What it prints for `-s /bin/sh` is what FreeBSD 15.0 and 14.5 printed. It ends with 0 when the shell
+// below it is killed (`killed`), as FreeBSD's `su` does.
+private val bsdSu: string = "#!/bin/sh\n"
+  + "if [ -f \"$STUB/refuse\" ]; then cat \"$STUB/refuse\" >&2; exit 1; fi\n"
+  + "if [ \"$1\" = -s ]; then echo \"su: unknown login: $2\" >&2; exit 1; fi\n"
+  + "if [ \"$1 $3\" != '-fm -c' ]; then echo 'usage: su [-] [-c class] [-flms] [login [args]]' >&2; exit 1; fi\n"
+  + "echo \"$2\" >>\"$STUB/became\"\n"
+  + "if [ -x /bin/csh ]; then /bin/csh -f -m -c \"$4\"; else /bin/sh -c \"$4\"; fi\n"
+  + "c=$?\nif [ -f \"$STUB/killed\" ]; then exit 0; fi\nexit \"$c\"\n"
+
+private val accountStub: string = "#!/bin/sh\necho \"$2:*:1001:1001::/home/$2:/usr/sbin/nologin\"\n"
+
+private val suSystems: Vector[string] = ["Linux", "FreeBSD"]
+
+// A scratch host whose kernel is `system`.
+private suHost(name: string, system: string) -> string
+  val dir = scratchDir(s"$name-$system")
+  _ = fs.createDirAll(s"$dir/bin")
+  _ = fs.writeText(s"$dir/bin/uname", s"#!/bin/sh\necho $system\n")
+  _ = fs.writeText(s"$dir/bin/su", if system == "Linux" then linuxSu else bsdSu)
+  _ = fs.writeText(s"$dir/bin/getent", accountStub)
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  dir
+
+// The account the tests run as, which exists.
+private me() -> string = shOut("id -un").trim
+
+// What `line` gives as the user `user` on the host `dir`, given `input`.
+private ranAs(dir: string, user: string, line: string, input: string = "") -> Ran =
+  StubTransport(dir).run(
+    withRunAs(user, asUser(user, line).getOrElse("exit 99") + "\n"),
+    input.utf8,
+  ) match
+    Ok(r) -> r
+    Err(e) -> fail(e.message)
+
+// The status, output and error output of `r`, as `3 out|err`.
+private said(r: Ran) -> string = s"${r.endingText} ${r.out}|${r.err}"
+
+// An engine for a root login on the host `dir`.
+private rootEngine(dir: string) -> Engine =
+  Engine(StubTransport(dir), rootContext(), pendingIn(dir), k -> builtinProvider(k))
+
+private statuses256() -> Value = ListV(Vector.tabulate(256, i -> IntV(long(i))).toList)
+
+@test("a line run as another user keeps its status, output, error output and input, on Linux and FreeBSD")
+runAsKeeps()
+  for system in suSystems
+    val dir = suHost("run-as", system)
+    for code in [0, 1, 3, 126, 127, 255]
+      assertEq(
+        said(ranAs(dir, me(), s"echo out; echo err >&2; exit $code")),
+        s"exited with status $code out\n|err\n",
+      )
+    assertEq(ranAs(dir, me(), "cat; cat", "a\nb\n").out, "a\nb\n")
+    // What the line's own shell reads is as it was written.
+    val odd = "x='a \"b\" $c !d `e` ~'\nprintf '%s\\n' \"$x\" | tr a A"
+    assertEq(ranAs(dir, me(), odd).out, "A \"b\" $c !d `e` ~\n")
+    assertEq(ranAs(dir, me(), "env | grep -c fettle_").out.trim, "0")
+    assertEq(textAt(s"$dir/became").lines.forall(l -> l == me()), true)
+    assertEq(shOut(s"ls ${sq(dir)}").trim, "became\nbin")
+    _ = fs.removeDirAll(dir)
+
+@test("where `su` takes no shell, the home and the names of the user come from its account")
+runAsEnvironment()
+  val dir = suHost("run-as-env", "FreeBSD")
+  assertEq(
+    ranAs(dir, me(), "echo \"$HOME $USER $LOGNAME $SHELL\"").out,
+    s"/home/${me()} ${me()} ${me()} /bin/sh\n",
+  )
+  // Without `getent`, as on macOS, the shell knows the home.
+  _ = fs.writeText(s"$dir/bin/getent", "#!/bin/sh\nexit 127\n")
+  assertEq(ranAs(dir, me(), "echo \"$HOME\"").out, shOut(s"eval echo ~${me()}"))
+  _ = fs.removeDirAll(dir)
+
+@test("a user that was not become is told from the line's own status, and nothing has run")
+runAsRefused()
+  for system in suSystems
+    val dir = suHost("run-as-refused", system)
+    _ = fs.writeText(s"$dir/refuse", "su: Authentication failure\n")
+    val r = ranAs(dir, me(), s"touch ${sq(dir)}/ran")
+    assertEq(r.endingText, "exited with status 126")
+    assertEq(
+      notRunWhy(126, r.err),
+      Some(s"`su` on the host did not become `${me()}` (su: Authentication failure)"),
+    )
+    assertEq(fs.exists(s"$dir/ran"), false)
+    _ = fs.remove(s"$dir/refuse")
+    // The status and the text both say it: a line that only ends so has run.
+    assertEq(notRunWhy(126, ranAs(dir, me(), "exit 126").err), None)
+    assertEq(notRunWhy(1, "fettle: not run: x\n"), None)
+    _ = fs.removeDirAll(dir)
+
+@test("a user the host does not have is named")
+runAsNoUser()
+  for system in suSystems
+    val dir = suHost("run-as-none", system)
+    _ = fs.writeText(s"$dir/refuse", "su: unknown login: nosuchuser9\n")
+    val why = notRunWhy(126, ranAs(dir, "nosuchuser9", "true").err).getOrElse("")
+    assert(why.startsWith("there is no user `nosuchuser9` on the host ("), why)
+    _ = fs.removeDirAll(dir)
+
+@test("the shell of the user killed before the line ended is a failure, though FreeBSD's `su` ends with 0")
+runAsKilled()
+  val dir = suHost("run-as-killed", "FreeBSD")
+  _ = fs.writeText(s"$dir/killed", "")
+  assertEq(ranAs(dir, me(), "kill -9 $PPID").endingText, "exited with status 137")
+  _ = fs.removeDirAll(dir)
+
+@test("what a line leaves at work does not hold the script")
+runAsLeaves()
+  for system in suSystems
+    val dir = suHost("run-as-leaves", system)
+    val began = time.monotonic()
+    assertEq(ranAs(dir, me(), "sleep 30 >/dev/null 2>&1 & echo on").out, "on\n")
+    assert((time.monotonic() - began).toSeconds < 25)
+    _ = fs.removeDirAll(dir)
+
+@test("only a name is become: no number, option or word that is not one")
+runAsNames()
+  for name in ["1001", "-m", "a b", "", "root;id", "~x"]
+    assert(asUser(name, "true").isErr, name)
+  assertEq(asUser("app$", "it's"), Ok("fettle_as 'app$' 'it'\\''s'"))
+
+@test("a report shows the `su` of the host's system")
+runAsShown()
+  val g = graphOf([])
+  assertEq(
+    asUserShown("app", "id -u", contextOn("debian12", g)),
+    Ok("su -s /bin/sh app -c 'id -u'"),
+  )
+  val ctx = contextOn("debian12", g)
+  ctx.facts = ctx.facts.map(f -> f with {os = "FreeBsd"})
+  assertEq(asUserShown("app", "id -u", ctx), Ok("su -m app -c 'id -u'"))
+
+@test("a command whose user cannot be become fails whatever `okStatus` lists, with why")
+commandRefused()
+  for system in suSystems
+    for ok in [ListV([IntV(0), IntV(1)]), ListV([IntV(0), IntV(126)]), statuses256()]
+      val dir = suHost("command-refused", system)
+      _ = fs.writeText(s"$dir/refuse", "su: Sorry\n")
+      val g =
+        graphOf([everyTime(s"touch ${sq(dir)}/ran", [("user", StrV(me())), ("okStatus", ok)])])
+      val a = applyWith(rootEngine(dir), g)
+      a.outcomes(0) match
+        Failed(f) ->
+          assertEq(f.reason, s"`su` on the host did not become `${me()}` (su: Sorry)")
+          assert(f.command.startsWith(s"su -s /bin/sh ${me()} -c "), f.command)
+        _ -> fail(s"$system: it did not fail: ${outcomesOf(a)}")
+      assertEq(fs.exists(s"$dir/ran"), false)
+      // The same command runs once the host lets it.
+      _ = fs.remove(s"$dir/refuse")
+      assertEq(outcomesOf(applyWith(rootEngine(dir), g)), "changed")
+      assertEq(fs.exists(s"$dir/ran"), true)
+      _ = fs.removeDirAll(dir)
+
+@test("a command's guard, or its directory, that could not be asked as the user is not an answer")
+commandGuardRefused()
+  val refused = s"`su` on the host did not become `${me()}`"
+  for system in suSystems
+    for field in ["unless", "onlyIf"]
+      val dir = suHost("guard-refused", system)
+      _ = fs.writeText(s"$dir/refuse", "su: Sorry\n")
+      val g =
+        graphOf([command("c", [("run", shc("true")), (field, shc("true")), ("user", StrV(me()))])])
+      assertEq(
+        bodyOf(planText(planWith(rootEngine(dir), g), dir)),
+        s" x command c cannot be planned: $refused (su: Sorry)",
+      )
+      // As an action the guard is asked by the step's own script, which must not pass for held.
+      val steps = CommandProvider().action(g.nodes(0), "run", rootContext()).getOrElse([])
+      val r = StubTransport(dir).run(steps(0).script, steps(0).input).ok.get
+      assertEq(notRunWhy(126, r.err), Some(refused))
+      assertEq(r.endingText, "exited with status 126")
+      _ = fs.removeDirAll(dir)
+    val dir = suHost("dir-refused", system)
+    _ = fs.writeText(s"$dir/refuse", "su: Sorry\n")
+    val inDir = everyTime("true", [("user", StrV(me())), ("dir", PathV(dir))])
+    assertEq(
+      bodyOf(planText(planWith(rootEngine(dir), graphOf([inDir])), dir)),
+      s" x command c cannot be planned: $refused",
+    )
+    val step = CommandProvider().action(inDir, "run", rootContext()).getOrElse([])(0)
+    assertEq(
+      notRunWhy(126, StubTransport(dir).run(step.script, step.input).ok.get.err),
+      Some(refused),
+    )
+    _ = fs.removeDirAll(dir)
+
+@test("a missing user or directory fails a command whose `okStatus` lists 1 and 126")
+commandSettingMissing()
+  val dir = scratchDir("setting-missing")
+  val ok = ("okStatus", ListV([IntV(0), IntV(1), IntV(126)]))
+  for (fields, why) in [
+    ([("user", StrV("nosuchuser9")), ok].toList, "there is no user `nosuchuser9` on the host"),
+    ([("dir", PathV(s"$dir/none")), ok].toList, s"there is no directory `$dir/none` on the host"),
+  ]
+    val step =
+      CommandProvider().action(everyTime("true", fields), "run", rootContext()).getOrElse([])(0)
+    val r = StubTransport(dir).run(step.script, step.input).ok.get
+    assertEq(r.endingText, "exited with status 126")
+    assertEq(notRunWhy(126, r.err), Some(why))
+  _ = fs.removeDirAll(dir)
+
+@test("a step with a secret, lost as it ended with 126, may have run nothing, whatever `okStatus` lists")
+lostSecretNotRun()
+  val dir = pollHost("lost-not-run")
+  val c = CommandV("exit 126; : gone-mark", [], Some(SecretV("literal", [StrV("s3cret")])), true)
+  val g = graphOf([
+    command(
+      "c",
+      [("run", c), ("always", BoolV(true)), ("okStatus", ListV([IntV(0), IntV(126)]))],
+    ),
+  ])
+  val lost =
+    lossyApply(dir, g, Lossy(dir, "gone-mark", true), FakeClock(), Buffer[string]())
+  lost.outcomes(0) match
+    Failed(f) -> assert(f.reason.endsWith("was not kept to tell whether it ran"), f.reason)
+    _ -> fail(s"it did not fail: ${outcomesOf(lost)}")
+  // Not lost, the output is there to say that it ran.
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed")
+  _ = fs.removeDirAll(dir)
+
+// What `su` gives on Debian for a user that is not there, through the shell function.
+private val noAppAccount: Output = Output(
+  126,
+  "",
+  "su: user app does not exist or the user entry does not contain all the required fields\nfettle: not run: there is no user `app` on the host\n",
+)
+
+// A context whose graph is `g`, everything before its last resource still to apply when `pending`.
+private contextOf(g: Graph, pending: bool) -> Context
+  val ctx = rootContext()
+  ctx.graph = Some(g)
+  if pending then g.nodes.take(g.nodes.length - 1).foreach(n -> ctx.toApply += n.id)
+  ctx
+
+@test("a guard run as a user an earlier resource makes waits for it; with none it cannot be planned")
+guardUserToCome()
+  val guarded = resourceOf("file", "/srv/a", [("onlyIf", shc("true"))], "app")
+  assertEq(
+    resourceGuards(guarded),
+    Ok([Shell(withRunAs("app", asUser("app", "/bin/sh -c true").getOrElse("")))]),
+  )
+  for maker in [resourceOf("user", "app"), resourceOf("package", "app-server")]
+    val g = graphOf([maker, guarded])
+    assertEq(guardVerdict(g.nodes(1), [noAppAccount], contextOf(g, true)) match
+        Ok(GuardsDeferred(note)) -> note
+        _ -> "not deferred",
+        "(cannot run as `app` yet)",
+    )
+    // One that has nothing to apply will not make it.
+    val done = guardVerdict(g.nodes(1), [noAppAccount], contextOf(g, false))
+    assert(done.err.getOrElse("").startsWith("its `onlyIf` command could not be run: there is no user `app` on the host"))
+  val other = graphOf([resourceOf("user", "web"), guarded])
+  assert(guardVerdict(other.nodes(1), [noAppAccount], contextOf(other, true)).isErr)
+
+@test("a command's guard whose user an earlier resource still changes waits for it")
+commandUserToCome()
+  val c = command("c", [("run", shc("true")), ("onlyIf", shc("true"))], "app")
+  val refused =
+    Output(126, "", "su: Sorry\nfettle: not run: `su` on the host did not become `app`\n")
+  val g = graphOf([resourceOf("user", "app"), c])
+  val asked = [printed("account=yes\n"), refused]
+  assertEq(
+    planned(CommandProvider().delta(g.nodes(1), asked, contextOf(g, true))),
+    "> (cannot run as `app` yet)",
+  )
+  assertEq(
+    planned(CommandProvider().delta(g.nodes(1), asked, contextOf(g, false))),
+    "error: `su` on the host did not become `app` (su: Sorry)",
+  )
+
+@test("a branch that could not be read as the owner says so, not that the repository refused")
+gitRefused()
+  val dir = suHost("git-refused", "FreeBSD")
+  // The login is root here, and the owner another account.
+  _ = fs.writeText(
+    s"$dir/bin/id",
+    "#!/bin/sh\ncase \"$*\" in -u) echo 0 ;; -un) echo root ;; *) echo 1001 ;; esac\n",
+  )
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/id")
+  _ = fs.writeText(s"$dir/refuse", "su: Sorry\n")
+  val p = GitCheckoutProvider()
+  val co = following(s"$dir/app", s"$dir/none.git", "branch", "main", [("owner", StrV(me()))])
+  val script = probeText(p, co)
+  val out = StubTransport(dir).run(script, Array.empty[byte]()).ok.get.out
+  assert(out.contains(s"\nrefused=`su` on the host did not become `${me()}`"), out)
+  assert(not out.contains("unread="), out)
+  assertEq(
+    planned(deltaOf(p, co, [printed(out)])),
+    s"error: the branch `main` of $dir/none.git cannot be read: `su` on the host did not become `${me()}`",
+  )
+  // Become, git answers itself.
+  _ = fs.remove(s"$dir/refuse")
+  val read = StubTransport(dir).run(script, Array.empty[byte]()).ok.get.out
+  assert(read.contains("\nunread=") and not read.contains("refused="), read)
+  _ = fs.removeDirAll(dir)
+
+@test("an environment that could not be read as its account is not rebuilt")
+venvRefused()
+  val p = VenvProvider()
+  val n = node("venv", "/srv/app/venv", 1, [("packages", ListV([StrV("a")]))])
+  val probe = printed("login=root\ntype=venv\nowner=app:app\nabove=app\ntool=3.11\nensure=yes\nmade=3.11.2\nstate=done\nrefused=`su` on the host did not become `app`\n")
+  assertEq(
+    planned(deltaOf(p, n, [probe])),
+    "error: /srv/app/venv cannot be read as `app`: `su` on the host did not become `app`",
+  )
+  val g = graphOf([resourceOf("user", "app"), n])
+  assertEq(
+    planned(deltaOf(p, g.nodes(1), [probe], contextOf(g, true))),
+    "~ (cannot run as `app` yet)",
+  )
+  // FreeBSD's `stat` gives the number of an account that is not there.
+  assertEq(
+    planned(deltaOf(p, n, [printed("login=root\ntype=venv\nowner=1234:1234\nabove=root\n")])),
+    "error: /srv/app/venv belongs to an account the host does not have: declare its `owner`",
+  )
+
+@test("the skeleton of an interrupted account is copied by the user, and a user not become ends the step")
+skeletonAsUser()
+  val lines = finishLines("true", false, false, false)
+  assert(lines.contains("fettle_as() {"))
+  assert(lines.contains("\n      fettle_as \"$n\" '"))
+  assert(lines.contains("export fettle_skel fettle_from fettle_to\n"))
+
+@test("a kind's probe that could not be run as the user is not judged by its status")
+ownKindRefused()
+  val e = kindProgram(sysctlKind
+    ++ ["", "role r()", "  as \"app\"", "    kernel \"a\"", "      value = \"1\""])
+  val p = OwnKindProvider(e.kinds)
+  val n = e.graph.nodes(0)
+  val alone = contextOf(e.graph, false)
+  val said = planned(p.delta(n, [noAppAccount], alone))
+  assert(
+    said.startsWith("error: its probe could not be run: there is no user `app` on the host"),
+    said,
+  )
+  val g = graphOf([resourceOf("user", "app"), n])
+  assertEq(
+    planned(p.delta(g.nodes(1), [noAppAccount], contextOf(g, true))),
+    "~ (cannot run as `app` yet)",
+  )
