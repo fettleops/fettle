@@ -8,7 +8,8 @@
 #                                     and a tmpfs mount: for a throwaway host only
 #   sh host-tools-probe.sh --forms    only the commands of fettle's own scripts, word for word and with
 #                                     nothing cut, on packages held, a reboot asked for, units in each
-#                                     state and sudo's refusals: for a throwaway container only
+#                                     state and sudo's refusals, a module loaded, a mount, two locales,
+#                                     a time zone and an SELinux boolean: for a throwaway host only
 #
 # Any POSIX sh, as root. Everything goes to standard output:  … --change >host-outputs/debian12.txt
 # Host names, addresses, MACs and UUIDs are replaced by neutral ones. It works under /var/tmp and
@@ -400,17 +401,95 @@ rec account.primary - "id -gn $U"
 rec account.groups - "id -Gn $U"
 rec files.mounts - 'cat /proc/mounts'
 rec files.fstab - 'cat /etc/fstab'
-rec files.modules - 'head -n 5 /proc/modules'
+# One line more, of four words and tabs, that is mounted; one that is not; and one commented out.
+if [ -f /etc/fstab ]; then cp -p /etc/fstab "$W/fstab"; fi
+mkdir -p /srv/fettleprobe /srv/fettleprobe2
+printf '\ntmpfs\t/srv/fettleprobe\ttmpfs\tsize=1m,noexec\n#tmpfs /srv/fettleprobe2 tmpfs ro 0 0\ntmpfs /srv/fettleprobe2 tmpfs noauto,size=2m 0 0\n' >>/etc/fstab
+mount /srv/fettleprobe 2>/dev/null
+rec files.mounts-added - 'cat /proc/mounts'
+rec files.fstab-added - 'cat /etc/fstab'
+umount /srv/fettleprobe 2>/dev/null; rmdir /srv/fettleprobe /srv/fettleprobe2
+if [ -f "$W/fstab" ]; then cat "$W/fstab" >/etc/fstab; else rm -f /etc/fstab; fi
+rec files.kernel - 'uname -r; ls -d "/lib/modules/$(uname -r)"; cat /proc/sys/kernel/modules_disabled'
+rec files.modules - 'cat /proc/modules'
+rec files.modules-builtin - 'cat "/lib/modules/$(uname -r)/modules.builtin"'
+rec module.load modprobe 'modprobe dummy numdummies=0; echo $?; modprobe nf_conntrack; echo $?'
+rec files.modules-loaded - 'cat /proc/modules'
+rec module.param.numdummies - 'cat /sys/module/dummy/parameters/numdummies'
+rec module.param.acct - 'cat /sys/module/nf_conntrack/parameters/acct'
+rec module.unload modprobe 'modprobe -r dummy; echo $?'
+rec module.missing modprobe 'modprobe nosuchmodule'
 rec files.port-range - 'cat /proc/sys/net/ipv4/ip_local_port_range'
+rec files.tcp-rmem - 'cat /proc/sys/net/ipv4/tcp_rmem'
+rec files.printk - 'cat /proc/sys/kernel/printk'
+rec files.swappiness - 'cat /proc/sys/vm/swappiness'
+rec files.core-pattern - 'cat /proc/sys/kernel/core_pattern'
+rec files.sysctl-conf - 'for f in /etc/sysctl.conf /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf; do if [ -f "$f" ]; then ls -l "$f" | sed "s/.* \/\(etc\|run\|usr\)\//\/\1\//"; grep -v "^ *[#;]" "$f" | grep .; fi; done'
+# What a drop-in named as fettle names it does at boot.
+if have systemctl; then
+  v=$(cat /proc/sys/vm/swappiness); printf 'vm.swappiness = 61\n' >/etc/sysctl.d/99-fettle-vm.swappiness.conf
+  systemctl restart systemd-sysctl
+  rec sysctl.at-boot - 'cat /proc/sys/vm/swappiness'
+  rm -f /etc/sysctl.d/99-fettle-vm.swappiness.conf; echo "$v" >/proc/sys/vm/swappiness
+fi
 rec files.selinux-config - 'cat /etc/selinux/config'
 rec files.locale - 'cat /etc/default/locale 2>/dev/null || cat /etc/locale.conf'
-rec files.supported - 'grep "^en_[CU]" /usr/share/i18n/SUPPORTED'
+rec files.supported - 'cat /usr/share/i18n/SUPPORTED'
+rec files.locale-gen - 'cat /etc/locale.gen'
 rec locale.a locale 'locale -a'
+# Two locales more, one of them with a character set its name does not say.
+if have locale-gen; then
+  if [ -f /etc/locale.gen ]; then cp -p /etc/locale.gen "$W/locale.gen"; fi
+  printf 'de_DE ISO-8859-1\nen_CA.UTF-8 UTF-8\n' >>/etc/locale.gen
+  locale-gen >/dev/null 2>&1
+  rec files.locale-gen-made - 'cat /etc/locale.gen'
+  rec locale.a-made locale 'locale -a'
+  if [ -f "$W/locale.gen" ]; then cat "$W/locale.gen" >/etc/locale.gen; else rm -f /etc/locale.gen; fi
+  locale-gen >/dev/null 2>&1
+elif have dnf; then
+  g=; if ! rpm -q glibc-langpack-de >/dev/null 2>&1; then g=glibc-langpack-de; dnf -y -q install $g >/dev/null 2>&1; fi
+  rec locale.a-made locale 'locale -a'
+  if [ -n "$g" ]; then dnf -y -q remove $g >/dev/null 2>&1; fi
+fi
 rec files.localtime - 'readlink /etc/localtime'
+rec files.localtime-kind - 'ls -l /etc/localtime | cut -c1-10'
+rec files.timezone - 'cat /etc/timezone'
+if have timedatectl; then
+  for f in localtime timezone; do if [ -e /etc/$f ]; then cp -pP /etc/$f "$W/$f"; fi; done
+  timedatectl set-timezone America/Toronto 2>/dev/null
+  rec files.localtime-set - 'readlink /etc/localtime'
+  rec files.timezone-set - 'cat /etc/timezone'
+  for f in localtime timezone; do rm -f /etc/$f; if [ -e "$W/$f" ]; then cp -pP "$W/$f" /etc/$f; fi; done
+fi
+rec cron.daemon - 'readlink -f "$(command -v crond 2>/dev/null || command -v cron 2>/dev/null)"'
+rec cron.dir - 'ls -l /etc/cron.d | awk "{ print \$1, \$3, \$4, \$NF }"'
+for f in /etc/cron.d/*; do if [ -f "$f" ]; then rec "cron.job.${f##*/}" - "cat '$f'"; fi; done
+rec facts.marks - 'ls -d /run/.containerenv /.dockerenv /run/systemd/container /run/systemd/system /run/openrc 2>/dev/null; cat /run/systemd/container; tr "\0" "\n" </proc/1/environ | sed -n "s/^container=//p"'
+rec facts.meminfo - 'cat /proc/meminfo'
+rec facts.cpus - 'getconf _NPROCESSORS_ONLN'
+rec facts.links - 'for d in /sys/class/net/*; do echo "${d##*/} $(cat "$d/address")"; done'
+rec facts.if-inet6 - 'cat /proc/net/if_inet6'
+rec facts.route6 - 'cat /proc/net/ipv6_route'
+rec facts.df - 'awk "\$1 ~ /^\// { print \$2 }" /proc/mounts | while read -r d; do df -Pk "$d" | tail -n 1; done'
+# An SELinux boolean of the policy's own value, switched until the next boot, saved, and saved off.
+b=httpd_can_network_connect; LIM='timeout -k 2 180'
+if have getenforce; then
+  rec selinux.mode - 'getenforce'
+  rec selinux.booleans getsebool 'getsebool -a'
+  rec selinux.boolean-missing getsebool 'getsebool nosuchboolean'
+  saved() { rec "selinux.$1" getsebool "getsebool $b"; rec "selinux.saved-$1" - 'cat /var/lib/selinux/targeted/active/booleans.local'; }
+  saved as-installed
+  if [ "$(getenforce)" != Disabled ] && have setsebool; then
+    setsebool $b on 2>/dev/null; saved switched
+    setsebool -P $b on 2>/dev/null; saved kept
+    setsebool -P $b off 2>/dev/null; saved kept-off
+  fi
+fi
 if have dnf; then dnf -y -q install policycoreutils-python-utils selinux-policy-targeted >/dev/null 2>&1; fi
 rec files.selinux-installed - 'grep "^SELINUX" /etc/selinux/config'
 rec semanage.local semanage "semanage fcontext -a -t httpd_sys_content_t '/srv/fettleprobe(/.*)?'; semanage fcontext -l -C; semanage fcontext -d '/srv/fettleprobe(/.*)?'"
 section "sudo's and doas's refusals"
+LIM='timeout -k 2 20'
 if have su; then
   printf '%s:right-word\n' $U | chpasswd >/dev/null 2>&1
   as() { rec "$1" - "su -s /bin/sh $U -c \"$2\""; }
@@ -669,7 +748,10 @@ hn=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || uname 
   { ip -o addr show 2>/dev/null; ifconfig -a 2>/dev/null; cat /etc/resolv.conf; ip route show 2>/dev/null; route -n get default 2>/dev/null; } 2>/dev/null |
     tr -s ' \t/%' '\n\n\n\n' | grep -E '^([0-9]+\.){3}[0-9]+$|^[0-9a-f]*:[0-9a-f:]*:[0-9a-f:]*$' | grep -vE '^(127\.|0\.0\.0\.0|255\.|::1$)' | sort -u |
     awk '{ g = $0; gsub(/\./, "\\.", g); print "s/" g "/" (index($0, ":") ? "2001:db8::10" : "203.0.113.10") "/g" }'
+  # lo's own MAC is all zeros, and stays.
+  echo 's/00:00:00:00:00:00/zero-mac/g'
   echo 's/[0-9a-f][0-9a-f]\(:[0-9a-f][0-9a-f]\)\{5\}/02:00:00:00:00:01/g'
+  echo 's/zero-mac/00:00:00:00:00:00/g'
   echo 's/[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}/01234567-89ab-cdef-0123-456789abcdef/g'
   echo 's/[Oo][Vv][Hh][a-z]*/example/g'
   # /proc/net/route's destination and gateway are hexadecimal words. A zero one stays zero: it says
@@ -682,8 +764,16 @@ hn=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || uname 
     's/	Z	/	00000000	/' \
     's/	Z	/	00000000	/' \
     '}'
-  # The routes' names end here.
-  echo "s/fettle-probe\\.[A-Za-z0-9]*/fettle-probe.XXXXXX/g"; } >"$W/neutral"
+  # The addresses of /proc/net/if_inet6 and ipv6_route have no colons: a global one, a link's own, which
+  # holds its MAC, and the multicast one made of its last bytes. fe80:: alone stays, as a network's.
+  printf '%s\n' 's/[23][0-9a-f]\{31\}/20010db8000000000000000000000010/g' \
+    's/fe80\(0\{28\}\)/FE80\1/g' 's/fe80[0-9a-f]\{28\}/fe80000000000000000000fffe000001/g' 's/FE80/fe80/g' \
+    's/\(ff02[0-9a-f]\{20\}ff\)[0-9a-f]\{6\}/\1000001/g' \
+    's/enx[0-9a-f]\{12\}/enx020000000001/g' \
+    's/\(UUID="\{0,1\}\)[0-9A-F]\{4\}-[0-9A-F]\{4\}/\1ABCD-1234/g' \
+    's/\(by-uuid\/\)[0-9A-F]\{4\}-[0-9A-F]\{4\}/\1ABCD-1234/g' \
+    '/machine-id/s/[0-9a-f]\{32\}/0123456789abcdef0123456789abcdef/g'
+  # The neutral names end here.
   echo "s/fettle-probe\\.[A-Za-z0-9]*/fettle-probe.XXXXXX/g"; } >"$W/neutral"
 (
   if [ -r /etc/os-release ]; then n=$(. /etc/os-release; echo "$PRETTY_NAME"); else n=$(uname -sr); fi
