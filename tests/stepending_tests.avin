@@ -1,0 +1,214 @@
+module tests
+
+import avin.fs
+import avin.time
+
+import dev.avinlang.fettle.engine.{
+  LostEnded, LostNotBegun, LostOver, LostStep, LostUnknown, Running, earlierScript, earlierText,
+  endStepScript, forgetStepScript, goesOnPastItsTime, leftoverLines, readLost, resultScript,
+  runningFunction, stepScript
+}
+
+import dev.avinlang.fettle.transport.{ExitCode}
+
+// How a step runs and ends on a host (decisions 426 to 428), its scripts run here under `/bin/sh`. This
+// machine has no cgroups and need not show a process's environment, so a step's processes are found by
+// who started them; the container tests cover the rest.
+
+// How many processes run `sleep <seconds>`, `seconds` being the test's own.
+private sleeping(seconds: string) -> int =
+  shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
+
+// `script` left running by itself, for a second at first.
+private leftRunning(script: string) -> unit =
+  _ = shOut(s"( exec sh -c ${sq(script)} ) </dev/null >/dev/null 2>&1 &\nsleep 1")
+
+private asked(file: string, id: string) -> LostStep = readLost(local(resultScript(file, id)))
+
+private said(l: LostStep) -> string = l match
+  LostEnded(r) -> s"${r.endingText}: ${r.out.trim} / ${r.err.trim}"
+  LostOver -> "over"
+  LostNotBegun -> "not begun"
+  LostUnknown -> "unknown"
+
+@test("a step has its input, output, exit code and scratch files as without fettle's wait for it")
+stepAsBefore()
+  val dir = scratchDir("step-plain")
+  val f = sq(s"$dir/step")
+  val r = local(s"echo word | sh -c ${sq(stepScript(Running(f, "a", input = 5), "set -e\nread x\necho got $x\necho bad >&2\nfalse\necho never"))}")
+  assertEq((r.ending, r.out, r.err), (ExitCode(1), "got word\n", "bad\n"))
+  val e = local(stepScript(Running(f, "b"), "trap 'echo bye' EXIT\nexit 7"))
+  assertEq((e.ending, e.out), (ExitCode(7), "bye\n"))
+  // The next step and `forgetStepScript` leave nothing of it but its name.
+  assertEq(textAt(s"$dir/step.code"), "7 b\n\n")
+  _ = shOut(forgetStepScript(f))
+  assertEq(entriesOf(dir), "step.id\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a step past its time is ended by the host itself, with what it started, and does nothing more")
+endedByTheHost()
+  val dir = scratchDir("step-over")
+  val f = sq(s"$dir/step")
+  val body = s"sleep 4411 &\nsh -c 'trap \"\" TERM; sleep 4411; sleep 4411; :' &\nsleep 4411\ntouch ${sq(dir)}/mark"
+  val r = local(stepScript(Running(f, "a", left = Some(1)), body))
+  assertEq(r.ending, ExitCode(124))
+  assertEq((sleeping("4411"), textAt(s"$dir/mark")), (0, "(missing)"))
+  assertEq(said(asked(f, "a")), "over")
+  assertEq(shOut(endStepScript(f)), "ended\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a step given up is ended when asked, and one that ended by itself is not said to have been")
+endedWhenAsked()
+  val dir = scratchDir("step-asked")
+  val f = sq(s"$dir/step")
+  leftRunning(stepScript(Running(f, "a", left = Some(600)), s"sleep 4412\ntouch ${sq(dir)}/mark"))
+  assertEq(sleeping("4412"), 1)
+  assertEq(shOut(endStepScript(f)), "ended\n")
+  assertEq((sleeping("4412"), textAt(s"$dir/mark")), (0, "(missing)"))
+  _ = local(stepScript(Running(f, "b"), "exit 3"))
+  assertEq(shOut(endStepScript(f)), "")
+  assertEq(shOut(endStepScript(sq(s"$dir/none"))), "")
+  _ = fs.removeDirAll(dir)
+
+@test("a package manager's step goes on past its time, and is ended once an apply has waited for it")
+packageGoesOn()
+  assertEq(
+    ["package", "upgrade", "command", "file"].map(k -> goesOnPastItsTime(k)),
+    [true, true, false, false],
+  )
+  val dir = scratchDir("step-keep")
+  val f = sq(s"$dir/step")
+  leftRunning(stepScript(Running(f, "a", left = Some(1), keep = true), "sleep 4413"))
+  _ = shOut("sleep 2")
+  assertEq(sleeping("4413"), 1)
+  assertEq(
+    shOut("n=2\nmine=1\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
+    "busy\non\n",
+  )
+  assertEq((sleeping("4413"), said(asked(f, "a"))), (0, "over"))
+  _ = fs.removeDirAll(dir)
+
+@test("a step cut off from its connection goes on, and its exit code and output are read after it")
+readAfterwards()
+  val dir = scratchDir("step-cut")
+  val f = sq(s"$dir/step")
+  // What reads its output goes away after the first bytes, as sshd's end of a lost connection does.
+  val body = "echo first\nsleep 1\ni=0\nwhile [ $i -lt 3000 ]; do echo line $i; i=$((i + 1)); done\necho bad >&2\nexit 7"
+  _ = shOut(s"sh -c ${sq(stepScript(Running(f, "a"), body))} 2>/dev/null | head -c 3 >/dev/null")
+  asked(f, "a") match
+    LostEnded(r) ->
+      assertEq((r.ending, r.out.lines.length, r.err), (ExitCode(7), 3001, "bad\n"))
+    x -> fail(said(x))
+  // Another step's end is not taken for this one's: the host never ran it.
+  assertEq(said(asked(f, "b")), "not begun")
+  // Without a word of any step nobody knows, nor where what waited for it was killed.
+  assertEq(said(asked(sq(s"$dir/none"), "a")), "unknown")
+  _ = local(stepScript(Running(f, "c"), "kill -9 $fettle_m"))
+  assertEq(said(asked(f, "c")), "unknown")
+  _ = fs.removeDirAll(dir)
+
+// The cgroup a step is given on a host whose /proc/self/cgroup holds `lines` and whose /sys/fs/cgroup has the
+// directories `dirs`, and is one tree (v2) where `unified`; `-` for none.
+private groupOn(lines: Vector[string], dirs: Vector[string], unified: bool) -> string
+  val dir = scratchDir("step-cgroup")
+  for d in dirs
+    _ = fs.createDirAll(s"$dir/sys/$d")
+  if unified then _ = fs.writeText(s"$dir/sys/cgroup.procs", "")
+  _ = fs.writeText(s"$dir/self", lines.map(l -> l + "\n").mkString(""))
+  val script = stepScript(Running(sq(s"$dir/step"), "a"), "echo \"${fettle_g:--}\"")
+  val out = shOut(script.replace(
+    "/proc/self/cgroup",
+    s"$dir/self",
+  ).replace("/sys/fs/cgroup", s"$dir/sys")).trim
+  _ = fs.removeDirAll(dir)
+  out.replace(s"$dir/sys", "").replace("fettle-", "").split('/').filter(w ->
+    w.toIntOption.isEmpty).mkString("/")
+
+@test("a step's cgroup is found on v2 and on v1, whichever release boots it and whatever the numbers")
+whichCgroup()
+  val session = "/user.slice/user-1000.slice/session-3.scope"
+  val v1 = (own: int) -> Vector.tabulate(13, k ->
+    if k + 1 == own then s"$own:name=systemd:$session"
+    else s"${k + 1}:${["memory", "pids", "devices", "freezer", "cpu,cpuacct"](k rem 5)}:/user.slice")
+  val tree: Vector[string] = [
+    s"systemd$session",
+    "memory/user.slice",
+    "pids/user.slice",
+    "devices/user.slice",
+  ]
+  // As EL8 and CloudLinux 9 boot, systemd's line numbered 1; and with another number.
+  for own in [1, 7, 12]
+    assertEq((own, groupOn(v1(own), tree, false)), (own, s"/systemd$session"))
+  // v2 beside v1, for systemd alone: the one tree is not at the top.
+  assertEq(
+    groupOn(v1(1) ++ [s"0::$session"], tree ++ [s"unified$session"], false),
+    s"/systemd$session",
+  )
+  assertEq(groupOn([s"0::$session"], [session.stripPrefix("/")], true), session)
+  // None: v1 without systemd's hierarchy, a cgroup outside the container's own tree, and no such directory.
+  assertEq(groupOn(["4:memory:/", "2:pids:/"], ["memory", "pids"], false), "-")
+  assertEq(groupOn(["0::/../other"], ["other"], true), "-")
+  assertEq(groupOn(["0::/not/shown"], [], true), "-")
+
+@test("where what waits for a step is killed with it, nothing holds the connection open until its time is up")
+killedLetsGo()
+  val dir = scratchDir("step-killed")
+  val f = sq(s"$dir/step")
+  val script = stepScript(Running(f, "a", left = Some(40)), "echo out\nkill -9 $fettle_m\nexit 1")
+  val began = time.monotonic()
+  assertEq(shOut(s"sh -c ${sq(script)} | cat"), "out\n")
+  assert((time.monotonic() - began).toSeconds < 30, "its output stayed open")
+  _ = fs.removeDirAll(dir)
+
+@test("the output of a step that handles a secret is in no file, and its exit code is still known")
+secretNotKept()
+  val dir = scratchDir("step-secret")
+  val f = sq(s"$dir/step")
+  val r = local(stepScript(
+    Running(f, "a", withheld = true, shown = "set it"),
+    "echo hunter2; echo hunter2 >&2; exit 4",
+  ))
+  assertEq((r.ending, r.out, r.err), (ExitCode(4), "hunter2\n", "hunter2\n"))
+  assertEq(shOut(s"grep -rl hunter2 ${sq(dir)}"), "")
+  assertEq(said(asked(f, "a")), "exited with status 4:  / ")
+  _ = fs.removeDirAll(dir)
+
+@test("a daemon a step leaves behind goes on once the step has ended, and is not waited for")
+daemonStays()
+  val dir = scratchDir("step-daemon")
+  val f = sq(s"$dir/step")
+  val r = local(stepScript(
+    Running(f, "a", left = Some(3)),
+    "sleep 4414 </dev/null >/dev/null 2>&1 &\nexit 0",
+  ))
+  assertEq(r.ending, ExitCode(0))
+  assertEq(shOut(s"$runningFunction\nfettle_running $f && echo yes"), "")
+  assertEq(shOut("n=0\n" + leftoverLines(f, "echo busy", "echo held; exit 4")), "")
+  // Nor does its time, once the step is over, end it.
+  _ = shOut("sleep 4")
+  assertEq(sleeping("4414"), 1)
+  _ = shOut("pkill -f '^sleep 4414$'")
+  _ = fs.removeDirAll(dir)
+
+@test("a later apply is told how a step that was cut off ended, once, and nothing of one fettle heard the end of")
+toldLater()
+  val dir = scratchDir("step-later")
+  val f = sq(s"$dir/step")
+  _ = local(stepScript(Running(f, "a", shown = "deploy 'x'"), "echo no room >&2; exit 7"))
+  assertEq(
+    earlierText(shOut(earlierScript(f))),
+    Some("an earlier apply was cut off while it ran `deploy 'x'`; it went on, and exited with status 7\n    no room"),
+  )
+  assertEq(earlierText(shOut(earlierScript(f))), None)
+  // A write of fettle's own record names no step.
+  _ = local(stepScript(Running(f, "b"), "exit 7"))
+  assertEq(earlierText(shOut(earlierScript(f))), None)
+  assertEq(
+    earlierText("0\nx\n"),
+    Some("an earlier apply was cut off while it ran `x`; it went on to its end, and ended well"),
+  )
+  assertEq(
+    earlierText("over\nx\n"),
+    Some("an earlier apply was cut off while it ran `x`; it was ended at its timeout"),
+  )
+  _ = fs.removeDirAll(dir)

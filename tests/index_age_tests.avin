@@ -1,0 +1,306 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Apk, Apt, Applied, Create, Dnf, Engine, Failed, Failure, Manager, PackageProvider, Pacman, Pkg,
+  UpgradeProvider, Zypper, apkIndexAge, aptIndexAge, fileGone, pacmanIndexAge, readProbed,
+  refreshStep, zypperIndexAge
+}
+
+import dev.avinlang.fettle.graph.{Graph, IntV, StrV}
+import dev.avinlang.fettle.report.{retryLine, showApplied}
+import dev.avinlang.fettle.transport.{LocalTransport}
+
+// How old a package index is taken to be, and what is done when it lists a file the archive no longer
+// has (decisions 436 and 437).
+
+// The `index-age=` that `lines` print, run by the local shell; -1 for none.
+private ageOf(lines: string) -> long
+  val out = LocalTransport().run(lines, Array.empty[byte]()) match
+    Ok(o) -> o.out
+    Err(e) -> fail(s"the probe did not run: $e")
+  readProbed(out).get("index-age").flatMap(a -> a.toLongOption).getOrElse(-1)
+
+private isFresh(age: long) -> bool = 0 <= age <= 60
+
+// Sets the modification time of `f` to `stamp`, as `touch -t` takes it.
+private setTime(f: string, stamp: string)
+  _ = shOut(s"touch -t $stamp ${sq(f)}")
+
+private val longAgo: string = "200001010000"
+
+@test("apt's index is as old as the last update that succeeded: touching its directories does not renew it")
+aptAge()
+  val dir = stubHost("age-apt")
+  val root = s"$dir/root"
+  val stamp = s"$root/var/lib/apt/periodic/update-success-stamp"
+  assertEq(ageOf(aptIndexAge(root)), -1)
+  // A list without a stamp: of unknown age, however new its files are.
+  put(dir, "root/var/lib/apt/lists/deb_Packages.lz4", "")
+  _ = fs.createDirAll(s"$root/var/lib/apt/lists/partial")
+  assertEq(ageOf(aptIndexAge(root)), -1)
+  put(dir, "root/var/lib/apt/periodic/update-success-stamp", "")
+  assert(isFresh(ageOf(aptIndexAge(root))))
+  // An old stamp beside directories and files that something touched today, as on a new cloud image.
+  setTime(stamp, longAgo)
+  _ = shOut(s"touch ${sq(root)}/var/lib/apt/lists ${sq(root)}/var/lib/apt/lists/partial ${sq(root)}/var/lib/apt/lists/deb_Packages.lz4")
+  assert(ageOf(aptIndexAge(root)) > 3600)
+  // A stamp the host's clock has not reached says nothing.
+  setTime(stamp, "203701010000")
+  assertEq(ageOf(aptIndexAge(root)), -1)
+  // `apt-get distclean` leaves the signed `InRelease` files, `rm -rf lists/*` nothing.
+  put(dir, "root/var/lib/apt/periodic/update-success-stamp", "")
+  _ = shOut(s"touch ${sq(stamp)}")
+  _ = fs.remove(s"$root/var/lib/apt/lists/deb_Packages.lz4")
+  put(dir, "root/var/lib/apt/lists/deb_InRelease", "")
+  assertEq(ageOf(aptIndexAge(root)), -1)
+  _ = fs.removeDirAll(dir)
+
+@test("apk's index is as old as the newest it fetched, in either of its caches")
+apkAge()
+  val dir = stubHost("age-apk")
+  val root = s"$dir/root"
+  assertEq(ageOf(apkIndexAge(root)), -1)
+  put(dir, "root/etc/apk/cache/APKINDEX.1.tar.gz", "")
+  assert(isFresh(ageOf(apkIndexAge(root))))
+  setTime(s"$root/etc/apk/cache/APKINDEX.1.tar.gz", longAgo)
+  _ = fs.createDirAll(s"$root/var/cache/apk")
+  assert(ageOf(apkIndexAge(root)) > 3600)
+  // The index of a repository no longer in use stays behind, old.
+  put(dir, "root/var/cache/apk/APKINDEX.2.tar.gz", "")
+  assert(isFresh(ageOf(apkIndexAge(root))))
+  _ = fs.removeDirAll(dir)
+
+@test("zypper's and pacman's indexes are as old as their stamps, whatever touched their directories")
+otherAges()
+  val dir = stubHost("age-other")
+  val root = s"$dir/root"
+  _ = fs.writeText(s"$dir/bin/pacman-conf", "#!/bin/sh\necho core\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/pacman-conf")
+  val withStubs = s"PATH=${sq(dir)}/bin:$$PATH\n"
+  _ = fs.createDirAll(s"$root/var/cache/zypp/raw")
+  put(dir, "root/var/cache/zypp/solv/@System/cookie", "")
+  put(dir, "root/var/cache/zypp/fettle-refreshed", "")
+  assertEq(ageOf(zypperIndexAge(root)), -1)
+  put(dir, "root/var/cache/zypp/solv/oss/cookie", "")
+  assert(isFresh(ageOf(zypperIndexAge(root))))
+  setTime(s"$root/var/cache/zypp/fettle-refreshed", longAgo)
+  assert(ageOf(zypperIndexAge(root)) > 3600)
+  put(dir, "root/var/cache/pacman/fettle-refreshed", "")
+  assertEq(ageOf(withStubs + pacmanIndexAge(root)), -1)
+  put(dir, "root/var/lib/pacman/sync/core.db", "")
+  assert(isFresh(ageOf(withStubs + pacmanIndexAge(root))))
+  setTime(s"$root/var/cache/pacman/fettle-refreshed", longAgo)
+  assert(ageOf(withStubs + pacmanIndexAge(root)) > 3600)
+  _ = fs.removeDirAll(dir)
+
+// `g` applied on the stub host `dir`, what is said of each try made again going into `heard`.
+private applied(dir: string, g: Graph, fixture: string, heard: Buffer[string]) -> Applied
+  val e = Engine(
+    StubTransport(dir),
+    testContext(),
+    pendingIn(dir),
+    stubProviders(dir),
+    onRetry = r -> heard += retryLine("web1", r),
+    clock = FakeClock(),
+  )
+  e.apply(stubPlan(e, g, fixture))
+
+private failureOf(a: Applied, i: int) -> Failure = a.outcomes(i) match
+  Failed(f) -> f
+  o -> fail(s"it did not fail: $o")
+
+private val goneNginx: string = "E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/main/n/nginx/nginx_1.28.3_amd64.deb  404  Not Found [IP: 203.0.113.10 80]\nE: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?"
+
+private val aptInstall: string =
+  s"apt-get install -y $lock300 --no-install-recommends -o Dpkg::Options::=--force-confold"
+
+// A Debian host whose fresh-looking index lists nginx 1.28.3, of which the archive has no file.
+private outdatedHost(name: string) -> string
+  val dir = stubHost(name)
+  freshApt(dir)
+  put(dir, "repo/nginx", "1.28.3")
+  put(dir, "gone/nginx", s"1.28.3\n$goneNginx")
+  put(dir, "next/nginx", "1.28.4")
+  dir
+
+@test("a file the archive no longer has: the index is refreshed once, the install made again, the version told")
+goneThenRefreshed()
+  val dir = outdatedHost("gone-apt")
+  val heard = Buffer[string]()
+  val a = applied(dir, graphOf([pkg("nginx", 1)]), "debian12", heard)
+  if outcomesOf(a) != "changed" then fail(showApplied([a], 0))
+  assertEq(
+    heard.mkString(""),
+    "web1  retry   package nginx: the host's package index lists a file the archive no longer has; refreshing the index; again now\n",
+  )
+  assertEq(logOf(dir), s"$aptInstall nginx\napt-get update $lock300\n$aptInstall nginx\n")
+  assertEq(textAt(s"$dir/dpkg/nginx"), "installed 1.28.4\n")
+  val told = showApplied([a], 0)
+  if not told.contains("note: web1 package nginx: installed 1.28.4, not the 1.28.3 of the plan: the package index was refreshed first\n")
+    fail(told)
+  _ = fs.removeDirAll(dir)
+
+@test("`retries` does not stand in the way of the refresh")
+goneWithRetries()
+  val dir = outdatedHost("gone-retries")
+  val a =
+    applied(dir, graphOf([pkg("nginx", 1, [("retries", IntV(2))])]), "debian12", Buffer[string]())
+  if outcomesOf(a) != "changed" then fail(showApplied([a], 0))
+  assertEq(logOf(dir), s"$aptInstall nginx\napt-get update $lock300\n$aptInstall nginx\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a file the archive still lacks after the refresh fails, with no second refresh")
+goneForGood()
+  val dir = outdatedHost("gone-still")
+  _ = fs.remove(s"$dir/next/nginx")
+  val a = applied(dir, graphOf([pkg("nginx", 1)]), "debian12", Buffer[string]())
+  val f = failureOf(a, 0)
+  assertEq(
+    f.reason,
+    "the archive lacks a file the host's package index lists, and refreshing the index did not help (tried 2 times)",
+  )
+  assertEq(f.stderr, goneNginx.lines.toVector)
+  assertEq(logOf(dir), s"$aptInstall nginx\napt-get update $lock300\n$aptInstall nginx\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a pinned version that is gone fails saying the repositories do not hold it")
+gonePinned()
+  val dir = outdatedHost("gone-pinned")
+  val a = applied(
+    dir,
+    graphOf([pkg("nginx", 1, [("version", StrV("1.28.3"))])]),
+    "debian12",
+    Buffer[string](),
+  )
+  assertEq(
+    failureOf(a, 0).reason,
+    "there is no version `1.28.3` of package `nginx` in the host's repositories",
+  )
+  assertEq(logOf(dir), s"$aptInstall nginx=1.28.3\napt-get update $lock300\n")
+  _ = fs.removeDirAll(dir)
+
+@test("with the network down nothing is refreshed: the install alone is tried again")
+networkDown()
+  val dir = outdatedHost("gone-net")
+  put(
+    dir,
+    "gone/nginx",
+    "1.28.3\nE: Failed to fetch http://deb.debian.org/nginx_1.28.3_amd64.deb  Could not connect to deb.debian.org:80 (203.0.113.10), connection timed out",
+  )
+  val a = applied(dir, graphOf([pkg("nginx", 1)]), "debian12", Buffer[string]())
+  assertEq(outcomesOf(a), "failed")
+  assertEq(logOf(dir).contains("update"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("an update that reached no server leaves the index old; one that did is not repeated within the hour")
+offlineUpdate()
+  val dir = stubHost("age-offline")
+  freshApt(dir)
+  setTime(s"$dir/root/var/lib/apt/periodic/update-success-stamp", longAgo)
+  put(dir, "dpkg/curl", "installed 1.0")
+  put(dir, "repo/curl", "1.0")
+  put(dir, "offline", "")
+  val g = graphOf([pkg("curl", 1, [("version", StrV("latest"))])])
+  _ = applied(dir, g, "debian12", Buffer[string]())
+  assert(logOf(dir).contains(s"apt-get update $lock300\n"))
+  assertEq(stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12").hasWork, true)
+  _ = fs.remove(s"$dir/offline")
+  _ = applied(dir, g, "debian12", Buffer[string]())
+  assertEq(stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12").hasWork, false)
+  _ = fs.removeDirAll(dir)
+
+@test("an upgrade and dnf's and apk's packages are applied again after a refresh")
+goneElsewhere()
+  val dir = stubHost("gone-dnf")
+  put(dir, "repo/tree", "1.8.0-10.el9")
+  put(
+    dir,
+    "gone/tree",
+    "1.8.0-10.el9\n[MIRROR] tree-1.8.0-10.el9.x86_64.rpm: Status code: 404 for http://127.0.0.1/tree-1.8.0-10.el9.x86_64.rpm (IP: 127.0.0.1)",
+  )
+  put(dir, "next/tree", "1.8.0-11.el9")
+  val a = applied(dir, graphOf([pkg("tree", 1)]), "rocky93", Buffer[string]())
+  if outcomesOf(a) != "changed" then fail(showApplied([a], 0))
+  assertEq(logOf(dir), "dnf install -y tree\ndnf clean expire-cache\ndnf install -y tree\n")
+  _ = fs.removeDirAll(dir)
+  val alp = stubHost("gone-apk")
+  put(alp, "root/var/cache/apk/APKINDEX.0.tar.gz", "")
+  put(alp, "repo/tree", "2.1.1-r0")
+  put(
+    alp,
+    "gone/tree",
+    "2.1.1-r0\nERROR: tree-2.1.1-r0: package mentioned in index not found (try 'apk update')",
+  )
+  put(alp, "next/tree", "2.2.1-r0")
+  val b = applied(alp, graphOf([pkg("tree", 1)]), "alpine320", Buffer[string]())
+  if outcomesOf(b) != "changed" then fail(showApplied([b], 0))
+  assertEq(
+    logOf(alp),
+    "apk add --wait 300 tree\napk update --wait 300\napk add --wait 300 tree\n",
+  )
+  _ = fs.removeDirAll(alp)
+
+@test("what each manager says of a file that is gone, and what it says of something else")
+goneWords()
+  val gone: Vector[(Manager, string)] = [
+    (Apt, goneNginx),
+    (
+      Apt,
+      "E: Failed to fetch http://127.0.0.1:8099/./a_1.0_all.deb  404  No such object [IP: 127.0.0.1 8099]",
+    ),
+    (
+      Apt,
+      "E: Failed to fetch file:/srv/a_1.0_all.deb  File not found - /srv/a_1.0_all.deb (2: No such file or directory)",
+    ),
+    (Dnf, ">>> Status code: 404 for http://127.0.0.1/tree-2.2.1-4.fc44.aarch64.rpm (IP: 127.0.0.1)"),
+    (Apk, "ERROR: tree-2.1.1-r0: package mentioned in index not found (try 'apk update')"),
+    (
+      Pacman,
+      "error: failed retrieving file 'nginx-1.30.9-1-x86_64.pkg.tar.zst' from mirror.example.com : The requested URL returned error: 404",
+    ),
+    (Pkg, "pkg: http://pkg.example.com/All/nginx-1.26.2.pkg: Not Found"),
+  ]
+  for (m, text) in gone
+    assertEq((text, fileGone(m, text)), (text, true))
+  val other: Vector[(Manager, string)] = [
+    (
+      Apt,
+      "E: Failed to fetch http://deb.debian.org/a_1.0_amd64.deb  Could not connect to deb.debian.org:80",
+    ),
+    (Apt, "E: Failed to fetch http://deb.debian.org/a_1.404_amd64.deb  403  Forbidden"),
+    (Apt, "E: Failed to fetch http://deb.debian.org/dists/x/InRelease  404  Not Found"),
+    (Apt, "E: Unable to locate package nginx"),
+    (Dnf, "Status code: 404 for http://127.0.0.1/repodata/repomd.xml (IP: 127.0.0.1)"),
+    (Apk, "ERROR: file-5.46-r2: could not connect to server (check repositories file)"),
+    (Zypper, "'tree' not found in package names. Trying capabilities."),
+  ]
+  for (m, text) in other
+    assertEq((text, fileGone(m, text)), (text, false))
+
+@test("pacman: a `package` never refreshes the index; an `upgrade \"full\"` refreshes and upgrades in one command")
+goneOnPacman()
+  val said = "error: failed retrieving file 'nginx-1-1-x86_64.pkg.tar.zst' from mirror.example.com : The requested URL returned error: 404"
+  val g = graphOf([pkg("nginx", 1), node("upgrade", "full", 2)])
+  val ctx = contextOn("debian12", g)
+  ctx.facts = ctx.facts.map(f -> f with {distro = "Arch", version = ""})
+  PackageProvider().outdated(g.nodes(0), said, ctx) match
+    Some(Err(why)) -> assert(why.contains("only an `upgrade \"full\"` refreshes it"))
+    _ -> fail("a package refreshed pacman's index")
+  UpgradeProvider().outdated(g.nodes(1), said, ctx) match
+    Some(Ok(s)) -> assertEq(s.shown, "pacman -Syu --noconfirm")
+    _ -> fail("the upgrade is not made again")
+  assertEq(
+    PackageProvider().outdated(g.nodes(0), "error: target not found: nginx", ctx).isDefined,
+    false,
+  )
+
+@test("apt's refresh has apt itself touch the stamp, once a repository has answered")
+refreshText()
+  val s = refreshStep(Apt, 300, "")
+  assertEq(s.shown, aptUpdate)
+  assertEq(
+    s.script,
+    s"set -e\n$aptUpdate -o 'APT::Update::Post-Invoke-Success::={ mkdir -p /var/lib/apt/periodic && touch /var/lib/apt/periodic/update-success-stamp || true; } 2>/dev/null'\n",
+  )

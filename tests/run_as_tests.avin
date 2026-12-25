@@ -9,7 +9,10 @@ import dev.avinlang.fettle.engine.{
   resourceGuards, withRunAs
 }
 
-import dev.avinlang.fettle.graph.{BoolV, Graph, IntV, ListV, Node, PathV, StrV, Value}
+import dev.avinlang.fettle.graph.{
+  BoolV, CommandV, Graph, IntV, ListV, Node, PathV, SecretV, StrV, Value
+}
+
 import dev.avinlang.fettle.shell.{Fed, Output, Shell}
 import dev.avinlang.fettle.transport.{Ran}
 
@@ -226,6 +229,25 @@ commandSettingMissing()
     val r = StubTransport(dir).run(step.script, step.input).ok.get
     assertEq(r.endingText, "exited with status 126")
     assertEq(notRunWhy(126, r.err), Some(why))
+  _ = fs.removeDirAll(dir)
+
+@test("a step with a secret, lost as it ended with 126, may have run nothing, whatever `okStatus` lists")
+lostSecretNotRun()
+  val dir = pollHost("lost-not-run")
+  val c = CommandV("exit 126; : gone-mark", [], Some(SecretV("literal", [StrV("s3cret")])), true)
+  val g = graphOf([
+    command(
+      "c",
+      [("run", c), ("always", BoolV(true)), ("okStatus", ListV([IntV(0), IntV(126)]))],
+    ),
+  ])
+  val lost =
+    lossyApply(dir, g, Lossy(dir, "gone-mark", true), FakeClock(), Buffer[string]())
+  lost.outcomes(0) match
+    Failed(f) -> assert(f.reason.endsWith("was not kept to tell whether it ran"), f.reason)
+    _ -> fail(s"it did not fail: ${outcomesOf(lost)}")
+  // Not lost, the output is there to say that it ran.
+  assertEq(outcomesOf(applyWith(engineIn(dir), g)), "changed")
   _ = fs.removeDirAll(dir)
 
 // What `su` gives on Debian for a user that is not there, through the shell function.
