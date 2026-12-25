@@ -24,8 +24,8 @@ import dev.avinlang.fettle.shell.{Command, Fed, Output, Program, Shell, feedLine
 // neither its standard output nor its standard error.
 //
 // A download's probe is the file's (the same as `file`'s) and which of `curl` and `wget` the host
-// has. It is fetched into a temporary file beside its place, its SHA-256 checked, its owner, group
-// and mode set, and only then moved over the target, so a hash that does not match leaves the
+// has (or FreeBSD's `fetch`, `bsdfetch.avin`). It is fetched into a temporary file beside its place,
+// its SHA-256 checked, its owner, group and mode set, and only then moved over the target, so a hash that does not match leaves the
 // target as it was. The hash is its `sha256`, or the one its `sha256From` checksum file lists for
 // it (`checksums.avin`).
 
@@ -539,10 +539,17 @@ class CommandProvider(): Provider
 
 // --- download --------------------------------------------------------------------------------------
 
-// The probe printing `fetcher=curl`, `fetcher=wget` or `fetcher=none`: which the host fetches with.
-private val fetcherProbe: string =
+// The probe printing `fetcher=curl`, `fetcher=wget` or `fetcher=none`: which the host fetches with. A
+// FreeBSD host with neither has `fetcher=fetch` when its base system's `fetch` is there.
+private fetcherProbe(ctx: Context) -> string
+  val base =
+    if onFreeBsd(ctx)
+      "elif command -v fetch >/dev/null 2>&1; then echo fetcher=fetch\n"
+    else
+      ""
   "if command -v curl >/dev/null 2>&1; then echo fetcher=curl\n"
     + "elif command -v wget >/dev/null 2>&1; then echo fetcher=wget\n"
+    + base
     + "else echo fetcher=none; fi"
 
 // The `url` of a download, checked: `https://`, `http://`, `ftp://` or `file://`, on one line.
@@ -581,12 +588,19 @@ private wantedHash(node: Node, ctx: Context) -> Result[(string, Option[string]),
     val name = checksumFileName(urlOf(node)?)?
     Ok((hashFromSums(ctx.checksumFile(from)?, name, from)?, Some(from)))
 
-// Whether the host can fetch: the probe found `curl` or `wget`.
-private fetchable(fetcher: string) -> Result[string, string] =
-  if fetcher == "curl" or fetcher == "wget"
-    Ok(fetcher)
-  else
-    Err("the host has neither `curl` nor `wget` to fetch with")
+// Whether the host can fetch `url`: the probe found `curl` or `wget`, or FreeBSD's `fetch` and it takes
+// the URL.
+private fetchable(
+    fetcher: string,
+    url: string,
+    ctx: Context,
+) -> Result[string, string] = fetcher match
+  "curl" | "wget" -> Ok(fetcher)
+  "fetch" -> fetchRefusal(url) match
+    Some(reason) -> Err(onlyFetch(reason))
+    None -> Ok(fetcher)
+  _ if onFreeBsd(ctx) -> Err("the host has none of `curl`, `wget` and `fetch` to fetch with")
+  _ -> Err("the host has neither `curl` nor `wget` to fetch with")
 
 // The first twelve digits of a SHA-256, as the plan shows it.
 private shortHash(h: string) -> string = if h.byteLength > 12 then h.slice(0, 12) else h
@@ -595,7 +609,7 @@ class DownloadProvider(): Provider
   override steady(node: Node) -> bool = true
 
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string] =
-    Ok([pathProbe(node.id.title, None)?, Shell(fetcherProbe)])
+    Ok([pathProbe(node.id.title, None)?, Shell(fetcherProbe(ctx))])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val url = urlOf(node)?
@@ -606,13 +620,13 @@ class DownloadProvider(): Provider
     val p = Probed(probed.entries ++ [("fetcher", fetcher)], None)
     f.kind match
       "absent" ->
-        _ = fetchable(fetcher)?
+        _ = fetchable(fetcher, url, ctx)?
         val source = from match
           Some(f) -> s"from $url (sha256 ${shortHash(sha)} from $f)"
           None -> s"from $url"
         Ok(Delta(Create, ([source] ++ declaredAttributes(node)).mkString(", "), [], None, p))
       "link" ->
-        _ = fetchable(fetcher)?
+        _ = fetchable(fetcher, url, ctx)?
         Ok(Delta(
           Modify,
           "replace the symlink with a download",
@@ -624,7 +638,7 @@ class DownloadProvider(): Provider
         val changes = Buffer[FieldChange]()
         val words = Buffer[string]()
         if f.sha256 != sha
-          _ = fetchable(fetcher)?
+          _ = fetchable(fetcher, url, ctx)?
           changes += FieldChange("sha256", f.sha256, sha)
           words += s"fetch $url (sha256 ${shortHash(f.sha256)} -> ${shortHash(sha)})"
         val attrs = attributeChanges(node, f)
