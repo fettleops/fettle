@@ -92,6 +92,11 @@ made, so `reboot` inside it cuts the connection and brings it back with its file
 virtual machine's, goes on running: a machine's new boot id, and a kernel changed by an upgrade, are
 out of reach here.
 
+The tests of packages from files (`tests/package_file_integration_tests.avin`) build their packages
+inside such a container, with the scripts in `package-files/`: `make-deb.sh` and `make-rpm.sh` make and
+sign them, and `serve.sh` serves them there over HTTP. They install the build tools and the packages'
+dependencies from the distribution's repositories, so they need the network.
+
 ## How tests use them
 
 The keypair, the known_hosts file and the generated config live in the state directory, which
@@ -122,7 +127,8 @@ committed.
 
 fettle's own SSH tests (`tests/ssh_integration_tests.avin`, and `tests/dnf_integration_tests.avin` for
 the dnf targets, `tests/more_packagers_integration_tests.avin` for leap16 and arch, `tests/apps_integration_tests.avin` for what pip and npm install,
-`tests/pkg_extras_integration_tests.avin` for debconf, held packages and `host.hasPackage`; every
+`tests/pkg_extras_integration_tests.avin` for debconf, held packages and `host.hasPackage`, `tests/package_file_integration_tests.avin` for packages
+from files; every
 test named `ssh target: …`) read
 the state directory's `ssh_config`, finding it as `targets.zsh` does. Without it, or with a target that does not answer, each says it is skipped and
 passes. To run them for real, from the repository root:

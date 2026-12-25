@@ -571,7 +571,7 @@ private wantedHash(node: Node, ctx: Context) -> Result[(string, Option[string]),
   text(node, "sha256"),
   text(node, "sha256From"),
 ) match
-  (Some(_), Some(_)) -> Err(sha256BothError)
+  (Some(_), Some(_)) -> Err(sha256BothError("download"))
   (None, None) -> Err(sha256NeitherError)
   (Some(_), None) -> Ok((sha256Of(node)?, None))
   (None, Some(from)) ->
@@ -648,8 +648,7 @@ class DownloadProvider(): Provider
     val (sha, _) = wantedHash(node, ctx)?
     val get = fetchLine(delta.current.value("fetcher"), url)
     val body = StringWriter()
-    body.write(s"t=$$(mktemp ${quote(parentOf(path) + "/.fettle.XXXXXX")?})\n")
-    body.write("trap 'rm -f \"$t\"' EXIT\n")
+    body.write(stageFunctions + stageLines("t", p))
     body.write(get + "\n")
     body.write(hashLines("cat \"$t\""))
     body.write(s"if [ \"$$h\" != $sha ]; then\n")
@@ -658,6 +657,5 @@ class DownloadProvider(): Provider
     val existing = if f.kind == "file" then Some(f) else None
     body.write(attributeLines(node, "\"$t\"", existing, 420, ctx.root)?)
     if f.kind == "link" then body.write(s"rm -f $p\n")
-    body.write(s"mv -f \"$$t\" $p\n")
-    body.write("trap - EXIT\n")
+    body.write(placeLines("t", p))
     Ok([Step(script(body.text), Array.empty[byte](), s"fetch $url to $p")])

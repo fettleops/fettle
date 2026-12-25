@@ -1,6 +1,7 @@
 module dev.avinlang.fettle.graph
 
 import avin.collections.mutable.{Map as Table}
+import dev.avinlang.json.{Arr, Str, parse as parseJson, quote as jsonQuote}
 import dev.avinlang.fettle.kinds.{blockLines, blockMarkers, debconfOwner, knownHostName}
 import dev.avinlang.fettle.localfile.{TreeEntry}
 import dev.avinlang.fettle.syntax.{Diagnostic, Span}
@@ -11,7 +12,9 @@ import dev.avinlang.fettle.syntax.{Diagnostic, Span}
 // itself (decisions 163, 166 and 252). `calls` holds, for each place the program declares it, the qualified names
 // of the roles being called there, the outermost first (decision 248). `once` is the place in the
 // program of the `once` block that holds it (`site.fettle:12:3`), which tells the block apart on every
-// host of a run, and empty for a resource outside one (decision 343).
+// host of a run, and empty for a resource outside one (decision 343). `block` is the graph of another
+// host's resources where the node is an `at` block, of the kind `at` with that host as its title
+// (decision 340), which no provider applies.
 data Node(
     id: ResourceId,
     fields: List[(string, Value)],
@@ -20,11 +23,38 @@ data Node(
     tree: string = "",
     calls: List[List[string]] = [],
     once: string = "",
+    block: Option[Graph] = None,
 )
 
 impl Node
   // The field `name`, if the resource sets it.
   field(name: string) -> Option[Value] = fields.find((k, _) -> k == name).map((_, v) -> v)
+
+// The kind of the node an `at` block is.
+val atKind: string = "at"
+
+// The action `action` on the resource `id` as one line of text: a JSON array of the kind, the title
+// and the action, and the key that tells the resource apart from others of its title when it has one
+// (a user's `service`).
+actionLine(id: ResourceId, action: string) -> string = id.key match
+  Some(k) -> s"[${jsonQuote(id.kind)},${jsonQuote(id.title)},${jsonQuote(action)},${jsonQuote(k)}]"
+  None -> s"[${jsonQuote(id.kind)},${jsonQuote(id.title)},${jsonQuote(action)}]"
+
+// The resource and the action of a line `actionLine` wrote, `None` for any other text.
+readAction(line: string) -> Option[(ResourceId, string)] = parseJson(line) match
+  Ok(Arr(items)) if items.length == 3 -> (items(0), items(1), items(2)) match
+    (Str(k), Str(t), Str(a)) -> Some((ResourceId(k, t), a))
+    _ -> None
+  Ok(Arr(items)) if items.length == 4 -> (items(0), items(1), items(2), items(3)) match
+    (Str(k), Str(t), Str(a), Str(key)) -> Some((ResourceId(k, t, Some(key)), a))
+    _ -> None
+  _ -> None
+
+// The action `action` of a trigger as a reader knows it: on an `at` block, whose actions are those of
+// the resources it holds (`actionLine`), the resource and its action.
+actionShown(action: string) -> string = readAction(action) match
+  Some((id, a)) -> s"${id.shown} $a"
+  None -> action
 
 // Why one resource comes after another.
 data Why
@@ -75,8 +105,12 @@ data Why
   Needs
   // `from` answers a question the package `to` asks when it is installed (decision 297).
   Answers
+  // `from` puts the file there that the package `to` is installed from, or makes its directory.
+  PackagedIn
   // `from` is a package held from upgrades, which the `upgrade` `to` comes after (decision 298).
   Holds
+  // `from` calls for an action of the `at` block `to` (decision 342).
+  Calls
   // One of them is in a block that what is declared before it comes before, and what is declared after
   // it after (decision 340). It holds as it stands, a removal's too.
   Barrier
@@ -169,14 +203,17 @@ impl Why
     NamedBy(f) -> s"its `$f` names it"
     Needs -> "its probe needs that service running"
     Answers -> "it answers a question the package asks"
+    PackagedIn -> "it is installed from the file that one puts there"
     Holds -> "an upgrade comes after the packages held from it"
+    Calls -> "it calls for an action there"
     Barrier ->
       "a block comes after what is declared before it, and before what is declared after it"
 
 // The graph as `fettle graph` prints it: one line per resource in order, one of a `once` block
 // saying so, its fields indented under it, then the edges and the triggers, each naming the resource
 // its action runs after when that is not its target. A block's barrier is left out of the edges: the
-// order shows it, and it joins the block to most of what the host declares.
+// order shows it, and it joins the block to most of what the host declares. An `at` block's own graph
+// is indented under it.
 showGraph(g: Graph) -> string
   val out = StringWriter()
   var i = 0
@@ -187,6 +224,9 @@ showGraph(g: Graph) -> string
     out.write(s"${i + 1}. ${n.id.kind} ${quote(n.id.title)}$who$from$once\n")
     for (k, v) in n.fields
       out.write(s"     $k = ${v.shown}\n")
+    for b in n.block.toList
+      for l in showGraph(b).lines
+        out.write(s"     $l\n")
     i += 1
   val edges = g.edges.filter(e -> e.why != Barrier)
   if not edges.isEmpty
@@ -204,7 +244,7 @@ showGraph(g: Graph) -> string
         else t.sources.map(s -> g.nodes(s).id.shown).mkString(", ")
       val last = g.runsAfter(t)
       val after = if last == t.target then "" else s"; runs after `${g.nodes(last).id.shown}`"
-      out.write(s"  $sources -> ${g.nodes(t.target).id.shown} ${t.action}$after\n")
+      out.write(s"  $sources -> ${g.nodes(t.target).id.shown} ${actionShown(t.action)}$after\n")
   out.write(showTries(g))
   out.text
 
@@ -294,6 +334,9 @@ class GraphBuilder
 
   // The resource declared at index `i`.
   nodeAt(i: int) -> Node = nodes(i)
+
+  // Gives the `at` block at index `i` the graph of its resources.
+  fill(i: int, block: Graph) = nodes(i) = nodes(i) with {block = Some(block)}
 
   // How many resources are declared so far: the index the next new one gets.
   count -> int = nodes.length
@@ -764,6 +807,17 @@ class GraphBuilder
               and other.field("hold") == Some(BoolV(true)))
             order(r, k, Holds, node.span)
           r += 1
+      if kind == "package"
+        node.field("path") match
+          Some(PathV(file)) ->
+            for maker in ["file", "download", "symlink"]
+              find(ResourceId(maker, file)) match
+                Some(i) -> order(i, k, PackagedIn, node.span)
+                None -> ()
+            parentDirectory(file) match
+              Some(i) -> order(i, k, PackagedIn, node.span)
+              None -> ()
+          _ -> ()
       if kind == "package" and node.field("hold") == Some(BoolV(true))
         find(ResourceId("package", "python3-dnf-plugin-versionlock")) match
           Some(i) -> order(i, k, Tool, node.span)
@@ -1232,6 +1286,7 @@ private followsTree(why: Why) -> bool = why match
   Reference(_) -> true
   NamedBy(_) -> true
   After -> true
+  Calls -> true
   _ -> false
 
 // Whether the `file` `n` declares only attributes: present, with neither `content` nor `source`, so

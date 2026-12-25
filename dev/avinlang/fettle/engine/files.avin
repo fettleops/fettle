@@ -49,7 +49,8 @@ private pathProbe(path: string, wanted: Option[string]) -> Result[Command, strin
     Shell(
       s"p=$p\n" + "if [ -L \"$p\" ]; then\n"
       + "  echo type=link\n"
-      + "  printf 'target=%s\\n' \"$(printf '%s' \"$(readlink \"$p\")\" | od -An -tx1 | tr -d ' \\n')\"\n"
+      // `-n`, as a Mac's `readlink` ends its line only where the target does not end in one.
+      + "  printf 'target=%s\\n' \"$(readlink -n \"$p\" | od -An -tx1 | tr -d ' \\n')\"\n"
       + "elif [ -d \"$p\" ]; then\n"
       + "  echo type=dir\n"
       + stat
@@ -203,6 +204,10 @@ private declaredAttributes(node: Node) -> Vector[string]
     None -> ()
   out.toVector
 
+// Whether `name`, an owner or a group as `stat` prints it, is one `chown` takes: GNU's and busybox's
+// print `UNKNOWN` for an id that has no account, which the staged file then has already.
+private hasName(name: string) -> bool = name.nonEmpty and name != "UNKNOWN"
+
 // The script lines that give `target` (a shell word) the declared owner, group and mode, or, for
 // the ones not declared, those of what is replaced (`f`) when there is one, else `fallback` mode.
 private attributeLines(
@@ -214,10 +219,10 @@ private attributeLines(
 ) -> Result[string, string]
   val out = StringWriter()
   val owner = text(node, "owner").orElse(
-    if root then f.map(x -> x.owner).filter(o -> o.nonEmpty) else None
+    if root then f.map(x -> x.owner).filter(o -> hasName(o)) else None
   )
   val group = text(node, "group").orElse(
-    if root then f.map(x -> x.group).filter(g -> g.nonEmpty) else None
+    if root then f.map(x -> x.group).filter(g -> hasName(g)) else None
   )
   (owner, group) match
     (Some(o), Some(g)) -> out.write(s"chown ${quote(s"$o:$g")?} $target\n")
@@ -414,17 +419,15 @@ class FileProvider(): Provider
       val lines = changedAttributeLines(node, p, delta.changes)?
       return Ok([Step(script(lines), Array.empty[byte](), lines.trim)])
     val body = StringWriter()
-    body.write(s"t=$$(mktemp ${quote(parentOf(path) + "/.fettle.XXXXXX")?})\n")
-    body.write("trap 'rm -f \"$t\"' EXIT\n")
+    body.write(stageFunctions + stageLines("t", p))
     body.write(takeInput("t"))
     val existing = if f.kind == "file" then Some(f) else None
     body.write(attributeLines(node, "\"$t\"", existing, newFileMode(node), ctx.root)?)
     validateLine(node)? match
-      Some(v) -> body.write(v + "\n")
+      Some(v) -> body.write(besideLines(v))
       None -> ()
     if f.kind == "link" then body.write(s"rm -f $p\n")
-    body.write(s"mv -f \"$$t\" $p\n")
-    body.write("trap - EXIT\n")
+    body.write(placeLines("t", p))
     val c = content.getOrElse(Content(Array.empty[byte](), false, Some("")))
     Ok([Step(script(body.text), c.bytes, s"write $p", c.secret)])
 
@@ -612,7 +615,7 @@ class SymlinkProvider(): Provider
       "link" -> Ok(
         Delta(
           Modify,
-          s"target ${f.target} -> $target",
+          s"target ${pathShown(f.target)} -> ${pathShown(target)}",
           [FieldChange("target", f.target, target)],
           None,
           probed,

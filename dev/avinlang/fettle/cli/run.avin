@@ -7,12 +7,12 @@ import avin.time.{Duration}
 import avin.threads.{Mutex, withTimeout}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Checksums, Context, Draft, Engine, OnceBoard, Plan, applyLockAt, locked, lockWait,
+  Applied, Checksums, Context, Draft, Engine, OnceBoard, Plan, Turns, applyLockAt, locked, lockWait,
   pendingRecordAt, providersWith, reveal, thisBoot, thisRun, waitingLine
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
-import dev.avinlang.fettle.facts.{gather, withReads}
+import dev.avinlang.fettle.facts.{Facts, gather, readRounds, withReads}
 import dev.avinlang.fettle.project.{Project, checkProject, under}
 import dev.avinlang.fettle.graph.{durationText}
 
@@ -360,7 +360,15 @@ targetLogin(t: Target, config: Option[ssh.SshConfig]) -> Option[string] = (t.rem
 // The transport a run against `t` uses: this machine, or the host over SSH under the SSH
 // configuration `config` (a run with a remote host has one), connected, logged in and able to run a
 // script, as root where `become` says so (`connected`); or the host as unusable.
-private transportOf(t: Target, config: Option[ssh.SshConfig], become: bool = true) -> Result[Transport, Unplanned] = (
+transportOf(
+    t: Target,
+    config: Option[ssh.SshConfig],
+    become: bool = true,
+) -> Result[Transport, Unplanned] =
+  transportTo(t, config, become).mapErr(e -> unusable(t.name, e))
+
+// `transportOf`'s transport, or how the host could not be reached.
+transportTo(t: Target, config: Option[ssh.SshConfig], become: bool = true) -> Result[Transport, TransportError] = (
   t.remote,
   config,
 ) match
@@ -369,10 +377,19 @@ private transportOf(t: Target, config: Option[ssh.SshConfig], become: bool = tru
     val known =
       reach with {target = reach.target with {passphrase = key -> typed.with(p -> p.of(key))}}
     val open = () -> connected(known, c, become).flatMap(x -> readied(x))
-    val first = open().mapErr(e -> unusable(t.name, e))?
+    val first = open()?
     typed.with(p -> p.done = true)
     Ok(RenewableTransport(first, open))
   _ -> Ok(LocalTransport())
+
+// What the engine of a host reads sources, secrets and downloads by.
+contextOf(p: Project, vaults: Vaults, root: bool, checksums: Checksums) -> Context = Context(
+  root,
+  x -> p.bytes(x),
+  v -> reveal(v, (file, secret) -> vaults.secret(file, secret), x -> under(p.root, x)),
+  checksums,
+  listTree = x -> p.tree(x),
+)
 
 // A host's engine and what its plan is made from: its facts gathered, the program evaluated for it, and
 // its resources probed; or why there is none, in words under the host's name. The program's diagnostics for the host, and each
@@ -394,13 +411,15 @@ private drafted(
     checksums: Checksums = Checksums(),
     board: OnceBoard = OnceBoard(),
     place: int = 0,
+    others: Option[Reached] = None,
 ) -> Result[(Engine, Draft), string]
   val gathered = gather(t).mapErr(e -> s"its facts could not be gathered: $e")?
   // The files `host.file(…)` asks for are read in a batch a round, and the program evaluated again
   // with them (decision 302).
-  val (facts, e) = withReads(
+  var targets: List[(string, Facts)] = []
+  val round = (from: Facts) -> withReads(
     t,
-    gathered,
+    from,
     f -> evaluate(
       p.files,
       name,
@@ -413,25 +432,38 @@ private drafted(
       packages = p.mounts,
       offline = false,
       lack = (x, tree) -> p.lack(x, tree),
+      targets = targets,
+      here = t.thisMachine,
     ),
     x -> x.unread,
-  ).mapErr(e -> s"its files could not be read: $e")?
+  ).mapErr(e -> s"its files could not be read: $e")
+  var (facts, e) = round(gathered)?
+  // What the program reads of the targets of `at` blocks is asked for as it is met (decision 341).
+  var rounds = 0
+  while not e.wanted.isEmpty and others.isDefined
+    if rounds == readRounds
+      return Err(s"its `at` blocks still ask for more of their targets after $readRounds rounds")
+    rounds += 1
+    targets = others.get.more(targets, e.wanted)?
+    val (f, x) = round(facts)?
+    facts = f
+    e = x
+  others.foreach(o -> o.kinds = e.there)
   val (text, errors) = rendered(p, e.diagnostics)
   out.err(text)
   if errors > 0
     return Err("the program cannot be evaluated for it; its errors are reported above")
+  // Evaluation that wants a target's facts stopped short, so its graph is not whole.
+  e.wanted.headOption match
+    Some((target, _)) ->
+      return Err(s"an `at` block at `$target` cannot be planned: its facts are not read")
+    None -> ()
   // The apply lock, where the run takes one (`lockFor`, told whether the login is root), is taken
   // before the plan reads the pending record.
   val reached = lockFor match
     Some(take) -> take(facts.root)?
     None -> t
-  val ctx = Context(
-    facts.root,
-    x -> p.bytes(x),
-    v -> reveal(v, (file, secret) -> vaults.secret(file, secret), x -> under(p.root, x)),
-    checksums,
-    listTree = x -> p.tree(x),
-  )
+  val ctx = contextOf(p, vaults, facts.root, checksums)
   val engine = Engine(
     reached,
     ctx,
@@ -446,6 +478,8 @@ private drafted(
     board = board,
     place = place,
     onSection = (t, word, why) -> out.out(sectionLine(name, t, word, why)),
+    others = others,
+    onEarlier = if lockFor.isEmpty then None else Some(text -> eprintln(s"fettle: $name: $text")),
   )
   Ok((engine, engine.draft(name, facts, e.graph, part)?))
 
@@ -498,6 +532,7 @@ appliedWithin(
     var left = d
     while true
       val began = time.monotonic()
+      engine.cutOffAt = Some(began + left)
       withTimeout(left, _ -> engine.proceed()) match
         None -> return Err(Unplanned(
           plan.host,
@@ -513,20 +548,28 @@ appliedWithin(
 // `t`, the host `name`, with the apply lock on it taken (decision 294), or why it was not: waiting
 // at most `lockWait(hostTimeout)`, and saying so at once on standard error where it waits. The lock
 // sits beside the pending record, in the state directory of the account the scripts run as, root's
-// where `root` (`stateDirAt`).
+// where `root` (`stateDirAt`). `run` names the run in it (`thisRun`), and the host with it, so that what
+// an earlier connection of this run to the host left is known (`lockScript`), and another host's of the
+// inventory that is the same machine is not taken for it. `turns` is told while it is held.
 lockedFor(
     name: string,
     t: Transport,
     root: bool,
     hostTimeout: Option[Duration],
+    run: string,
+    turns: Turns,
 ) -> Result[Transport, string] =
   locked(
     t,
     applyLockAt(t, root),
-    thisRun(),
+    holderFor(run, name),
     lockWait(hostTimeout),
     holder -> eprintln(waitingLine(name, holder)),
+    held -> turns.setLocked(name, held),
   )
+
+// What the lock on the host `name` says while the run `run` holds it.
+holderFor(run: string, name: string) -> string = s"$run, for $name"
 
 // The work of the host `t` in a run (`fanOut`): reached as `config` says, planned, and applied
 // once its turn says so. Its transport is made, used and closed on the host's own thread, and is
@@ -544,8 +587,19 @@ private hostWork(
     checksums: Checksums,
     board: OnceBoard,
     place: int,
+    shared: Shared,
 ) -> HostWork[HostPlan, HostApplied] = out ->
   var opened: Option[Transport] = None
+  val others = Reached(Reaching(p, vaults, config, a, checksums, shared), t.name, place, out)
+  val turns = shared.turns
+  // What the host's work left open is closed and its turns given back. A block of another host that
+  // works here under this host's lock ends first.
+  val end = () ->
+    others.close()
+    turns.giveAll(place)
+    turns.take(t.name, place)
+    opened.foreach(x -> _ = x.close())
+    turns.give(t.name, place)
   val reachAndDraft = () -> transportOf(t, config) match
     Err(u) -> Err(u)
     Ok(transport) ->
@@ -553,7 +607,7 @@ private hostWork(
       val lockFor: Option[(bool) -> Result[Transport, string]] = if not lock then None
       else
         Some(root ->
-          lockedFor(t.name, transport, root, a.hostTimeout).map(x ->
+          lockedFor(t.name, transport, root, a.hostTimeout, shared.run, turns).map(x ->
             opened = Some(x)
             x
           )
@@ -571,10 +625,11 @@ private hostWork(
         checksums,
         board,
         place,
+        Some(others),
       ) match
         Ok(x) -> Ok(x)
         Err(why) ->
-          opened.foreach(x -> _ = x.close())
+          end()
           Err(Unplanned(t.name, NotPlanned, why))
   hostStages(
     t.name,
@@ -582,15 +637,14 @@ private hostWork(
     board,
     place,
     reachAndDraft,
-    () -> opened.foreach(x -> _ = x.close()),
+    end,
   )
 
 // The two stages of the work of the host `name`, at `place` in the run's order: `draft` reaches it and
 // probes it, and its plan is made once the hosts before it have said on `board` what they do for all
 // (decision 343); then it is applied, or let go, as its turn says. `draft`, and its applying, may each
 // take at most `limit`, in which its waiting for other hosts does not count. Whatever ends the host,
-// it leaves the board, so that no host goes on waiting for it; `close` closes its transport where
-// `draft` runs out of time.
+// it leaves the board, so that no host goes on waiting for it, and `close` closes its transport.
 hostStages(
     name: string,
     limit: Option[Duration],
@@ -622,7 +676,7 @@ hostStages(
         )))
         Stop -> None
       board.leave(place)
-      _ = engine.transport.close()
+      close()
       applied
     Err(_) -> None
   (made.map((_, plan) -> plan), rest)
@@ -672,10 +726,12 @@ private run(
   val checksums = Checksums()
   // What one host does for all of them (decision 343).
   val board = OnceBoard()
+  // What they share for their `at` blocks (decision 341).
+  val shared = Shared()
   val (made, applied) = fanOut(
     a.parallel,
     r.ts.zipWithIndex.map((t, place) ->
-      hostWork(r.p, r.vaults, t, r.config, a, lock, checksums, board, place)),
+      hostWork(r.p, r.vaults, t, r.config, a, lock, checksums, board, place, shared)),
     decide,
     rollout = rolloutOf(r.ts, a.maxFailures),
     planFailed = planFailed,

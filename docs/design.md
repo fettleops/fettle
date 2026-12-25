@@ -1474,11 +1474,8 @@ user.
     `Context`. Review with the user.
 51. **The package index is refreshed at most once a run**, by the first step that installs or
     upgrades something when the index is older than the smallest `refresh` of those packages (one
-    hour by default) or of unknown age: `apt-get update` (age from the newest of
-    `/var/lib/apt/periodic/update-success-stamp`, which a hook some images install touches,
-    `/var/lib/apt/lists/partial`, which every update touches, and `/var/lib/apt/lists`; the index
-    files keep their servers' times, so an update that found nothing new changes no other file),
-    `apk update` (the newest `/var/cache/apk/APKINDEX.*`). dnf keeps its
+    hour by default) or of unknown age: `apt-get update`, `apk update` (how the age is read is
+    decision 436; what is done when the index is outdated all the same, 437). dnf keeps its
     metadata fresh itself, so it is never refreshed and `refresh` does nothing there. `latest` is the
     candidate in the host's index; a `latest` package that is current in an index older than
     `refresh` plans as a change (`2.8.4; refresh the index (older than 1h) for a newer version`), so
@@ -5002,9 +4999,9 @@ user.
     The script holds the lock until its input ends, which happens when fettle closes it and when the
     connection drops however the run ended, so the kernel lets go of a killed run's lock and no
     stale file ever blocks. On this machine fettle locks the file itself (`fs.lock`), which also
-    ends with the process. The holder writes `<controller>, pid <pid>, since <UTC time>` in the
-    file. A second apply says once, at once, on standard error, `fettle: waiting for another fettle
-    apply on web1 (ctl1, pid 4242, since 2026-12-17T10:00:00Z)…`, and where the wait runs out the
+    ends with the process. The holder writes `<controller>, pid <pid>, since <UTC time>, for <host>` in
+    the file, the time being the run's start (414c). A second apply says once, at once, on standard error, `fettle: waiting for another fettle
+    apply on web1 (ctl1, pid 4242, since 2026-12-17T10:00:00Z, for web1)…`, and where the wait runs out the
     host is not planned: `another fettle apply holds its lock (…), and did not let it go in 10m`.
     The wait is ten minutes, or half `--host-timeout` where that is shorter, so the failure names
     the holder before the host's timeout ends and the other half is left for the plan; as with a
@@ -5419,10 +5416,9 @@ user.
     for a new repository (232). A host with no index, as a new image is, says so. (c) A `package`'s
     `refresh` is refused, as it could only be kept by a partial upgrade. (d) `version = "latest"` is the
     newest version in the index, which nothing but an `upgrade "full"` moves, so it is refused in a
-    program that declares none rather than be in sync for ever. (e) The index's age is that of the
-    directory `/var/lib/pacman/sync`, which every refresh writes to; the databases keep their servers'
-    times. A repository with no database yet makes the age unknown, so the next upgrade fetches it.
-    Review with the user.
+    program that declares none rather than be in sync for ever. (e) The index's age is that of
+    fettle's own last `-Syu` that succeeded (436). A repository with no database yet makes the age
+    unknown, so the next upgrade fetches it. Review with the user.
 
 332. **zypper's informational exit statuses: 102, 103 and 106 are success, 104, 105 and 107 failure**
     (2026-12-22). 102 (a reboot is suggested) and 103 (zypper itself was updated) follow work that is
@@ -5460,7 +5456,7 @@ user.
     (e) A package held by a pattern (`linux*`) counts as held, but `hold = false` on it is refused,
     naming the pattern, which may hold other packages. Review with the user.
 
-### Work on other hosts (decided 2026-12-22, not built yet)
+### Work on other hosts (decided 2026-12-22)
 
 Ansible's `delegate_to`, `run_once` and `local_action`. The use it must serve is a rolling upgrade
 behind a load balancer, with a database migration run once before the servers restart:
@@ -5510,7 +5506,8 @@ stays out too, its `rescue` having run.
     where the name is written out and at evaluation where it is computed. `at localhost` is the
     machine fettle runs on, as the account running it, with no `become`: this is `local_action`, so
     there is no third form; an inventory host named `localhost` hides it. A block whose target is
-    the declaring host is its body, as if written without `at`. (b) **`host` in the block is
+    the declaring host holds that host's own resources, in its own graph, and is a barrier (d) like
+    any other: the order does not change when the balancer moves to the server itself. (b) **`host` in the block is
     still the declaring host**, as Ansible's `inventory_hostname` is under `delegate_to`: `host` is
     the host the role is applied to, and a `"take ${host.name} out"` that named the balancer would
     take the wrong server out. A role *called* in the block is applied to the target, so its `host`
@@ -5523,7 +5520,7 @@ stays out too, its `rescue` having run.
     departs from 4.4's rule that only an edge skips: nothing in an upgrade refers to the drain it
     relies on, so fettle cannot see the dependency, and upgrading a server still in rotation is the
     worse mistake. (e) **Nesting**: `at` or `once` inside `at`, a role called there included, is
-    E0473. `at` inside `once` is allowed (`once` around `at localhost`: one announcement a run).
+    E0473, at the declaring host too, so a program is not wrong on some hosts only. `at` inside `once` is allowed (`once` around `at localhost`: one announcement a run).
 341. **How a block runs, and why it cannot deadlock.** Review with the user. (a) **Sessions**: the
     block is planned and applied on the declaring host's own thread (112), over a session to the
     target opened for each use and closed after it, so none goes stale during an upgrade or a
@@ -5540,8 +5537,8 @@ stays out too, its `rescue` having run.
     host the other wants, end as 294 says: one names the holder and fails after its wait. (d)
     **Places**: the target takes no place of `--parallel` and none in a rollout's batch, and need
     not be selected: `apply web1` with a block at lb1 gathers lb1's facts, does the block there and
-    nothing else of lb1's. (e) **Facts** of a target are gathered once a run, by the first host to
-    need them, in rounds as `host.file`'s reads are (302). A target that cannot be reached then
+    nothing else of lb1's. (e) **Facts** of a target, once gathered, are kept for the whole run (two hosts
+    that need them at one moment may both ask), in rounds as `host.file`'s reads are (302). A target that cannot be reached then
     leaves the declaring host not planned, naming the target and the block, and other hosts go on.
     One lost at apply fails the block, which skips what comes after it on that host only. (f)
     **Probed again at its turn**: a block is always planned afresh when its turn comes, as another
@@ -5595,6 +5592,121 @@ stays out too, its `rescue` having run.
     `once` is a word of the language only alone on its line, so a name or a field keeps it. A
     block's group, and with it a role call's, may be a source of `on` (342b). (h) A host that is not
     in the run, or that the run holds back, does not learn that the resource changed.
+345. **What `at` is in the language and in a host's graph.** Review with the user. (a) **The word**
+    begins a block only before a name or a string, so a value or a field may be called `at`; a kind
+    may not (E0505), since `at "x"` would then be two things. (b) **A block is one node** of the
+    declaring host's graph, of the kind `at` and titled by its target, holding the target's graph;
+    `fettle graph` prints that under it. Blocks at one target are told apart by their order (messages
+    say `at lb1` and `at lb1 #2`), counted within a `once` block, so all hosts of a run name such a block alike.
+    For the same reason a block in a `once` at the declaring host is a block at that host, not its
+    body. (c) **A value names a resource and its graph**: where both hosts have a `package app`, `on
+    app` is the one the name was bound to. (d) **An `on` in a block that names the declaring host's
+    resource** is a trigger of the block in that host's graph, whose action names the target's
+    resource and its action, and orders the block after the source. (e) **Facts of a target** are
+    asked for only where the program reads them, by `as` or by a role called in the block; where
+    they are not given, `fettle graph` answers E0506.
+346. **A turn is held for one resource, for the actions after it, or for one block** (2026-12-23;
+    makes 341b exact). Review with the user. (a) Each host of a run, and each target outside it, has
+    one turn. A host's own engine holds its turn for one resource (or batch), gives it back, and takes
+    it again for the actions after that resource. A block holds its target's for as long as it works
+    there, and never its own host's. (b) A `waitFor` holds none while it polls, since what it waits
+    for may be another host's block to do there. (c) A section of a `try` starts with no turn held, as
+    it may hold blocks. A block whose work begins a `try` therefore gives its target's turn back, lets
+    `before` run, and is planned again. (d) Waiting for a turn between resources is outside
+    `--host-timeout`, as waiting at a `once` is; inside a section it counts. (e) A host that ends, or is
+    cut off, gives back what it held. It takes its own turn before it lets its apply lock go, so a
+    block at work there under that lock ends first. (f) A host changed by a block since it was planned
+    probes again, and one a block unsettled (restarted, or left a step at work on) connects again.
+    (g) A host makes its connection again only while it holds its own turn, as its apply lock goes
+    with the connection and a block may be at work under it.
+347. **What a block's end means for the host that declares it.** Review with the user. (a) A failure in
+    a block is the declaring host's: it skips what comes after, starts the `rescue` of a `try` around
+    the block, and holds back a restart and purges. A timeout or a failed `waitFor` there stops the
+    declaring host, as one of its own does. (b) One that `mayFail` allows in a block fails nothing,
+    and holds back the purges of both hosts, as 365e has it for one host. (c) The target's own part of
+    the run, if it has one, does not fail for it. (d) A block counts as the resources it holds, in the
+    plan's summary and in the apply's counts, never as one more.
+348. **Targets that are not simply another host of the run.** Review with the user. (a) One the run does
+    not select is reached all the same, nothing of its own is applied, and it is in no count of hosts.
+    (b) One that cannot be reached while planning leaves the declaring host not applied, as any
+    resource that cannot be planned does; the others go on, and those with a block there are told the
+    same, without each waiting for the connection to fail. (c) `plan` reads the target and takes no lock on it.
+    (d) With `--local` a block at another host cannot be planned; `at localhost` is the host itself.
+    (e) Where another run keeps the target's lock for the whole wait (294), the block fails, and later
+    blocks there wait two seconds. One that could not be connected to in all the tries of 351 is
+    likewise tried once by the blocks after. (f) Each target is reached by its own `connect` and `become`: no
+    host is given another's passwords, and what a block sends goes to its target only.
+349. **Both hosts are named.** Review with the user. In the declaring host's plan a block's lines are
+    indented under `at lb1`, at its place. An apply names its lines, its failures and its notes `web1
+    at lb1`. The steps of a section that are in a block are listed as `at lb1, before the …`. The exact
+    text is in `tests/golden/at`.
+
+414. **A target in trouble: what 350 to 352 mean for a block** (2026-12-23). Review with the user. (a)
+    **A failure that passes and a lost connection** are dealt with at the target as on any host. The
+    lines name both (`web1 at lb1  retry   the connection was lost; connected again`), and `retried`
+    and `reconnected` count in the ending of the declaring host, whose block it is. A target that
+    does not answer when a block's turn comes, having answered while the run was planned, is
+    connected to again in the same way: the block that puts a server back is worth a minute's wait.
+    (b) **One that is given up** fails the block and stops the declaring host, as a timeout there does
+    (347a). That host's own connection is sound, so its `rescue` and `always` run; a block of theirs
+    at the same target fails, and `always` stays owed. (c) **A step left at work at the target** is
+    named in the target's own `step` (352), never beside the declaring host's record there. The
+    next to go on at that host, a block or its own engine, connects and takes the lock again, which
+    ends a step the run has given up and waits for another. So a run writes one text in every lock it
+    takes on a host, by which it knows its own; the host's name is in it, as two names of the
+    inventory may be one machine. (d) A block works under the lock of the target's own apply. If its
+    connection is made again, it takes that lock over, since what broke the connection (a
+    `reboot`, say) may have ended the other's hold; the target's own engine takes it back at its turn.
+
+415. **`step` says when the host's time runs out too** (2026-12-23; extends 352). Review with the user.
+    With `--host-timeout`, a step is given up at the end of the host's time where that is sooner
+    than the resource's, so what takes the lock next ends it. Before, a block cut off by its declaring
+    host's limit left the target's own apply waiting for a step nobody wanted, and failing. The
+    ending of a host cut off in a block says where it was at work, `while applying command hang at
+    lb1 (site.fettle:4:7)`, and that the host at work was restarting, in a block or a section too.
+
+416. **`fettle graph` takes a target's facts as `--facts lb1=lb1.json`** (2026-12-23; completes 345e).
+    Review with the user. It may be given for each target, and for the host itself. A value with a
+    `/` before its first `=` is a file, so `./a=b.json` names a file called so. A host the inventory
+    lacks is an error. E0506 names the option.
+
+418. **A plan leaves out no step of an `at` block that the apply will run** (found 2026-12-24: the
+    load balancer's `put web1 back` was not in the plan, as its `unless` held while the server was not
+    out yet). Review with the user. Extends 260 and 398 to two hosts, and amends 398(d), 398(g) and
+    411(f) for them. (a) **One order.** A plan goes once through the host's resources in the order they
+    apply, each block in its place, and keeps what runs before each: `before` and `always` sections,
+    actions, those an earlier run left owed among them, and the steps of blocks, each with its host. A
+    block that begins a `try` is planned after that `try`'s `before`, as in the apply. So what the plan
+    foresees at one host counts at the other: a resource that changes, or may, by 260 fires into a
+    later block. (b) **What puts a resource in doubt.** In a block, everything the plan found as declared
+    is `*` after a step at the same target whose writes fettle does not know: a command, a package, a
+    service, any action, in the block itself too. A step whose writes are known does so where 260 says,
+    and where an earlier block or section writes what the resource declares. (c) **A question may be
+    about either host.** An `unless`, an `onlyIf`, a `waitFor` and the probe of a kind of the program are
+    in doubt in a block after any step at either host, and at the declaring host after any step of a
+    block. `creates` and `removes` are paths at their own host, so they follow (b). All that keeps a
+    command from running must still be in doubt (398c). (d) **Guards of other kinds** are asked again
+    when a block's turn comes, so in a block a resource they leave alone is `*` after a step before
+    the block, and so is an action on it. (e) **A block with only `*` lines** may begin its `try` and
+    may fire what follows it. (f) **`*` errs on the side of showing**: such a step may find nothing to
+    do. Nothing is in doubt where nothing runs, so a host with nothing to do still says `no changes`.
+    A command with `always = true` runs each time, so what follows it in a block is `*` each time. (g)
+    **The words**: `` its `unless` is asked again after `command take web1 out` ``, naming one step, the first
+    at the same host if there is one, and its host where that is the other. An action the declaring host
+    calls for says so, `run (file /srv/app at web1)`, where it said `pending from an earlier run`. (h)
+    **What stays unknown**: what other hosts of the run do at the target between this plan and the
+    block's turn, two names of the inventory for one machine, and a file an earlier block writes that a
+    kind with no path of its own, such as a `service`, looks at. There the apply may run what the plan
+    did not show, as in 398(d).
+
+419. **What a block lacks may be brought by an earlier step at its target** (found 2026-12-24: a guard
+    at lb1 whose program an earlier block at lb1 installs could not be planned). Review with the user.
+    Extends 229 and 411 across blocks. (a) While a run is planned, the resources that earlier blocks at
+    the same target have something to do on, or run an action on, and the steps there of the `before`
+    and `always` sections that run ahead, count as resources before those of the block: a program, a
+    user, a directory they may bring is waited for, and the plan says `not installed yet`. (b) Only what is at
+    that target counts, and only what comes before: a package at the declaring host brings nothing to
+    lb1, so a program that nothing there installs is still refused.
 
 390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
     Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
@@ -5741,7 +5853,8 @@ stays out too, its `rescue` having run.
     a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
     again. A step may have finished, so its resource is probed: as declared, it has changed and fires
     its triggers; else a built-in kind's is run again, three times at most, and a `command` or
-    declared kind fails with "how it ended is not known" unless its `retries` allow another run. A
+    declared kind fails with "how it ended is not known" unless its `retries` allow another run (since
+    428 only where the host cannot say how it ended). A
     built-in kind's action (a restart) is run again. (c) The lock (294) is taken again with the
     connection; its file's second line is the holder's process, so a run ends its own old holder,
     which sshd may keep for hours after a network that went away. A lock that another run took meanwhile
@@ -6090,6 +6203,45 @@ stays out too, its `rescue` having run.
     in an `as` block now declares its resources as that user; it declared them as none, so they were
     applied as the login user. Review with the user.
 
+405. **A `package` may be installed from a file: `source`, `path` or `url`** (Review with the user).
+    `source` is a file on the operator's machine, a relative one the project's (417), `path` one on
+    the host, `url` one the host fetches;
+    a package names one of them (`E0415`). The title stays the package's name, so holds, `after`,
+    debconf answers and `host.hasPackage` read as ever, and a file holding another package is an
+    error naming it. The dependencies come from the repositories, and the lock wait, the refresh and
+    the holds are those of any package. The files are .deb with apt and .rpm with dnf and zypper; a
+    file of apk's, pacman's or pkg's is refused at check (`E0416`), and any file on such a host at
+    plan. A `package` comes after what puts its `path` there: a `file`, `download` or `symlink` at it,
+    or a `directory` above it with a `source`. The plan defers it while something before it may still
+    put the file there, and where that replaces a file already there the package is read again at its
+    turn. Each file is a transaction of its own, so one that needs another is declared after it. A
+    hold is kept as with any package: also where the install fails halfway, and also a versionlock
+    of dnf's that the program does not declare, which dnf would otherwise step over or fail on.
+
+406. **The file says the version; a newer one on the host is kept** (Review with the user). The host's
+    `dpkg-deb` or `rpm` reads the name, version and architecture. A host with that version, or a newer
+    one, plans nothing: an update of the repositories, which many vendors' packages add, is not undone.
+    `version` beside a file is exact: the file must hold it, and a newer one is replaced by it.
+    `version = "latest"` is refused (`E0419`). Rebuilding a file under the same version plans nothing.
+
+407. **What is fetched is pinned, and an .rpm's signature is checked** (Review with the user). A `url`
+    needs `sha256` or `sha256From` (`E0417`), but for an .rpm, whose signature will do. Every .rpm,
+    wherever it comes from, must be signed with a key the host's rpm trusts, which dnf does not ask of
+    a file by itself; `gpgcheck = false`, the word `rpmRepository` has, installs one unchecked, is
+    shown in the plan, and with a `url` needs the SHA-256. It reaches that file only: the
+    dependencies are checked as the repositories say. A .deb carries no signature apt checks, so
+    `gpgcheck` is refused there (`E0418`). The step checks a private copy and installs that copy. rpm 6
+    reads its keys under its database's lock and calls every key unknown while another program holds
+    that: the plan waits five seconds, then says that the signature is checked once the lock is free,
+    and the step waits as long as for any package manager's lock. No file is installed unchecked.
+
+408. **The plan fetches a URL only when the answer can change it** (Review with the user). A package not
+    installed is planned as installed from the URL, "its version is known once it is fetched". For an
+    installed one the probe fetches the file into a scratch directory it removes, unless `version` says
+    what the file holds or the host's record does: `/var/lib/fettle/packages/<name>` keeps the SHA-256
+    of the file last installed from a URL with the name, version and architecture read from it. A URL
+    without a SHA-256 may change what it holds, so it is read on every plan.
+
 410. **A package checked where it stands is held to a package's rules** (2026-12-22; changes 393b).
     Review with the user. `fettle check` in a package's own directory took it for a project, so what
     a package may not do was seen only through a program that uses it. (a) **What makes the tree at
@@ -6131,7 +6283,7 @@ stays out too, its `rescue` having run.
 417. **A relative `source` in a program names a file of the project** (found 2026-12-23: `source =
     "files/known_hosts"` was `E0220`, though the same path in a package, `local(…)` and an
     inventory's `key` were read relative to the package or the project). Review with the user. (a)
-    **The rule is the field's type**: `source` of `file` and `archive` is a local file, of
+    **The rule is the field's type**: `source` of `file`, `archive` and `package` is a local file, of
     `directory` a local tree, and such a field takes a path of the project, wherever fettle is run
     from, or an absolute one, taken as it is. It resolves as `local(…)` does, by the same code. A
     path on the host (a title, `creates`, `into`, `dir`, a declared kind's field of type `path`,
@@ -6208,3 +6360,151 @@ stays out too, its `rescue` having run.
 422. **Systems beyond the shared ones run two at a time, for their tests only** (2026-12-24). Review with
     the user. The targets' virtual machine has 4 GiB and is shared, so `run.zsh --on` starts what is not
     up and removes it after. A test of a system the run does not have is counted as not run.
+
+426. **A step past its timeout is ended on the host at once** (2026-12-24; extends 352 and 362: until
+    now it ran on for up to ten minutes unless a `rescue` waited, and what it made could appear
+    after the report). Review with the user. (a) **The host ends it by itself**: the shell that waits for
+    the step also watches its time, the resource's or the host's where that is sooner (415), so it is
+    ended where fettle was stopped or the network is gone as well. fettle then connects again and has the
+    host say so before the failure is reported: `it ran longer than its timeout, 8s, so it was ended`; or
+    `…, and the host, which could not be reached, ends it by itself`. That is one more connection for
+    each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
+    does not go on to its next command when the one it waits for is ended; then all are asked to end
+    (SIGTERM), and what is there five seconds later is killed. So a step that ignores SIGTERM may still do
+    something in those five seconds, and never after the report. (c) **A package manager is not ended**
+    (`package`, `upgrade`, and the `dpkg --configure -a` that repairs one). Killed while it unpacks or
+    configures, it leaves packages half installed and its lock behind (350), which costs more than the
+    wait. The report says `its package manager is left to finish on the host, as one ended half way
+    leaves packages half installed, and the next apply waits for it`. A `rescue`, or the next apply,
+    waits for it as for the lock, ten minutes at most, and then ends it, since one that still hangs
+    would fail every later run (352). A `rescue` no longer ends one at once, as it did. A `command` that
+    runs apt itself is a command like any other, and is ended. The other kinds are ended too: an account
+    or a checkout cut off is finished by the next run (353, 412), and a refresh of an index is made again.
+
+427. **Which processes are a step's: those in its cgroup** (2026-12-24). Review with the user. (a) **As
+    root, a cgroup for each step**, `fettle-<pid>`, made below the one the login is in, with cgroup v2 or
+    in systemd's own hierarchy of v1. The host itself says which: EL8 boots with v1, and so does
+    CloudLinux 9; a v1 line is found by its name, as its number differs between hosts. Nothing a process does by itself leaves it: not `setsid`, not
+    forking twice, not an empty environment. (b) **A plain directory, not `systemd-run --scope`.**
+    systemd's manual wants one writer for each part of the tree and gives a part away only with
+    `Delegate=yes`, which a login session's scope does not have; so the directory is a breach of its
+    letter. It is a safe one: it sits inside the session's scope, enables no controller, and systemd
+    neither looks at nor removes a directory it does not know while the scope lives, and takes it along
+    when the scope ends. `systemd-run` would need the bus and process 1 to answer at each step, on just
+    the hosts where something is wrong, would send each script twice, and would leave a daemon in a scope
+    of fettle's in place of the session's. It also does nothing for OpenRC or a container. A directory at
+    the top of the tree was not taken either, as there it would be beside systemd's own. (c)
+    **OpenRC**: the same, below sshd's cgroup or the top. A service OpenRC starts in a step is in the
+    step's cgroup, so it is ended with a step that times out, and kept by one that ends. (d) **What
+    systemd starts for a step** is in a cgroup of its own and never touched. (e) **A step that ends by
+    itself** has what it left behind moved up to the login's cgroup, where it would be anyway, and the
+    step's is removed; so a daemon goes on. (f) **Where no cgroup can be made** (a login without root, a
+    container whose tree is read-only, FreeBSD, macOS), the step's processes are those with
+    `FETTLE_STEP=<the step>` in their environment, which a daemon keeps, and those the step's own started,
+    by the parents `/proc` or `ps` tells. **Known limit**: a process that forked twice *and* cleared its
+    environment is not found and runs on; and without `/proc`, as on macOS, one that only forked twice is
+    not either. (g) A daemon that keeps the step's output open is waited for, as before, until the timeout.
+
+428. **How a step ended is read after a lost connection** (2026-12-24; replaces most of 351b's "not
+    known"). Review with the user. (a) The shell that waits for a step writes its exit code to `step.code`
+    beside the pending record, by a rename, and the output goes both to the connection and to `step.out`
+    and `step.err`. Once connected again fettle waits for the step, reads them, and goes on as if nothing
+    had happened: a `command` that ended with 7 fails with `exited with status 7` and its last lines, and
+    one that ended well has changed the host. It is not run again. (b) **Each step has a name**, so an
+    older step's end is never taken for it; one the host never got is sent again, a `command` too, as it
+    did not run. (c) **`how it ended is not known` stays** for a host that restarted meanwhile, and for
+    one where the waiting shell was itself killed or fettle's directory cannot be written. (d) **The next
+    apply** says how the last step of one that was cut off (Ctrl-C, a closed laptop) ended, on standard
+    error: ``web1: an earlier apply was cut off while it ran `sh deploy.sh`; it went on, and exited with
+    status 7``, with the last five lines it printed there. It is told and nothing more: the plan goes by what
+    the host is like. (e) **Secrets**: the output of a step that handles one is written to no file. Its
+    exit code is kept, so only the output is lost with the connection; the report never showed it. Where
+    `failIfOutputHas` has to look in such output, the step fails and says why. A secret a program prints
+    that fettle was not told of is in `step.out`, as it is in the report. (f) The files are readable by
+    the login fettle runs as alone (0600), are replaced at each step, and are removed at the end of the
+    apply; `step.id`, the last step's name, stays. A step's output takes as much of the disk as it is
+    long. On a full disk the copy stops and the step does not.
+
+432. **A file replaced keeps all that is not declared** (2026-12-24). Review with the user. Every kind
+    that writes a file whole stages it and renames it over its place, and the rename lost the access
+    control list and the extended attributes of the old file. (a) **One piece of script** does it for
+    every kind (`stageFunctions`): the new file is made in a directory beside the old one that only the
+    login can enter, takes the old one's owner, group, mode, list, attributes and SELinux label, and only
+    then its content, so nobody reads it before it has its own mode. A failure, a full disk among them,
+    removes what was staged and leaves the old file. The plan and the number of connections are what
+    they were. (b) **What is declared wins**: owner, group and mode are set after the copy. A mode
+    set on a file with a list sets the list's mask, as `chmod` does, so `0600` leaves the entries there
+    and without effect. (c) **A file that is fettle's own** (a job in `/etc/cron.d`, a `sysctl` drop-in, a
+    repository's file and key) is the login's and 0644 whatever it was; authorized keys are their
+    user's and 0600. `/etc/fstab`, `/etc/locale.gen`, the default locale and SELinux's
+    configuration, which were set to 0644 each time, keep the mode and owner they have.
+    (d) **What belongs to the content is not kept**: file capabilities, which the kernel drops as the
+    content is written, and the hashes of the kernel's integrity measurement. (e) **A new file** is what
+    it was: mode 0600 until its own is set, with the list its directory gives. A replaced one is not
+    given that list. A link that is replaced passes nothing on, a hard link is broken, and a file the
+    login cannot read is treated as new. (f) **`validate`** reads the staged file beside its place, as before,
+    since a configuration may include its neighbours by a relative path. (g) **An owner or a group with no
+    account** is kept as the number it is; as root, such a file could not be replaced at all, as `stat`
+    calls it `UNKNOWN` and `chown` refuses that name.
+
+433. **A list that cannot be carried stops the step; one that cannot be seen is said once** (2026-12-24).
+    Review with the user. GNU's `cp` copies lists and attributes itself. busybox's does not, so there the
+    tools of the packages `acl` and `attr` do. (a) Where they are there and fail, the step fails and
+    the old file stays: losing a list changes who may read a file, which nobody asked for.
+    (b) Where they are not there, as on a plain Alpine, nothing on the host shows whether a file has a
+    list, so the file is replaced, and the apply ends with one note for the host, however many files it
+    replaced, that names the two packages. Failing would stop every apply on every plain Alpine over
+    something nearly no file there has. The note comes with each apply that replaces a file; a host with the
+    packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
+    take a probe of its own, and the plan is about what is declared.
+
+436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
+    new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
+    and every install answered 404). (a) **What misled.** Tried on Debian 12 and 13 and Ubuntu 22.04,
+    24.04 and 26.04 (apt 2.4 to 3.2): the directory `/var/lib/apt/lists` changes when a file in it is
+    renamed or removed (cloud-init is thought to rename them when it sets a mirror; what touched the
+    directory on that host was not seen); `lists/partial` changes
+    at an `apt-get update` that reached no server, which also exits with 0; an unpacked image or a
+    rename gives the `InRelease` files a new change time; and their `Date:` is when the archive made
+    them, months ago for a stable release, so it proves no index old. (b) **apt**: the age is that of
+    `/var/lib/apt/periodic/update-success-stamp` alone. fettle's `apt-get update` is given a
+    `Post-Invoke-Success` hook that touches it, which apt runs only when a repository answered; it is
+    the file Ubuntu's own hook touches. (c) **zypper**: fettle's own probe wrote to
+    `/var/cache/zypp/raw`, so an index never grew old; the age is that of a stamp of fettle's,
+    `/var/cache/zypp/fettle-refreshed`. (d) **pacman**: `pacman -Fy` writes to `sync` and refreshes no
+    package index; the stamp is `/var/cache/pacman/fettle-refreshed`. (e) **apk** writes each
+    `APKINDEX` anew at a refresh that succeeds and never else, so the newest tells, now in
+    `/etc/apk/cache` too. (f) **Doubt refreshes**: no stamp, a stamp of the future, or no index (no
+    `*_Packages*`, as after `apt-get distclean` or `rm -rf /var/lib/apt/lists/*`) is of unknown age.
+    A host refreshed by hand with no hook of its own is therefore refreshed once more. Review with the
+    user.
+
+437. **An install or upgrade that fails because the archive no longer has a file its index lists is made
+    once more after a refresh** (2026-12-24). An index refreshed within the hour can still name a file
+    a new version has replaced. (a) **When**: the manager says that a package file is missing (a 404 or
+    410, `package mentioned in index not found`, a missing file of a local repository). A connection
+    that failed keeps its own tries (350), and an index file that is missing is a wrong repository.
+    (b) **What**: `apt-get update`, `apk update`, `zypper refresh`, `dnf clean expire-cache` (dnf then
+    fetches its metadata again) or `pkg update -f`, once for each change, then the resource is probed and
+    applied again. The progress says `the host's package index lists a file the archive no longer
+    has; refreshing the index`. It is done beside `retries` too, whose every try would fail alike. (c)
+    A note tells the version installed where it is not the one planned. (d) A pinned version that is
+    gone fails with `there is no version …`. (e) **pacman**: a `package` still never refreshes (331),
+    so it fails naming `upgrade "full"`, whose own second try is a whole `pacman -Syu`. (f) FreeBSD's
+    `pkg` has not been run. (g) **Each automatic cure has its own count**: the repair of dpkg (350) and
+    this refresh are each made once for a change, whatever it was tried again for before, where a lost
+    connection or a wait for a lock used to use up dpkg's repair. Review with the user.
+
+453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
+    Review with the user. (a) A step at work is known by its process number and when that process started.
+    Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the
+    locale's words. So once the host's time zone was changed, or the next apply logged in with another
+    `LANG`, a step still running was taken for ended, and the same command ran beside itself. It is
+    asked with `TZ=UTC0 LC_ALL=C` now, when it is written down and when it is compared. `UTC0` is a rule and
+    not a name, so it needs no zone files. It also tells apart two starts in the hour that the end of
+    summer time repeats. Linux's `/proc` counts from the boot, and is read as before. (b) **Nothing is read
+    in the old form**, as no release wrote it: 0.0.7 and those before it keep no record of a step. (c)
+    **Known limit, FreeBSD**: its kernel counts a start from the boot and adds the boot's time when asked,
+    and that time moves when the clock is set, though not while it is only slewed. So a step at work while
+    the clock is set by a second or more, or by less across a second's edge, is still taken for ended.
+    macOS keeps the time at which the process started, which a set clock does not move.
