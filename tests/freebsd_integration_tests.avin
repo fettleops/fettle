@@ -9,13 +9,16 @@ module tests
 // another test would fail it; so the limit of each leaves time for those before it.
 import avin.fs
 import avin.process
-import avin.threads.{sleep}
+import avin.threads.{sleep, spawn}
 import avin.time.{now, seconds}
 
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+
 import dev.avinlang.fettle.engine.{
-  Blocker, Engine, SilentApply, applyLock, builtinProvider, fenceCloses, fenceOpens, lockLost, locked, pendingRecord, stepPrologue, takeLock
+  Blocker, Engine, SilentApply, applyLock, builtinProvider, fenceCloses, fenceOpens, lockLost,
+  locked, pendingRecord, stepPrologue, takeLock
 }
+
 import dev.avinlang.fettle.facts.{Facts, gather}
 import dev.avinlang.fettle.graph.{CommandV, PathV, StrV}
 
@@ -23,14 +26,14 @@ import dev.avinlang.fettle.transport.{
   BecomeTransport, Ran, SshTarget, Sudo, Transport, TransportError, connectSsh
 }
 
-private val bsdAlias: string = "fettle-freebsd15"
+private val bsdHostAlias: string = "fettle-freebsd15"
 
 // The account whose sudo and doas ask for its password, and its `become`.
-private val pwAlias: string = bsdAlias + "-pw"
+private val pwAlias: string = bsdHostAlias + "-pw"
 private val withPassword: string = "SudoPassword(secret.literal(\"fettlepw\"))"
 
 // The host, a directory `base` of this test's own on it, and a project in `dir` that runs against it.
-private class Bsd(
+private class BsdHost(
     val target: SshTarget,
     val pw: SshTarget,
     val base: string,
@@ -89,17 +92,18 @@ private class Bsd(
 
 // The FreeBSD host, once no other test is on it; `None`, saying the test is skipped, where the targets'
 // configuration names none.
-private freebsdHost() -> Option[Bsd]
-  if not hostNamed(bsdAlias) then return None
-  val turn = fs.lock(s"${integrationState()}/$bsdAlias.lock") match
+private freebsdHost() -> Option[BsdHost]
+  if not hostNamed(bsdHostAlias) then return None
+  val turn = fs.lock(s"${integrationState()}/$bsdHostAlias.lock") match
     Ok(l) -> l
     Err(e) -> fail(s"no turn on the host: ${e.message}")
-  onTarget(bsdAlias) match
+  onTarget(bsdHostAlias) match
     Some(t) -> _ = t.close()
     None -> return None
   val (dir, kh) = scratchKnownHosts()
   val login = (alias: string) -> direct(alias, kh).get with {acceptNew = true}
-  val h = Bsd(login(bsdAlias), login(pwAlias), s"/opt/${named("fettle-bsd")}", dir, kh, turn)
+  val h =
+    BsdHost(login(bsdHostAlias), login(pwAlias), s"/opt/${named("fettle-bsd")}", dir, kh, turn)
   assertEq(h.sh(s"uname -s; mkdir -p ${h.base} && echo made"), "FreeBSD\nmade\n")
   Some(h)
 
@@ -109,7 +113,7 @@ private freebsdHost() -> Option[Bsd]
     "ssh target: freebsd: files, directories and links are made, changed and removed",
     timeout: 3600,
 )
-bsdFiles()
+bsdHostFiles()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -182,7 +186,7 @@ bsdFiles()
     "ssh target: freebsd: a directory's tree is copied, and what is not in it purged",
     timeout: 3600,
 )
-bsdTree()
+bsdHostTree()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -203,7 +207,7 @@ bsdTree()
   assertEq(h.sh(s"cd ${h.base}/d && find . -type f | sort"), "./a.txt\n./sub/b.txt\n")
 
 @test("ssh target: freebsd: lines, blocks, replacements and ini settings", timeout: 3600)
-bsdLines()
+bsdHostLines()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -247,7 +251,7 @@ bsdLines()
 
 // On a copy of the host's own configuration, so that no mistake here closes the host.
 @test("ssh target: freebsd: a line sshd refuses does not reach its configuration", timeout: 3600)
-bsdValidate()
+bsdHostValidate()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -266,7 +270,7 @@ bsdValidate()
   assertEq(h.sh(s"cat $conf; ls -A ${h.base}"), was + "sshd_config\n")
 
 @test("ssh target: freebsd: a file the kernel guards is kept, and the refusal said", timeout: 3600)
-bsdGuarded()
+bsdHostGuarded()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -282,7 +286,7 @@ bsdGuarded()
     timeout: 3600,
     ignore: "B17: an edit drops a file's access list, attributes and flags",
 )
-bsdCarried()
+bsdHostCarried()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -304,7 +308,7 @@ bsdCarried()
     "ssh target: freebsd: a package installed, held and removed, and two that are not there",
     timeout: 3600,
 )
-bsdPackages()
+bsdHostPackages()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -326,7 +330,7 @@ bsdPackages()
   )
 
 @test("ssh target: freebsd: every package upgraded, and a safe upgrade refused", timeout: 3600)
-bsdUpgrade()
+bsdHostUpgrade()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -346,7 +350,7 @@ bsdUpgrade()
     "ssh target: freebsd: commands run as root, and not once what they make is there",
     timeout: 3600,
 )
-bsdCommands()
+bsdHostCommands()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -367,7 +371,7 @@ bsdCommands()
     timeout: 3600,
     ignore: "B12: what runs as another user fails, as FreeBSD's `su -s` takes no shell",
 )
-bsdAsUser()
+bsdHostAsUser()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -401,7 +405,7 @@ bsdAsUser()
     "ssh target: freebsd: a job in /etc/cron.d is written, run, changed and removed",
     timeout: 3600,
 )
-bsdCron()
+bsdHostCron()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -432,7 +436,7 @@ bsdCron()
   assertEq(h.sh(s"ls /etc/cron.d | grep -c $job"), "0\n")
 
 @test("ssh target: freebsd: the time zone is set, and one that is not there refused", timeout: 3600)
-bsdZone()
+bsdHostZone()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -455,7 +459,7 @@ private sourceRepository(base: string) -> string =
     + "git config --system --replace-all safe.directory '*'"
 
 @test("ssh target: freebsd: an archive unpacked, a download, a checkout and a wait", timeout: 3600)
-bsdFetched()
+bsdHostFetched()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -513,7 +517,7 @@ bsdFetched()
     "ssh target: freebsd: a wait for a port and a file, and one for a port nobody takes",
     timeout: 3600,
 )
-bsdWaits()
+bsdHostWaits()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -531,7 +535,7 @@ bsdWaits()
     "ssh target: freebsd: a virtual environment and an npm package, made and removed",
     timeout: 3600,
 )
-bsdApps()
+bsdHostApps()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -550,11 +554,11 @@ bsdApps()
 
 // --- Accounts and keys ---------------------------------------------------------------------------
 
-private val bsdKeyLine: string =
+private val bsdHostKeyLine: string =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
 @test("ssh target: freebsd: a key given to an account that is there, and taken back", timeout: 3600)
-bsdKey()
+bsdHostKey()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -562,11 +566,11 @@ bsdKey()
   val who = account("bsd")
   defer _ = h.sh(s"pw userdel $who -r")
   _ = h.sh(s"pw useradd $who -m -s /bin/sh")
-  val key = [s"authorizedKey \"$who\"", s"  key = \"$bsdKeyLine\""].toVector
+  val key = [s"authorizedKey \"$who\"", s"  key = \"$bsdHostKeyLine\""].toVector
   h.converges(key)
   assertEq(
     h.sh(s"cd ~$who/.ssh && stat -f '%Su %Lp' . authorized_keys && cat authorized_keys"),
-    s"$who 700\n$who 600\n$bsdKeyLine\n",
+    s"$who 700\n$who 600\n$bsdHostKeyLine\n",
   )
   h.converges(key ++ ["  present = false"])
   assertEq(h.sh(s"grep -c . ~$who/.ssh/authorized_keys"), "0\n")
@@ -577,18 +581,18 @@ bsdKey()
     timeout: 3600,
     ignore: "B13: the file is given the group `root`, which FreeBSD does not have",
 )
-bsdKnownHost()
+bsdHostKnownHost()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
   defer _ = h.sh("rm -f /etc/ssh/ssh_known_hosts")
   _ = h.sh("rm -f /etc/ssh/ssh_known_hosts")
-  val known = ["knownHost \"example.com\"", s"  key = \"$bsdKeyLine\""].toVector
+  val known = ["knownHost \"example.com\"", s"  key = \"$bsdHostKeyLine\""].toVector
   h.converges(known)
   assertEq(
     h.sh("stat -f '%u:%g %Lp' /etc/ssh/ssh_known_hosts; cat /etc/ssh/ssh_known_hosts"),
-    s"0:0 644\nexample.com $bsdKeyLine\n",
+    s"0:0 644\nexample.com $bsdHostKeyLine\n",
   )
   h.converges(["knownHost \"example.com\"", "  present = false"])
 
@@ -602,7 +606,7 @@ private refusedOn(lines: Vector[string], why: string)
   h.refuses(lines, why)
 
 @test("ssh target: freebsd: a service is refused", timeout: 3600)
-bsdService() = refusedOn(
+bsdHostService() = refusedOn(
   ["service \"cron\"", "  running = true"],
   "the host runs no init system (its `init` is `NoInit`), so it has no services to manage",
 )
@@ -611,53 +615,53 @@ private val noAccounts: string =
   "the host has neither the shadow utilities (`useradd`) nor busybox's `adduser`"
 
 @test("ssh target: freebsd: a user is refused", timeout: 3600)
-bsdUser() = refusedOn(["user \"ana\"", "  shell = \"/bin/sh\""], noAccounts)
+bsdHostUser() = refusedOn(["user \"ana\"", "  shell = \"/bin/sh\""], noAccounts)
 
 @test("ssh target: freebsd: a group is refused", timeout: 3600)
-bsdGroup() = refusedOn(["group \"appg\"", "  gid = 3050"], noAccounts)
+bsdHostGroup() = refusedOn(["group \"appg\"", "  gid = 3050"], noAccounts)
 
 @test("ssh target: freebsd: a member of a group is refused", timeout: 3600)
-bsdMember() = refusedOn(["groupMember \"operator\"", "  user = \"nobody\""], noAccounts)
+bsdHostMember() = refusedOn(["groupMember \"operator\"", "  user = \"nobody\""], noAccounts)
 
 @test("ssh target: freebsd: a kernel setting is refused", timeout: 3600)
-bsdSysctl() = refusedOn(
+bsdHostSysctl() = refusedOn(
   ["sysctl \"net.inet.ip.forwarding\"", "  value = \"1\""],
   "this host has no /proc/sys, so it has no kernel settings fettle can set",
 )
 
 @test("ssh target: freebsd: a host name is refused", timeout: 3600)
-bsdHostname() = refusedOn(
+bsdHostHostname() = refusedOn(
   ["hostname \"web1\""],
   "this host has no /proc/sys/kernel/hostname, and fettle sets the host name of Linux hosts",
 )
 
 @test("ssh target: freebsd: a mount is refused", timeout: 3600)
-bsdMount() = refusedOn(
+bsdHostMount() = refusedOn(
   ["mount \"/mnt\"", "  src = \"tmpfs\"", "  fstype = \"tmpfs\""],
   "this host has no /proc/mounts to say what is mounted",
 )
 
 @test("ssh target: freebsd: a kernel module is refused", timeout: 3600)
-bsdModule() = refusedOn(
+bsdHostModule() = refusedOn(
   ["kernelModule \"ipfw_nat\""],
   "this host has no /proc/modules, so it loads no kernel modules fettle can see",
 )
 
 @test("ssh target: freebsd: a locale is refused", timeout: 3600)
-bsdLocale() =
+bsdHostLocale() =
   refusedOn(
     ["locale \"fr_CA.UTF-8\"", "  default = true"],
     "locales on Other are not supported yet",
   )
 
 @test("ssh target: freebsd: a reboot is refused", timeout: 3600)
-bsdReboot() = refusedOn(
+bsdHostReboot() = refusedOn(
   ["reboot \"if needed\""],
   "the host does not tell one boot from another, so a reboot could not be confirmed",
 )
 
 @test("ssh target: freebsd: what only Linux has is refused, each for its reason", timeout: 3600)
-bsdLinuxOnly()
+bsdHostLinuxOnly()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -685,26 +689,26 @@ bsdLinuxOnly()
   h.refuses(["sefcontext \"/srv(/.*)?\"", "  type = \"httpd_sys_content_t\""], none)
 
 @test("ssh target: freebsd: a file in a directory the host does not have is refused", timeout: 3600)
-bsdNoDirectory() = refusedOn(
+bsdHostNoDirectory() = refusedOn(
   ["file \"/etc/ssh/sshd_config.d/00-x.conf\"", "  content = \"PermitRootLogin no\\n\""],
   "its directory /etc/ssh/sshd_config.d does not exist on the host and is not declared",
 )
 
 // --- Facts and becoming root ---------------------------------------------------------------------
 
-private bsdFactsOf(h: Bsd) -> Facts
+private bsdHostFactsOf(h: BsdHost) -> Facts
   val t = connectSsh(h.target, emptyConfig()).ok.get
   val f = gather(t).ok.get
   _ = t.close()
   f
 
 @test("ssh target: freebsd: the facts of the host", timeout: 3600)
-bsdFacts()
+bsdHostFacts()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
-  val f = bsdFactsOf(h)
+  val f = bsdHostFactsOf(h)
   assertEq((f.os, f.user, f.root), ("FreeBsd", "fettle", false))
   assertEq(f.kernel, h.sh("uname -r").trim)
   assertEq(s"${f.cpus} ${f.memory}", h.sh("echo $(sysctl -n hw.ncpu hw.physmem)").trim)
@@ -717,16 +721,16 @@ bsdFacts()
     timeout: 3600,
     ignore: "B16: a file system that is on no `/dev/…`, as ZFS's, is not among the mounts",
 )
-bsdRootMount()
+bsdHostRootMount()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
-  val root = bsdFactsOf(h).mounts.find(m -> m.path == "/")
+  val root = bsdHostFactsOf(h).mounts.find(m -> m.path == "/")
   assert(root.exists(m -> m.size > m.free and m.free > 0), "no `/` among the mounts")
 
 @test("ssh target: freebsd: sudo and doas, with a password and without", timeout: 3600)
-bsdBecome()
+bsdHostBecome()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -764,7 +768,7 @@ bsdBecome()
     timeout: 3600,
     ignore: "B15: a login user whose shell is csh cannot become root",
 )
-bsdCsh()
+bsdHostCsh()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -781,8 +785,11 @@ bsdCsh()
 // --- The apply lock ------------------------------------------------------------------------------
 
 // FreeBSD has no `flock`; the lock is taken with `lockf` (decision 452), which the first test is about.
-@test("ssh target: freebsd: an apply takes the lock with lockf, there being no flock", timeout: 3600)
-bsdLockf()
+@test(
+    "ssh target: freebsd: an apply takes the lock with lockf, there being no flock",
+    timeout: 3600,
+)
+bsdHostLockf()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -792,13 +799,15 @@ bsdLockf()
   assertEq(h.sh(s"cat ${h.base}/a"), "x\n")
 
 @test("ssh target: freebsd: a second apply waits for the first, and says so", timeout: 3600)
-bsdTwoApplies()
+bsdHostTwoApplies()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
   h.body([
-    "command \"slow\"", s"  run = sh\"sleep 20; echo x >>${h.base}/count\"", "  always = true"
+    "command \"slow\"",
+    s"  run = sh\"sleep 20; echo x >>${h.base}/count\"",
+    "  always = true",
   ])
   val args = boxArgs(h.dir, h.kh) ++ ["--yes"]
   val (both, text) = printedBy(
@@ -819,8 +828,11 @@ private rootOver(target: SshTarget) -> Result[Transport, TransportError] =
 
 // The holder is not heard from, its connection standing: a fettle cut off by its network. `beat` is
 // longer than the lease, so no line comes.
-@test("ssh target: freebsd: a silent holder loses the lock, and its next step does nothing", timeout: 3600)
-bsdSilentHolder()
+@test(
+    "ssh target: freebsd: a silent holder loses the lock, and its next step does nothing",
+    timeout: 3600,
+)
+bsdHostSilentHolder()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -830,7 +842,14 @@ bsdSilentHolder()
   val file = s"${h.base}/lock"
   val t = root().ok.get
   val one = takeLock(
-    t, file, "one", 5.seconds, _ -> (), Some(root), lease = 4.seconds, beat = 60.seconds
+    t,
+    file,
+    "one",
+    5.seconds,
+    _ -> (),
+    Some(root),
+    lease = 4.seconds,
+    beat = 60.seconds,
   ).ok.get
   val waits = Buffer[Blocker]()
   val began = now().epochMillis
@@ -850,13 +869,13 @@ bsdSilentHolder()
   _ = t.close()
 
 @test("ssh target: freebsd: the lock is held, let go and leased as on Linux", timeout: 3600)
-bsdLease()
+bsdHostLease()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
-  applyLockOn(bsdAlias)
-  lockLeaseOn(bsdAlias)
+  applyLockOn(bsdHostAlias)
+  lockLeaseOn(bsdHostAlias)
 
 // --- A run that is cut ---------------------------------------------------------------------------
 
@@ -881,7 +900,7 @@ private slowScript(base: string, takes: int) -> string =
     "ssh target: freebsd: a step whose connection is cut is waited for, and runs once",
     timeout: 3600,
 )
-bsdSessionCut()
+bsdHostSessionCut()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -908,7 +927,7 @@ private class Dying(val inner: Transport, val mark: string): Transport
   override close() -> Result[unit, TransportError] = Ok(())
 
 // Starts the step of `slowBody` as an apply that dies a second into it; the step goes on.
-private dieInStep(h: Bsd, takes: int)
+private dieInStep(h: BsdHost, takes: int)
   _ = h.sh(s"echo \"$cutSessions\" >${h.base}/cut")
   val t = BecomeTransport(connectSsh(h.target, emptyConfig()).ok.get, Sudo)
   val l = locked(t, applyLock(true), "the one that is killed", 60.seconds, _ -> ()) match
@@ -933,7 +952,7 @@ private dieInStep(h: Bsd, takes: int)
     "ssh target: freebsd: the step of a killed fettle is waited for by the next apply",
     timeout: 3600,
 )
-bsdKilled()
+bsdHostKilled()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -952,7 +971,7 @@ bsdKilled()
     timeout: 3600,
     ignore: "B14: a step at work is taken for dead once the host's time zone changes, and runs twice",
 )
-bsdKilledZone()
+bsdHostKilledZone()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -971,7 +990,7 @@ bsdKilledZone()
     "ssh target: freebsd: a restart in a command is said, and the next apply runs it",
     timeout: 3600,
 )
-bsdRestart()
+bsdHostRestart()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
@@ -996,7 +1015,7 @@ bsdRestart()
     "ssh target: freebsd: a command past its timeout fails, and what follows is skipped",
     timeout: 3600,
 )
-bsdTimeout()
+bsdHostTimeout()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
