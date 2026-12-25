@@ -1,5 +1,6 @@
 module dev.avinlang.fettle.engine
 
+import dev.avinlang.fettle.facts.{managedAs}
 import dev.avinlang.fettle.graph.{IntV, Node, removal}
 
 import dev.avinlang.fettle.kinds.{
@@ -473,16 +474,19 @@ data LocaleFamily
   Langpack
   Musl
 
-// The locale family of the distribution `distro`, a variant name of `Distro`.
-localeFamilyFor(distro: string) -> Result[LocaleFamily, string] = distro match
+// The locale family of the distribution `distro`, a variant name of `Distro`; `id` is what `Other`
+// holds.
+localeFamilyFor(distro: string, id: string = "") -> Result[LocaleFamily, string] = distro match
   "Debian" | "Ubuntu" -> Ok(Generated)
   "Rhel" | "Fedora" -> Ok(Langpack)
   "Alpine" -> Ok(Musl)
-  d -> Err(s"locales on $d are not supported yet (Debian, Ubuntu, the RHEL family and Alpine are)")
+  d ->
+    val name = if d == "Other" and id.nonEmpty then id else d
+    Err(s"locales on $name are not supported yet (Debian, Ubuntu, the RHEL family and Alpine are)")
 
 // The locale family of the host whose facts `ctx` holds.
 private localeFamilyOf(ctx: Context) -> Result[LocaleFamily, string] = ctx.facts match
-  Some(f) -> localeFamilyFor(f.distro)
+  Some(f) -> managedAs(f).flatMap(d -> localeFamilyFor(d, f.version))
   None -> Err("the host's facts are not known")
 
 // The name `locale -a` lists the locale `name` by, as glibc normalizes it: its character set in

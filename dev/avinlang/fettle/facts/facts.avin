@@ -19,6 +19,9 @@ import dev.avinlang.fettle.transport.{Transport}
 // system's package manager has installed (dpkg's, rpm's, apk's, pacman's or pkg's), as the host was before
 // the run changed it (decision 299). `missing` names the facts a fixture does not hold, which the
 // program may not read. `files` are the reads of the paths `host.file(…)` asked for (decision 302).
+// `like` is, for an `Other` whose os-release names in `ID_LIKE` a distribution fettle knows, that
+// one's variant name (`Rhel` for CloudLinux), empty otherwise; `sealed` is whether `/usr` of such a
+// host is mounted read-only. A program sees neither: they say how the host is managed (`managedAs`).
 data Facts(
     os: string,
     distro: string,
@@ -43,7 +46,21 @@ data Facts(
     missing: List[string] = omissible,
     packages: List[string] = [],
     files: List[FileRead] = [],
+    like: string = "",
+    sealed: bool = false,
 )
+
+// The distribution, a variant name of `Distro`, whose tools the host of the facts `f` has: its own,
+// and for an `Other` the one it is made from (decision 448). `Other` where that is not known; an
+// error where the host's packages cannot be changed.
+managedAs(f: Facts) -> Result[string, string] =
+  if f.distro != "Other" or f.like.isEmpty then Ok(f.distro)
+  else if f.sealed then Err(s"`/usr` is mounted read-only on this host (${f.version}), so no package manager can change its system")
+  else Ok(f.like)
+
+// The distribution of the host of the facts `f`, as a message names it: an `Other` by its id.
+distroName(f: Facts) -> string =
+  if f.distro == "Other" and f.version.nonEmpty then f.version else f.distro
 
 // The facts a fixture may leave out, as one written by an earlier fettle does.
 val omissible: List[string] = [
@@ -72,6 +89,12 @@ private validated(f: Facts) -> Result[Facts, string]
     return Err(s"`${f.init}` is not an Init (${inits.mkString(", ")})")
   if wholeVersion(f.distro) and f.version.toLongOption.isEmpty
     return Err(s"the ${f.distro} version `${f.version}` is not a whole number")
+  if (f.like.nonEmpty
+      and (f.distro != "Other"
+        or f.like == "Other"
+        or f.like == "Macos"
+        or not distros.contains(f.like)))
+    return Err(s"the fact `like` is not a distribution another is made from: `${f.like}`")
   Ok(f)
 
 // Whether the distribution's version is a whole number.
@@ -79,8 +102,9 @@ private wholeVersion(distro: string) -> bool =
   distro == "Debian" or distro == "Fedora" or distro == "Rhel"
 
 // Reads facts written as JSON, as a fixture or `fettle facts --json` writes them: an object with
-// `os`, `distro`, `version`, `arch`, `init`, `cpus`, `memory` (bytes), `hostname`, `user` and `root`,
-// and the `omissible` ones, those it lacks recorded as missing.
+// `os`, `distro`, `version`, `arch`, `init`, `cpus`, `memory` (bytes), `hostname`, `user`, `root`,
+// the `omissible` ones, those it lacks recorded as missing, and `like` and `sealed` where they say
+// something.
 readFacts(text: string) -> Result[Facts, string] = parseJson(text) match
   Err(e) -> Err(s"$e")
   Ok(j) ->
@@ -118,6 +142,8 @@ readFacts(text: string) -> Result[Facts, string] = parseJson(text) match
         x -> x.asString.map(s -> Ok(s)).getOrElse(Err("a package is not a string")),
       )?,
       listAt(j, "files", x -> fileIn(x))?,
+      textAt(at("like"), "like")?.getOrElse(""),
+      j.get("sealed").flatMap(v -> v.asBool).getOrElse(false),
     ))
 
 // The string `j`, or `None` where it is null; `what` names it in the error for anything else.
@@ -210,7 +236,10 @@ factsJson(f: Facts) -> string
   // Reads of files are written where a run made some (decision 302).
   val read =
     if f.files.isEmpty then [] else [s"\"files\": ${jsonList(f.files.map(r -> fileJson(r)))}"]
-  visibleJson(s"{${(strings ++ rest ++ later ++ read).mkString(", ")}}")
+  // How the host is managed is written where its own name does not say it.
+  val like = if f.like.isEmpty then [] else [s"\"like\": ${jsonQuote(f.like)}"]
+  val sealed = if f.sealed then ["\"sealed\": true"] else []
+  visibleJson(s"{${(strings ++ rest ++ later ++ read ++ like ++ sealed).mkString(", ")}}")
 
 private jsonText(t: Option[string]) -> string = t.map(x -> jsonQuote(x)).getOrElse("null")
 
@@ -232,7 +261,9 @@ private mountJson(m: FileSystem) -> string
 showFacts(f: Facts) -> string
   val distro =
     if f.version.isEmpty or f.distro == "Other" then f.distro else s"${f.distro} ${f.version}"
-  val shown = if f.distro == "Other" then s"Other(${f.version})" else distro
+  val like = if f.like.isEmpty then "" else s", like ${f.like}"
+  val sealed = if f.sealed then ", /usr read-only" else ""
+  val shown = if f.distro == "Other" then s"Other(${f.version})$like$sealed" else distro
   val rows = [
     ("os", f.os),
     ("distro", shown),
@@ -297,6 +328,8 @@ private roundSize(bytes: long) -> string
 // for themselves are passed over, and so are single files mounted over others. macOS and FreeBSD
 // have `ifconfig`, `route` and `mount` instead. `packages=` lists the names of the installed
 // packages on one line, from the first of dpkg, rpm, apk, pacman and FreeBSD's pkg the host has.
+// `usr=ro` says that the file system holding `/usr` is mounted read-only, as a system updated as a
+// whole has it.
 val factsScript: string = raw"""
   LC_ALL=C
   PATH=$$PATH:/usr/sbin:/sbin:/usr/bin:/bin
@@ -328,7 +361,7 @@ val factsScript: string = raw"""
   for fettle_f in /etc/os-release /usr/lib/os-release; do
     if [ -r "$$fettle_f" ]; then
       while IFS= read -r fettle_l || [ -n "$$fettle_l" ]; do
-        case $$fettle_l in ID=*|ID_LIKE=*|VERSION_ID=*|VERSION_CODENAME=*) printf 'os-release.%s\n' "$$fettle_l" ;; esac
+        case $$fettle_l in ID=*|ID_LIKE=*|VERSION_ID=*|VERSION_CODENAME=*|UBUNTU_CODENAME=*|DEBIAN_CODENAME=*) printf 'os-release.%s\n' "$$fettle_l" ;; esac
       done <"$$fettle_f"
       break
     fi
@@ -369,7 +402,13 @@ val factsScript: string = raw"""
         fi
       done </proc/net/ipv6_route
     fi
+    fettle_r=
+    fettle_q=
     while read -r fettle_x fettle_p fettle_t fettle_z; do
+      case "$$fettle_p" in
+        /) fettle_r=$${fettle_z%% *} ;;
+        /usr) fettle_q=$${fettle_z%% *} ;;
+      esac
       case "$$fettle_p $$fettle_t $$fettle_x" in
         *' rootfs '*|*' autofs '*) continue ;;
         '/ '*) ;;
@@ -384,6 +423,7 @@ val factsScript: string = raw"""
         df -Pk "$$fettle_y" 2>/dev/null | sed -n '2s/^/disk.df=/p'
       fi
     done </proc/self/mounts
+    case ",$${fettle_q:-$$fettle_r}," in *,ro,*) printf 'usr=ro\n' ;; esac
     if command -v systemd-detect-virt >/dev/null 2>&1; then
       printf 'virt.vm=%s\n' "$(systemd-detect-virt --vm 2>/dev/null)"
       printf 'virt.container=%s\n' "$(systemd-detect-virt --container 2>/dev/null)"
@@ -457,6 +497,7 @@ parseFacts(text: string) -> Result[Facts, string]
   val uid = number(need(kv, "uid")?, "uid")?
   val init = initOf(need(kv, "init")?)?
   val (distro, version) = distroOf(os, kv)?
+  val like = if distro == "Other" then likeOf(kv) else ""
   val net = networkOf(many.toVector)
   val of = (k: string) -> kv.get(k).getOrElse("")
   validated(Facts(
@@ -470,7 +511,7 @@ parseFacts(text: string) -> Result[Facts, string]
     need(kv, "hostname")?,
     need(kv, "user")?,
     uid == 0,
-    kv.get("os-release.VERSION_CODENAME").map(v -> unquoted(v)).filter(v -> v.nonEmpty),
+    codenameOf(like, kv),
     need(kv, "release")?,
     number(kv.get("swap").getOrElse("0"), "swap")?,
     hypervisor(of),
@@ -482,6 +523,9 @@ parseFacts(text: string) -> Result[Facts, string]
     fileSystemsOf(many.toVector, os == "Linux"),
     if kv.get("packages").isDefined then [] else ["packages"],
     of("packages").split(' ').filter(p -> p.nonEmpty).distinct.toList,
+    [],
+    like,
+    like.nonEmpty and of("usr") == "ro",
   ))
 
 // The value of the fact `k` in `kv`, or an error when it is missing or empty.
@@ -537,15 +581,48 @@ private unquoted(v: string) -> string
     return v.slice(1, v.byteLength - 1)
   v
 
+// The value of `k` in `/etc/os-release`, from the `os-release.` facts in `kv`, empty where it has none.
+private released(kv: Table[string, string], k: string) -> string =
+  kv.get(s"os-release.$k").map(v -> unquoted(v)).getOrElse("")
+
+// The variant of `Distro` of the os-release id `id`.
+private variantOf(id: string) -> string = id match
+  "debian" -> "Debian"
+  "ubuntu" -> "Ubuntu"
+  "fedora" -> "Fedora"
+  "rhel" | "rocky" | "almalinux" | "centos" -> "Rhel"
+  "alpine" -> "Alpine"
+  "opensuse-leap" | "opensuse-tumbleweed" | "sles" | "sles_sap" -> "Suse"
+  "arch" | "archarm" -> "Arch"
+  _ -> "Other"
+
+// The variant of the distribution a host of an id fettle does not know is made from: the first name
+// fettle knows of `ID_LIKE`, which lists the closest first; empty where it knows none.
+private likeOf(kv: Table[string, string]) -> string
+  for id in released(kv, "ID_LIKE").toLower.split(' ')
+    // `ID_LIKE` names SUSE's family by these two, which are no product's id.
+    if id == "suse" or id == "opensuse" then return "Suse"
+    val known = variantOf(id)
+    if known != "Other" then return known
+  ""
+
+// The codename of the release: on a system made from Ubuntu or Debian (`like`) that of the release it
+// is made from, where os-release gives one, as the repositories it can use are laid out by that.
+private codenameOf(like: string, kv: Table[string, string]) -> Option[string]
+  val names =
+    if like == "Ubuntu" or like == "Debian"
+      ["UBUNTU_CODENAME", "DEBIAN_CODENAME", "VERSION_CODENAME"]
+    else ["VERSION_CODENAME"]
+  names.map(k -> released(kv, k)).find(v -> v.nonEmpty)
+
 // The distribution and its version on `os`, from the `os-release.` and `macos` facts in `kv`.
 private distroOf(os: string, kv: Table[string, string]) -> Result[(string, string), string]
-  val release = (k: string) -> kv.get(s"os-release.$k").map(v -> unquoted(v)).getOrElse("")
   if os == "Darwin"
     val v = kv.get("macos").getOrElse("")
     if v.isEmpty then return Err("the facts have no `macos` version")
     return Ok(("Macos", v))
-  val id = release("ID").toLower
-  val version = release("VERSION_ID")
+  val id = released(kv, "ID").toLower
+  val version = released(kv, "VERSION_ID")
   if id.isEmpty
     if os == "FreeBsd" then return Ok(("Other", "freebsd"))
     return Err("the facts have no `ID` from /etc/os-release")
@@ -554,15 +631,11 @@ private distroOf(os: string, kv: Table[string, string]) -> Result[(string, strin
       name: string,
       v: string,
   ) -> if v.isEmpty then Err(s"$name has no VERSION_ID in /etc/os-release (a testing or rolling release, which fettle does not manage)") else Ok((name, v))
-  id match
-    "debian" -> needing("Debian", version)
-    "ubuntu" -> needing("Ubuntu", version)
-    "fedora" -> needing("Fedora", major)
-    "rhel" | "rocky" | "almalinux" | "centos" -> needing("Rhel", major)
-    "alpine" -> needing("Alpine", version.split('.').take(2).mkString("."))
-    "opensuse-leap" | "opensuse-tumbleweed" | "sles" | "sles_sap" -> needing("Suse", version)
-    "arch" | "archarm" -> Ok(("Arch", ""))
-    other -> Ok(("Other", other))
+  variantOf(id) match
+    "Other" -> Ok(("Other", id))
+    "Arch" -> Ok(("Arch", ""))
+    "Alpine" -> needing("Alpine", version.split('.').take(2).mkString("."))
+    known -> needing(known, if known == "Fedora" or known == "Rhel" then major else version)
 
 // The facts of the host `t` reaches: the facts script run there, its output parsed.
 gather(t: Transport) -> Result[Facts, string]

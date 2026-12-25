@@ -1355,7 +1355,8 @@ user.
 30. **Distributions**: `rocky`, `almalinux` and `centos` are `Rhel` by major version; Alpine's
     version is its release branch (`3.20` from `3.20.3`); Ubuntu keeps `24.04`. A Debian or Ubuntu
     without `VERSION_ID` (testing, unstable) and a Linux without `os-release` are refused with a
-    message; any other `ID` is `Other(id)`, and FreeBSD without `os-release` is `Other("freebsd")`.
+    message; any other `ID` is `Other(id)`, managed by what it is made from (448), and FreeBSD without
+    `os-release` is `Other("freebsd")`.
     Review with the user.
 31. **`init` is the init system running**, not the one installed: `/run/systemd/system` for systemd,
     `/run/openrc` for OpenRC, launchd on Darwin, otherwise `NoInit`, so a container started without
@@ -4561,8 +4562,8 @@ user.
     the plan would hide the case from `check`. The integration targets give `bookworm` (Debian 12),
     `noble` (Ubuntu 24.04) and `resolute` (Ubuntu 26.04), and `none` on Alpine 3, Fedora 44 and
     Rocky 9. Facts an earlier fettle wrote lack it, and a program that reads it is refused (E0490),
-    as 249 (g) says. Ubuntu's `UBUNTU_CODENAME` is not read: on Ubuntu it is the word
-    `VERSION_CODENAME` holds.
+    as 249 (g) says. Ubuntu's `UBUNTU_CODENAME` is not read on Ubuntu, where it is the word
+    `VERSION_CODENAME` holds; on a system made from Ubuntu or Debian see 449.
 264. **The branches of an `if` and the arms of a `match` are one type, joined one way** (2026-12-16;
     a bug found writing the Docker package, where `match f` with `none -> []` and `x -> [x]` was
     refused while the same `if` checked). One join gives both their type, in any order of the
@@ -5373,7 +5374,7 @@ user.
     `Distro` gains `Suse(version)`: `opensuse-leap`, `opensuse-tumbleweed`, `sles` and `sles_sap`,
     one variant as `Rhel` is one for its rebuilds, the version `VERSION_ID` as it stands (`16.0`,
     `15.7`, a Tumbleweed snapshot). MicroOS and SLE Micro stay `Other`: their root is read-only and
-    `zypper install` cannot change it. A `match` on `host.distro` with no `_` arm must now cover
+    `zypper install` cannot change it (448b). A `match` on `host.distro` with no `_` arm must now cover
     `Suse(_)` (E0204). Arch Linux ARM (`archarm`) is `Arch`. FreeBSD stays `Other("freebsd")`, as
     `FreeBsd` is already a variant of `Os`, by which a program tells it; `managerFor` reads the id.
     The facts script asks FreeBSD's `hw.physmem` where macOS has `hw.memsize`, without which its
@@ -6497,11 +6498,35 @@ stays out too, its `rescue` having run.
     repetition with nothing before it, more than 255 times, `[[.a.]]`, an unknown class, an anchor
     in the middle, a character of several bytes in `[^…]`. Refusing intervals was the other choice:
     they are common, and the rewriting is exact. Review with the user.
+
 435. **Each system's real output is a fixture** (`tests/fixtures/hosts`), recorded by
     `tests/integration/host-tools-probe.sh`, and the parsers are tested by running fettle's own
     scripts with stubs that print it. A stub answers only the words that were recorded, so a script
     that comes to run another command fails its test. A new system is its file and a row in each
     table. Review with the user.
+
+448. **A system fettle does not know is managed by what it is made from** (found 2026-12-24 on
+    CloudLinux 9, where no package could be planned). Review with the user. `host.distro` stays
+    `Other("cloudlinux")`, which `is Other("cloudlinux")` tells: it never says a host is a RHEL. Beside
+    it the facts keep `like`, the first name of os-release's `ID_LIKE` fettle knows (the file lists the
+    closest first), and packages, repositories, upgrades, the need of a reboot, locales, `debconf` and
+    the package a virtual environment asks for go by that. (a) **A program does not see `like`.** It is
+    enough to choose a tool and not to choose a name or a version: Oracle Linux 9 says it is like
+    Fedora, whose package names and releases are others. A role for such a system names it. `fettle
+    facts` shows it (`Other(cloudlinux), like Rhel`), and the JSON holds it. (b) **A derivative whose
+    `/usr` is mounted read-only is refused** where it would need its package manager, as its system is
+    an image changed as a whole (SLE Micro, SteamOS); before, it was refused as unknown. A system fettle knows by its `ID` is
+    not asked: some mount `/usr` read-only and let the package manager open it. (c) **A host of the
+    RHEL family without `dnf`** (release 7 and what is made from it, Amazon Linux 2) is told that `dnf` is
+    not on it; before, each package was said not to be in the repositories. (d) No derivative is supported by
+    this: supported is what has been tested, and a message names the families, not the derivatives.
+
+449. **`host.codename` on a system made from Ubuntu or Debian is the codename of that release**
+    (2026-12-24; extends 263). Review with the user. Linux Mint 22.3 calls itself `zena`, and the
+    repositories it can use, laid out by codename, have `noble`; so there it is `UBUNTU_CODENAME`,
+    else `DEBIAN_CODENAME` (Mint's edition made from Debian), else `VERSION_CODENAME`, which Raspbian
+    shares with Debian. One that gives only a name of its own, as Kali's `kali-rolling`, keeps it.
+
 453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
     Review with the user. (a) A step at work is known by its process number and when that process started.
     Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the

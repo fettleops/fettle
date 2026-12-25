@@ -14,7 +14,9 @@ import dev.avinlang.fettle.cli.{
   plans as runPlans,
 }
 
-import dev.avinlang.fettle.engine.{HostLock, takeLock}
+import dev.avinlang.fettle.engine.{Engine, HostLock, builtinProvider, takeLock}
+import dev.avinlang.fettle.facts.{factsScript, parseFacts}
+import dev.avinlang.fettle.graph.{BoolV}
 import dev.avinlang.fettle.report.{showRunPlan}
 import dev.avinlang.fettle.transport.{BecomeTransport, SshTransport, Sudo, SudoPassword, Transport}
 
@@ -510,3 +512,33 @@ langpackFedora() = langpackOn("fettle-fedora44")
     timeout: 300,
 )
 langpackRocky() = langpackOn("fettle-rocky9")
+
+// A package on `rocky9` where its os-release is CloudLinux 9's, whose tools are the same (decision
+// 448): installed, unchanged after, and removed.
+@test(
+    "ssh target: a package on a host made from RHEL: planned, installed, unchanged, removed",
+    timeout: 300,
+)
+derivativeRocky() = withTarget("fettle-rocky9", alias ->
+  onTarget(alias) match
+    None -> ()
+    Some(t) ->
+      val root = BecomeTransport(t, Sudo)
+      _ = outOf(root, "! rpm -q fettle-demo || dnf -y remove fettle-demo")
+      val file = s"/tmp/fettle-release-${token()}"
+      val text = fs.readText("tests/fixtures/os-release/cloudlinux9.txt").getOrElse("")
+      _ = outOf(root, s"cat > $file", text.utf8)
+      val out = outOf(root, factsScript.replace("/etc/os-release", file))
+      _ = outOf(root, s"rm -f $file")
+      val f = parseFacts(out).ok.get
+      assertEq((f.distro, f.version, f.like, f.sealed), ("Other", "cloudlinux", "Rhel", false))
+      val e = Engine(root, testContext(), "/var/lib/fettle-it/pending", k -> builtinProvider(k))
+      val g = graphOf([pkg("fettle-demo", 1)])
+      assertEq(outcomesOf(e.apply(e.plan("box", f, g).ok.get)), "changed")
+      assertEq(outOf(root, "rpm -q --qf '%{NAME}' fettle-demo"), "fettle-demo")
+      assertEq(e.plan("box", f, g).ok.get.hasWork, false)
+      val gone = graphOf([pkg("fettle-demo", 1, [("present", BoolV(false))])])
+      assertEq(outcomesOf(e.apply(e.plan("box", f, gone).ok.get)), "changed")
+      assertEq(outOf(root, "rpm -q fettle-demo").trim, "package fettle-demo is not installed")
+      _ = root.close()
+)
