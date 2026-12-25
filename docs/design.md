@@ -6377,3 +6377,17 @@ stays out too, its `rescue` having run.
     the login fettle runs as alone (0600), are replaced at each step, and are removed at the end of the
     apply; `step.id`, the last step's name, stays. A step's output takes as much of the disk as it is
     long. On a full disk the copy stops and the step does not.
+
+453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
+    Review with the user. (a) A step at work is known by its process number and when that process started.
+    Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the
+    locale's words. So once the host's time zone was changed, or the next apply logged in with another
+    `LANG`, a step still running was taken for ended, and the same command ran beside itself. It is
+    asked with `TZ=UTC0 LC_ALL=C` now, when it is written down and when it is compared. `UTC0` is a rule and
+    not a name, so it needs no zone files. It also tells apart two starts in the hour that the end of
+    summer time repeats. Linux's `/proc` counts from the boot, and is read as before. (b) **Nothing is read
+    in the old form**, as no release wrote it: 0.0.7 and those before it keep no record of a step. (c)
+    **Known limit, FreeBSD**: its kernel counts a start from the boot and adds the boot's time when asked,
+    and that time moves when the clock is set, though not while it is only slewed. So a step at work while
+    the clock is set by a second or more, or by less across a second's edge, is still taken for ended.
+    macOS keeps the time at which the process started, which a set clock does not move.
