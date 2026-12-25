@@ -4,8 +4,18 @@ d=/srv/app
 if ! command -v git >/dev/null 2>&1; then printf '%s\n' 'the host has no `git`: declare `package "git"` (a checkout comes after it), or order the package that brings it before this checkout' >&2; exit 1; fi
 p=/srv
 if [ ! -d "$p" ]; then printf 'fettle: there is no directory %s to check out into\n' "$p" >&2; exit 1; fi
+fettle_label() {
+  if selinuxenabled 2>/dev/null; then
+    fettle_c=$(cd "${2%/*}/" && pwd -P)
+    fettle_c=$(matchpathcon -n -m "$3" "${fettle_c%/}/${2##*/}" 2>/dev/null) || fettle_c=
+    case $fettle_c in
+      *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t "${fettle_c%%:*}" "$1" 2>/dev/null || : ;;
+    esac
+  fi
+}
 t=$(mktemp -d "$p/.fettle.XXXXXX")
 trap 'rm -rf "$t"' EXIT
+fettle_label "$t" "$d" dir
 chmod "$(umask -S)" "$t"
 chown app:web "$t"
 cd "$t"
@@ -42,6 +52,7 @@ cd /
 chgrp -hR web "$t"
 mv "$t" "$d"
 trap - EXIT
+if selinuxenabled 2>/dev/null; then restorecon -R "$d" >/dev/null 2>&1 || :; fi
 ## input
 ## end
 ## check out https://e.com/a.git at 0123456789abcdef0123456789abcdef01234567 in /srv/app
