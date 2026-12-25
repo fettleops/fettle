@@ -31,16 +31,15 @@ spacedValue(text: string) -> string =
 // Whether the host whose facts `ctx` holds runs systemd.
 private onSystemd(ctx: Context) -> bool = ctx.facts.exists(f -> f.init == "Systemd")
 
-// The script lines that write the bytes on standard input to `file` (a shell word) whole: a
-// temporary file in its directory, mode 0644, moved over it.
+// The script lines that write the bytes on standard input to `file` (a shell word), a file of
+// fettle's own, whole: staged, mode 0644, and moved over it.
 private writeWhole(file: string) -> string =
   s"t=$file\n"
-    + "s=$(mktemp \"${t%/*}/.fettle.XXXXXX\")\n"
-    + "trap 'rm -f \"$s\"' EXIT\n"
+    + stageFunctions
+    + stageLines("s", "\"$t\"")
     + takeInput("s")
-    + "chmod 0644 \"$s\"\n"
-    + "mv -f \"$s\" \"$t\"\n"
-    + "trap - EXIT\n"
+    + ownLines("s")
+    + placeLines("s", "\"$t\"")
 
 // --- sysctl ----------------------------------------------------------------------------------------
 
@@ -444,13 +443,12 @@ class MountProvider(val fstab: string = "/etc/fstab", val mounts: string = "/pro
     if change("fstab").isDefined
       val l = if spec.present then spec.line.mkString(" ") else ""
       script.write(s"f=${quote(fstab)?}\nL=${quote(l)?}\nexport L\n"
-        + "s=$(mktemp \"${f%/*}/.fettle.XXXXXX\")\n"
-        + "trap 'rm -f \"$s\"' EXIT\n"
+        + stageFunctions
+        + stageLines("s", "\"$f\"")
         + "if [ -f \"$f\" ]; then o=$f; else o=/dev/null; fi\n"
         + "awk '$1 !~ /^#/ && $2 == ENVIRON[\"P\"] { if (ENVIRON[\"L\"] != \"\" && !done) { print ENVIRON[\"L\"]; done = 1 } next } { print } END { if (ENVIRON[\"L\"] != \"\" && !done) print ENVIRON[\"L\"] }' \"$o\" >\"$s\"\n"
-        + "chmod 0644 \"$s\"\n"
-        + "mv -f \"$s\" \"$f\"\n"
-        + "trap - EXIT\n")
+        + newModeLine("s", "0644")
+        + placeLines("s", "\"$f\""))
       shown += if spec.present then s"write ${spec.path}'s line in $fstab" else s"remove ${spec.path}'s line from $fstab"
     if mount
       script.write("mkdir -p \"$P\"\nmount \"$P\"\n")
@@ -681,15 +679,12 @@ class LocaleProvider(
     val family = localeFamilyOf(ctx)?
     val script = StringWriter()
     val shown = Buffer[string]()
-    script.write(s"set -e\numask 022\nN=${quote(name)?}\nexport N\na=${quote(localeListed(name))?}\ng=${quote(gen)?}\ns=${quote(supported)?}\n")
+    script.write(s"set -e\numask 022\nN=${quote(name)?}\nexport N\na=${quote(localeListed(name))?}\ng=${quote(gen)?}\ns=${quote(supported)?}\n$stageFunctions")
     if delta.op == Remove
       script.write("if [ -f \"$g\" ]; then\n"
-        + "t=$(mktemp \"${g%/*}/.fettle.XXXXXX\")\n"
-        + "trap 'rm -f \"$t\"' EXIT\n"
+        + stageLines("t", "\"$g\"")
         + "awk '$1 == ENVIRON[\"N\"] { print \"# \" $0; next } { print }' \"$g\" >\"$t\"\n"
-        + "chmod 0644 \"$t\"\n"
-        + "mv -f \"$t\" \"$g\"\n"
-        + "trap - EXIT\n"
+        + placeLines("t", "\"$g\"")
         + "fi\n"
         + "locale-gen\n")
       shown += s"comment out $name in $gen"
@@ -702,13 +697,11 @@ class LocaleProvider(
             + s"[ -n \"$$c\" ] || ${failWith(s"there is no locale $name in $supported")?}\n"
             + "C=$c\nexport C\n"
             + "if ! { [ -f \"$g\" ] && awk '$1 == ENVIRON[\"N\"] { f = 1 } END { exit !f }' \"$g\"; }; then\n"
-            + "t=$(mktemp \"${g%/*}/.fettle.XXXXXX\")\n"
-            + "trap 'rm -f \"$t\"' EXIT\n"
+            + stageLines("t", "\"$g\"")
             + "if [ -f \"$g\" ]; then o=$g; else o=/dev/null; fi\n"
             + "awk '/^#/ && !d { w = $0; sub(/^#[[:space:]]*/, \"\", w); if (index(w, ENVIRON[\"N\"] \" \") == 1) { print ENVIRON[\"N\"] \" \" ENVIRON[\"C\"]; d = 1; next } } { print } END { if (!d) print ENVIRON[\"N\"] \" \" ENVIRON[\"C\"] }' \"$o\" >\"$t\"\n"
-            + "chmod 0644 \"$t\"\n"
-            + "mv -f \"$t\" \"$g\"\n"
-            + "trap - EXIT\n"
+            + newModeLine("t", "0644")
+            + placeLines("t", "\"$g\"")
             + "fi\n"
             + "locale-gen\n"
             + s"locale -a | grep -Fqx \"$$a\" || ${failWith(s"locale-gen did not make the locale $name")?}\n")
@@ -726,11 +719,9 @@ class LocaleProvider(
         + "t=$(readlink -f \"$d\" 2>/dev/null) || t=\n"
         + "[ -n \"$t\" ] || t=$d\n"
         + "mkdir -p \"${t%/*}\"\n"
-        + "w=$(mktemp \"${t%/*}/.fettle.XXXXXX\")\n"
-        + "trap 'rm -f \"$w\"' EXIT\n"
+        + stageLines("w", "\"$t\"")
         + "if [ -f \"$t\" ]; then cat \"$t\"; else printf '%s' \"$h\"; fi | awk '/^[[:space:]]*(export[[:space:]]+)?LANG=/ { if (!d) print ENVIRON[\"LINE\"]; d = 1; next } { print } END { if (!d) print ENVIRON[\"LINE\"] }' >\"$w\"\n"
-        + "chmod 0644 \"$w\"\n"
-        + "mv -f \"$w\" \"$t\"\n"
-        + "trap - EXIT\n")
+        + newModeLine("w", "0644")
+        + placeLines("w", "\"$t\""))
       shown += s"set LANG=$name in $file"
     Ok([Step(script.text, Array.empty[byte](), shown.mkString("; "))])

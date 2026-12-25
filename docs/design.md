@@ -6443,3 +6443,36 @@ stays out too, its `rescue` having run.
     the login fettle runs as alone (0600), are replaced at each step, and are removed at the end of the
     apply; `step.id`, the last step's name, stays. A step's output takes as much of the disk as it is
     long. On a full disk the copy stops and the step does not.
+
+432. **A file replaced keeps all that is not declared** (2026-12-24). Review with the user. Every kind
+    that writes a file whole stages it and renames it over its place, and the rename lost the access
+    control list and the extended attributes of the old file. (a) **One piece of script** does it for
+    every kind (`stageFunctions`): the new file is made in a directory beside the old one that only the
+    login can enter, takes the old one's owner, group, mode, list, attributes and SELinux label, and only
+    then its content, so nobody reads it before it has its own mode. A failure, a full disk among them,
+    removes what was staged and leaves the old file. The plan and the number of connections are what
+    they were. (b) **What is declared wins**: owner, group and mode are set after the copy. A mode
+    set on a file with a list sets the list's mask, as `chmod` does, so `0600` leaves the entries there
+    and without effect. (c) **A file that is fettle's own** (a job in `/etc/cron.d`, a `sysctl` drop-in, a
+    repository's file and key) is the login's and 0644 whatever it was; authorized keys are their
+    user's and 0600. `/etc/fstab`, `/etc/locale.gen`, the default locale and SELinux's
+    configuration, which were set to 0644 each time, keep the mode and owner they have.
+    (d) **What belongs to the content is not kept**: file capabilities, which the kernel drops as the
+    content is written, and the hashes of the kernel's integrity measurement. (e) **A new file** is what
+    it was: mode 0600 until its own is set, with the list its directory gives. A replaced one is not
+    given that list. A link that is replaced passes nothing on, a hard link is broken, and a file the
+    login cannot read is treated as new. (f) **`validate`** reads the staged file beside its place, as before,
+    since a configuration may include its neighbours by a relative path. (g) **An owner or a group with no
+    account** is kept as the number it is; as root, such a file could not be replaced at all, as `stat`
+    calls it `UNKNOWN` and `chown` refuses that name.
+
+433. **A list that cannot be carried stops the step; one that cannot be seen is said once** (2026-12-24).
+    Review with the user. GNU's `cp` copies lists and attributes itself. busybox's does not, so there the
+    tools of the packages `acl` and `attr` do. (a) Where they are there and fail, the step fails and
+    the old file stays: losing a list changes who may read a file, which nobody asked for.
+    (b) Where they are not there, as on a plain Alpine, nothing on the host shows whether a file has a
+    list, so the file is replaced, and the apply ends with one note for the host, however many files it
+    replaced, that names the two packages. Failing would stop every apply on every plain Alpine over
+    something nearly no file there has. The note comes with each apply that replaces a file; a host with the
+    packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
+    take a probe of its own, and the plan is about what is declared.

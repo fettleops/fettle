@@ -1125,13 +1125,14 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
       else None
     val body = StringWriter()
     var input = Array.empty[byte]()
-    body.write(s"set -e\numask 022\nd=$d\nn=$n\n")
+    body.write(s"set -e\numask 022\nd=$d\nn=$n\n$stageFunctions")
     body.write("mkdir -p \"$d/keyrings\" \"$d/sources.list.d\"\n")
     known match
       Some(e) -> body.write(s"e=$e\n")
       None ->
-        body.write("t=$(mktemp \"$d/keyrings/.fettle.XXXXXX\")\n")
-        body.write("trap 'rm -f \"$t\"' EXIT\n")
+        // Which of its two names the key takes is known once it is read; it replaces the one there is.
+        body.write("k=$d/keyrings/$n.asc\nif [ ! -f \"$k\" ]; then k=$d/keyrings/$n.gpg; fi\n")
+        body.write(stageLines("t", "\"$k\""))
         hostKeyPath(r.key) match
           Some(path) ->
             // A key on the host: copied and checked there.
@@ -1148,19 +1149,14 @@ class AptRepositoryProvider(val dir: string = "/etc/apt"): Provider
             input = fetchKey(r.key, r.keySha256)?
             body.write(takeInput("t"))
             body.write(if isArmoredKey(input) then "e=asc; o=gpg\n" else "e=gpg; o=asc\n")
-        body.write("chmod 0644 \"$t\"\n")
-        body.write("mv -f \"$t\" \"$d/keyrings/$n.$e\"\n")
-        body.write("trap - EXIT\n")
+        body.write(ownLines("t") + placeLines("t", "\"$d/keyrings/$n.$e\""))
         body.write("rm -f \"$d/keyrings/$n.$o\"\n")
     val lines = Buffer[string]()
     for l in aptSourcesLines(r, "@KEY@").filter(l -> not l.startsWith("Signed-By:"))
       lines += quote(l)?
-    body.write("s=$(mktemp \"$d/.fettle.XXXXXX\")\n")
-    body.write("trap 'rm -f \"$s\"' EXIT\n")
+    body.write(stageLines("s", "\"$d/sources.list.d/$n.sources\""))
     body.write(s"printf '%s\\n' ${lines.mkString(" ")} \"Signed-By: $$d/keyrings/$$n.$$e\" >\"$$s\"\n")
-    body.write("chmod 0644 \"$s\"\n")
-    body.write("mv -f \"$s\" \"$d/sources.list.d/$n.sources\"\n")
-    body.write("trap - EXIT\n")
+    body.write(ownLines("s") + placeLines("s", "\"$d/sources.list.d/$n.sources\""))
     Ok(Step(body.text, input, s"write $dir/sources.list.d/${node.id.title}.sources"))
 
 // --- rpmRepository ---------------------------------------------------------------------------------
@@ -1345,15 +1341,14 @@ class RpmRepositoryProvider(
     val r = rpmRepoOf(node)?
     val body = StringWriter()
     var input = Array.empty[byte]()
-    body.write(s"set -e\numask 022\nr=$rd\nk=$kd\nn=$n\n")
+    body.write(s"set -e\numask 022\nr=$rd\nk=$kd\nn=$n\n$stageFunctions")
     body.write("mkdir -p \"$r\"\n")
     r.keySha256 match
       Some(pin) ->
         body.write("mkdir -p \"$k\"\n")
         if delta.current.get("key") != Some(pin)
           val key = r.key.getOrElse("")
-          body.write("t=$(mktemp \"$k/.fettle.XXXXXX\")\n")
-          body.write("trap 'rm -f \"$t\"' EXIT\n")
+          body.write(stageLines("t", "\"$k/RPM-GPG-KEY-$n\""))
           hostKeyPath(key) match
             Some(path) ->
               // A key on the host: copied and checked there.
@@ -1373,18 +1368,13 @@ class RpmRepositoryProvider(
               if not isArmoredKey(input)
                 return Err(s"the key at $key is not ASCII-armored, as rpm imports a key")
               body.write(takeInput("t"))
-          body.write("chmod 0644 \"$t\"\n")
-          body.write("mv -f \"$t\" \"$k/RPM-GPG-KEY-$n\"\n")
-          body.write("trap - EXIT\n")
+          body.write(ownLines("t") + placeLines("t", "\"$k/RPM-GPG-KEY-$n\""))
         body.write("rpm --import \"$k/RPM-GPG-KEY-$n\"\n")
       None -> body.write("rm -f \"$k/RPM-GPG-KEY-$n\"\n")
     val lines = Buffer[string]()
     for l in rpmRepoLines(r, s"$keyDir/RPM-GPG-KEY-${r.name}")
       lines += quote(l)?
-    body.write("s=$(mktemp \"$r/.fettle.XXXXXX\")\n")
-    body.write("trap 'rm -f \"$s\"' EXIT\n")
+    body.write(stageLines("s", "\"$r/$n.repo\""))
     body.write(s"printf '%s\\n' ${lines.mkString(" ")} >\"$$s\"\n")
-    body.write("chmod 0644 \"$s\"\n")
-    body.write("mv -f \"$s\" \"$r/$n.repo\"\n")
-    body.write("trap - EXIT\n")
+    body.write(ownLines("s") + placeLines("s", "\"$r/$n.repo\""))
     Ok([Step(body.text, input, s"write $reposDir/${node.id.title}.repo")])

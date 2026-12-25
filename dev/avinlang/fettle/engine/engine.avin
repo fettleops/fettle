@@ -661,6 +661,11 @@ class Engine(
   // The notes of the resources applied so far, each with the resource's index.
   private val noted = Buffer[(int, string)]()
 
+  // Whether a step of this run said it replaced a file whose attributes the host cannot read
+  // (`unseenMark`), and whether that has been noted, which it is once.
+  private var unseen = false
+  private var unseenNoted = false
+
   // The resources the run leaves as they are that come after one that failed or was skipped, each
   // with that one, so that what comes after them is skipped too.
   private val barred = Table[int, int]()
@@ -1654,7 +1659,9 @@ class Engine(
         r.endingText,
         shown,
       ))
-    else None
+    else
+      if r.out.contains(unseenMark) then unseen = true
+      None
 
   // The failure of a change or action that ran longer than its timeout of `ms` milliseconds, `command`
   // being at work. A step still running on the host is ended there, with all it started, and the failure
@@ -1760,6 +1767,8 @@ class Engine(
     noted.clear()
     thisHost = plan.host
     mine = false
+    unseen = false
+    unseenNoted = false
     // The providers read the host's facts and graph from the plan, whichever engine made it.
     ctx.facts = Some(plan.facts)
     ctx.graph = Some(plan.graph)
@@ -2930,6 +2939,9 @@ class Engine(
       fired: Buffer[(int, string)],
   ) -> Outcome
     if after.inSync then note(k, g.nodes(k), provider, after)
+    if unseen and not unseenNoted
+      noted += (k, unseenNote)
+      unseenNoted = true
     ctx.changed += g.nodes(k).id
     fire(k, triggers, fired)
     Changed
