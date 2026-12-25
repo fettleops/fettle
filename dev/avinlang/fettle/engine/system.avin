@@ -245,12 +245,31 @@ private zoneOf(node: Node) -> Result[string, string]
     Some(e) -> Err(e)
     None -> Ok(zone)
 
+// The package that brings the zone data on the host: openSUSE and SLES name it `timezone`, the
+// other Linux distributions `tzdata`. FreeBSD has it in its base system, so there is none to name.
+private zonePackage(ctx: Context) -> Option[string] = ctx.facts match
+  Some(f) if f.distro == "Suse" -> Some("timezone")
+  Some(f) if f.os == "FreeBsd" -> None
+  _ -> Some("tzdata")
+
+// What a host without zone data lacks: a package's to supply, or on FreeBSD anything that may
+// install one.
+private zoneLack(ctx: Context) -> Lack = zonePackage(ctx) match
+  Some(p) -> programLack(Some(p))
+  None -> Lack("the time zone data is not installed", n -> mayInstall(n))
+
+// What brings the zone data, in the words of an error.
+private zoneRemedy(ctx: Context) -> string = zonePackage(ctx) match
+  Some(p) -> s"install the package `$p`"
+  None -> "it is part of FreeBSD's base system"
+
 // The provider of `timezone`: `/etc/localtime` a link to the zone's file under `zoneinfo`
 // (`/usr/share/zoneinfo`), and Debian's `/etc/timezone` naming it where the host has that file. On
 // systemd the link is made by `timedatectl set-timezone`, elsewhere (Alpine, a container) by `ln
 // -sf`. A link already naming the zone, or a copy of its file (as Alpine's `setup-timezone` may
-// make), is in sync. A host with no zone data plans `(tzdata is not installed yet)` where a resource
-// before it may install it (decision 229), and cannot be planned otherwise.
+// make), is in sync. A host with no zone data plans `(tzdata is not installed yet)` (openSUSE:
+// `timezone`) where a resource before it may install it (decision 229), and cannot be planned
+// otherwise.
 class TimezoneProvider(
     val zoneinfo: string = "/usr/share/zoneinfo",
     val localtime: string = "/etc/localtime",
@@ -282,10 +301,12 @@ class TimezoneProvider(
       leftToEarlier(
         node,
         ctx,
-        programLack(Some("tzdata")),
-        s"this host has no time zone data ($zoneinfo): install the package `tzdata` before it",
+        zoneLack(ctx),
+        s"this host has no time zone data ($zoneinfo): " + (zonePackage(ctx) match
+          Some(_) -> s"${zoneRemedy(ctx)} before it"
+          None -> zoneRemedy(ctx)),
       )?
-      note = " (tzdata is not installed yet)"
+      note = s" (${zonePackage(ctx).getOrElse("the time zone data")} is not installed yet)"
     else if p.value("zone") != "yes" then return Err(s"there is no time zone `$zone` in $zoneinfo")
     val changes = Buffer[FieldChange]()
     if not linkOk then changes += FieldChange("zone", current, zone)
@@ -299,7 +320,7 @@ class TimezoneProvider(
     val data = quote(s"$zoneinfo/$zone")?
     val lines = Buffer[string]()
     if delta.changes.exists(c -> c.field == "zone")
-      lines += s"[ -f $data ] || { echo ${quote(s"there is no time zone $zone in $zoneinfo: install the package tzdata")?} >&2; exit 1; }"
+      lines += s"[ -f $data ] || { echo ${quote(s"there is no time zone $zone in $zoneinfo: ${zoneRemedy(ctx).replace("`", "")}")?} >&2; exit 1; }"
       if onSystemd(ctx) and delta.current.value("ctl") == "yes"
         lines += s"timedatectl set-timezone $z"
       else lines += s"ln -sf $data ${quote(localtime)?}"

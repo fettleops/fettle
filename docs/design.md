@@ -2080,7 +2080,8 @@ user.
     (1.36, alpine3) both have `--strip-components`, but `unzip` has nothing like it, and tar's option
     unpacks nothing, without a word, when the archive is shallower. So the archive is unpacked into
     the directory of 137 and the entries at depth `stripComponents + 1` are moved into `into`; the
-    shallower ones are dropped, as tar drops them. One that leaves nothing fails the apply with
+    shallower ones are dropped, as tar drops them. The shell's own patterns list the directories, so
+    a host without `find` unpacks alike. One that leaves nothing fails the apply with
     `fettle: <path> holds nothing below its first 3 path components (stripComponents = 3)` before
     `into` is made or touched, keeping nothing. A negative literal is `E0257` at `fettle check`, a
     computed one an error when the host is planned. Since neither the kept archive nor the tree shows
@@ -3514,7 +3515,8 @@ user.
     Debian's `/etc/timezone` is written where the host has one. A link naming the zone, or a copy
     of its file (Alpine's `setup-timezone` may copy), is in sync. A zone the data does not hold
     cannot be planned; with no zone data at all (Alpine's images lack `tzdata`) it plans
-    `(tzdata is not installed yet)` where a resource before it may install it (229), else cannot
+    `(tzdata is not installed yet)` where a resource before it may install it (229; the package is
+    `timezone` on openSUSE and SLES, and FreeBSD has the data in its base system), else cannot
     be planned and names the package. (e) **`mount`**: titled by its mount point, with `src`,
     `fstype` (both needed unless `present = false`), `options` (`defaults`), `dump` and `passno`
     (`0`), and two booleans for Ansible's four states: `mounted` (`true`) and `present` (`true`).

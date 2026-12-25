@@ -21,12 +21,30 @@ d=$(mktemp -d /opt/.fettle.XXXXXX)
 trap 'rm -f "$t"; rm -rf "$d"' EXIT
 unzip -o -q "$t" -d "$d"
 chgrp -hR apps "$d"
-if [ -z "$(find "$d" -mindepth 3 -maxdepth 3 | head -n 1)" ]; then
+got=
+LC_ALL=C
+fettle_into() {
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf 'fettle: the unpacked directory %s cannot be read\n' "$1" >&2
+    exit 1
+  fi
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ ! -e "$e" ] && [ ! -h "$e" ]; then continue; fi
+    if [ "$2" -gt 0 ]; then
+      if [ -d "$e" ] && [ ! -h "$e" ]; then fettle_into "$e" $(($2 - 1)); fi
+      continue
+    fi
+    if [ ! -d "$i" ]; then mkdir "$i"; fi
+    got=1
+    n=${e##*/}
+    if [ -e "$i/$n" ] || [ -h "$i/$n" ]; then cp -a "$e" "$i/"; else mv "$e" "$i/"; fi
+  done
+}
+fettle_into "$d" 2
+if [ -z "$got" ]; then
   printf 'fettle: %s holds nothing below its first %s path components (stripComponents = %s)\n' /srv/app.zip 2 2 >&2
   exit 1
 fi
-if [ ! -d "$i" ]; then mkdir "$i"; fi
-find "$d" -mindepth 3 -maxdepth 3 -exec sh -ec 'i=$1; shift; for e; do n=${e##*/}; if [ -e "$i/$n" ] || [ -h "$i/$n" ]; then cp -a "$e" "$i/"; else mv "$e" "$i/"; fi; done' sh "$i" {} +
 echo 2 >/srv/app.zip.unpacked
 chgrp apps "$t"
 chmod 0644 "$t"

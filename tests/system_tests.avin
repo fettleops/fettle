@@ -7,6 +7,7 @@ import dev.avinlang.fettle.engine.{
   spacedValue, sysctlFile, sysctlFileText, sysctlFileValue, zoneOfLink
 }
 
+import dev.avinlang.fettle.facts.{Facts}
 import dev.avinlang.fettle.graph.{BoolV, CommandV, IntV, Node, StrV, Value}
 
 import dev.avinlang.fettle.kinds.{
@@ -809,6 +810,41 @@ timezoneWaitsForData()
     ],
   )
   _ = fs.removeDirAll(dir)
+
+@test("timezone: a host without zone data is told the package its distribution has it in")
+timezonePackageNames()
+  val n = node("timezone", "Europe/Paris", 1)
+  val p = TimezoneProvider()
+  val none = "data=no\nzone=no\nnone=yes\nfile=no\n"
+  val context = (distro: string, os: string) ->
+    val c = testContext()
+    c.facts = Some(Facts(os, distro, "1", "Amd64", "Systemd", 2, 1024, "web1", "root", true))
+    c.graph = Some(graphOf([n]))
+    c
+  val told = (distro: string, os: string) -> planned(deltaOf(
+    p,
+    n,
+    stubbed(none),
+    context(distro, os),
+  ))
+  val lead = "error: this host has no time zone data (/usr/share/zoneinfo): "
+  for distro in ["Debian", "Ubuntu", "Fedora", "Rhel", "Alpine", "Arch"]
+    assertEq(told(distro, "Linux"), lead + "install the package `tzdata` before it")
+  assertEq(told("Suse", "Linux"), lead + "install the package `timezone` before it")
+  assertEq(told("Other", "FreeBsd"), lead + "it is part of FreeBSD's base system")
+  // A `package "timezone"` still to install on openSUSE may bring it, and the zone says so.
+  val pkg = node("package", "timezone", 1)
+  val ctx = context("Suse", "Linux")
+  ctx.graph = Some(graphOf([pkg, n]))
+  ctx.toApply += pkg.id
+  val d = deltaOf(p, n, stubbed(none), ctx)
+  assertEq(planned(d), "~ none -> Europe/Paris (timezone is not installed yet)")
+  assert(stepsText(
+    p,
+    n,
+    d,
+    ctx,
+  ).contains("there is no time zone Europe/Paris in /usr/share/zoneinfo: install the package timezone"))
 
 // --- mount -----------------------------------------------------------------------------------------
 

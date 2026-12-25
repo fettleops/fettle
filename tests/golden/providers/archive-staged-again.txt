@@ -9,8 +9,27 @@ d=$(mktemp -d /opt/.fettle.XXXXXX)
 trap 'rm -rf "$d"' EXIT
 tar -xf /srv/app.tar -C "$d"
 chown -hR app "$d"
+got=
+LC_ALL=C
+fettle_into() {
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf 'fettle: the unpacked directory %s cannot be read\n' "$1" >&2
+    exit 1
+  fi
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ ! -e "$e" ] && [ ! -h "$e" ]; then continue; fi
+    if [ "$2" -gt 0 ]; then
+      if [ -d "$e" ] && [ ! -h "$e" ]; then fettle_into "$e" $(($2 - 1)); fi
+      continue
+    fi
+    if [ ! -d "$i" ]; then mkdir "$i"; fi
+    got=1
+    n=${e##*/}
+    if [ -e "$i/$n" ] || [ -h "$i/$n" ]; then cp -a "$e" "$i/"; else mv "$e" "$i/"; fi
+  done
+}
+fettle_into "$d" 0
 if [ ! -d "$i" ]; then mkdir "$i"; fi
-find "$d" -mindepth 1 -maxdepth 1 -exec sh -ec 'i=$1; shift; for e; do n=${e##*/}; if [ -e "$i/$n" ] || [ -h "$i/$n" ]; then cp -a "$e" "$i/"; else mv "$e" "$i/"; fi; done' sh "$i" {} +
 chown app /srv/app.tar
 rm -rf "$d"
 trap - EXIT
