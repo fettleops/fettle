@@ -104,6 +104,8 @@ private freebsdHost() -> Option[BsdHost]
   val login = (alias: string) -> direct(alias, kh).get with {acceptNew = true}
   val h =
     BsdHost(login(bsdHostAlias), login(pwAlias), s"/opt/${named("fettle-bsd")}", dir, kh, turn)
+  // A test that failed or was stopped left the host as it was then.
+  _ = h.sh("pw usermod fettlepw -s /bin/sh; ln -sf /usr/share/zoneinfo/UTC /etc/localtime")
   assertEq(h.sh(s"uname -s; mkdir -p ${h.base} && echo made"), "FreeBSD\nmade\n")
   Some(h)
 
@@ -443,7 +445,6 @@ bsdHostZone()
     Some(x) -> x
     None -> return
   defer h.close()
-  _ = h.sh("ln -sf /usr/share/zoneinfo/UTC /etc/localtime")
   defer _ = h.sh("ln -sf /usr/share/zoneinfo/UTC /etc/localtime")
   h.converges(["timezone \"Asia/Tokyo\""])
   assertEq(h.sh("date +%Z"), "JST\n")
@@ -979,7 +980,6 @@ bsdHostKilledZone()
     None -> return
   defer h.close()
   defer _ = h.sh("ln -sf /usr/share/zoneinfo/UTC /etc/localtime")
-  _ = h.sh("ln -sf /usr/share/zoneinfo/UTC /etc/localtime")
   dieInStep(h, 25)
   _ = h.sh("ln -sf /usr/share/zoneinfo/Asia/Tokyo /etc/localtime")
   h.body(slowBody(h.base, 25))
