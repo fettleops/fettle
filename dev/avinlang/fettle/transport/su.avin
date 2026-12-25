@@ -91,6 +91,9 @@ suScript(
     if not byPipe then [if password then fed else s"exec $fed"]
     else
       [
+        // A held script may end with nobody left to read what it or this shell says: that must not end
+        // this shell before it has cleaned up. What it starts has the signals as they were.
+        "trap : PIPE HUP",
         "fettle_d=$(mktemp -d \"${TMPDIR:-/tmp}/fettle.XXXXXX\") || exit 125",
         "FETTLE_IN=$fettle_d/in",
         "export FETTLE_IN",
@@ -99,7 +102,9 @@ suScript(
         "fettle_c=$!",
         fed,
         "fettle_r=$?",
-        "kill $fettle_c 2>/dev/null",
+        // bash says on its error output that it has ended the `cat`.
+        "exec 2>/dev/null",
+        "kill $fettle_c",
         "rm -rf \"$fettle_d\"",
         "exit $fettle_r",
       ]

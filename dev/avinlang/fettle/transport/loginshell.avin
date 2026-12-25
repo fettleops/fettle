@@ -35,11 +35,13 @@ loginLine(script: string) -> Result[string, string]
   val quoted = quote(script)?
   if script.byteLength <= wordLength and script.forall(c -> common(c))
     return Ok(s"exec /bin/sh -c $quoted")
-  // The format is ASCII, so it can be cut anywhere.
+  // The format is ASCII, so it can be cut anywhere but after a backslash, which fish would take for one
+  // that quotes the `'` ending the word.
   var rest = asFormat(script)
   val words = Buffer[string]()
   while rest.byteLength > wordLength
-    words += s"'${rest.slice(0, wordLength)}'"
-    rest = rest.slice(wordLength, rest.byteLength)
+    val end = if rest.slice(0, wordLength).endsWith("\\") then wordLength - 1 else wordLength
+    words += s"'${rest.slice(0, end)}'"
+    rest = rest.slice(end, rest.byteLength)
   words += s"'$rest'"
   Ok(s"exec /bin/sh -c 'IFS=; exec /bin/sh -c \"$$(printf \"$$*\")\"' sh ${words.mkString(" ")}")

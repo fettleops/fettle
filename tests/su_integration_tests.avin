@@ -45,7 +45,14 @@ private worksWithPassword(target: SshTarget, root: Transport, name: string)
   )
   writesExactly(by, root)
   assertEq(outOf(by, processes).contains(rootPassword), false)
-  assertEq(outOf(t, "ls -d \"${TMPDIR:-/tmp}\"/fettle.* 2>/dev/null | wc -l").trim, "0")
+  // What a script that was let go leaves behind goes once it has ended.
+  assertEq(
+    outOf(
+      root,
+      "for i in 1 2 3 4 5; do ls -d /tmp/fettle.* >/dev/null 2>&1 || exit 0; sleep 1; done; ls -d /tmp/fettle.*",
+    ),
+    "",
+  )
   appliesExactly(target, s"SuPassword(secret.literal(\"$rootPassword\"))", root, name)
   assertEq(filesWith(root, rootPassword), "")
   _ = t.close()
