@@ -101,7 +101,7 @@ private val cutConnection: string = "echo run >>/opt/it/runs\n"
   + "'sshd: fettle'*|'sshd-session: fettle'*) kill -9 ${p#/proc/};; esac; done ) >/dev/null 2>&1 &\n"
   + "sleep 4\n"
 
-private interruptedOn(image: string)
+interruptedOn(image: string)
   val (dir, kh) = scratchKnownHosts()
   val (target, name) = restartableOf(image, kh, "cut") match
     Some(x) -> x
@@ -113,7 +113,7 @@ private interruptedOn(image: string)
   _ = outOf(
     t,
     if apt then "command -v git || { apt-get update; apt-get install -y git; }"
-    else "command -v git || apk add git",
+    else "command -v git || if command -v dnf; then dnf -y install git; else apk add git; fi",
   )
   val made = outOf(
     t,
@@ -176,6 +176,14 @@ private interruptedOn(image: string)
     assert(outOf(t, "dpkg --audit").contains("must be reinstalled"), outOf(t, "dpkg --audit"))
     assertEq(outcomesOf(appliedOn(t, graphOf([resourceOf("package", "nginx")]))), "changed")
     assertEq(outOf(t, "dpkg --audit"), "")
+  else if outOf(t, "command -v dnf").nonEmpty
+    killedAndRerun(
+      target,
+      resourceOf("package", "fettle-slow"),
+      "dnf install",
+      killOnce("/run/fettle-slow", "dnf|dnf5|rpm"),
+    )
+    assertEq(outOf(t, "rpm -q fettle-slow; rpm -V fettle-slow").trim, "fettle-slow-1.0-1.noarch")
   else
     killedAndRerun(
       target,
@@ -260,17 +268,21 @@ interruptedPacman()
   _ = again.close()
   _ = fs.removeDirAll(dir)
 
-@test("ssh target: applies killed midway on debian12 end as declared when run again", timeout: 300)
-interruptedDebian() = interruptedOn("debian12")
-
-@test("ssh target: applies killed midway on alpine3 end as declared when run again", timeout: 300)
-interruptedAlpine() = interruptedOn("alpine3")
-
-// The install of a package from a file on a container of `image` killed twice, `begins` starting the
-// manager's line in its script: with fettle's step just before the manager is run, and the manager's
-// processes `names` as the newer version is installed. Neither leaves a scratch directory.
-private interruptedFileOn(image: string, begins: string, names: string, files: string)
-  val h = fileHost(image, "cutfile") match
+// The install of a package from a file on a container of `s` killed twice: with fettle's step just before
+// the manager is run, and the manager's processes as the newer version is installed. Neither leaves a
+// scratch directory.
+interruptedFileOn(s: System)
+  // What begins the manager's line in the script, the names of its processes, and the file.
+  val rpm = "signed/fettle-tarry-VERSION-1.noarch.rpm"
+  val (begins, names, files) =
+    if s.usesApt then (
+      "DEBIAN_FRONTEND=noninteractive apt-get install",
+      "dpkg|apt-get",
+      "fettle-tarry_VERSION-1_all.deb",
+    )
+    else if s.usesDnf then ("dnf install", "dnf|dnf5|rpm", rpm)
+    else ("ZYPP_LOCK_TIMEOUT=", "zypper|rpm", rpm)
+  val h = fileHost(s.name, "cutfile") match
     Some(x) -> x
     None -> return
   defer h.close()
@@ -287,21 +299,3 @@ private interruptedFileOn(image: string, begins: string, names: string, files: s
   killedAndRerun(h.target, tarry("1.1"), begins, killOnce("/run/fettle-tarry", names))
   assertEq((h.sh("cat /usr/share/fettle-tarry/version").startsWith("1.1"), scratch()), (true, ""))
   assertEq(h.sh("! command -v dpkg >/dev/null || dpkg --audit"), "")
-
-@test(
-    "ssh target: a package file's install killed midway on debian12 is finished by the next apply",
-    timeout: 900,
-)
-interruptedDeb() = interruptedFileOn(
-  "debian12",
-  "DEBIAN_FRONTEND=noninteractive apt-get install",
-  "dpkg|apt-get",
-  "fettle-tarry_VERSION-1_all.deb",
-)
-
-@test(
-    "ssh target: a package file's install killed midway on rocky9 is finished by the next apply",
-    timeout: 900,
-)
-interruptedRpm() =
-  interruptedFileOn("rocky9", "dnf install", "dnf", "signed/fettle-tarry-VERSION-1.noarch.rpm")

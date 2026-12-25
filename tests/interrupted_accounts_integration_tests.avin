@@ -77,7 +77,7 @@ private val quickHash: string =
 private val die: string = killsStep + "\n"
 
 // Everything on a container of `image`, with busybox's tools where `busybox`.
-private killedAccountsOn(image: string, busybox: bool = false)
+killedAccountsOn(image: string, busybox: bool = false)
   val (dir, kh) = scratchKnownHosts()
   val (target, name) = restartableOf(image, kh, if busybox then "bbacct" else "acct") match
     Some(x) -> x
@@ -121,9 +121,13 @@ private killedAccountsOn(image: string, busybox: bool = false)
     s"( until [ -s /home/half/.zz ]; do :; done; for p in /proc/[0-9]*; do read -r x <$$p/comm || continue; if [ \"$$x\" = $tool ]; then kill -9 $${p#/proc/}; fi; done; $killsStep ) 2>/dev/null &\n",
   )
   assertEq(outOf(t, "[ $(stat -c %s /home/half/.zz) -lt 150000000 ] && echo short").trim, "short")
-  assertEq(wordsFor(t, [who("half")]), finish.replace("NAME", "half"))
-  // What finishes it is killed in its turn.
-  cutAt(target, who("half"), "fettle_skel=", die)
+  // An old `useradd` (4.8) copies the skeleton before it writes the account, which is then not there.
+  if outOf(t, "grep '^half:' /etc/passwd").isEmpty
+    assertEq(wordsFor(t, [who("half")]), "+ user half")
+  else
+    assertEq(wordsFor(t, [who("half")]), finish.replace("NAME", "half"))
+    // What finishes it is killed in its turn.
+    cutAt(target, who("half"), "fettle_skel=", die)
   finished(target, [who("half")])
   assertEq(whole("half"), twin)
 
@@ -232,26 +236,8 @@ private killedAccountsOn(image: string, busybox: bool = false)
   _ = t.close()
   _ = fs.removeDirAll(dir)
 
-@test("ssh target: accounts whose making is killed on debian12 are finished whole", timeout: 600)
-unfinishedDebian() = killedAccountsOn("debian12")
-
-@test(
-    "ssh target: accounts whose making is killed on alpine3 with shadow are finished whole",
-    timeout: 600,
-)
-unfinishedAlpineShadow() = killedAccountsOn("alpine3")
-
 @test(
     "ssh target: accounts whose making is killed on alpine3 with busybox are finished whole",
     timeout: 600,
 )
 unfinishedAlpine() = killedAccountsOn("alpine3", true)
-
-@test("ssh target: accounts whose making is killed on rocky9 are finished whole", timeout: 600)
-unfinishedRocky() = killedAccountsOn("rocky9")
-
-@test("ssh target: accounts whose making is killed on arch are finished whole", timeout: 600)
-unfinishedArch() = killedAccountsOn("arch")
-
-@test("ssh target: accounts whose making is killed on leap16 are finished whole", timeout: 600)
-unfinishedLeap() = killedAccountsOn("leap16")

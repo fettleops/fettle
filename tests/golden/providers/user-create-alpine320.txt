@@ -13,31 +13,27 @@ adduser -D -u 1001 -G admins -s /bin/bash ana || {
   exit $c
 }
 addgroup ana sudo
-fettle_as() {
-  fettle_no= fettle_c=0 fettle_r=
-  if [ "$(uname -s)" = Linux ]; then
-    { fettle_r=$(su -s /bin/sh "$1" -c "echo + >&9 || exit 126; exec 9>&-; $2" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1
-  elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then
-    fettle_h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
-    if [ -z "$fettle_h" ]; then case $1 in *[!A-Za-z0-9_.-]*) fettle_h=/ ;; *) eval "fettle_h=~$1" ;; esac; fi
-    if chmod 0711 "$fettle_d" && true >"$fettle_d/s" && chown "$1" "$fettle_d/s"; then
-      fettle_s=$2 fettle_u=$1 fettle_h=$fettle_h fettle_m=$fettle_d/s su -fm "$1" -c 'exec /bin/sh -c '\''echo + >"$fettle_m" || exit 126; HOME=$fettle_h; USER=$fettle_u; LOGNAME=$fettle_u; SHELL=/bin/sh; export HOME USER LOGNAME SHELL; fettle_t=$fettle_s; fettle_f=$fettle_m; unset fettle_s fettle_h fettle_u fettle_m; /bin/sh -c "$fettle_t"; fettle_c=$?; echo "$fettle_c" >>"$fettle_f"; exit "$fettle_c"'\''' || fettle_c=$?
-      fettle_r=$(cat "$fettle_d/s")
-      if [ "$fettle_r" = + ] && [ "$fettle_c" = 0 ]; then fettle_c=137; fi
-    fi
-    rm -rf "$fettle_d"
-  fi
-  if [ -n "$fettle_r" ]; then return "$fettle_c"; fi
-  if id -u "$1" >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
-  else fettle_no="there is no user \`$1\` on the host"; fi
-  printf 'fettle: not run: %s\n' "$fettle_no" >&2
-  return 126
-}
 e=$(awk -F: -v n="$n" '$1 == n { print; exit }' /etc/passwd)
 u=$(printf '%s\n' "$e" | cut -d: -f3)
 g=$(printf '%s\n' "$e" | cut -d: -f4)
 h=$(printf '%s\n' "$e" | cut -d: -f6)
 if [ "$(cat "$r")" = "home $h" ]; then
+fettle_walk() {
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf 'fettle: the directory %s cannot be read\n' "$1" >&2
+    exit 1
+  fi
+  for fettle_e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$fettle_e" ] || [ -L "$fettle_e" ]; then fettle_entry "$fettle_e" "$2"; fi
+  done
+}
+fettle_give() {
+  fettle_entry() {
+    if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1"; fi
+    chown -h "$u:$g" "$1"
+  }
+  fettle_entry "$1"
+}
 k=/etc/skel
 m=2755
   if [ ! -e "$h" ] && [ ! -L "$h" ]; then
@@ -47,13 +43,15 @@ m=2755
   o=
   if [ -d "$h" ] && [ ! -L "$h" ]; then o=$(stat -c %u "$h"); fi
   if [ "$o" = 0 ] && [ "$u" != 0 ]; then
-    x=$(cd "$h" && find . | while IFS= read -r p; do
-      f=; for d in $k; do if [ -e "$d/$p" ] || [ -L "$d/$p" ]; then f=1; fi; done
-      if [ -z "$f" ] && [ "$p" != . ]; then echo "$p"; fi
-    done)
+    fettle_entry() {
+      f=; for d in $k; do if [ -e "$d/$1" ] || [ -L "$d/$1" ]; then f=1; fi; done
+      if [ -z "$f" ]; then echo "$1"; fi
+      if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1"; fi
+    }
+    x=$(cd "$h" && fettle_walk .)
     if [ -z "$x" ]; then
       chmod "$m" "$h"
-      find "$h" -depth -exec chown -h "$u:$g" {} +
+      fettle_give "$h"
       o=$u
     fi
   elif [ "$o" = "$u" ] && [ "$(stat -c %a "$h")" = 0 ]; then chmod "$m" "$h"
@@ -63,36 +61,48 @@ m=2755
       if [ ! -d "$d" ]; then continue; fi
       s=$(mktemp -d /tmp/fettle.XXXXXX)
       cp -RpP "$d/." "$s"
-      find "$s" -depth -exec chown -h "$u:$g" {} +
-      fettle_skel=$s; fettle_from=$s; fettle_to=$h
-      export fettle_skel fettle_from fettle_to
-      fettle_as "$n" 'set -e
-cd "$fettle_from"
-find . | while IFS= read -r p; do
-  if [ "$p" = . ]; then continue; fi
-  t=$fettle_to/${p#./}
-  if [ ! -w "${t%/*}" ]; then continue; fi
-  if [ -L "$p" ]; then
-    if [ -e "$t" ] || [ -L "$t" ]; then continue; fi
-    l=$(readlink "$p")
+      fettle_give "$s"
+      fettle_skel=$s fettle_from=$s fettle_to=$h su -s /bin/sh "$n" -c 'set -e
+LC_ALL=C
+fettle_walk() {
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf '\''fettle: the directory %s cannot be read\n'\'' "$1" >&2
+    exit 1
+  fi
+  for fettle_e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$fettle_e" ] || [ -L "$fettle_e" ]; then fettle_entry "$fettle_e" "$2"; fi
+  done
+}
+fettle_put() {
+  t=$fettle_to/${1#./}
+  if [ ! -w "${t%/*}" ]; then return 0; fi
+  if [ -L "$1" ]; then
+    if [ -e "$t" ] || [ -L "$t" ]; then return 0; fi
+    l=$(readlink "$1")
     case $l in "$fettle_skel"/*) l=$fettle_to${l#"$fettle_skel"} ;; esac
-    ln -s "$l" "$t"
-  elif [ -d "$p" ]; then
+    ln -s -- "$l" "$t"
+  elif [ -d "$1" ]; then
     if [ -d "$t" ] && [ ! -L "$t" ] && [ ! -O "$t" ]; then rmdir "$t" 2>/dev/null || :; fi
-    if [ -e "$t" ] || [ -L "$t" ]; then continue; fi
+    if [ -e "$t" ] || [ -L "$t" ]; then return 0; fi
     mkdir "$t"
-    chmod "$(stat -c %a "$p")" "$t"
-  elif [ -f "$p" ]; then
+    chmod "$(stat -c %a "$1")" "$t"
+  elif [ -f "$1" ]; then
     if [ -f "$t" ] && [ ! -L "$t" ]; then
       s=$(stat -c %s "$t")
-      if [ "$s" -ge "$(stat -c %s "$p")" ]; then continue; fi
-      if [ "$s" != 0 ] && [ "$(head -c "$s" "$p" | cksum)" != "$(cksum <"$t")" ]; then continue; fi
+      if [ "$s" -ge "$(stat -c %s "$1")" ]; then return 0; fi
+      if [ "$s" != 0 ] && [ "$(head -c "$s" "$1" | cksum)" != "$(cksum <"$t")" ]; then return 0; fi
       rm -f "$t"
     fi
-    if [ -e "$t" ] || [ -L "$t" ]; then continue; fi
-    cp -p "$p" "$t"
+    if [ -e "$t" ] || [ -L "$t" ]; then return 0; fi
+    cp -p "$1" "$t"
   fi
-done'
+}
+fettle_entry() {
+  fettle_put "$1"
+  if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1"; fi
+}
+cd "$fettle_from"
+fettle_walk .'
       rm -rf "$s"
     done
     if selinuxenabled 2>/dev/null; then restorecon -R "$h"; fi
@@ -119,57 +129,13 @@ if [ -L "$h/.ssh" ]; then echo "fettle: $h/.ssh is a symlink" >&2; exit 1; fi
 if [ ! -d "$h/.ssh" ]; then mkdir "$h/.ssh"; fi
 chown -h "$n:$g" "$h/.ssh"
 chmod 0700 "$h/.ssh"
-fettle_drop() {
-  if [ -n "$fettle_in" ]; then rm -rf "$fettle_in"; fi
-  if [ -n "$fettle_new" ] && [ -e "$fettle_new" ]; then rm -f "$fettle_new"; fi
-}
-fettle_list() {
-  if command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1; then
-    fettle_a=$(getfacl -np "$1")
-    printf '%s\n' "$fettle_a" | setfacl --set-file=- "$fettle_new"
-  else fettle_unseen=1; fi
-}
-fettle_carry() {
-  fettle_list "$1"
-  if command -v getfattr >/dev/null 2>&1 && command -v setfattr >/dev/null 2>&1; then
-    if [ "$(id -u)" = 0 ]; then fettle_a=-; else fettle_a='^user\.'; fi
-    fettle_a=$(getfattr -d -m "$fettle_a" -e hex --absolute-names "$1")
-    fettle_a=$(printf '%s\n' "$fettle_a" | awk '/^#/ || /^$/ || /^system\./ || /^security\.(capability|ima|evm)=/ { next } { print }')
-    if [ -n "$fettle_a" ]; then printf '# file: new\n%s\n' "$fettle_a" | ( cd "$fettle_in" && setfattr --restore=- ); fi
-  else fettle_unseen=1; fi
-  if [ -n "$fettle_unseen" ]; then echo 'fettle: unseen attributes'; fi
-}
-fettle_stage() {
-  fettle_in=; fettle_new=; fettle_unseen=; fettle_at=${1%/*}
-  trap fettle_drop EXIT
-  if [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ]; then
-    fettle_in=$(mktemp -d "$fettle_at/.fettle.XXXXXX")
-    fettle_new=$fettle_in/new
-    if ! cp --attributes-only --preserve=all "$1" "$fettle_new" 2>/dev/null; then
-      rm -f "$fettle_new"
-      cp -p "$1" "$fettle_new"
-      if command -v chflags >/dev/null 2>&1; then chflags 0 "$fettle_new"; fi
-      if [ -r /proc/self/stat ]; then fettle_carry "$1"; fi
-    else case $(ls -ld "$fettle_in") in ??????????+*) fettle_list "$1" ;; esac; fi
-    if [ ! -w "$fettle_new" ]; then chmod u+w "$fettle_new"; fi
-  else fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX"); fi
-}
-fettle_beside() {
-  if [ -n "$fettle_in" ]; then
-    fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
-    mv -f "$fettle_in/new" "$fettle_new"
-    rmdir "$fettle_in"
-    fettle_in=
-  fi
-}
-fettle_stage "$h/.ssh/authorized_keys"
-t=$fettle_new
+t=$(mktemp "$h/.ssh/.fettle.XXXXXX")
+trap 'rm -f "$t"' EXIT
 cat >"$t"
 if [ $(wc -c <"$t") -ne "${fettle_input:-$(wc -c <"$t")}" ]; then echo 'fettle: the input was cut short' >&2; exit 1; fi
 chown "$n:$g" "$t"
 chmod 0600 "$t"
 mv -f "$t" "$h/.ssh/authorized_keys"
-fettle_drop
 trap - EXIT
 ## input
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJ5bGFwdG9wa2V5 ana@laptop

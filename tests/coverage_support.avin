@@ -1,0 +1,179 @@
+module tests
+
+import avin.fs
+import avin.regex.{Regex}
+
+import dev.avinlang.fettle.kinds.{builtinKinds}
+
+// What the integration tests cover: which behaviour is tested on which system, read from the titles
+// and the bodies of the tests themselves, so that `tests/integration/COVERAGE.md` cannot say more
+// than they do.
+
+// One integration test: its title without `ssh target`, and the systems it runs on.
+class Covering(val title: string, val on: Vector[string])
+
+// A line of the table: a kind or a behaviour of the engine, and what the titles of its tests hold.
+// `without` gives the systems it does not exist on, by name, distribution or init, each with why.
+class Row(
+    val name: string,
+    val titles: Vector[string],
+    val without: Vector[(string, string)] = [],
+)
+
+private val whole: string = "plan and apply a package, directory, files, service and triggers"
+
+private val noDnf: Vector[(string, string)] = ["Debian", "Ubuntu", "Alpine", "Suse", "Arch"].map(d ->
+  (d, "for dnf"))
+
+private val noApt: Vector[(string, string)] = ["Alpine", "Fedora", "Rhel", "Suse", "Arch"].map(d ->
+  (d, "for apt"))
+
+private val noOpenRc: Vector[(string, string)] = [("OpenRc", "for systemd")]
+
+// One line for each kind, by the kind's name, in the order of `builtinKinds`.
+val kindRows: Vector[Row] = [
+  Row(
+    "package",
+    [whole, "a package ", "installs a pinned version", "a name another package", "package extras"],
+  ),
+  Row("upgrade", ["upgrade safe", "upgrade \"", "kept from upgrade", "left by an upgrade"]),
+  Row("reboot", ["restarted by a change"]),
+  Row("service", [whole, "systemd's extras", "a service "]),
+  Row("user", ["a group and a user", "a user and its primary group", "accounts whose making"]),
+  Row("group", ["a group and a user", "a user and its primary group"]),
+  Row("groupMember", ["groupMember "]),
+  Row("authorizedKey", ["authorizedKey "]),
+  Row("knownHost", ["knownHost "]),
+  Row("file", [whole, "files with the managed header", "files are exact"]),
+  Row("directory", [whole, "a directory tree", "a tree handed"]),
+  Row("symlink", ["a deploy is rescued", "a symlink"]),
+  Row("lineInFile", ["lineInFile "]),
+  Row("blockInFile", ["blockInFile "]),
+  Row("replaceInFile", ["replaceInFile"]),
+  Row("iniSetting", ["iniSetting"]),
+  Row("command", [whole, "a command "]),
+  Row("download", ["a download "]),
+  Row("archive", ["archive"]),
+  Row("aptRepository", ["apt repository"], noApt),
+  Row("rpmRepository", ["an rpmRepository"], noDnf),
+  Row("cron", ["cron job"]),
+  Row("gitCheckout", ["a gitCheckout", "checks out as it"]),
+  Row("waitFor", ["waitFor "]),
+  Row("sysctl", ["the base settings"]),
+  Row("hostname", ["the base settings"]),
+  Row("timezone", ["the base settings"]),
+  Row("mount", ["the base settings"]),
+  Row("locale", ["a locale "]),
+  Row("kernelModule", ["a kernel module"]),
+  Row("selinux", ["SELinux is refused"]),
+  Row("seboolean", ["SELinux is refused"]),
+  Row("sefcontext", ["SELinux is refused"]),
+  Row("venv", ["a venv"]),
+  Row("nodeModules", ["nodeModules "]),
+  Row("npmPackage", ["npmPackage"]),
+  Row("debconf", ["a debconf answer"], noApt),
+]
+
+// One line for each behaviour of the engine and the transport.
+val engineRows: Vector[Row] = [
+  Row("facts", ["facts of"]),
+  Row("codename", ["codename"]),
+  Row("scripts: exit codes, output, input", ["exit codes, signals", "standard input arrives"]),
+  Row("sudo without a password", ["become Sudo as fettle", "become Sudo through"]),
+  Row("sudo with a password", ["become SudoPassword", "sudo password: ", "sudo needs a password"]),
+  Row(
+    "a wrong or missing sudo password",
+    ["wants a password is refused", "a wrong sudo", "a wrong or missing"],
+  ),
+  Row("host.file, unless, onlyIf", ["host.file reads"]),
+  Row("a declared kind", ["a declared kind (kernel)"]),
+  Row("a declared kind's action", ["a declared kind's action"]),
+  Row("triggers", [whole]),
+  Row("the package manager's own lock", ["a package waits for"]),
+  Row("the apply lock", ["the apply lock"]),
+  Row("a killed apply finished", ["applies killed midway", "install killed midway"]),
+  Row("a killed account finished", ["accounts whose making"]),
+  Row("try, rescue, always", ["a deploy is rescued"]),
+  Row("timeout of a change", ["a step past its timeout"]),
+  Row("retries", ["tried again until"]),
+  Row("secrets left nowhere", ["is left nowhere"]),
+  Row("a command's user, dir, environment", ["a command in its dir"]),
+]
+
+private integrationTests() -> Vector[Covering] =
+  fs.listDir("tests").getOrElse([]).sorted.filter(n -> n.endsWith("integration_tests.avin")).flatMap(n ->
+    testsOf(fs.readText(s"tests/$n").getOrElse("")))
+
+// The tests of the source `text`. A test runs on the systems its title names; one whose title names
+// none runs on those its body connects to.
+private testsOf(text: string) -> Vector[Covering] =
+  text.split("\n@test(").drop(1).flatMap(part ->
+    val from = part.indexOf("\"ssh target")
+    if from < 0 then []
+    else
+      val rest = part.slice(from + 1, part.byteLength)
+      val title = rest.slice(0, rest.indexOf("\n")).replace("\\\"", "\"")
+      val named = targetSystems.filter(s -> names(title, s.name)).map(s -> s.name)
+      val body = targetSystems.filter(s -> rest.contains(s"\"${s.alias}")).map(s -> s.name)
+      [Covering(title, if named.nonEmpty then named else body)])
+
+// Whether `text` has the word `name`: `archive` does not name `arch`.
+private names(text: string, name: string) -> bool =
+  Regex(s"(^|[^a-z0-9])$name([^a-z0-9]|$$)").findFirstIn(text).isDefined
+
+val covering: Vector[Covering] = integrationTests()
+
+// Why `row` does not exist on `s`, where it does not.
+private lacking(row: Row, s: System) -> Option[string] =
+  row.without.find(w -> [s.name, s.distro, s.init].contains(w.0)).map(w -> w.1)
+
+private cell(row: Row, s: System) -> string = lacking(row, s) match
+  Some(_) -> "n/a"
+  None ->
+    val n = covering.filter(c ->
+      c.on.contains(s.name) and row.titles.exists(t -> c.title.contains(t))).size
+    if n == 0 then "**gap**" else s"$n"
+
+private table(first: string, rows: Vector[Row]) -> string =
+  val head = s"| $first | ${targetSystems.map(s -> s.name).mkString(" | ")} |"
+  val rule = s"|---|${targetSystems.map(_ -> "---").mkString("|")}|"
+  val lines =
+    rows.map(r -> s"| ${r.name} | ${targetSystems.map(s -> cell(r, s)).mkString(" | ")} |")
+  ([head, rule] ++ lines).mkString("\n")
+
+// What no container shows, whichever system it holds.
+private val realHostOnly: string = """
+- **reboot**: a container that restarts keeps its kernel, so a new boot id, a kernel changed by an
+  upgrade and a boot loader are not seen. The `reboot` line counts restarts of a container.
+- **SELinux** enforcing, `selinux` and `seboolean`: the kernel has none; what is tested is the refusal.
+- **kernelModule**: that a module is kept for the boot is tested, that the kernel loads it is not.
+- **Cloud images**: their users, cloud-init, network, firewall and mirrors. The images here are the
+  distributions' container images with systemd or OpenRC, OpenSSH and sudo installed.
+- **CPU**: the targets run on arm64 alone.
+""".trim
+
+coverageText() -> string =
+  val gaps = (kindRows ++ engineRows).map(r ->
+    targetSystems.filter(s -> cell(r, s) == "**gap**").size).sum
+  s"""
+# What the integration tests cover
+
+Written from the tests by `tests/coverage_tests.avin`, which fails where this file is out of date;
+`FETTLE_WRITE=1 avin test . "the coverage table"` writes it. A number is how many tests of the line run
+on the system, `n/a` that the system has no such thing, **gap** that nothing tests it there. A number
+says that a test exists, not that it passes: `tests/integration/run.zsh` says that.
+
+Gaps: $gaps.
+
+## Kinds
+
+${table("Kind", kindRows)}
+
+## Engine and transport
+
+${table("Behaviour", engineRows)}
+
+## Real host only
+
+$realHostOnly
+"""

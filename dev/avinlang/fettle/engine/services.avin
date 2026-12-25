@@ -110,13 +110,15 @@ private unitLines(ctl: string, masks: string) -> string =
 
 // The lines that set `who` (a shell word) and its `uid`, and define `sc`, which runs `systemctl
 // --user` for the user's manager: directly when the login is the user, through `runuser` otherwise.
-// A user the host does not have is `account=missing` to a probe and a failure to a step.
+// A user the host does not have is `account=missing` to a probe and a failure to a step; a host
+// without `runuser` stops either, as a unit it cannot ask of would look like one that is not there.
 private userPrelude(who: string, probe: bool) -> string =
   val missing =
     if probe then "echo account=missing; exit 0"
     else "echo \"there is no user $who on this host\" >&2; exit 1"
   s"who=$who\n"
     + s"if ! uid=$$(id -u \"$$who\" 2>/dev/null); then $missing; fi\n"
+    + s"if [ \"$$(id -u)\" != \"$$uid\" ]; then ${programNeeded("runuser")}; fi\n"
     + "sc() { if [ \"$(id -u)\" = \"$uid\" ]; then XDG_RUNTIME_DIR=\"/run/user/$uid\" systemctl --user \"$@\"; "
     + "else runuser -u \"$who\" -- env XDG_RUNTIME_DIR=\"/run/user/$uid\" systemctl --user \"$@\"; fi; }\n"
 

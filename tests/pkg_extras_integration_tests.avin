@@ -54,14 +54,10 @@ private pkgHost(alias: string) -> Option[PkgHost] = onTarget(alias).map(t ->
 
 // --- debconf -------------------------------------------------------------------------------------
 
-// `tzdata/Areas` answered on debian12 with an area other than the one it has, applied, a clean
+// `tzdata/Areas` answered on the apt target `alias` with an area other than the one it has, applied, a clean
 // replan, and the old answer given back.
-@test(
-    "ssh target: package extras: a debconf answer applied and replanned clean on debian12",
-    timeout: 240,
-)
-debconfDebian()
-  val h = pkgHost("fettle-debian12") match
+debconfOn(alias: string)
+  val h = pkgHost(alias) match
     Some(x) -> x
     None -> return
   val was = h.sh("awk '/^Name: tzdata\\/Areas$/ { q = 1 } q && /^Value:/ { print $2; exit }' /var/cache/debconf/config.dat").trim
@@ -83,14 +79,10 @@ debconfDebian()
 
 // --- hold -----------------------------------------------------------------------------------------
 
-// `hello` on debian12 installed held, its hold released, and removed; `host.hasPackage` reads the
+// `hello` on the apt target `alias` installed held, its hold released, and removed; `host.hasPackage` reads the
 // host before the apply, so a package the run installs is not yet had.
-@test(
-    "ssh target: package extras: a package installed held and released, and hasPackage, on debian12",
-    timeout: 300,
-)
-holdDebian()
-  val h = pkgHost("fettle-debian12") match
+holdAptOn(alias: string)
+  val h = pkgHost(alias) match
     Some(x) -> x
     None -> return
   val mark = named("/tmp/fettle-has")
@@ -124,7 +116,7 @@ holdDebian()
 // `fettle-locked` 1.0 on the dnf target `alias` held with versionlock, left alone by an `upgrade`
 // though 1.1 is in the repository, and released. `plugin` is what dnf needs for `versionlock`: on
 // dnf4 the package that gives it, which a hold cannot be planned without.
-private holdDnfOn(alias: string, plugin: Option[string])
+holdDnfOn(alias: string, plugin: Option[string])
   val h = pkgHost(alias) match
     Some(x) -> x
     None -> return
@@ -162,18 +154,6 @@ private holdDnfOn(alias: string, plugin: Option[string])
   lock.release()
   h.close()
 
-@test(
-    "ssh target: package extras: held with versionlock, kept from upgrade, released on fedora44",
-    timeout: 300,
-)
-holdFedora() = holdDnfOn("fettle-fedora44", None)
-
-@test(
-    "ssh target: package extras: held with versionlock, kept from upgrade, released on rocky9",
-    timeout: 300,
-)
-holdRocky() = holdDnfOn("fettle-rocky9", Some("python3-dnf-plugin-versionlock"))
-
 // `figlet` on alpine3 installed pinned in apk's world, released, and removed.
 @test(
     "ssh target: package extras: a package pinned in apk's world and released on alpine3",
@@ -200,14 +180,14 @@ holdAlpine()
 
 // --- host.hasPackage -------------------------------------------------------------------------------
 
-// What `host.hasPackage` says on the dnf target `alias` of a package it has and one it lacks.
-private hasPackageOn(alias: string)
+// What `host.hasPackage` says on the target `alias` of a package it has and one it lacks.
+hasPackageOn(alias: string, had: string = "openssh-server")
   val h = pkgHost(alias) match
     Some(x) -> x
     None -> return
   val mark = named("/tmp/fettle-has")
   h.body([
-    "val sshd = if host.hasPackage(\"openssh-server\") then \"yes\" else \"no\"",
+    s"val sshd = if host.hasPackage(\"$had\") then \"yes\" else \"no\"",
     "val missing = if host.hasPackage(\"fettle-no-such-package\") then \"yes\" else \"no\"",
     s"file \"$mark\"",
     "  content = \"$sshd $missing\\n\"",
@@ -216,6 +196,3 @@ private hasPackageOn(alias: string)
   assertEq(h.sh(s"cat $mark"), "yes no\n")
   _ = h.sh(s"rm -f $mark")
   h.close()
-
-@test("ssh target: package extras: hasPackage reads the installed packages on rocky9")
-hasPackageRocky() = hasPackageOn("fettle-rocky9")

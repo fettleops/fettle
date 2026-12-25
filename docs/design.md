@@ -828,7 +828,8 @@ command that takes the package manager's lock waits for it for half the resource
 ### 5.1 Facts
 
 One script, one round trip, read-only, POSIX `sh` plus `uname`, `id` and `/etc/os-release`; it
-checks which tools exist with `command -v`. The result is typed:
+checks which tools exist with `command -v`. A host that lacks one of the programs every script relies
+on is refused by the name of it (479). The result is typed:
 
 ```fettle
 data Host[V](name: string, address: string, vars: V, os: Os, distro: Distro, arch: Arch,
@@ -2079,7 +2080,8 @@ user.
     (1.36, alpine3) both have `--strip-components`, but `unzip` has nothing like it, and tar's option
     unpacks nothing, without a word, when the archive is shallower. So the archive is unpacked into
     the directory of 137 and the entries at depth `stripComponents + 1` are moved into `into`; the
-    shallower ones are dropped, as tar drops them. One that leaves nothing fails the apply with
+    shallower ones are dropped, as tar drops them. The shell's own patterns list the directories, so
+    a host without `find` unpacks alike. One that leaves nothing fails the apply with
     `fettle: <path> holds nothing below its first 3 path components (stripComponents = 3)` before
     `into` is made or touched, keeping nothing. A negative literal is `E0257` at `fettle check`, a
     computed one an error when the host is planned. Since neither the kept archive nor the tree shows
@@ -3513,7 +3515,8 @@ user.
     Debian's `/etc/timezone` is written where the host has one. A link naming the zone, or a copy
     of its file (Alpine's `setup-timezone` may copy), is in sync. A zone the data does not hold
     cannot be planned; with no zone data at all (Alpine's images lack `tzdata`) it plans
-    `(tzdata is not installed yet)` where a resource before it may install it (229), else cannot
+    `(tzdata is not installed yet)` where a resource before it may install it (229; the package is
+    `timezone` on openSUSE and SLES, and FreeBSD has the data in its base system), else cannot
     be planned and names the package. (e) **`mount`**: titled by its mount point, with `src`,
     `fstype` (both needed unless `present = false`), `options` (`defaults`), `dump` and `passno`
     (`0`), and two booleans for Ansible's four states: `mounted` (`true`) and `present` (`true`).
@@ -3530,7 +3533,7 @@ user.
     the file system mounted there`). The mount point and the words of the line hold no white
     space, `#` or `\`, which fstab would need escaped, and `dump` and `passno` are not negative
     (`E0302`). Swap has no mount point and is a `lineInFile` of `/etc/fstab`. (f) Every probe is
-    POSIX `sh` with `awk`, `head`, `cmp` and `readlink`, as BusyBox has them, reads only and takes
+    POSIX `sh` with `awk`, `head`, `cksum` and `readlink`, as BusyBox has them, reads only and takes
     no lock. Codes are checked where written out and, computed, at plan in the same words. (g)
     `locale` is not among them: it is a mechanism of each family (Debian's `/etc/locale.gen` and
     `locale-gen`, Ubuntu's `locale-gen <name>`, RHEL's `localectl` and a langpack package), and
@@ -6351,6 +6354,16 @@ stays out too, its `rescue` having run.
     link in the home cannot lead root to write elsewhere. (f) **Not made good**: the subordinate ids
     (`/etc/subuid`), where the kill falls between the last two files the tool writes, before the home.
 
+421. **Each behaviour is tested on every system it exists on, from one table** (2026-12-24). Review with
+    the user. `tests/integration/systems.tsv` holds what differs between the systems, and
+    `tests/matrix_support.avin` one function for each behaviour; the `@test` for each pair is written
+    from the two. `tests/integration/COVERAGE.md` is read back from the tests, and a test fails where it
+    is out of date, a kind has no line, or a line names no test. AlmaLinux 8, 9 and 10 run a smaller
+    set: they are rebuilt from the same sources as Rocky Linux, so what can differ is their release
+    file, repositories and keys, which the facts, package, service and account tests read.
+422. **Systems beyond the shared ones run two at a time, for their tests only** (2026-12-24). Review with
+    the user. The targets' virtual machine has 4 GiB and is shared, so `run.zsh --on` starts what is not
+    up and removes it after. A test of a system the run does not have is counted as not run.
 426. **A step past its timeout is ended on the host at once** (2026-12-24; extends 352 and 362: until
     now it ran on for up to ten minutes unless a `rescue` waited, and what it made could appear
     after the report). Review with the user. (a) **The host ends it by itself**: the shell that waits for
@@ -6646,3 +6659,23 @@ stays out too, its `rescue` having run.
     (g) A module another one needs cannot be unloaded, which `kldstat`'s references tell the plan; one
     in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
     above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
+
+479. **A program a host lacks never gives a false answer** (2026-12-25). Review with the user. A script
+    runs a program inside a pipe, a condition or `$(…)`, where the shell passes over that it is not
+    there: without `cmp` a right `/etc/localtime` planned as another zone's. (a) **What every
+    supported system has in its smallest installation is relied on, and asked for once**: `awk`, `cat`,
+    `cksum`, `cut`, `date`, `dirname`, `grep`, `head`, `id`, `ls`, `mktemp`, `od`, `readlink`, `sed`,
+    `sort`, `stat`, `tail`, `tr`, `uname`, `wc`, and one of `sha256sum`, `shasum` and `openssl`. The
+    facts script, which goes before every other, names what is missing, and the host is refused: `the
+    host has no `awk`, which fettle's scripts need: install what is missing`. Asking starts no process,
+    and a guard at each use would be forgotten at the next. (b) **What a supported system may lack is
+    done without where the shell can**: `cksum` compares two files instead of `cmp`, and the shell's own
+    patterns walk a directory instead of `find` (openSUSE Leap 16 and Rocky Linux 8 have none), for a
+    stripped archive (138), the home of an interrupted account (413), a `venv` made anew and the
+    cgroups of a step that is ended (427) alike. (c) **Otherwise the
+    script stops and names it**: `runuser` for a user's service and `su` for another account's `venv`,
+    which Fedora's smallest installation lacks, would have read as a unit that is not there and an
+    environment to make again; whatever runs as another user is told of a missing `su` by the one
+    function that becomes it (454). `recurse` needs `find` itself, whose tests are its probe and its
+    step in one: where there is none it cannot be planned, `find is not installed: declare `package
+    "findutils"` before this`, unless a resource before it may still bring it.

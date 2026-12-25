@@ -23,13 +23,15 @@ mkdir -p "$out/base" "$out/signed"
 rpm -qa --qf '%{NAME}\n' | sort >/root/before
 dnf download --help >/dev/null 2>&1 || dnf -y install 'dnf-command(download)'
 rpm -qa --qf '%{NAME}\n' | sort >/root/after
-dnf download --resolve --destdir "$out/base" nginx tree cronie glibc-langpack-fr
+dnf download --resolve --destdir "$out/base" nginx tree cronie glibc-langpack-fr git
 if ! command -v dnf5 >/dev/null; then
   dnf download --resolve --destdir "$out/base" python3-dnf-plugin-versionlock \
     $(comm -13 /root/before /root/after)
 fi
 
-dnf -y install rpm-build rpm-sign createrepo_c gnupg2
+# A mirror may hold a newer rpm-build before the rpm it needs, so an older one will do.
+dnf -y install rpm-build rpm-sign createrepo_c gnupg2 \
+  || dnf -y install --nobest rpm-build rpm-sign createrepo_c gnupg2
 
 # package <repository> <name> <version> [<line of the preamble> [<line run before the install>]]
 package() {

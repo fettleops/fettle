@@ -1,15 +1,18 @@
-# The dnf targets: `BASE` is Fedora (dnf5) or Rocky Linux (dnf4), systemd as PID 1. Nothing here asks
-# for Python; Rocky has the one its dnf is written in, and Fedora has none.
+# The dnf targets: `BASE` is Fedora (dnf5), Rocky Linux or AlmaLinux (dnf4), systemd as PID 1. Nothing
+# here asks for Python; dnf4 has the one it is written in, which on release 8 is not `python3`, and
+# Fedora has none.
 #
 # The running target installs from a repository in the image and from nowhere else, the
-# distribution's repositories being disabled, so a test needs no network and no mirror can fail it.
+# distribution's repositories being disabled, so a test needs no network and no mirror can fail it. It
+# has no module metadata, which release 8 asks for nginx's packages, hence `module_hotfixes`. A server
+# has `find` and `xz` from its base system, which the container images leave out.
 ARG BASE
 FROM ${BASE} AS base
 
 ENV container=docker
 
 RUN dnf -y upgrade \
- && dnf -y install systemd dbus openssh-server sudo iproute hostname procps-ng \
+ && dnf -y install systemd dbus openssh-server sudo iproute hostname procps-ng findutils xz \
  && rm -f /usr/lib/systemd/system/multi-user.target.wants/* \
       /etc/systemd/system/*.wants/* \
       /usr/lib/systemd/system/local-fs.target.wants/* \
@@ -17,8 +20,10 @@ RUN dnf -y upgrade \
       /usr/lib/systemd/system/sockets.target.wants/*initctl* \
       /usr/lib/systemd/system/sysinit.target.wants/systemd-tmpfiles-setup* \
       /usr/lib/systemd/system/systemd-update-utmp* \
+ && systemctl unmask systemd-logind.service \
  && systemctl mask systemd-modules-load.service \
- && systemctl enable dbus.socket dbus-broker sshd
+ && systemctl enable dbus.socket sshd \
+ && { ! rpm -q dbus-broker || systemctl enable dbus-broker; }
 
 # The repository: the distribution's packages the tests install, each with what it needs beyond the
 # base, and the small packages `make-repo.sh` builds.
@@ -29,7 +34,7 @@ RUN sh /root/make-repo.sh /srv/fettle
 FROM base
 COPY --from=repo /srv/fettle /srv/fettle
 RUN sed -i 's/^enabled *= *1/enabled=0/' /etc/yum.repos.d/*.repo \
- && printf '[fettle-base]\nname=fettle base\nbaseurl=file:///srv/fettle/base\nenabled=1\ngpgcheck=0\n' \
+ && printf '[fettle-base]\nname=fettle base\nbaseurl=file:///srv/fettle/base\nenabled=1\ngpgcheck=0\nmodule_hotfixes=1\n' \
       > /etc/yum.repos.d/fettle-base.repo \
  && dnf clean all \
  && dnf makecache
@@ -51,6 +56,8 @@ RUN useradd -m -s /bin/bash fettle \
       && chown $u:$u /home/$u/.ssh/authorized_keys \
       && chmod 600 /home/$u/.ssh/authorized_keys; \
     done \
+ && mkdir -p /etc/ssh/sshd_config.d \
+ && { grep -q '^Include' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config; } \
  && printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' \
       > /etc/ssh/sshd_config.d/10-fettle.conf
 

@@ -9,6 +9,7 @@ import dev.avinlang.fettle.engine.{ArchiveProvider, archiveFormat}
 import dev.avinlang.fettle.graph.{IntV, Node, PathV, StrV, Value}
 import dev.avinlang.fettle.report.{showApplied}
 import dev.avinlang.fettle.shell.{Output}
+import dev.avinlang.fettle.transport.{ExitCode, Ran}
 
 // `archive`: what its fields may be, the checker's errors, the order it takes, the scripts it
 // writes, and archives of every format packed here, fetched from `file://` URLs or uploaded from a
@@ -810,6 +811,79 @@ archiveStripsTooMany()
   assertEq(outcomesOf(applyWith(engineIn(dir), g)), "failed")
   assertEq(entriesOf(s"$dir/opt"), "")
   assertEq(entriesOf(dir), "opt\nsrc.tar.gz\n")
+  _ = fs.removeDirAll(dir)
+
+// What the first step of unpacking `src`, a tar archive kept in `dir`, into `dir/opt` answers on a
+// host that has no `find`.
+private unpackedWithoutFind(dir: string, src: string, more: List[(string, Value)]) -> Ran
+  val node = archive(s"$dir/app.tar", s"file://$src", fileSha(src), s"$dir/opt", more)
+  val provider = ArchiveProvider()
+  val d = deltaOf(provider, node, probed("type=absent\n", "absent"))
+  val steps = d.flatMap(x -> provider.steps(node, x, rootContext()))
+  val missing = "find() { echo 'sh: find: not found' >&2; return 127; }\n"
+  steps match
+    Ok(s) -> local(missing + s(0).script, s(0).input)
+    Err(e) -> Ran(ExitCode(-1), e.utf8, Array.empty[byte]())
+
+@test("an archive is stripped on a host without `find`, whatever its entries are named")
+archiveStripsWithoutFind()
+  val dir = scratchDir("archnofind")
+  val names: List[string] = [
+    ".hidden", "..two", "...three", "with blank", "new\nline", "-dash", "*", "lib/.deep"
+  ]
+  val src = packed(dir, "src.tar", names.map(n -> (s"app/$n", s"$n\n")))
+  val ran = unpackedWithoutFind(dir, src, [("stripComponents", IntV(1))])
+  assertEq((ran.succeeded, ran.err), (true, ""))
+  for n in names
+    assertEq(textAt(s"$dir/opt/$n"), s"$n\n")
+  assertEq(shOut(s"ls -A ${sq(dir)}/opt | grep -c ''").trim, "9")
+  assertEq(temporaries(dir), false)
+  _ = fs.removeDirAll(dir)
+
+@test("stripping drops what is shallower, follows no symlink and moves a symlink as it is")
+archiveStripsLinks()
+  val dir = scratchDir("archnofindlinks")
+  _ = shOut(s"cd ${sq(dir)} && mkdir -p t/app/sub outside && echo o >outside/kept && echo s >t/app/sub/in && echo top >t/top && ln -s ${sq(dir)}/outside t/link && ln -s gone t/app/dangling && ln -s sub t/app/dirlink")
+  _ = shOut(s"cd ${sq(dir)}/t && COPYFILE_DISABLE=1 tar --format ustar -cf ../src.tar top link app")
+  val ran = unpackedWithoutFind(dir, s"$dir/src.tar", [("stripComponents", IntV(1))])
+  assertEq((ran.succeeded, ran.err), (true, ""))
+  assertEq(entriesOf(s"$dir/opt"), "dangling\ndirlink\nsub\n")
+  assertEq(linkOf(s"$dir/opt/dangling"), "gone")
+  assertEq(linkOf(s"$dir/opt/dirlink"), "sub")
+  assertEq(textAt(s"$dir/outside/kept"), "o\n")
+  _ = fs.removeDirAll(dir)
+
+@test("an empty archive, or one too shallow, says so without `find` and leaves `into` unmade")
+archiveEmptyWithoutFind()
+  val dir = scratchDir("archnofindempty")
+  _ = shOut(s"tar -cf ${sq(dir)}/src.tar -T /dev/null")
+  val stripped = unpackedWithoutFind(dir, s"$dir/src.tar", [("stripComponents", IntV(1))])
+  assertEq(
+    (stripped.succeeded, stripped.err),
+    (
+      false,
+      s"fettle: $dir/app.tar holds nothing below its first 1 path components (stripComponents = 1)\n",
+    ),
+  )
+  assertEq(entriesOf(dir), "src.tar\n")
+  // With nothing to strip (an `owner` alone), `into` is made as for any archive.
+  val me = shOut("id -un").trim
+  val owned = unpackedWithoutFind(dir, s"$dir/src.tar", [("owner", StrV(me))])
+  assertEq((owned.succeeded, owned.err), (true, ""))
+  assertEq(entriesOf(s"$dir/opt"), "")
+  assertEq(fs.exists(s"$dir/opt"), true)
+  _ = fs.removeDirAll(dir)
+
+@test("a directory the unpacking cannot list stops it, rather than being left out")
+archiveUnlistable()
+  if shOut("id -u").trim == "0" then return
+  val dir = scratchDir("archnofindclosed")
+  _ = shOut(s"cd ${sq(dir)} && mkdir -p t/app/closed && chmod 000 t/app/closed && cd t && COPYFILE_DISABLE=1 tar --format ustar -cf ../src.tar app 2>/dev/null; chmod 700 ${sq(dir)}/t/app/closed")
+  val ran = unpackedWithoutFind(dir, s"$dir/src.tar", [("stripComponents", IntV(2))])
+  assertEq(ran.succeeded, false)
+  assert(ran.err.contains("/app/closed cannot be read"))
+  assertEq(fs.exists(s"$dir/opt"), false)
+  _ = shOut(s"chmod -R u+rwx ${sq(dir)}")
   _ = fs.removeDirAll(dir)
 
 @test("an archive's owner and group are given to what it unpacks and nothing else, and a change of them unpacks it again")

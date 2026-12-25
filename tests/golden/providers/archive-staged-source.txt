@@ -64,12 +64,32 @@ d=$(mktemp -d /opt/.fettle.XXXXXX)
 trap 'fettle_drop; rm -rf "$d"' EXIT
 unzip -o -q "$t" -d "$d"
 chgrp -hR apps "$d"
-if [ -z "$(find "$d" -mindepth 3 -maxdepth 3 | head -n 1)" ]; then
+got=
+LC_ALL=C
+fettle_walk() {
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf 'fettle: the directory %s cannot be read\n' "$1" >&2
+    exit 1
+  fi
+  for fettle_e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$fettle_e" ] || [ -L "$fettle_e" ]; then fettle_entry "$fettle_e" "$2"; fi
+  done
+}
+fettle_entry() {
+  if [ "$2" -gt 0 ]; then
+    if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1" $(($2 - 1)); fi
+    return 0
+  fi
+  if [ ! -d "$i" ]; then mkdir "$i"; fi
+  got=1
+  n=${1##*/}
+  if [ -e "$i/$n" ] || [ -L "$i/$n" ]; then cp -a "$1" "$i/"; else mv "$1" "$i/"; fi
+}
+fettle_walk "$d" 2
+if [ -z "$got" ]; then
   printf 'fettle: %s holds nothing below its first %s path components (stripComponents = %s)\n' /srv/app.zip 2 2 >&2
   exit 1
 fi
-if [ ! -d "$i" ]; then mkdir "$i"; fi
-find "$d" -mindepth 3 -maxdepth 3 -exec sh -ec 'i=$1; shift; for e; do n=${e##*/}; if [ -e "$i/$n" ] || [ -h "$i/$n" ]; then cp -a "$e" "$i/"; else mv "$e" "$i/"; fi; done' sh "$i" {} +
 echo 2 >/srv/app.zip.unpacked
 chgrp apps "$t"
 chmod 0644 "$t"

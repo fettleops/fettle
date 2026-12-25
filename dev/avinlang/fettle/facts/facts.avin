@@ -315,6 +315,24 @@ private roundSize(bytes: long) -> string
   val tenths = (bytes / step) * 10 + (bytes rem step) * 10 / step
   if tenths rem 10 == 0 then s"${tenths / 10}$name" else s"${tenths / 10}.${tenths rem 10}$name"
 
+// The programs, beside those that only change something, that the scripts sent to a host rely on: every
+// system fettle manages has them in its smallest installation. A script runs one inside a pipe, a
+// condition or a substitution, where the shell passes over that it is not there, and would go on with
+// a false answer; so the facts script, which goes before every other, names each the host lacks in a
+// line `lacks=`, and a host with such a line is refused (`parseFacts`). A program that a supported
+// system may lack is not relied on: the script that would use it asks for it, or does without.
+val neededPrograms: List[string] = [
+  "awk", "cat", "cksum", "cut", "date", "dirname", "grep", "head", "id", "ls", "mktemp", "od",
+  "readlink", "sed", "sort", "stat", "tail", "tr", "uname", "wc"
+]
+
+// The lines that print a `lacks=` for each of `neededPrograms`, and for `sha256sum` where neither it
+// nor what stands in for it is there. They start no process.
+private val lacksLines: string = s"for fettle_t in ${neededPrograms.mkString(" ")}; do\n"
+  + "  command -v \"$fettle_t\" >/dev/null 2>&1 || printf 'lacks=%s\\n' \"$fettle_t\"\ndone\n"
+  + "command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 "
+  + "|| command -v openssl >/dev/null 2>&1 || printf 'lacks=sha256sum\\n'\n"
+
 // The facts script: POSIX `sh` with `uname`, `id`, `getconf` and `/etc/os-release`, read-only, printing
 // one `key=value` line a fact. `init` is what is running as the init system: systemd when
 // `/run/systemd/system` exists, OpenRC when `/run/openrc` does, launchd on Darwin, and FreeBSD's rc
@@ -336,6 +354,8 @@ val factsScript: string = raw"""
   LC_ALL=C
   PATH=$$PATH:/usr/sbin:/sbin:/usr/bin:/bin
   export LC_ALL PATH
+
+  """ + lacksLines + raw"""
   set -- $(uname -s -n -r -m)
   fettle_s=$$1
   printf 'kernel=%s\n' "$$1"
@@ -486,11 +506,12 @@ val factsScript: string = raw"""
 
 // The facts in the output of `factsScript`. Every line is `key=value`; keys it does not know are
 // passed over, and a key given twice keeps its last value, but for those of the network and the
-// mounts, which have a line for each. A missing or garbled fact, and an operating
+// mounts, which have a line for each. A program the host lacks (`lacks=`), a missing or garbled fact, and an operating
 // system or architecture fettle does not manage, are each an error saying which.
 parseFacts(text: string) -> Result[Facts, string]
   val kv = Table[string, string]()
   val many = Buffer[(string, string)]()
+  val lacks = Buffer[string]()
   for (whole, n) in text.split('\n').zipWithIndex
     val line = whole.stripSuffix("\r")
     if line.isEmpty then continue
@@ -500,8 +521,11 @@ parseFacts(text: string) -> Result[Facts, string]
     val value = line.slice(eq + 1, line.byteLength)
     if key.startsWith("net.") or key.startsWith("disk.")
       many += (key, value)
+    else if key == "lacks" then lacks += s"`$value`"
     else
       kv(key) = value
+  if lacks.nonEmpty
+    return Err(s"the host has no ${lacks.mkString(", ")}, which fettle's scripts need: install what is missing")
   val os = osOf(need(kv, "kernel")?)?
   val arch = cpuOf(need(kv, "machine")?)?
   val cpus = number(need(kv, "cpus")?, "cpus")?

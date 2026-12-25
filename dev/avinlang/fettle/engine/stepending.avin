@@ -15,6 +15,8 @@ import dev.avinlang.fettle.transport.{ExitCode, Ran}
 // in its environment, which a process keeps that left its parent. All are stopped first, so that none
 // starts another or goes on past a child of its that ended; then they are asked to end, and killed
 // five seconds later where they have not. It fails where one is still there twenty seconds after that.
+// `fettle_groups <group>` prints a cgroup and those below it, a deeper one first, one a line, as the kernel
+// takes no line break in a name; by the shell's own patterns, as a host may have no `find`.
 // `fettle_left` sets `r` to those there are now, never to 0, which `kill` takes for its own group; an ended process nobody has waited for is not one.
 //
 // `fettle_drop <group>` moves what is left in the cgroup to the one above it, where it would be had there
@@ -29,10 +31,14 @@ private val endingFunctions: string = raw"""
       done
     else ps -A -o pid= -o ppid= -o stat= | while read -r q l t; do case $$t in Z*) ;; *) echo "$$q $$l" ;; esac; done; fi
   }
+  fettle_groups() {
+    for c in "$$1"/*/ "$$1"/.[!.]*/; do if [ -d "$$c" ]; then fettle_groups "$${c%/}"; fi; done
+    printf '%s\n' "$$1"
+  }
   fettle_left() {
     r=
     if [ -n "$$g" ]; then
-      r=$(find "$$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
+      r=$(fettle_groups "$$g" | while IFS= read -r q; do cat "$$q/cgroup.procs"; done 2>/dev/null | grep -vx 0 | tr '\n' ' ')
       return 0
     fi
     if [ -r /proc/self/stat ]; then
@@ -77,7 +83,7 @@ private val endingFunctions: string = raw"""
     while ! rmdir "$$1" && [ "$$n" -lt 20 ]; do
       r=$(cat "$$1/cgroup.procs") || exit 0
       for q in $$r; do echo "$$q" >"$${1%/*}/cgroup.procs"; done
-      find "$$1" -mindepth 1 -depth -type d -exec rmdir {} \;
+      fettle_groups "$$1" | while IFS= read -r q; do [ "$$q" = "$$1" ] || rmdir "$$q"; done
       [ -n "$$r" ] || { fettle_nap; n=$((n + 3)); }
       n=$((n + 1))
     done

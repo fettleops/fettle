@@ -1,7 +1,11 @@
 # Integration targets
 
 Containers that fettle's integration tests connect to over SSH, run in their own colima profile
-(`fettle`) so they never touch Docker Desktop or another colima profile. The targets:
+(`fettle`) so they never touch Docker Desktop or another colima profile. `systems.tsv` lists them, with
+all that differs between them; `targets.zsh`, `run.zsh` and the tests read it. `COVERAGE.md` says which
+kind and behaviour is tested on which of them.
+
+The shared targets, kept running for every test run on the machine:
 
 | Name | Image | Init | `sshd` service |
 |---|---|---|---|
@@ -14,17 +18,23 @@ Containers that fettle's integration tests connect to over SSH, run in their own
 | `leap16` | `opensuse/leap:16.0` (zypper) | systemd | `sshd` |
 | `arch` | Arch Linux ARM, made here (pacman) | systemd | `sshd` |
 
+The others, which `run.zsh --on` starts for their tests, two at a time, and removes after them:
+`debian13`, `ubuntu2204`, `fedora43`, `rocky10`, `rocky8`, `alma10`, `alma9` and `alma8`. AlmaLinux and
+Rocky Linux rebuild the same sources of RHEL, so AlmaLinux gets the smaller set of tests marked `smoke`
+in `tests/matrix_support.avin`: its facts, packages, services, accounts, cron and what follows a killed
+apply. CloudLinux, a paid rebuild of the same sources, publishes no container image.
+
 `ubuntu2604` is what a 26.04 server is: its `sudo` is sudo-rs (the others have classic sudo, and
 alpine3 doas as well), systemd 259 and OpenSSH 10. sudo-rs ignores `Defaults requiretty`, so the
 requiretty tests run on ubuntu2404 only.
 
-`fedora44` and `rocky9` are built from one directory, `images/dnf`, with the base image as a build
-argument. They install from a repository inside the image and from nowhere else (the distribution's
+The Fedora, Rocky and AlmaLinux targets are built from one directory, `images/dnf`, with the base image
+as a build argument. They install from a repository inside the image and from nowhere else (the distribution's
 own are disabled), so their tests need no network; only building the image does. `make-repo.sh` there
 lists what it holds: the distribution's packages the tests install, and small packages of its own in
 several versions, with a provided name, an obsoleted package and a signed one. A test that needs
 another package adds it there, and `reset` rebuilds. Neither has Python beyond the one Rocky's dnf is
-written in, so a test that needs it belongs on another target. Out of reach in a container: an
+written in (on release 8 not as `python3`), so a test that needs it belongs on another target. Out of reach in a container: an
 upgraded kernel and the reboot it asks for, SELinux, and firewalld, which is not installed.
 
 `leap16` and `arch` install from a repository inside the image too; `images/zypper/make-repo.sh` and
@@ -51,11 +61,12 @@ Each has two users, both with key-only SSH login (password login is off):
 
 Needs `colima` and the `docker` CLI. From this directory:
 
-    ./targets.zsh up                  all targets
+    ./targets.zsh up                  the shared targets
     ./targets.zsh up debian12 alpine3 some of them
     ./targets.zsh status
     ./targets.zsh ssh-config
     ./targets.zsh reset debian12      recreate one fresh
+    ./targets.zsh stop debian13       remove one that is not shared
     ./smoke.zsh                       check every running target
 
 `up` starts the colima profile if it is stopped (2 CPUs, 4 GiB, 30 GiB disk, docker runtime),
@@ -124,6 +135,15 @@ passes. To run them for real, from the repository root:
 
     tests/integration/run.zsh             up, then `avin test . "ssh target"`, a skip failing
     tests/integration/run.zsh "become"    only the tests whose names hold "become"
+    tests/integration/run.zsh --on debian13,rocky10     the tests of every system, on those two
+    tests/integration/run.zsh --on all                  and on every system, two at a time
+    tests/integration/run.zsh --on rocky8 lineInFile    those whose names hold "lineInFile"
+
+The tests of every system are one function each, listed in `tests/matrix_support.avin`;
+`tests/every_system_integration_tests.avin` has one `@test` for each system and is written from that
+list by `FETTLE_WRITE=1 avin test . coverage_tests`, as `COVERAGE.md` is. A new system is a line in
+`systems.tsv`; a new behaviour is a line in the list. Write both files after either. A test of a system
+the run does not have says `not in this run` and has not run, which `run.zsh` counts.
 
 Some tests change their target: they add users (`fettletty…`, `fettlettypw…`, with `requiretty`),
 groups, files, directories and cron jobs, and doas on alpine3. The targets are shared by every test

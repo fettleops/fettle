@@ -21,7 +21,8 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // directory, so every name it prints begins with `./` and holds no `//`, and a line beginning with a
 // letter and `//` is a new entry however many lines a name spans. The step makes the same tests again
 // and changes what they find, so it carries no list of names. Both use what POSIX gives `find`, with
-// `-xdev`: GNU, BusyBox and BSD have it alike.
+// `-xdev`: GNU, BusyBox and BSD have it alike. The smallest openSUSE Leap 16 and Rocky Linux 8 have
+// none, and are told to install it (decision 479).
 //
 // Left whole: a `.ssh` directory, what another file system is mounted on, and what `handedAround`
 // finds other resources of the program declare.
@@ -407,7 +408,8 @@ class RecurseProvider(): Provider
       groups += ("s", s"-type f \\( -perm -4000 -o -perm -2000 \\) ${anyOf(t.owned)}")
     val d = quote(node.id.title)?
     Ok([
-      Shell(s"if [ ! -d $d ] || [ -L $d ]; then exit 0; fi\nset -e\n"
+      Shell("command -v find >/dev/null 2>&1 || { echo find=no; exit 0; }\n"
+        + s"if [ ! -d $d ] || [ -L $d ]; then exit 0; fi\nset -e\n"
         + printLines
         + enterLines(node)?
         + s"echo \"real=$$(hex \"$$r\")\"\ncase $$r in $refusedRecursePatterns) exit 0 ;; esac\n"
@@ -425,6 +427,15 @@ class RecurseProvider(): Provider
     if not o.succeeded then return Err(s"the probe failed with status ${o.code}: ${o.stderr.trim}")
     val p = readProbed(o.stdout)
     val top = node.id.title
+    // Said for a directory still to be made too, as what is to fill it comes before this is applied.
+    if p.value("find") == "no"
+      leftToEarlier(
+        node,
+        ctx,
+        Lack("find is not installed", n -> mayInstall(n), titled(["findutils"])),
+        "find is not installed: declare `package \"findutils\"` before this",
+      )?
+      return Ok(Delta(Modify, "(find is not installed yet)", [], None, p))
     p.get("real") match
       // The directory is not on the host yet, or is no directory, which the `directory` says.
       None -> return Ok(Delta(InSync, "", [], None, p))
