@@ -6646,3 +6646,32 @@ stays out too, its `rescue` having run.
     (g) A module another one needs cannot be unloaded, which `kldstat`'s references tell the plan; one
     in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
     above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
+
+480. **`mount` on FreeBSD mounts first and writes `/etc/fstab` after it, and plans nothing that would stop
+    the host at its next start** (2026-12-25; extends 236). Review with the user. A line rc cannot
+    mount leaves a FreeBSD host in single-user mode, where no ssh reaches it, so this decides most of
+    what follows. (a) **What is mounted** is read from `mount`. `mount -p` prints the same but waits
+    for the figures of every file system, for ever when an NFS server is gone. (b) **The line is
+    FreeBSD's.** One without `rw`, `ro` or `rq` is an error there and is skipped, so `rw` is put before
+    the options where none is given (`ro` for `cd9660` and `udf`), and `defaults`, which FreeBSD does
+    not know, is dropped. The words of other systems (`ext4`, `vfat`, `bind`, `nofail`, `_netdev`) are
+    refused with FreeBSD's own name for them; translating them would hide from the program what the host
+    has. (c) **What is mounted is compared**, not only the line: the type, the source, and the options
+    `mount` shows (`ro`, `sync`, `noexec`, `nosuid`, `noatime`, `nosymfollow`), so a change made by hand
+    is seen. Other options are known to differ only when the line does. (d) **Changed options** go by
+    `mount -u` for `ufs` and `ext2fs`, for `msdosfs` and `nfs` when only the options of (c) change, and
+    for a `tmpfs` that was mounted with no more than a size. Everything else is unmounted and mounted
+    again; the plan says so, and says that it empties a tmpfs. `noauto`, `late`, `failok` and the quota
+    options are read from the line alone, and change nothing that is mounted. (e) **The order**: the
+    file system is mounted with the options of the new line, and only then is the line written. When the
+    new one cannot be mounted, what was there before is mounted again from the old line. One in use is
+    not forced: `umount` fails and the line stays. (f) **Refused at plan time**, as it would fail at
+    boot: a mount point or a `nullfs` source on a ZFS dataset or an NFS mount without `late`, as rc
+    mounts `/etc/fstab` before those; `passno` for a type with no `fsck_<type>`; a type the kernel has
+    neither loaded nor as a module, and a `mount_<type>` or `mountprog=` that is not there, unless a
+    resource before it may bring them. (g) **ZFS** mounts a dataset by its own properties. One it mounts
+    by itself can neither be unmounted, covered nor written in `/etc/fstab` by a `mount`, as the next
+    start would undo it; the message gives the `zfs set` that hands it over, and a `command` before the
+    `mount` is waited for. (h) **A jail** mounts nothing from its `/etc/fstab`, so a `mount` is
+    declared on its host. `kern.securelevel` above 0 forbids only a type whose module is not loaded.
+    (i) The root file system's options and line are managed; it is never unmounted.
