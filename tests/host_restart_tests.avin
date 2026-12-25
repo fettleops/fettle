@@ -1,16 +1,16 @@
 module tests
 
 import avin.fs
-import avin.threads.{withTimeout}
-import avin.time
+import avin.collections.mutable.{Map as Table}
+import avin.threads.{Mutex, withTimeout}
 import avin.time.{Duration, seconds}
 
 import dev.avinlang.fettle.cli.{HostApplied, HostPlan, Replanning, hostStages}
 
 import dev.avinlang.fettle.engine.{
   Applied, Clock, Draft, Engine, OnceBoard, Others, Passes, Pending, Provider, RebootProvider,
-  Restart, Turns, bootProbe, bootQuestion, builtinProvider, earlierText, mostReplans, readPending,
-  readProbed, recordScript, thisApply
+  SystemClock, Turns, bootProbe, bootQuestion, builtinProvider, earlierText, mostReplans,
+  readPending, readProbed, recordScript, thisApply
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -105,19 +105,29 @@ impl Came
   ending(dir: string) -> string =
     showRunApplied(applied.flatMap(h -> h.toVector), 0).replace(dir, "/T")
 
+private debianHere() -> Facts = facts("debian12")
+
+// The lines a host prints.
+private class SaidLines(): Sendable
+  private val lines: Mutex[Buffer[string]] = Mutex(Buffer[string]())
+
+  say(line: string) = lines.with(l -> l += line)
+
+  text -> string = lines.with(l -> l.toVector.mkString(""))
+
 // The targets of `at` blocks, each this machine with its own files.
 private class Boxes(
     dir: string,
     host: string,
     place: int,
     shared: Turns,
-    reach: Map[string, Crashing],
-    heard: Buffer[string],
+    reach: Table[string, Crashing],
+    heard: SaidLines,
 ): Others
   override turns -> Turns = shared
   override who -> int = place
 
-  override facts(target: string) -> Result[Facts, string] = Ok(facts("debian12"))
+  override facts(target: string) -> Result[Facts, string] = Ok(debianHere())
 
   override engine(
       target: string,
@@ -131,7 +141,7 @@ private class Boxes(
       rootContext(),
       s"$dir/state-$target/pending-for/$host",
       kindsOf(d),
-      (n, a, o) -> heard += progressLine(s"$host at $target", n, a, o),
+      (n, a, o) -> heard.say(progressLine(s"$host at $target", n, a, o)),
       clock = QuickClock(),
       faulted = faulted,
       lent = lent,
@@ -150,7 +160,7 @@ private cameTo(
   val p = projectOf([("main.fettle", src(lines.map(l -> l.replace("/T", dir)) ++ inventory))])
   assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
   val (board, turns) = (OnceBoard(), Turns())
-  val heard = hosts.map(_ -> Buffer[string]())
+  val heard = hosts.map(_ -> SaidLines())
   val work = hosts.zipWithIndex.map((name, k) ->
     hostOn(p, dir, name, k, board, turns, trouble, heard(k)))
   withTimeout(
@@ -162,7 +172,7 @@ private cameTo(
     ),
   ) match
     Some((_, applied)) ->
-      val said = heard.flatMap(h -> h.toVector).mkString("").replace(dir, "/T")
+      val said = heard.map(h -> h.text).mkString("").replace(dir, "/T")
       Came(applied, said.lines.map(l -> squeeze(l)).toVector)
     None -> fail("the run did not end: a host was left waiting")
 
@@ -174,15 +184,15 @@ private hostOn(
     board: OnceBoard,
     turns: Turns,
     trouble: Trouble,
-    heard: Buffer[string],
+    heard: SaidLines,
 ) -> HostWork[HostPlan, HostApplied] = _ ->
   val d = hostDir(dir, name)
   val reaches = (h: string) ->
     Crashing(hostDir(dir, h), trouble.crashes.get(h).getOrElse([]))
   val t = reaches(name)
-  var targets: Map[string, Crashing] = {}
+  val targets = Table[string, Crashing]()
   for h in trouble.targets
-    targets = targets + (h, reaches(h))
+    targets(h) = reaches(h)
   val others = Boxes(dir, name, place, turns, targets, heard)
   val drafted = (over: Transport, passed: Passes) ->
     val e = evaluate(p.files, name, facts("debian12"), x -> p.read(x), p.templates)
@@ -191,24 +201,24 @@ private hostOn(
       rootContext(),
       s"$dir/state-$name/pending",
       kindsOf(d),
-      (n, a, o) -> heard += progressLine(name, n, a, o),
+      (n, a, o) -> heard.say(progressLine(name, n, a, o)),
       trouble.stopOnFailure,
       clock = QuickClock(),
-      onReboot = (n, limit) -> heard += rebootLine(name, n, limit),
+      onReboot = (n, limit) -> heard.say(rebootLine(name, n, limit)),
       board = board,
       place = place,
-      onSection = (b, w, why) -> heard += sectionLine(name, b, w, why),
+      onSection = (b, w, why) -> heard.say(sectionLine(name, b, w, why)),
       others = Some(others),
     )
     engine.passed = passed
     engine.draft(name, facts("debian12"), e.graph).map(x -> (engine, x))
   val again = Replanning(
     (e, _, passed) ->
-      time.sleep(trouble.slow)
+      SystemClock().pause(trouble.slow.toMillis)
       if trouble.refuses.nonEmpty then Err(trouble.refuses) else drafted(e.transport, passed)
     ,
-    (r, n) -> heard += restartLine(name, r, n, mostReplans),
-    n -> heard += replanLine(name, n),
+    (r, n) -> heard.say(restartLine(name, r, n, mostReplans)),
+    n -> heard.say(replanLine(name, n)),
     )
   hostStages(
     name,
@@ -386,7 +396,7 @@ onceAnswers()
     ("b", "/restarted", false, unless),
   ]
     val dir = scratchDir("hr-once")
-    val c = cameTo(dir, ["a", "b"], onceSite(guard), Trouble({host: [Crash(word, ran)]}))
+    val c = cameTo(dir, ["a", "b"], onceSite(guard), Trouble({(host): [Crash(word, ran)]}))
     val what = s"$host $word $ran"
     assertEq((what, c.at(0).failed + c.at(1).failed), (what, 0))
     assertEq((what, c.at(0).skipped + c.at(1).skipped), (what, 0))
