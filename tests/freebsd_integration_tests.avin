@@ -6,7 +6,9 @@ module tests
 // there (`tests/integration/README.md`). Without such a host each says it is skipped and passes. The
 // host must be one that may be thrown away: they install and upgrade packages, change its time zone
 // and restart it. They run one at a time, whatever the runner does (`freebsdHost`), as a restart under
-// another test would fail it; so the limit of each leaves time for those before it.
+// another test would fail it; so the limit of each leaves time for those before it. Each finds the host
+// as the first one did (`tests/integration/reset-freebsd.sh`). Those named `freebsd, last` could close
+// the host to its login or stop it in single-user mode, so they are best run one by one, after the rest.
 import avin.fs
 import avin.process
 import avin.threads.{sleep, spawn}
@@ -20,10 +22,12 @@ import dev.avinlang.fettle.engine.{
 }
 
 import dev.avinlang.fettle.facts.{Facts, gather}
-import dev.avinlang.fettle.graph.{CommandV, PathV, StrV}
+import dev.avinlang.fettle.graph.{CommandV, Node, PathV, StrV}
+import dev.avinlang.fettle.report.{showPlan}
 
 import dev.avinlang.fettle.transport.{
-  BecomeTransport, Ran, SshTarget, Sudo, Transport, TransportError, connectSsh
+  Become, BecomeTransport, Doas, ExitCode, Ran, SshTarget, Su, SuPassword, Sudo, Transport,
+  TransportError, connectSsh
 }
 
 private val bsdHostAlias: string = "fettle-freebsd15"
@@ -54,14 +58,15 @@ private class BsdHost(
   apply() -> (int, string) =
     words(printedBy(dir, () -> applyCommand(boxArgs(dir, kh) ++ ["--yes"])))
 
-  private words(ran: (int, string)) -> (int, string) =
-    (ran.0, ran.1.lines.flatMap(l -> l.split(' ')).filter(w -> w.nonEmpty).mkString(" "))
+  private words(ran: (int, string)) -> (int, string) = (ran.0, blanksOne(ran.1))
 
-  // `lines` planned as a change, applied, and planned again with nothing to do.
-  converges(lines: Vector[string])
+  // `lines` planned as a change that the plan shows as `shown`, applied, and planned again with nothing
+  // to do.
+  converges(lines: Vector[string], shown: string = "")
     body(lines)
     val (planned, planText) = plan()
     assertEq(planned, 2, planText)
+    assert(planText.contains(shown), planText)
     val (applied, text) = apply()
     assertEq(applied, 0, text)
     clean()
@@ -78,6 +83,17 @@ private class BsdHost(
     assertEq(planned, 1, text)
     assert(text.contains(s"cannot be planned: $why"), text)
 
+  // `lines` refused by the plan for a reason that holds `why`.
+  refusesWith(lines: Vector[string], why: string)
+    body(lines)
+    val (planned, text) = plan()
+    assertEq(planned, 1, text)
+    assert(text.contains("cannot be planned: "), text)
+    assert(text.contains(why), text)
+
+  // Whether the host's root file system is ZFS; UFS otherwise.
+  onZfs() -> bool = sh("mount | grep -c ' on / (zfs'").trim == "1"
+
   // `lines` failed by the apply, which prints `why`.
   fails(lines: Vector[string], why: string)
     body(lines)
@@ -86,9 +102,21 @@ private class BsdHost(
     assert(text.contains(why), text)
 
   close()
+    val back = sh(hostReset())
     _ = sh(s"chflags -R 0 $base; rm -rf $base")
     _ = fs.removeDirAll(dir)
     _ = turn.close()
+    assert(back.endsWith("reset\n"), s"the host was not put back: $back")
+
+// `text` with each run of blanks and line ends one blank.
+private blanksOne(text: string) -> string =
+  text.lines.flatMap(l -> l.split(' ')).filter(w -> w.nonEmpty).mkString(" ")
+
+// Where that script keeps the files of the host as the tests found them, each under its own path.
+private val savedFiles: string = "/var/db/fettle-tests"
+
+// The script that puts the host back as the tests found it.
+private hostReset() -> string = fs.readText("tests/integration/reset-freebsd.sh").ok.get
 
 // The FreeBSD host, once no other test is on it; `None`, saying the test is skipped, where the targets'
 // configuration names none.
@@ -105,7 +133,8 @@ private freebsdHost() -> Option[BsdHost]
   val h =
     BsdHost(login(bsdHostAlias), login(pwAlias), s"/opt/${named("fettle-bsd")}", dir, kh, turn)
   // A test that failed or was stopped left the host as it was then.
-  _ = h.sh("pw usermod fettlepw -s /bin/sh; ln -sf /usr/share/zoneinfo/UTC /etc/localtime")
+  val back = h.sh(hostReset())
+  assert(back.endsWith("reset\n"), s"the host was not put back: $back")
   assertEq(h.sh(s"uname -s; mkdir -p ${h.base} && echo made"), "FreeBSD\nmade\n")
   Some(h)
 
@@ -236,11 +265,16 @@ bsdHostLines()
     h.sh(s"stat -f '%Su:%Sg %Lp' $b/lines; cat $b/lines $b/ini"),
     "nobody:operator 640\na\nb = 2\nc\n# BEGIN fettle app\none\ntwo\n# END fettle app\n[x]\nk = 2\n\n[y]\nn = 3\n",
   )
+  // An absent block and a replacement that matches inside it and out.
   h.converges([
     s"blockInFile \"$b/lines\"",
     "  name = \"app\"",
     "  present = false",
+    s"replaceInFile \"$b/lines\"",
+    "  pattern = re\"^(a|one)$\"",
+    "  replacement = \"1\"",
   ])
+  assertEq(h.sh(s"cat $b/lines"), "1\nb = 2\nc\n")
   h.converges([
     s"replaceInFile \"$b/lines\"",
     "  pattern = re\"^c$\"",
@@ -250,7 +284,7 @@ bsdHostLines()
     "  option = \"k\"",
     "  present = false",
   ])
-  assertEq(h.sh(s"cat $b/lines"), "a\nb = 2\nsee\n")
+  assertEq(h.sh(s"cat $b/lines"), "1\nb = 2\nsee\n")
   assertEq(h.sh(s"grep -c '^k' $b/ini"), "0\n")
 
 // On a copy of the host's own configuration, so that no mistake here closes the host.
@@ -369,11 +403,9 @@ bsdHostCommands()
   h.converges(["command \"unmake\"", s"  run = cmd\"rm $made\"", s"  removes = \"$made\""])
   h.fails(["command \"no\"", "  run = sh\"exit 3\"", "  always = true"], "exited with status 3")
 
-// TODO: un-ignore when B12 (`su -s` takes no shell on FreeBSD) is fixed.
 @test(
     "ssh target: freebsd: a command, a checkout and a virtual environment as another user",
     timeout: 3600,
-    ignore: "B12: what runs as another user fails, as FreeBSD's `su -s` takes no shell",
 )
 bsdHostAsUser()
   val h = freebsdHost() match
@@ -384,15 +416,32 @@ bsdHostAsUser()
   _ = h.sh(s"pkg install -y python3; mkdir $b/n && chown nobody $b/n; ${sourceRepository(b)}")
   h.converges([
     "command \"as nobody\"",
-    s"  run = sh\"id -un >$b/n/who; echo $$$$A >>$b/n/who\"",
+    s"  run = sh\"id -un >$b/n/who; echo $$$$A $$$$HOME $$$$USER >>$b/n/who\"",
     "  user = \"nobody\"",
     "  environment = {\"A\": \"it's\"}",
     s"  creates = \"$b/n/who\"",
   ])
-  assertEq(h.sh(s"stat -f %Su $b/n/who; cat $b/n/who"), "nobody\nnobody\nit's\n")
+  assertEq(
+    h.sh(s"stat -f %Su $b/n/who; cat $b/n/who"),
+    s"nobody\nnobody\nit's ${h.sh("echo ~nobody").trim} nobody\n",
+  )
   h.fails(
     ["command \"no\"", "  run = sh\"exit 3\"", "  user = \"nobody\"", "  always = true"],
     "exited with status 3",
+  )
+  h.fails(
+    [
+      "command \"no\"", "  run = sh\"exit 1\"", "  user = \"nosuchuser\"", "  always = true",
+      "  okStatus = [0, 1]",
+    ],
+    "there is no user `nosuchuser` on the host",
+  )
+  // FreeBSD's `su` answers 0 where the shell below it was killed.
+  h.fails(
+    [
+      "command \"killed\"", "  run = sh\"kill -9 $$$$\"", "  user = \"nobody\"", "  always = true",
+    ],
+    "exited with status 137",
   )
   h.converges([
     s"gitCheckout \"$b/co\"",
@@ -404,6 +453,15 @@ bsdHostAsUser()
     "  owner = \"nobody\"",
   ])
   assertEq(h.sh(s"stat -f %Su $b/co/f $b/venv/bin"), "nobody\nnobody\n")
+  // Root's own shell a csh, which `su -m` starts.
+  _ = h.sh("pw usermod root -s /bin/csh")
+  h.converges([
+    "command \"through csh\"",
+    s"  run = sh\"id -un >$b/n/csh; echo \\\"it's !me\\\" >>$b/n/csh\"",
+    "  user = \"nobody\"",
+    s"  creates = \"$b/n/csh\"",
+  ])
+  assertEq(h.sh(s"cat $b/n/csh"), "nobody\nit's !me\n")
 
 @test(
     "ssh target: freebsd: a job in /etc/cron.d is written, run, changed and removed",
@@ -445,7 +503,6 @@ bsdHostZone()
     Some(x) -> x
     None -> return
   defer h.close()
-  defer _ = h.sh("ln -sf /usr/share/zoneinfo/UTC /etc/localtime")
   h.converges(["timezone \"Asia/Tokyo\""])
   assertEq(h.sh("date +%Z"), "JST\n")
   h.refuses(
@@ -516,6 +573,85 @@ bsdHostFetched()
   ])
   assertEq(h.sh(s"ls -d $b/co 2>/dev/null || echo gone"), "gone\n")
 
+// Serves `base`/www over TLS on `port`, with a certificate that nobody has signed but itself.
+private val tlsServer: string =
+  "import http.server, ssl, sys\nb, p = sys.argv[1], int(sys.argv[2])\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\nc.load_cert_chain(b + '/crt', b + '/key')\nh = lambda *a: http.server.SimpleHTTPRequestHandler(*a, directory=b + '/www')\ns = http.server.HTTPServer(('127.0.0.1', p), h)\ns.socket = c.wrap_socket(s.socket, server_side=True)\ns.serve_forever()\n"
+
+// What is fetched comes from the web sites of the Apache Software Foundation and of FreeBSD.
+@test(
+    "ssh target: freebsd: with neither curl nor wget, the base system's fetch fetches",
+    timeout: 3600,
+)
+bsdHostFetch()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val b = h.base
+  assertEq(
+    h.sh("pkg install -y python3 >/dev/null 2>&1; command -v python3"),
+    "/usr/local/bin/python3\n",
+  )
+  _ = h.sh("for p in curl wget; do if [ -e /usr/local/bin/$p ]; then mv /usr/local/bin/$p /usr/local/bin/$p.hidden; fi; done")
+  assertEq(h.sh("command -v curl wget || echo neither"), "neither\n")
+  val license = "https://www.apache.org/licenses/LICENSE-2.0.txt"
+  val sum = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  val download = (url: string) ->
+    [s"download \"$b/l\"", s"  url = \"$url\"", s"  sha256 = \"$sum\""].toVector
+  h.converges(download(license))
+  assertEq(h.sh(s"stat -f %z $b/l; ls -A $b"), "11358\nl\n")
+  _ = h.sh(s"rm $b/l")
+  h.fails(
+    download("https://www.freebsd.org/nosuch"),
+    "fetch: The requested URL returned error: 404 Not Found",
+  )
+  h.fails(
+    download("http://127.0.0.1:9/x"),
+    "fetch: network failure: Connection refused",
+  )
+  h.refusesWith(
+    download("https://u:hidden-word@example.com/x"),
+    "a URL with a user name or a password in it is not given to FreeBSD's `fetch`",
+  )
+  assertEq(h.plan().1.contains("hidden-word"), false)
+  assertEq(h.sh(s"ls -A $b"), "")
+  // Waits.
+  h.body([
+    "waitFor \"https://www.freebsd.org/\"",
+    "waitFor \"https://www.freebsd.org/nosuch\"",
+    "  status = 404",
+  ])
+  val (waited, waitText) = h.apply()
+  assertEq(waited, 0, waitText)
+  h.fails(
+    ["waitFor \"http://127.0.0.1:9/\"", "  timeout = 2s"],
+    "fetch: network failure: Connection refused",
+  )
+  h.refusesWith(
+    ["waitFor \"https://www.freebsd.org/\"", "  status = 429"],
+    "FreeBSD's `fetch` does not tell the status 429 from others",
+  )
+  // An archive from a URL, and a server whose certificate the host has no reason to trust.
+  val port = runId(5)
+  _ = h.sh(s"mkdir -p $b/www/t $b/ar; echo a >$b/www/t/a; tar -czf $b/www/t.tgz -C $b/www t; cd $b && openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -addext subjectAltName=DNS:localhost -days 2 -keyout key -out crt")
+  _ = h.sh(s"cat >$b/serve.py <<'EOF'\n${tlsServer}EOF\n")
+  _ = h.sh(s"daemon -f -p $b/tls.pid python3 $b/serve.py $b $port; daemon -f -p $b/www.pid python3 -m http.server --bind 127.0.0.1 --directory $b/www ${port + 1}; sleep 3")
+  defer _ = h.sh(s"kill $$(cat $b/tls.pid) $$(cat $b/www.pid)")
+  val packed = h.sh(s"sha256 -q $b/www/t.tgz").trim
+  h.converges([
+    s"archive \"$b/t.tgz\"",
+    s"  url = \"http://127.0.0.1:${port + 1}/t.tgz\"",
+    s"  sha256 = \"$packed\"",
+    s"  into = \"$b/ar\"",
+    s"  creates = \"$b/ar/t/a\"",
+  ])
+  assertEq(h.sh(s"cat $b/ar/t/a"), "a\n")
+  val tls = [s"waitFor \"https://localhost:$port/t/a\"", "  timeout = 5s"].toVector
+  h.fails(tls, "the server's certificate is not one this host trusts: ")
+  h.body(tls ++ ["  insecure = true"])
+  val (trusted, trustText) = h.apply()
+  assertEq(trusted, 0, trustText)
+
 @test(
     "ssh target: freebsd: a wait for a port and a file, and one for a port nobody takes",
     timeout: 3600,
@@ -578,11 +714,9 @@ bsdHostKey()
   h.converges(key ++ ["  present = false"])
   assertEq(h.sh(s"grep -c . ~$who/.ssh/authorized_keys"), "0\n")
 
-// TODO: un-ignore when B13 (the group `root`, which FreeBSD has not) is fixed.
 @test(
     "ssh target: freebsd: a known host for the whole host, where it has no file of them yet",
     timeout: 3600,
-    ignore: "B13: the file is given the group `root`, which FreeBSD does not have",
 )
 bsdHostKnownHost()
   val h = freebsdHost() match
@@ -599,6 +733,310 @@ bsdHostKnownHost()
   )
   h.converges(["knownHost \"example.com\"", "  present = false"])
 
+// --- The system ----------------------------------------------------------------------------------
+
+@test(
+    "ssh target: freebsd: a kernel setting, now and at boot, and those that cannot be set",
+    timeout: 3600,
+)
+bsdHostSysctl()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val conf = "/etc/sysctl.conf"
+  val setting = (key: string, value: string) ->
+    [s"sysctl \"$key\"", s"  value = \"$value\""].toVector
+  val forwarding = "net.inet.ip.forwarding"
+  h.converges(setting(forwarding, "1"), "0 -> 1")
+  assertEq(
+    h.sh(s"sysctl -n $forwarding; tail -n 1 $conf; diff $savedFiles$conf $conf | grep -c '^[<>]'"),
+    s"1\n$forwarding=1\n1\n",
+  )
+  h.converges([s"sysctl \"$forwarding\"", "  present = false"])
+  assertEq(
+    h.sh(s"sysctl -n $forwarding; cmp $savedFiles$conf $conf && echo same"),
+    "1\nsame\n",
+  )
+  h.converges(setting("kern.coredump", "0x0"))
+  assertEq(h.sh(s"sysctl -n kern.coredump; tail -n 1 $conf"), "0\nkern.coredump=0\n")
+  h.refusesWith(setting("kern.ostype", "x"), "it is read only, or a counter")
+  h.refusesWith(
+    setting("kern.maxproc", "10000"),
+    "write `kern.maxproc=\"10000\"` in /boot/loader.conf",
+  )
+  h.refusesWith(setting("vm.swappiness", "10"), "the running kernel has no setting `vm.swappiness`")
+  h.refusesWith(setting("net.inet", "1"), "`net.inet` is a group of kernel settings and not one")
+
+// The kernel keeps this time in ticks, of 10 ms where it runs at 100 Hz, as it does on a virtual machine.
+@test(
+    "ssh target: freebsd: a kernel setting the kernel rounds is put back, and said",
+    timeout: 3600,
+)
+bsdHostSysctlRounded()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  if h.sh("sysctl -n kern.hz").trim != "100"
+    println("skipped: the kernel does not run at 100 Hz")
+    return
+  val was = h.sh("sysctl -n net.inet.tcp.delacktime")
+  h.fails(
+    ["sysctl \"net.inet.tcp.delacktime\"", "  value = \"57\""],
+    "the kernel made `50` of the value `57`, so every apply would set it again",
+  )
+  assertEq(h.sh("sysctl -n net.inet.tcp.delacktime"), was)
+  assertEq(h.sh("grep -c delacktime /etc/sysctl.conf"), "0\n")
+
+@test("ssh target: freebsd: the host name, now and in the file rc takes it from", timeout: 3600)
+bsdHostHostname()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  h.converges(["hostname \"web1\""])
+  assertEq(
+    h.sh("hostname; . /etc/rc.subr; load_rc_config hostname; echo $hostname"),
+    "web1\nweb1\n",
+  )
+  // The cloud images have this file, which wins over /etc/rc.conf.
+  val own = "/etc/rc.conf.d/hostname"
+  if h.sh(s"test -e $savedFiles$own && echo own") == "own\n"
+    assertEq(
+      h.sh(s"grep hostname= $own; cmp $savedFiles/etc/rc.conf /etc/rc.conf && echo same"),
+      "hostname=\"web1\"\nsame\n",
+    )
+  else println(s"not tried: this host has no $own")
+
+// `if_bridge` needs `bridgestp`, and neither touches the host's traffic, as loading `ipfw` does: its last
+// rule denies everything.
+@test("ssh target: freebsd: a kernel module loaded, kept for the boot and unloaded", timeout: 3600)
+bsdHostModule()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  _ = h.sh("sysrc kld_list+=' foo_x'")
+  val was = h.sh("echo $(sysrc -s kld -n kld_list)").trim
+  h.converges(["kernelModule \"if_bridge\""], "kernelModule if_bridge load")
+  assertEq(
+    h.sh("kldstat -qn if_bridge && echo loaded; echo $(sysrc -s kld -n kld_list)"),
+    s"loaded\n$was if_bridge\n",
+  )
+  h.refusesWith(
+    ["kernelModule \"bridgestp\"", "  present = false"],
+    "`bridgestp` cannot be unloaded, as another loaded module needs it",
+  )
+  h.converges(
+    ["kernelModule \"if_bridge\"", "  present = false"],
+    "kernelModule if_bridge unload, remove from kld_list",
+  )
+  assertEq(
+    h.sh("kldstat -qn if_bridge || echo gone; echo $(sysrc -s kld -n kld_list)"),
+    s"gone\n$was\n",
+  )
+  // Built into the kernel, by the name of its file and by its own.
+  assertEq(h.sh("kldstat -v | grep -c 'pci/em$'"), "1\n")
+  for name in ["if_em", "em"]
+    h.body([s"kernelModule \"$name\""])
+    h.clean()
+    h.refusesWith(
+      [s"kernelModule \"$name\"", "  present = false"],
+      s"`$name` is built into the kernel, so it cannot be unloaded",
+    )
+  if h.onZfs()
+    h.body(["kernelModule \"zfs\""])
+    h.clean()
+    h.refusesWith(
+      ["kernelModule \"zfs\"", "  present = false"],
+      "the boot loader loads `zfs` at every start, as /boot/loader.conf says",
+    )
+  else println("not tried: a module the boot loader loads, as `zfs` is where the root is on ZFS")
+  h.refusesWith(["kernelModule \"nosuchmod\""], "this host has no module `nosuchmod`")
+  h.refusesWith(
+    ["kernelModule \"if_bridge\"", "  params = {\"a\": \"1\"}"],
+    "FreeBSD's modules take no options when they are loaded",
+  )
+
+// --- Mounts --------------------------------------------------------------------------------------
+
+// A mount at `at` of `src`, of the type `kind`, with the `options` given and what `more` says.
+private bsdMountBody(
+    at: string,
+    src: string,
+    kind: string,
+    options: string = "",
+    more: Vector[string] = [],
+) -> Vector[string] =
+  [s"mount \"$at\"", s"  src = \"$src\"", s"  fstype = \"$kind\""].toVector
+    ++ (if options.isEmpty then [] else [s"  options = \"$options\""]).toVector ++ more
+
+@test(
+    "ssh target: freebsd: a tmpfs mounted, changed, kept while it is busy and removed",
+    timeout: 3600,
+)
+bsdHostTmpfs()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val at = "/mnt/fettle-t"
+  val tmp = (options: string) -> bsdMountBody(at, "tmpfs", "tmpfs", options)
+  val now = () -> h.sh(s"mount | grep ' on $at '")
+  h.converges(tmp("size=8m"))
+  assertEq(h.sh("echo $(tail -n 1 /etc/fstab)"), s"tmpfs $at tmpfs rw,size=8m 0 0\n")
+  assertEq(h.sh(s"umount $at && mount $at && df -k $at | awk 'NR == 2 { print $$2 }'"), "8192\n")
+  h.converges(tmp("ro,size=8m"), "remount")
+  assert(now().contains("read-only"), now())
+  h.converges(tmp("size=16m"), "unmount and mount again, which empties the tmpfs")
+  assertEq(h.sh(s"df -k $at | awk 'NR == 2 { print $$2 }'"), "16384\n")
+  h.converges(tmp("size=16m,mode=1777"))
+  h.converges(tmp("size=16m,mode=1777,nosuid"))
+  assert(now().contains("nosuid"), now())
+  assertEq(h.sh(s"stat -f %Mp%Lp $at"), "1777\n")
+  val gone = [s"mount \"$at\"", "  present = false"].toVector
+  _ = h.sh(s"cd $at && daemon -f -p ${h.base}/pid sleep 600")
+  h.fails(gone, "Device busy")
+  assertEq(h.sh(s"grep -c '$at' /etc/fstab"), "1\n")
+  assert(now().nonEmpty, "it was unmounted")
+  _ = h.sh(s"kill $$(cat ${h.base}/pid); sleep 1")
+  h.converges(gone)
+  assertEq((now(), h.sh(s"grep -c '$at' /etc/fstab")), ("", "0\n"))
+
+@test("ssh target: freebsd: a directory, a procfs and a disk mounted", timeout: 3600)
+bsdHostMounts()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val shown = (at: string) -> h.sh(s"mount | grep ' on $at '")
+  // A directory at another place.
+  val share = "/mnt/fettle-n"
+  h.converges(bsdMountBody(share, "/usr/share", "nullfs", "ro"))
+  assert(shown(share).contains("read-only"), shown(share))
+  assertEq(h.sh(s"test -d $share/zoneinfo && echo there"), "there\n")
+  h.converges(bsdMountBody(share, "/usr/share", "nullfs"))
+  assert(not shown(share).contains("read-only"), shown(share))
+  h.converges([s"mount \"$share\"", "  present = false"])
+  // A type whose module is loaded for it.
+  val proc = "/mnt/fettle-p"
+  h.converges(bsdMountBody(proc, "proc", "procfs"))
+  assert(shown(proc).contains("procfs"), shown(proc))
+  h.converges([s"mount \"$proc\"", "  present = false"])
+  // A disk, which fsck checks.
+  val made = h.sh(s"truncate -s 32m ${h.base}/disk; mdconfig -a -t vnode -f ${h.base}/disk -u 97; newfs -U /dev/md97 >/dev/null && echo made")
+  assert(made.endsWith("made\n"), made)
+  val disk = "/mnt/fettle-u"
+  val checked = ["  passno = 2"].toVector
+  h.converges(bsdMountBody(disk, "/dev/md97", "ufs", "", checked))
+  assertEq(h.sh("echo $(tail -n 1 /etc/fstab)"), s"/dev/md97 $disk ufs rw 0 2\n")
+  _ = h.sh(s"echo kept >$disk/f")
+  h.converges(bsdMountBody(disk, "/dev/md97", "ufs", "noatime", checked), "remount")
+  assert(shown(disk).contains("noatime"), shown(disk))
+  _ = h.sh(s"mount -u -o ro $disk")
+  h.converges(bsdMountBody(disk, "/dev/md97", "ufs", "noatime", checked), "remount")
+  assert(not shown(disk).contains("read-only"), shown(disk))
+  assertEq(h.sh(s"cat $disk/f"), "kept\n")
+  h.converges([s"mount \"$disk\"", "  present = false"])
+  // One that is not there.
+  h.fails(bsdMountBody(disk, "/dev/nosuch", "ufs"), "No such file or directory")
+  assertEq(h.sh(s"cmp $savedFiles/etc/fstab /etc/fstab && echo same"), "same\n")
+
+@test("ssh target: freebsd: mounts that FreeBSD does not have are refused", timeout: 3600)
+bsdHostMountRefused()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val at = "/mnt/fettle-r"
+  h.refusesWith(
+    bsdMountBody(at, "/dev/md97", "ext4"),
+    "FreeBSD has no file system `ext4`: its name there is `ext2fs`",
+  )
+  h.refusesWith(
+    bsdMountBody(at, "tmpfs", "tmpfs", "nofail"),
+    "FreeBSD has no mount option `nofail`: its name there is `failok`",
+  )
+  h.refusesWith(
+    bsdMountBody(at, "tmpfs", "tmpfs", "", ["  passno = 2"]),
+    "`passno = 2` asks for a check by `fsck_tmpfs` at every start",
+  )
+  h.refusesWith(bsdMountBody(at, "x", "nosuchfs"), "this host has no file system `nosuchfs`")
+
+@test("ssh target: freebsd: mounts beside ZFS's own", timeout: 3600)
+bsdHostZfsMounts()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  if not h.onZfs()
+    println("skipped: this host's root is not on ZFS")
+    return
+  val home = "/home/fettle-t"
+  h.refusesWith(bsdMountBody(home, "tmpfs", "tmpfs"), "add `late`")
+  h.converges(bsdMountBody(home, "tmpfs", "tmpfs", "late"))
+  assert(h.sh("mount").contains(s"tmpfs on $home (tmpfs"), "not mounted")
+  h.converges([s"mount \"$home\"", "  present = false"])
+  h.refusesWith(
+    ["mount \"/home\"", "  present = false"],
+    "run `zfs set canmount=noauto zroot/home`",
+  )
+  // A dataset made to be mounted from /etc/fstab by a command of the same plan.
+  val at = "/mnt/fettle-z"
+  _ = h.sh(s"zfs create -o mountpoint=$at zroot/fettletest")
+  val legacy = [
+    "command \"legacy\"",
+    "  run = cmd\"zfs set mountpoint=legacy zroot/fettletest\"",
+    "  unless = sh\"zfs get -H -o value mountpoint zroot/fettletest | grep -qx legacy\"",
+  ].toVector
+  h.converges(legacy ++ bsdMountBody(at, "zroot/fettletest", "zfs"))
+  assert(h.sh("mount").contains(s"zroot/fettletest on $at (zfs"), "not mounted")
+  assertEq(h.sh("zfs get -H -o value mountpoint zroot/fettletest"), "legacy\n")
+  h.converges([s"mount \"$at\"", "  present = false"])
+
+// --- A jail --------------------------------------------------------------------------------------
+
+// The jail `fettletest` of the host `inner` reaches as root.
+private class InJail(private val inner: Transport): Transport
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
+    inner.run(s"exec jexec fettletest /bin/sh -c ${sq(script)}", input)
+
+  override close() -> Result[unit, TransportError] = inner.close()
+
+// It has the host's own files, so nothing is applied there.
+@test("ssh target: freebsd: in a jail, its facts and what it cannot change", timeout: 3600)
+bsdHostJail()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  assertEq(
+    h.sh("jail -c name=fettletest path=/ host.hostname=inside allow.set_hostname=0 persist && echo made"),
+    "made\n",
+  )
+  val t = InJail(rootOver(h.target).ok.get)
+  defer _ = t.close()
+  val facts = gather(t).ok.get
+  assertEq((facts.os, facts.container, facts.init), ("FreeBsd", Some("jail"), "BsdRc"))
+  assert(facts.mounts.exists(m -> m.path == "/"), "no `/` among the mounts")
+  val planned = (node: Node) ->
+    val e = Engine(t, testContext(), pendingRecord(true), k -> builtinProvider(k))
+    blanksOne(showPlan([e.plan("box", facts, graphOf([node])).ok.get]))
+  val says = (node: Node, why: string) ->
+    val text = planned(node)
+    assert(text.contains(why), text)
+  says(
+    resourceOf("kernelModule", "if_bridge"),
+    "`if_bridge` is not loaded, and this host is a jail, which can load no module",
+  )
+  says(resourceOf("hostname", "web1"), "this jail may not set its host name, which is `inside`")
+  says(
+    resourceOf("mount", "/mnt/fettle-j", [("src", StrV("tmpfs")), ("fstype", StrV("tmpfs"))]),
+    "this host is a jail, which mounts nothing from its /etc/fstab when it starts",
+  )
+  says(resourceOf("reboot", "if needed"), "the host is a container (jail) with no init")
+
 // --- What is refused -----------------------------------------------------------------------------
 
 private refusedOn(lines: Vector[string], why: string)
@@ -611,7 +1049,7 @@ private refusedOn(lines: Vector[string], why: string)
 @test("ssh target: freebsd: a service is refused", timeout: 3600)
 bsdHostService() = refusedOn(
   ["service \"cron\"", "  running = true"],
-  "the host runs no init system (its `init` is `NoInit`), so it has no services to manage",
+  "services under FreeBSD's rc are not supported yet (systemd and OpenRC are)",
 )
 
 private val noAccounts: string =
@@ -626,42 +1064,12 @@ bsdHostGroup() = refusedOn(["group \"appg\"", "  gid = 3050"], noAccounts)
 @test("ssh target: freebsd: a member of a group is refused", timeout: 3600)
 bsdHostMember() = refusedOn(["groupMember \"operator\"", "  user = \"nobody\""], noAccounts)
 
-@test("ssh target: freebsd: a kernel setting is refused", timeout: 3600)
-bsdHostSysctl() = refusedOn(
-  ["sysctl \"net.inet.ip.forwarding\"", "  value = \"1\""],
-  "this host has no /proc/sys, so it has no kernel settings fettle can set",
-)
-
-@test("ssh target: freebsd: a host name is refused", timeout: 3600)
-bsdHostHostname() = refusedOn(
-  ["hostname \"web1\""],
-  "this host has no /proc/sys/kernel/hostname, and fettle sets the host name of Linux hosts",
-)
-
-@test("ssh target: freebsd: a mount is refused", timeout: 3600)
-bsdHostMount() = refusedOn(
-  ["mount \"/mnt\"", "  src = \"tmpfs\"", "  fstype = \"tmpfs\""],
-  "this host has no /proc/mounts to say what is mounted",
-)
-
-@test("ssh target: freebsd: a kernel module is refused", timeout: 3600)
-bsdHostModule() = refusedOn(
-  ["kernelModule \"ipfw_nat\""],
-  "this host has no /proc/modules, so it loads no kernel modules fettle can see",
-)
-
 @test("ssh target: freebsd: a locale is refused", timeout: 3600)
 bsdHostLocale() =
   refusedOn(
     ["locale \"fr_CA.UTF-8\"", "  default = true"],
     "locales on Other are not supported yet",
   )
-
-@test("ssh target: freebsd: a reboot is refused", timeout: 3600)
-bsdHostReboot() = refusedOn(
-  ["reboot \"if needed\""],
-  "the host does not tell one boot from another, so a reboot could not be confirmed",
-)
 
 @test("ssh target: freebsd: what only Linux has is refused, each for its reason", timeout: 3600)
 bsdHostLinuxOnly()
@@ -717,12 +1125,13 @@ bsdHostFacts()
   assertEq(s"${f.cpus} ${f.memory}", h.sh("echo $(sysctl -n hw.ncpu hw.physmem)").trim)
   assert(f.ipv4.exists(ip -> h.sh("ifconfig").contains(s"inet $ip ")), "not an address it has")
   assert(f.packages.contains("pkg") and f.packages.contains("sudo"), "packages")
+  assertEq((f.init, f.container), ("BsdRc", None))
+  assertEq(s"${f.swap}", h.sh("sysctl -n vm.swap_total").trim)
+  assertEq(f.vm.getOrElse("none"), h.sh("sysctl -n kern.vm_guest").trim)
 
-// TODO: un-ignore when B16 (only `/dev/…` mounts are read) is fixed.
 @test(
     "ssh target: freebsd: the facts name the root file system",
     timeout: 3600,
-    ignore: "B16: a file system that is on no `/dev/…`, as ZFS's, is not among the mounts",
 )
 bsdHostRootMount()
   val h = freebsdHost() match
@@ -731,6 +1140,24 @@ bsdHostRootMount()
   defer h.close()
   val root = bsdHostFactsOf(h).mounts.find(m -> m.path == "/")
   assert(root.exists(m -> m.size > m.free and m.free > 0), "no `/` among the mounts")
+  assertEq(
+    root.map(m -> s"${m.device} ${m.fstype}\n").getOrElse(""),
+    h.sh("mount -p | awk '$2 == \"/\" { print $1, $3 }'"),
+  )
+
+@test("ssh target: freebsd: the facts name the other disks, and no snapshot", timeout: 3600)
+bsdHostOtherMounts()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  if h.onZfs()
+    // Looking into a snapshot has ZFS mount it.
+    _ = h.sh("zfs snapshot zroot/home@fettletest; ls /home/.zfs/snapshot/fettletest")
+  val at = bsdHostFactsOf(h).mounts.map(m -> m.path)
+  assert(at.contains("/boot/efi"), at.mkString(" "))
+  assert(not at.exists(p -> p == "/dev" or p.contains("/.zfs/")), at.mkString(" "))
+  if h.onZfs() then assert(at.contains("/home") and at.contains("/var/log"), at.mkString(" "))
 
 @test("ssh target: freebsd: sudo and doas, with a password and without", timeout: 3600)
 bsdHostBecome()
@@ -765,18 +1192,15 @@ bsdHostBecome()
     "sudo refused the password `SudoPassword` gives",
   )
 
-// TODO: un-ignore when B15 (a script quoted over several lines, which csh does not read) is fixed.
 @test(
     "ssh target: freebsd: a login whose shell is csh",
     timeout: 3600,
-    ignore: "B15: a login user whose shell is csh cannot become root",
 )
 bsdHostCsh()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
-  defer _ = h.sh("pw usermod fettlepw -s /bin/sh")
   _ = h.sh("pw usermod fettlepw -s /bin/csh")
   for (become, login) in [(withPassword, "password")]
     h.body([s"file \"${h.base}/$login\"", "  content = \"it's !me\\n\""], become, h.pw)
@@ -784,6 +1208,68 @@ bsdHostCsh()
     assertEq(applied, 0, text)
     h.clean()
     assertEq(h.sh(s"cat ${h.base}/$login"), "it's !me\n")
+
+// What `how` reaches root by over a new connection of `fettlepw`, whose shell or root's may have just
+// changed: the right user, its input byte for byte, a killed script told from one that ended well, and
+// nothing left behind.
+private rootBy(h: BsdHost, how: Become, words: string)
+  _ = h.sh("rm -rf /tmp/fettle.*")
+  val t = connectSsh(h.pw, emptyConfig()).ok.get
+  val by = BecomeTransport(t, how)
+  assertEq(outOf(by, "id -un"), "root\n")
+  // The SHA-256 of the 256 bytes from 0 to 255.
+  assertEq(
+    outOf(by, "sha256 -q", allBytes()),
+    "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880\n",
+  )
+  assertEq(by.run("kill -9 $$", Array.empty[byte]()).map(r -> r.ending), Ok(ExitCode(137)))
+  _ = t.close()
+  _ = h.sh(s"rm -f ${h.base}/su")
+  h.body([s"file \"${h.base}/su\"", "  content = \"it's !me\\n\""], words, h.pw)
+  val (applied, text) = h.apply()
+  assertEq(applied, 0, text)
+  h.clean()
+  assertEq(h.sh(s"stat -f %Su ${h.base}/su; cat ${h.base}/su"), "root\nit's !me\n")
+  assertEq(h.sh("sleep 2; ls -d /tmp/fettle.* 2>/dev/null"), "")
+
+// Why `how` cannot reach root as `fettlepw`.
+private notRootBy(h: BsdHost, how: Become) -> string
+  val t = connectSsh(h.pw, emptyConfig()).ok.get
+  val said = BecomeTransport(t, how).run("cat", "not-for-su\n".utf8) match
+    Ok(r) -> s"it ran, printing `${r.out}`"
+    Err(e) -> e.reason
+  _ = t.close()
+  said
+
+// Root's password is changed; the script that puts the host back puts the old one back.
+@test("ssh target: freebsd: root by su, with root's password and without one", timeout: 3600)
+bsdHostSu()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  assert(
+    notRootBy(h, Su).contains("the login user may not use su to run as `root`"),
+    notRootBy(h, Su),
+  )
+  _ = h.sh("pw groupmod wheel -m fettlepw")
+  val shells = [("/bin/sh", "/bin/sh"), ("/bin/csh", "/bin/sh"), ("/bin/csh", "/bin/tcsh")]
+  val each = (how: Become, words: string) ->
+    for (ofRoot, ofLogin) in shells
+      println(s"$words, root's shell $ofRoot, the login's $ofLogin")
+      _ = h.sh(s"pw usermod root -s $ofRoot; pw usermod fettlepw -s $ofLogin")
+      rootBy(h, how, words)
+  if (h.sh("awk -F : '$1 == \"root\" && $2 == \"\" { print \"empty\" }' /etc/master.passwd")
+      == "empty\n")
+    each(Su, "Su")
+  else println("not tried: `Su`, as root has a password on this host")
+  val password = named("root-password")
+  _ = h.sh(s"echo $password | pw usermod root -h 0")
+  each(SuPassword(password), s"SuPassword(secret.literal(\"$password\"))")
+  val wrong = notRootBy(h, SuPassword("not-it"))
+  assert(wrong.contains("su refused the password"), wrong)
+  val none = notRootBy(h, Su)
+  assert(none.contains("su does not run as `root` without a password"), none)
 
 // --- The apply lock ------------------------------------------------------------------------------
 
@@ -969,18 +1455,15 @@ bsdHostKilled()
   assertEq(h.sh(s"cat ${h.base}/count; ls ${h.base}"), "run\ncount\ncut\nslow\nthen\n")
   h.clean()
 
-// TODO: un-ignore when B14 (a step is known by a start time told in local time) is fixed.
 @test(
     "ssh target: freebsd: the step of a killed fettle is waited for in another time zone too",
     timeout: 3600,
-    ignore: "B14: a step at work is taken for dead once the host's time zone changes, and runs twice",
 )
 bsdHostKilledZone()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
-  defer _ = h.sh("ln -sf /usr/share/zoneinfo/UTC /etc/localtime")
   dieInStep(h, 25)
   _ = h.sh("ln -sf /usr/share/zoneinfo/Asia/Tokyo /etc/localtime")
   h.body(slowBody(h.base, 25))
@@ -1037,3 +1520,174 @@ bsdHostTimeout()
   )
   assert(now().epochMillis - began < 35000, "it waited for the command")
   assertEq(h.sh(s"ls ${h.base}"), "")
+
+// What tells one boot from another (decision 469).
+private val bootOf: string = "stat -f %Fc /dev"
+
+@test("ssh target: freebsd: a clock that is set is not taken for a restart", timeout: 3600)
+bsdHostClock()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val moved = (by: int) -> h.sh(s"date -f %s $$(($$(date +%s) + $by)) >/dev/null")
+  val booted = () -> h.sh("sysctl -n kern.boottime | sed 's/^{ sec = //; s/,.*//'").trim
+  val boot = h.sh(bootOf)
+  assert(boot.contains("."), boot)
+  val body = (text: string) -> [
+    s"val f = file \"${h.base}/f\"",
+    s"  content = \"$text\\n\"",
+    "command \"note\"",
+    s"  run = cmd\"touch ${h.base}/noted\"",
+    s"  creates = \"${h.base}/noted\"",
+    "  after f",
+  ].toVector
+  h.converges(body("one"))
+  val before = booted()
+  val timed = h.sh("service ntpd onestatus >/dev/null 2>&1 && service ntpd onestop >/dev/null && echo stopped")
+  _ = moved(3600)
+  val after = booted()
+  val same = h.sh(bootOf)
+  h.body(body("two"))
+  val (applied, text) = h.apply()
+  val (planned, planText) = h.plan()
+  _ = moved(-3600)
+  if timed == "stopped\n" then _ = h.sh("service ntpd onestart")
+  assertEq((applied, planned), (0, 0), text + planText)
+  assert(not text.contains("the connection was lost"), text)
+  assert(before != after, s"kern.boottime did not move: $before")
+  assertEq((same, h.sh(bootOf)), (boot, boot))
+
+// --- Those that could close the host -------------------------------------------------------------
+
+// The login has sudo taken from it, and gets it back by su. doas is left, so the host is not lost if
+// that fails.
+@test("ssh target: freebsd, last: a host without sudo is given it by su", timeout: 3600)
+bsdHostSuGivesSudo()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  if (h.sh("awk -F : '$1 == \"root\" && $2 == \"\" { print \"empty\" }' /etc/master.passwd")
+      != "empty\n")
+    println("not tried: root has a password on this host")
+    return
+  _ = h.sh("pw groupmod wheel -m fettle; pkg delete -y sudo")
+  h.body(["package \"sudo\""], "Su")
+  val (planned, planText) = h.plan()
+  val (applied, text) = h.apply()
+  val (again, rest) = h.plan()
+  // `h.sh` is by sudo, so where that is not there it is put back by doas first.
+  if applied != 0
+    val t = connectSsh(h.target, emptyConfig()).ok.get
+    _ = outOf(BecomeTransport(t, Doas), "ASSUME_ALWAYS_YES=yes pkg install -y sudo")
+    _ = t.close()
+  assertEq(planned, 2, planText)
+  assertEq(applied, 0, text)
+  assertEq(again, 0, rest)
+  assertEq(h.sh("id -un"), "root\n")
+
+// The script of a service of the host's own: at its stop it notes the boot that ends.
+private val stopsNoted: string =
+  "#!/bin/sh\n# PROVIDE: fettletest\n# REQUIRE: LOGIN\n# KEYWORD: shutdown\n. /etc/rc.subr\nname=fettletest\nrcvar=fettletest_enable\nstart_cmd=:\nstop_cmd=\"stat -f %Fc /dev >/var/db/fettletest.stopped\"\nload_rc_config $name\nrun_rc_command \"$1\"\n"
+
+@test("ssh target: freebsd, last: a restart that a change asks for", timeout: 3600)
+bsdHostReboots()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val b = h.base
+  _ = h.sh(s"cat >/usr/local/etc/rc.d/fettletest <<'EOF'\n${stopsNoted}EOF\nchmod 555 /usr/local/etc/rc.d/fettletest; sysrc fettletest_enable=YES")
+  val boot = h.sh(bootOf)
+  // What follows the restart runs once rc has started everything, which its process group's leader tells.
+  h.converges([
+    s"val f = file \"$b/f\"",
+    "  content = \"a\\n\"",
+    "reboot \"on change\"",
+    "  on f -> restart",
+    "command \"after\"",
+    s"  run = sh\"ps -axo ppid=,pid=,pgid=,args= >$b/after\"",
+    s"  creates = \"$b/after\"",
+    "  after f",
+  ])
+  val now = h.sh(bootOf)
+  assert(now != boot, "the host did not restart")
+  assertEq(h.sh("cat /var/db/fettletest.stopped"), boot)
+  assertEq(h.sh(s"awk '$$1 == 1 && $$2 == $$3 && / \\/etc\\/rc autoboot/' $b/after"), "")
+  assertEq(h.sh(s"test -e ${pendingRecord(true)} && echo left || echo none"), "none\n")
+  val (applied, text) = h.apply()
+  assertEq(applied, 0, text)
+  assertEq(h.sh(bootOf), now)
+
+@test("ssh target: freebsd, last: a restart if one is needed, as after a new kernel", timeout: 3600)
+bsdHostRebootIfNeeded()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val kernels = h.sh("freebsd-version -k; uname -r").lines
+  val boot = h.sh(bootOf)
+  if kernels(0) == kernels(1)
+    println(s"the kernel installed is the one that runs, ${kernels(0)}: no restart")
+    h.body(["reboot \"if needed\""])
+    h.clean()
+    assertEq(h.sh(bootOf), boot)
+  else
+    println(s"the kernel ${kernels(0)} is installed and ${kernels(1)} runs: a restart")
+    h.converges(["reboot \"if needed\""], "the host will reboot")
+    assert(h.sh(bootOf) != boot, "the host did not restart")
+    assertEq(h.sh("uname -r").trim, kernels(0))
+
+// Restarts the host by what it runs itself, and waits until it is in another boot.
+private restarted(h: BsdHost)
+  val boot = h.sh(bootOf)
+  _ = h.sh("(sleep 1; shutdown -r now) >/dev/null 2>&1 &")
+  var tries = 0
+  var now = boot
+  while tries < 60 and (now == boot or not now.contains("."))
+    sleep(5.seconds)
+    now = h.sh(bootOf)
+    tries += 1
+  assert(now != boot and now.contains("."), s"the host did not come back: $now")
+
+@test(
+    "ssh target: freebsd, last: a setting, a name and a module are there after a restart",
+    timeout: 3600,
+)
+bsdHostKeptSettings()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val lines = [
+    "sysctl \"net.inet.ip.forwarding\"",
+    "  value = \"1\"",
+    "hostname \"web1\"",
+    "kernelModule \"if_bridge\"",
+  ].toVector
+  h.converges(lines)
+  restarted(h)
+  assertEq(
+    h.sh("sysctl -n net.inet.ip.forwarding; hostname; kldstat -qn if_bridge && echo loaded"),
+    "1\nweb1\nloaded\n",
+  )
+  h.clean()
+
+// A line of /etc/fstab that rc cannot mount stops the host in single-user mode, with no login by SSH.
+@test("ssh target: freebsd, last: mounts are there after a restart", timeout: 3600)
+bsdHostKeptMounts()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val body = bsdMountBody("/mnt/fettle-t", "tmpfs", "tmpfs", "size=8m")
+    ++ bsdMountBody("/mnt/fettle-n", "/usr/share", "nullfs", "ro")
+    ++ (if h.onZfs() then bsdMountBody("/home/fettle-t", "tmpfs", "tmpfs", "late") else [].toVector)
+  h.converges(body)
+  restarted(h)
+  h.clean()
+  val mounted = h.sh("mount")
+  assert(mounted.contains("/usr/share on /mnt/fettle-n (nullfs"), mounted)
+  assert(mounted.contains("tmpfs on /mnt/fettle-t (tmpfs"), mounted)
+  assertEq(mounted.contains("tmpfs on /home/fettle-t (tmpfs"), h.onZfs())

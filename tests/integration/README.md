@@ -197,7 +197,15 @@ must answer. Afterwards `run.zsh` removes the run's own state directory from the
 there, and nothing else. Without the variable the containers are used and the FreeBSD tests are the ones
 skipped.
 
-The FreeBSD tests take turns, whatever the runner does, by a lock beside `ssh_config`. A test marked
+The FreeBSD tests take turns, whatever the runner does, by a lock beside `ssh_config`. Before and after
+each, `reset-freebsd.sh` puts the host back as the first one found it, from what that one saved in
+`/var/db/fettle-tests`. Those named `ssh target: freebsd, last: …` restart the host or take `sudo` from
+it, and a fault there can close it to its login, so run them after the rest, one at a time:
+
+    FETTLE_SSH_TARGETS=~/fettle-hosts tests/integration/run.zsh "ssh target: freebsd: "
+    FETTLE_SSH_TARGETS=~/fettle-hosts tests/integration/run.zsh "freebsd, last: mounts"
+
+A test marked
 `ignore` says what is right where fettle is known to be wrong, and names the bug; the change that fixes
 it removes the mark. A kind that fettle refuses on FreeBSD has a test of the refusal, which the
 change that teaches fettle the kind replaces.
