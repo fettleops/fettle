@@ -8,7 +8,8 @@ import avin.threads.{Atomic, scope, sleep}
 import avin.time.{millis}
 
 // What a relay does with the next connection it takes: passes it on; takes it and never answers it; or
-// passes on the handshake and loses what the client sends after it, the login.
+// passes on the handshake and loses what the client sends after it, the login. libssh2's handshake ends
+// with one request more, for the service that logs in, which is the first thing it sends encrypted.
 val Passed = 0
 
 val Unanswered = 1
@@ -81,6 +82,8 @@ private carried(
     losesLogin: bool,
     letGo: () -> unit,
 )
+  // Whether what comes is encrypted, and whether the request that ends the handshake has gone.
+  var encrypted = false
   var losing = false
   loop
     val bytes = from()
@@ -89,9 +92,12 @@ private carried(
       heldOpen(r)
       return
     if bytes.isEmpty then return
-    val end = if losesLogin and up and not losing then newKeysEnd(bytes) else -1
-    if not losing and not to(if end >= 0 then bytes.slice(0, end) else bytes) then return
-    if end >= 0 then losing = true
+    if not losing and not to(bytes) then return
+    if losesLogin and up and not losing
+      val end = if encrypted then 0 else newKeysEnd(bytes)
+      if end >= 0
+        encrypted = true
+        losing = end < bytes.length
     r.passed(bytes.length, up)
 
 // Joins `near`, the connection `n` of `r`, to the port the relay passes on to.

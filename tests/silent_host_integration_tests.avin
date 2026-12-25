@@ -66,17 +66,20 @@ private soon[T](what: string, work: () -> T) -> (T, Duration)
   (got, time.monotonic() - began)
 
 // Whether `work` ends as a connection lost, of the kind `kind`, within the bound, `t` then closing the
-// lost connection at once and working once it is made again.
+// lost connection at once and working once it is made again. The reason holds `why`.
 private foundLost(
     what: string,
     t: Transport,
     kind: TransportFailure,
     work: () -> Result[string, TransportError],
+    why: string = "the connection was lost: nothing came from the host",
 )
   val (got, took) = soon(what, work)
   got match
     Ok(out) -> fail(s"$what: it answered ${out.slice(0, out.byteLength.min(80))}")
-    Err(e) -> assertEq((what, e.failure), (what, kind), e.reason)
+    Err(e) ->
+      assertEq((what, e.failure), (what, kind), e.reason)
+      assert(e.reason.contains(why), s"$what: ${e.reason}")
   assert(took >= 1.seconds and took < Bound, s"$what: it took $took")
   val (again, back) = soon(s"$what: connecting again", () -> t.renew())
   assertEq((what, again.err.map(e -> e.reason)), (what, None))
@@ -133,7 +136,13 @@ silentLoginHost() = withRelayed("fettle-debian12", (r, _, t) ->
   foundLost("the login", t, Unreachable, () -> t.renew().map(_ -> "logged in"))
   // The handshake gives up before the five seconds a connection may take.
   r.next.store(Unanswered)
-  foundLost("the handshake", t, Unreachable, () -> t.renew().map(_ -> "shaken hands")))
+  foundLost(
+    "the handshake",
+    t,
+    Unreachable,
+    () -> t.renew().map(_ -> "shaken hands"),
+    "the SSH handshake failed: nothing came from the host",
+  ))
 
 @test("ssh target: a living host's silent command runs longer than the bound", timeout: 120)
 livingSilentHost() = withRelayed("fettle-debian12", (r, _, t) ->
@@ -170,8 +179,13 @@ silentJumpHost()
     val t = RenewableTransport(open() match
       Ok(x) -> x
       Err(e) -> fail(e.reason), open)
-    foundLost("behind a jump host", t, Broken, () ->
-      silentAfter(r, 1.seconds, () -> repliedOn(t, "sleep 20; echo done")))
+    foundLost(
+      "behind a jump host",
+      t,
+      Broken,
+      () -> silentAfter(r, 1.seconds, () -> repliedOn(t, "sleep 20; echo done")),
+      "the connection was lost",
+    )
     _ = t.close())
 
 // --- Whole runs ------------------------------------------------------------------------------------
