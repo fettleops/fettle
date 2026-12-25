@@ -3,10 +3,10 @@ module tests
 import avin.fs
 
 import dev.avinlang.fettle.engine.{
-  Apk, Apt, Dnf, Full, PackageState, Safe, ServiceState, Zypper, apkProbe, apkUpgradeProbe,
-  aptProbe, aptUpgradeProbe, dnfLocks, dnfProbe, dnfUpgradeProbe, groupEntry, heldOn, openrcProbe,
-  packageState, passwdEntry, readProbed, rebootNeedLines, sefcontextProbe, serviceState,
-  systemdProbe, zypperProbe, zypperUpgradeProbe
+  Apk, Apt, Dnf, Full, GroupEntry, PackageState, PasswdEntry, Safe, ServiceState, Zypper, apkProbe,
+  apkUpgradeProbe, aptProbe, aptUpgradeProbe, dnfLocks, dnfProbe, dnfUpgradeProbe, groupEntry,
+  heldOn, openrcProbe, packageState, passwdEntry, readProbed, rebootNeedLines, sefcontextProbe,
+  serviceState, systemdProbe, zypperProbe, zypperUpgradeProbe
 }
 
 import dev.avinlang.fettle.transport.{
@@ -276,14 +276,14 @@ realDnfAsked()
     ),
   ]
     val probe = dnfProbe(
-        [
-          ("bash", "latest"),
-          ("tree", "present"),
-          ("webserver", "present"),
-          ("nosuchpackage", "present"),
-          ("tar", "=0.0"),
-        ],
-        locks: true,
+      [
+        ("bash", "latest"),
+        ("tree", "present"),
+        ("webserver", "present"),
+        ("nosuchpackage", "present"),
+        ("tar", "=0.0"),
+      ],
+      locks = true,
     )
     val said = replayed(system, probe, repoqueryPrograms("dnf.locks-held"))
     val p = readProbed(said)
@@ -418,7 +418,7 @@ realSemanage()
   for system in ["fedora43", "fedora44", "rocky9", "rocky10", "alma9", "alma10"]
     val said = replayed(
       system,
-      sefcontextProbe("/T/root", "/srv/fettleprobe(/.*)?").get,
+      sefcontextProbe("/T/root", "/srv/fettleprobe(/.*)?").getOrElse("exit 1"),
       [
         ("semanage", [("'fcontext -l -C'", "semanage.local")]),
         ("getenforce", [("''", "!echo Enforcing")]),
@@ -535,7 +535,7 @@ private val systemdSystems: Vector[string] = [
 @test("systemd: a unit in each state, from the real answers of each system", timeout: 600)
 realUnits()
   for system in systemdSystems
-    for (unit, wanted) in [
+    for (service, wanted) in [
       ("static", ServiceState(true, false, false, None, true, false)),
       ("disabled", ServiceState(true, false, false, Some(false), false, false)),
       ("enabled", ServiceState(true, false, false, Some(true), false, false)),
@@ -546,8 +546,8 @@ realUnits()
       ("masked", ServiceState(true, true, false, Some(false), false, false)),
       ("gone", ServiceState(false, false, false, Some(false), false, false)),
     ]
-      val said = replayed(system, systemdProbe(unit, "/T/root"), systemctlOf("systemctl.units"))
-      assertEq((system, unit, serviceState(readProbed(said))), (system, unit, wanted))
+      val said = replayed(system, systemdProbe(service, "/T/root"), systemctlOf("systemctl.units"))
+      assertEq((system, service, serviceState(readProbed(said))), (system, service, wanted))
       assertEq((system, missed(said)), (system, []))
 
 @test("systemd: ssh by its two names, on real servers", timeout: 300)
@@ -566,9 +566,9 @@ realSsh()
     ("cloud-rocky9", none, on),
     ("cloud-rocky10", none, on),
   ]
-    for (unit, wanted) in [("ssh", ssh), ("sshd", sshd), ("nosuchunit", none)]
-      val said = replayed(system, systemdProbe(unit, "/T/root"), systemctlOf("systemctl.show"))
-      assertEq((system, unit, serviceState(readProbed(said))), (system, unit, wanted))
+    for (service, wanted) in [("ssh", ssh), ("sshd", sshd), ("nosuchunit", none)]
+      val said = replayed(system, systemdProbe(service, "/T/root"), systemctlOf("systemctl.show"))
+      assertEq((system, service, serviceState(readProbed(said))), (system, service, wanted))
 
 @test("OpenRC: a service that runs, one that does not and one that is not there", timeout: 120)
 realOpenrc()
@@ -587,13 +587,15 @@ realOpenrc()
 
 @test("accounts: the entries `getent` prints, from each system")
 realAccounts()
+  val noUser = PasswdEntry("", 0, 0, "", "", "")
+  val noGroup = GroupEntry("", 0, [])
   for system in systemdSystems ++ ["alpine320", "alpine322"]
-    val user = passwdEntry(recorded(system, "account.passwd")(0)).get
+    val user = passwdEntry(recorded(system, "account.passwd")(0)).getOrElse(noUser)
     assertEq((system, user.name, user.gecos), (system, "fettleprobe", ""))
     assertEq((system, user.home, user.shell), (system, "/home/fettleprobe", "/bin/sh"))
-    val joined = groupEntry(recorded(system, "account.group-joined")(0)).get
+    val joined = groupEntry(recorded(system, "account.group-joined")(0)).getOrElse(noGroup)
     assertEq((system, joined.name, joined.members), (system, "fettleprobeg", ["fettleprobe"]))
-    val empty = groupEntry(recorded(system, "account.group-empty")(0)).get
+    val empty = groupEntry(recorded(system, "account.group-empty")(0)).getOrElse(noGroup)
     assertEq((system, empty.name, empty.members), (system, "fettleprobee", []))
 
 @test("sudo: why it refused, in the words of each system's sudo")
