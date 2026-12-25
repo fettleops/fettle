@@ -38,9 +38,8 @@ against its signing key, whose fingerprint `images/arch/Dockerfile` pins. pacman
 systemd are those of Arch Linux; its mirrors, its kernel and its `ID` (`archarm`) are not. Out of reach
 on both: an upgraded kernel and the reboot it asks for.
 
-FreeBSD has no target, as a container has the kernel of its host. What fettle runs there is tested
-against stubs that print what pkg's own source and manual say it prints, and has not been run on a
-FreeBSD host.
+FreeBSD has no container, as a container has the kernel of its host. It is tested on a real host: see
+"On a real host" below.
 
 Each has two users, both with key-only SSH login (password login is off):
 
@@ -148,6 +147,60 @@ pending-trigger record and the apply lock) goes in `run.zsh`'s per-run directory
 version. `reset <name>` gives a fresh
 target. A test reads a target through `outOf`, which runs its script in the C locale, as a locale
 test may make another locale the target's default while other tests run.
+
+## On a real host
+
+A system no container can stand for is tested on a host of its own, over SSH. **The host must be one
+that may be thrown away**: the tests install and upgrade packages, change its time zone, its jobs and
+its accounts, and restart it. For FreeBSD, `tests/freebsd_integration_tests.avin` knows it as
+`fettle-freebsd15`; the name is the target's, and 14 is tested under it too.
+
+1. Make a directory outside the repository for the hosts' configuration, with a key pair in it:
+
+       mkdir -p ~/fettle-hosts
+       ssh-keygen -t ed25519 -N "" -C fettle-integration -f ~/fettle-hosts/id_ed25519
+
+2. Prepare the host once, as root. `prepare-freebsd.sh` installs sudo, doas and git, and makes the
+   accounts `fettle` and `fettlepw` that every target has, with that key; as the password of
+   `fettlepw` is public, it has sshd take only a key from either. A cloud image of FreeBSD has no
+   sudo; where its root has an empty password, `su` does:
+
+       scp tests/integration/prepare-freebsd.sh ~/fettle-hosts/id_ed25519.pub freebsd@203.0.113.10:
+       ssh freebsd@203.0.113.10 "su root -c 'sh prepare-freebsd.sh id_ed25519.pub'"
+
+3. Name the host in `~/fettle-hosts/ssh_config`, once for each account:
+
+       Host fettle-freebsd15
+         HostName 203.0.113.10
+         User fettle
+         IdentityFile ~/fettle-hosts/id_ed25519
+         IdentitiesOnly yes
+         StrictHostKeyChecking accept-new
+         UserKnownHostsFile ~/fettle-hosts/known_hosts
+
+       Host fettle-freebsd15-pw
+         HostName 203.0.113.10
+         User fettlepw
+         IdentityFile ~/fettle-hosts/id_ed25519
+         IdentitiesOnly yes
+         StrictHostKeyChecking accept-new
+         UserKnownHostsFile ~/fettle-hosts/known_hosts
+
+4. Run the tests, from the repository root:
+
+       FETTLE_SSH_TARGETS=~/fettle-hosts tests/integration/run.zsh
+       FETTLE_SSH_TARGETS=~/fettle-hosts tests/integration/run.zsh "freebsd: a restart"
+
+With `FETTLE_SSH_TARGETS` no container is brought up, and a test whose target the configuration does not
+name says it is skipped and passes, as does one that needs a container of its own. A target it does name
+must answer. Afterwards `run.zsh` removes the run's own state directory from the hosts named `fettle-…`
+there, and nothing else. Without the variable the containers are used and the FreeBSD tests are the ones
+skipped.
+
+The FreeBSD tests take turns, whatever the runner does, by a lock beside `ssh_config`. A test marked
+`ignore` says what is right where fettle is known to be wrong, and names the bug; the change that fixes
+it removes the mark. A kind that fettle refuses on FreeBSD has a test of the refusal, which the
+change that teaches fettle the kind replaces.
 
 ## Tearing down
 

@@ -1,0 +1,182 @@
+module tests
+
+// Services that do not stay up (decisions 446 and 447) on the targets of `tests/integration/`: what
+// systemd and OpenRC truly say of a loop, a slow start, a unit given up on and a crashed service.
+// Each unit is this run's own.
+import avin.time
+import avin.time.{seconds}
+
+import dev.avinlang.fettle.engine.{Engine, Plan, builtinProvider}
+import dev.avinlang.fettle.graph.{BoolV, Graph, GraphBuilder, StrV, Value}
+import dev.avinlang.fettle.report.{showApplied}
+import dev.avinlang.fettle.transport.{BecomeTransport, SshTransport, Sudo, Transport}
+
+// The service `name` of the target behind `ssh`, whose facts are those of the fixture `os`.
+private class LoopHost(val ssh: SshTransport, val os: string, val name: string)
+  val root: Transport = BecomeTransport(ssh, Sudo)
+  val pending = s"/var/lib/fettle/$name"
+
+  sh(script: string) -> string = outOf(root, script)
+
+  // Writes the unit with `lines` as its `[Service]` section, stopped, and nothing remembered of it.
+  unitOf(lines: Vector[string], directory: string = "/etc/systemd/system")
+    val text = ("[Service]" +: lines).map(l -> sq(l)).mkString(" ")
+    _ = sh(s"systemctl stop $name 2>/dev/null; mkdir -p $directory; printf '%s\\n' $text >$directory/$name.service; systemctl daemon-reload; systemctl reset-failed $name 2>/dev/null")
+
+  engine() -> Engine = Engine(root, rootContext(), pending, k -> builtinProvider(k))
+
+  plan(g: Graph) -> Plan = engine().plan("web1", facts(os), g) match
+    Ok(p) -> p
+    Err(e) -> fail(s"the plan failed: $e")
+
+  // `g` planned and applied, as the end of the apply prints it.
+  apply(g: Graph) -> string
+    val e = engine()
+    e.plan("web1", facts(os), g) match
+      Ok(p) -> showApplied([e.apply(p)], 0)
+      Err(m) -> fail(s"the plan failed: $m")
+
+  close()
+    _ = sh(s"systemctl stop $name 2>/dev/null; rm -rf /etc/systemd/system/$name.service $pending*; systemctl daemon-reload")
+    _ = ssh.close()
+
+// Asserts that `text` holds each of `parts`.
+private holds(text: string, parts: Vector[string])
+  for part in parts
+    assert(text.contains(part), s"no `$part` in:\n$text")
+
+private runs(name: string) -> Graph = graphOf([svc(name, 1, [("running", BoolV(true))])])
+
+// A program that says why it ends, after `after` seconds.
+private dying(after: string) -> string =
+  s"ExecStart=/bin/sh -c \"sleep $after; echo no application module specified; exit 1\""
+
+private loopsOn(alias: string)
+  val t = onTarget(alias) match
+    Some(x) -> x
+    None -> return
+  val h = LoopHost(t, "debian12", named("fettle-loop"))
+  defer h.close()
+  val g = runs(h.name)
+  val journal = ["the last lines of its journal:", "no application module specified"]
+  val doesNot = s"${h.name}.service does not stay up: "
+
+  // A loop that ends at once, and one that runs for a moment each time.
+  for (after, wait) in [("0", "2"), ("0.5", "60")]
+    h.unitOf([dying(after), "Restart=on-failure", s"RestartSec=$wait"])
+    holds(h.apply(g), [s"command: systemctl start ${h.name}", doesNot] ++ journal)
+  // The plan shows it while systemd waits, and the next apply does not wait out the minute.
+  assert(h.plan(g).hasWork)
+  val began = time.monotonic()
+  holds(h.apply(g), [s"command: systemctl restart ${h.name}", doesNot] ++ journal)
+  assert(time.monotonic() - began < 30.seconds)
+
+  // Type notify: `systemctl start` itself fails, and the journal says why.
+  h.unitOf(["Type=notify", dying("0"), "Restart=on-failure", "RestartSec=2"])
+  holds(h.apply(g), ["Job for "] ++ journal)
+
+  // Tried again at once, systemd gives up; put right, it is started though its count is full.
+  h.unitOf([dying("0"), "Restart=on-failure"])
+  holds(h.apply(g), [doesNot] ++ journal)
+  _ = h.sh(s"for i in 1 2 3 4 5 6 7 8 9 10; do systemctl is-failed -q ${h.name} && break; sleep 0.3; done")
+  _ = h.sh(s"printf '%s\\n' '[Unit]' 'StartLimitIntervalSec=3600' '[Service]' 'ExecStart=/bin/sleep 900' Restart=on-failure >/etc/systemd/system/${h.name}.service; systemctl daemon-reload")
+  holds(h.apply(g), ["1 changed", "0 failed"])
+  assertEq(h.plan(g).hasWork, false)
+
+  // A healthy service whose configuration changes into one that ends: the restart fails.
+  _ = h.sh(s"printf '%s\\n' '[Service]' 'EnvironmentFile=-/run/${h.name}.env' 'ExecStart=/bin/sh -c \"echo code $$$$CODE; [ -z \\\"$$$$CODE\\\" ] || exit $$$$CODE; exec sleep 900\"' Restart=on-failure RestartSec=2 >/etc/systemd/system/${h.name}.service; systemctl daemon-reload")
+  holds(h.apply(g), ["0 failed"])
+  val b = GraphBuilder()
+  val f = b.add(node("file", s"/run/${h.name}.env", 1, [("content", StrV("CODE=3\n"))]))
+  val s = b.add(svc(h.name, 2, [("running", BoolV(true))]))
+  b.trigger([f], s, "restart", at(2))
+  holds(
+    h.apply(b.finish()),
+    ["the action `restart` failed", doesNot, "code 3"],
+  )
+  // The restart stays owed; what follows is about the service alone.
+  _ = h.sh(s"rm -rf /run/${h.name}.env ${h.pending}*")
+
+  // A slow start is a start: seen while it is at it, and applied.
+  h.unitOf(["ExecStartPre=/bin/sleep 4", "ExecStart=/bin/sleep 900", "Restart=on-failure"])
+  _ = h.sh(s"systemctl start --no-block ${h.name}; sleep 1")
+  assertEq(h.sh(s"systemctl show -p SubState --value ${h.name}"), "start-pre\n")
+  assertEq(h.plan(g).hasWork, false)
+  h.unitOf(["ExecStartPre=/bin/sleep 3", "ExecStart=/bin/sleep 900", "Restart=on-failure"])
+  holds(h.apply(g), ["1 changed", "0 failed"])
+  assertEq(h.plan(g).hasWork, false)
+
+  // One that needs a second try and then runs is up.
+  h.unitOf([
+    s"ExecStart=/bin/sh -c \"[ -e /run/${h.name}.once ] || { touch /run/${h.name}.once; exit 1; }; exec sleep 900\"",
+    "Restart=on-failure",
+  ])
+  holds(h.apply(g), ["1 changed", "0 failed"])
+  _ = h.sh(s"rm -f /run/${h.name}.once")
+
+  // `running = false` ends a loop.
+  h.unitOf([dying("0"), "Restart=on-failure", "RestartSec=60"])
+  _ = h.sh(s"systemctl start ${h.name}; sleep 1")
+  val off = graphOf([svc(h.name, 1, [("running", BoolV(false))])])
+  holds(h.apply(off), ["1 changed", "0 failed"])
+  assertEq(h.sh(s"systemctl show -p SubState --value ${h.name}"), "dead\n")
+
+@test("ssh target: services that do not stay up on debian12", timeout: 180)
+loopsDebian12() = loopsOn("fettle-debian12")
+
+@test("ssh target: services that do not stay up on rocky9", timeout: 180)
+loopsRocky9() = loopsOn("fettle-rocky9")
+
+@test("ssh target: services that do not stay up on ubuntu2604", timeout: 180)
+loopsUbuntu2604() = loopsOn("fettle-ubuntu2604")
+
+@test("ssh target: services that do not stay up on arch", timeout: 180)
+loopsArch() = loopsOn("fettle-arch")
+
+@test(
+    "ssh target: a user's service in a crash loop fails with its journal on debian12",
+    timeout: 120,
+)
+userLoopDebian12()
+  val t = onTarget("fettle-debian12") match
+    Some(x) -> x
+    None -> return
+  val h = LoopHost(t, "debian12", named("fettle-uloop"))
+  defer h.close()
+  val who = account("uloop")
+  _ = h.sh(s"useradd -m $who")
+  defer _ = h.sh(s"loginctl disable-linger $who; loginctl terminate-user $who; sleep 1; userdel -rf $who; rm -rf /etc/systemd/user/${h.name}.service")
+  h.unitOf([dying("0"), "Restart=on-failure", "RestartSec=2"], "/etc/systemd/user")
+  val fields: List[(string, Value)] = [("user", StrV(who)), ("running", BoolV(true))]
+  holds(
+    h.apply(graphOf([svc(h.name, 1, fields)])),
+    [
+      s"${h.name}.service does not stay up: ",
+      "the last lines of its journal:",
+      "no application module specified",
+    ],
+  )
+
+@test("ssh target: a crashed OpenRC service is started again on alpine3", timeout: 120)
+crashedAlpine3()
+  val t = onTarget("fettle-alpine3") match
+    Some(x) -> x
+    None -> return
+  val h = LoopHost(t, "alpine320", named("fettle-loop"))
+  val u = h.name
+  defer h.close()
+  defer _ = h.sh(s"rc-service $u stop; rc-service $u zap; rm -f /etc/init.d/$u /run/$u.pid")
+  val script = (command: string) ->
+    h.sh(s"printf '%s\\n' '#!/sbin/openrc-run' 'command=${command.split(' ')(0)}' 'command_args=\"${command.split(' ').drop(1).mkString(" ")}\"' command_background=yes pidfile=/run/$u.pid >/etc/init.d/$u; chmod 755 /etc/init.d/$u")
+  _ = script("/bin/sleep 900")
+  holds(h.apply(runs(u)), ["1 changed", "0 failed"])
+  assertEq(h.plan(runs(u)).hasWork, false)
+  // Its process dies: OpenRC would take a start for done.
+  _ = h.sh(s"kill -9 \"$$(cat /run/$u.pid)\"; sleep 1")
+  assertEq(h.plan(runs(u)).hasWork, true)
+  holds(h.apply(runs(u)), ["1 changed", "0 failed"])
+  assertEq(h.sh(s"rc-service $u status >/dev/null 2>&1; echo $$?"), "0\n")
+  // One that dies as it starts.
+  _ = h.sh(s"rc-service $u stop")
+  _ = script("/bin/false")
+  holds(h.apply(runs(u)), [s"$u does not stay up: it crashed"])
