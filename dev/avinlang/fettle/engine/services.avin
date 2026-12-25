@@ -7,7 +7,8 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // The provider of `service`, on systemd or OpenRC as the host's `init` fact says (decision 243). Its
 // probe prints `load=` (`loaded`, `masked` or `not-found`), `enabled=` (systemd's `is-enabled` word,
 // or `enabled` or `disabled` for OpenRC's default runlevel), `active=` (`is-active`'s word, or
-// `active` or `inactive` from `rc-service … status`) and, on systemd, `reload=yes` when the unit's
+// `active`, `crashed` or `inactive` from `rc-service … status`) and, on systemd, `sub=` (the unit's
+// `SubState`, which tells a slow start from a wait for the next try), `reload=yes` when the unit's
 // file changed on disk since systemd last read it, and `masker=package` when a package's removal
 // masked the unit (decision 391). A service of a user's own manager (`user`) is
 // probed through that manager, after `account=`, `linger=` and `manager=` say whether the user
@@ -16,6 +17,9 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // A unit file written in the run (a `file`, a drop-in, a link, … under a directory systemd reads
 // units from) makes the next service of the same manager reload its units first, so one reload
 // follows any number of unit files, and a service or action after it starts the new definition.
+//
+// A start, restart or reload is looked at once it is done, so a service that does not stay up fails
+// the step that started it, with the last lines of its journal (decision 447).
 
 // The init system of the host whose facts `ctx` holds: `Systemd` or `OpenRc`.
 private initOf(ctx: Context) -> Result[string, string] = ctx.facts match
@@ -106,6 +110,7 @@ private unitLines(ctl: string, masks: string) -> string =
     + "printf 'enabled=%s\\n' \"$e\"\n"
     + s"if [ \"$$e\" = masked ] && [ -e $masks/\"$$($ctl show -p Id --value \"$$u\")\" ]; then echo masker=package; fi\n"
     + s"printf 'active=%s\\n' \"$$($ctl is-active \"$$u\" 2>/dev/null)\"\n"
+    + s"printf 'sub=%s\\n' \"$$($ctl show -p SubState --value \"$$u\" 2>/dev/null)\"\n"
     + s"printf 'reload=%s\\n' \"$$($ctl show -p NeedDaemonReload --value \"$$u\" 2>/dev/null)\""
 
 // The lines that set `who` (a shell word) and its `uid`, and define `sc`, which runs `systemctl
@@ -138,18 +143,19 @@ userProbe(
     + unitLines("sc", s"$records/deb-systemd-user-helper-masked")
 
 // The probe of the service `s` on OpenRC: whether its script exists, whether it is in the default
-// runlevel, and whether it is started.
+// runlevel, and whether it is started. The status of a service whose process died is 32.
 openrcProbe(s: string) -> string =
   s"export LC_ALL=C\nu=$s\n"
     + "if rc-service --exists \"$u\" 2>/dev/null; then echo load=loaded; else echo load=not-found; fi\n"
     + "if rc-update show default 2>/dev/null | awk -v u=\"$u\" '$1 == u { found = 1 } END { exit !found }'; then echo enabled=enabled; else echo enabled=disabled; fi\n"
-    + "if rc-service \"$u\" status >/dev/null 2>&1; then echo active=active; else echo active=inactive; fi"
+    + "if rc-service \"$u\" status >/dev/null 2>&1; then echo active=active; elif [ $? -eq 32 ]; then echo active=crashed; else echo active=inactive; fi"
 
 // What the probe found of a service: whether its unit or script exists, whether it is masked and
 // whether only until the next boot (`runtime`, a mask under `/run`), whether it is enabled (`None`
 // where the init system decides: a static, indirect, generated or transient unit), whether it runs,
 // whether systemd must reload its units first, and whether its mask is the one its package left when
-// it was removed (`leftover`), which installing the package takes away.
+// it was removed (`leftover`), which installing the package takes away. A service that ended and that
+// systemd waits to start again is `looping`, and one OpenRC calls crashed is `crashed`: neither runs.
 data ServiceState(
     known: bool,
     masked: bool,
@@ -158,6 +164,8 @@ data ServiceState(
     running: bool,
     reload: bool,
     leftover: bool = false,
+    looping: bool = false,
+    crashed: bool = false,
 )
 
 // The state of a service in what its probe printed.
@@ -171,10 +179,14 @@ serviceState(p: Probed) -> ServiceState
     "static" | "indirect" | "generated" | "transient" -> None
     _ -> Some(false)
   val active = p.value("active")
-  val running = active == "active"
-    or active == "reloading"
-    or active == "activating"
-    or active == "refreshing"
+  // `auto-restart`, and `auto-restart-queued` from systemd 254. A slow start is `activating` too, with
+  // `start-pre`, `start` or `start-post`.
+  val looping = p.value("sub").startsWith("auto-restart")
+  val running = not looping
+    and (active == "active"
+      or active == "reloading"
+      or active == "activating"
+      or active == "refreshing")
   ServiceState(
     known,
     masked,
@@ -183,6 +195,8 @@ serviceState(p: Probed) -> ServiceState
     running,
     p.value("reload") == "yes",
     masked and p.value("masker") == "package",
+    looping,
+    active == "crashed",
   )
 
 // The boolean field `field` of `node`, if set.
@@ -213,9 +227,64 @@ private serviceWord(field: string, to: bool) -> string = (field, to) match
   (_, true) -> "enable"
   _ -> "disable"
 
+// The shell functions that look at the unit `s` (a shell word) once it was started, `ctl` running
+// systemctl for its manager and `journal` being the matches of its journal, its full name in `$id`.
+//
+// `up` fails when systemd waits to start the unit again, or when the unit failed. systemd calls a
+// service of type `simple`, `exec` or `idle` started as soon as its process runs, so where such a
+// service is started again when it ends, `up` looks once more after two seconds, and so it does where
+// systemd already waits for the next try, which may be the one that lasts. A service that was
+// started again meanwhile and runs is given two seconds more, three times at most, so one that needed a
+// second try passes and a loop does not. Every other type has said that it is ready, or has ended, when
+// `systemctl start` returns, and is not waited for.
+//
+// `look` judges the state `up` read into `$at`, which may be another when it is asked for again.
+//
+// `down` ends the step with the status it is given, after what the unit's journal got since the step
+// began.
+private watchFunctions(ctl: string, s: string, journal: string) -> string =
+  s"since=$$(date +%s)\n"
+    + s"of() { $ctl show -p \"$$1\" --value $s 2>/dev/null || :; }\n"
+    + "down() {\n"
+    + "  id=$(of Id)\n"
+    + s"  said=$$(journalctl -q --no-pager -o cat -n 15 --since \"@$$since\" $journal 2>/dev/null) || said=\n"
+    + "  [ -z \"$said\" ] || printf 'the last lines of its journal:\\n%s\\n' \"$said\" >&2\n"
+    + "  exit \"$1\"\n"
+    + "}\n"
+    + "look() {\n"
+    + "  case $at in\n"
+    + "    auto-restart*) why='systemd is waiting to start it again' ;;\n"
+    + "    failed) why='it failed' ;;\n"
+    + "    *) return 0 ;;\n"
+    + "  esac\n"
+    + "  echo \"$(of Id) does not stay up: $why ($(of Result))\" >&2\n"
+    + "  down 1\n"
+    + "}\n"
+    + "up() {\n"
+    + "  n=$(of NRestarts); at=$(of SubState)\n"
+    + "  case $at in\n"
+    + "    auto-restart*) ;;\n"
+    + "    *)\n"
+    + "      look\n"
+    + "      case $(of Restart) in ''|no) return 0 ;; esac\n"
+    + "      case $(of Type) in simple|exec|idle) ;; *) return 0 ;; esac ;;\n"
+    + "  esac\n"
+    + "  for k in 1 2 3; do\n"
+    + "    sleep 2\n"
+    + "    at=$(of SubState)\n"
+    + "    look\n"
+    + "    m=$(of NRestarts)\n"
+    + "    [ \"$m\" != \"$n\" ] || return 0\n"
+    + "    n=$m\n"
+    + "  done\n"
+    + "  echo \"$(of Id) does not stay up: systemd keeps starting it again\" >&2\n"
+    + "  down 1\n"
+    + "}\n"
+
 // The commands a service's steps and actions run: `script` for the host, `shown` as a failure
-// names them, the manager's `systemctl` being `runs` in the one and `shownAs` in the other.
-private class Lines(val runs: string, val shownAs: string)
+// names them, the manager's `systemctl` being `runs` in the one and `shownAs` in the other, and
+// `journal` what finds the unit `$id` in the journal.
+private class Lines(val runs: string, val shownAs: string, val journal: string)
   val script = Buffer[string]()
   val shown = Buffer[string]()
 
@@ -229,16 +298,40 @@ private class Lines(val runs: string, val shownAs: string)
     script += s"$runs $args"
     shown += s"$shownAs $args"
 
+  // `systemctl <args>`, which starts, restarts or reloads the unit `s` (a shell word), and the look
+  // whether it stays up. Before a `fresh` start systemd forgets the unit's failed ones: it refuses to
+  // start a unit that failed too often, whatever was put right since.
+  ctlUp(args: string, s: string, fresh: bool)
+    script += watchFunctions(runs, s, journal)
+      + (if fresh then s"$runs reset-failed $s 2>/dev/null || :\n" else "")
+      + s"$runs $args || down $$?\nup"
+    shown += s"$shownAs $args"
+
+  // `rc-service <s> <verb>`, which starts, restarts or reloads the service, and the look whether its
+  // process is still there.
+  rcUp(s: string, verb: string)
+    script += s"rc-service $s $verb\n"
+      + s"if rc-service $s status >/dev/null 2>&1; then :\n"
+      + s"elif [ $$? -eq 32 ]; then echo $s 'does not stay up: it crashed' >&2; exit 1; fi"
+    shown += s"rc-service $s $verb"
+
   // The one step that runs them, after `prelude`.
   step(prelude: string) -> Step =
     Step(s"set -e\n$prelude${script.mkString("\n")}\n", Array.empty[byte](), shown.mkString("; "))
 
 // The lines of a service of `user` (`who` quoted), and what precedes them in a script.
 private linesFor(user: Option[string]) -> Result[(Lines, string), string] = user match
-  None -> Ok((Lines("systemctl", "systemctl"), ""))
+  None -> Ok((Lines("systemctl", "systemctl", "-u \"$id\""), ""))
   Some(w) ->
     val who = quote(w)?
-    Ok((Lines("sc", s"runuser -u $who -- systemctl --user"), userPrelude(who, false)))
+    // The user's units in the journal, by what they print and by what their manager says of them;
+    // `--user-unit` would look for those of the login.
+    val journal =
+      "_UID=\"$uid\" _SYSTEMD_USER_UNIT=\"$id\" + _UID=\"$uid\" USER_UNIT=\"$id\""
+    Ok((
+      Lines("sc", s"runuser -u $who -- systemctl --user", journal),
+      userPrelude(who, false),
+    ))
 
 // The mask the removed package of the service `name` left, which installing it takes away.
 private leftoverMask(name: string) -> Lack =
@@ -342,10 +435,14 @@ class ServiceProvider(
       words += "unmask"
     // A masked service is stopped; `masked = true` says `running = false`.
     val run = if masked == Some(true) then Some(false) else running
+    // A service waiting for its next try neither runs nor is stopped.
     run match
-      Some(r) if r != state.running ->
-        changes += FieldChange("running", s"${state.running}", s"$r")
+      Some(r) if r != state.running or state.looping ->
+        val now = if state.looping then "restarting" else s"${state.running}"
+        changes += FieldChange("running", now, s"$r")
         words += serviceWord("running", r)
+        if state.looping then note = " (it keeps ending, and systemd is waiting to start it again)"
+        if state.crashed then note = " (it crashed)"
       _ -> ()
     // Unmasked, a unit is as enabled as its links say, which a masked unit's state does not show.
     (enabled, if unmask then None else state.enabled) match
@@ -396,19 +493,27 @@ class ServiceProvider(
       _ -> ()
     val run = to("running")
     val enable = to("enabled")
+    // systemd would let a start of a looping service wait until the next try is due, and OpenRC takes a
+    // crashed one for started: both are started afresh by a restart.
+    val state = serviceState(delta.current)
+    val again = state.looping or state.crashed
     if to("masked") == Some(true)
       if enable == Some(false) then lines.ctl(s"disable $s")
       lines.ctl(if run == Some(false) then s"mask --now $s" else s"mask $s")
     elif init == "Systemd"
       (enable, run) match
-        (Some(true), Some(true)) -> lines.ctl(s"enable --now $s")
+        (Some(true), Some(true)) if not again -> lines.ctlUp(s"enable --now $s", s, true)
         (Some(false), Some(false)) -> lines.ctl(s"disable --now $s")
         _ ->
           enable.foreach(e -> lines.ctl(s"${if e then "enable" else "disable"} $s"))
-          run.foreach(r -> lines.ctl(s"${if r then "start" else "stop"} $s"))
+          run.foreach(r ->
+            if r then lines.ctlUp(s"${if again then "restart" else "start"} $s", s, true)
+            else lines.ctl(s"stop $s"))
     else
       enable.foreach(e -> lines.add(s"rc-update ${if e then "add" else "del"} $s default"))
-      run.foreach(r -> lines.add(s"rc-service $s ${if r then "start" else "stop"}"))
+      run.foreach(r ->
+        if r then lines.rcUp(s, if again then "restart" else "start")
+        else lines.add(s"rc-service $s stop"))
     Ok([lines.step(prelude)])
 
   // `start`, `stop`, `restart` or `reload`, after the manager reloads its units when a unit file
@@ -423,8 +528,10 @@ class ServiceProvider(
       if unitsChanged(ctx, user)
         lines.ctl("daemon-reload")
         ctx.mark(reloadMark(user))
-      lines.ctl(s"$action $s")
-    else lines.add(s"rc-service $s $action")
+      if action == "stop" then lines.ctl(s"stop $s")
+      else lines.ctlUp(s"$action $s", s, action != "reload")
+    elif action == "stop" then lines.add(s"rc-service $s stop")
+    else lines.rcUp(s, action)
     Ok([lines.step(prelude)])
 
   // A restart does what a reload or a start would.
