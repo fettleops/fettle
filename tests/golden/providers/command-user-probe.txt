@@ -1,5 +1,45 @@
 if id -u deploy >/dev/null 2>&1; then echo account=yes; else echo account=no; fi
 ----
-if ! [ -d /srv/app ]; then echo dir=no; elif su -s /bin/sh deploy -c 'cd /srv/app' </dev/null >/dev/null 2>&1; then echo dir=yes; else echo dir=closed; fi
+fettle_as() {
+  fettle_no= fettle_c=0 fettle_r=
+  if [ "$(uname -s)" = Linux ]; then
+    { fettle_r=$(su -s /bin/sh "$1" -c "echo + >&9 || exit 126; exec 9>&-; $2" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1
+  elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then
+    fettle_h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
+    if [ -z "$fettle_h" ]; then case $1 in *[!A-Za-z0-9_.-]*) fettle_h=/ ;; *) eval "fettle_h=~$1" ;; esac; fi
+    if chmod 0711 "$fettle_d" && true >"$fettle_d/s" && chown "$1" "$fettle_d/s"; then
+      fettle_s=$2 fettle_u=$1 fettle_h=$fettle_h fettle_m=$fettle_d/s su -fm "$1" -c 'exec /bin/sh -c '\''echo + >"$fettle_m" || exit 126; HOME=$fettle_h; USER=$fettle_u; LOGNAME=$fettle_u; SHELL=/bin/sh; export HOME USER LOGNAME SHELL; fettle_t=$fettle_s; fettle_f=$fettle_m; unset fettle_s fettle_h fettle_u fettle_m; /bin/sh -c "$fettle_t"; fettle_c=$?; echo "$fettle_c" >>"$fettle_f"; exit "$fettle_c"'\''' || fettle_c=$?
+      fettle_r=$(cat "$fettle_d/s")
+      if [ "$fettle_r" = + ] && [ "$fettle_c" = 0 ]; then fettle_c=137; fi
+    fi
+    rm -rf "$fettle_d"
+  fi
+  if [ -n "$fettle_r" ]; then return "$fettle_c"; fi
+  if id -u "$1" >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
+  else fettle_no="there is no user \`$1\` on the host"; fi
+  printf 'fettle: not run: %s\n' "$fettle_no" >&2
+  return 126
+}
+if ! [ -d /srv/app ]; then echo dir=no; elif fettle_as deploy 'cd /srv/app' </dev/null >/dev/null 2>&1; then echo dir=yes; elif [ -n "$fettle_no" ]; then printf 'dir=unasked\nrefused=%s\n' "$fettle_no"; else echo dir=closed; fi
 ----
-su -s /bin/sh deploy -c 'cd /srv/app || exit 1; export RAILS_ENV=production; exec /bin/sh -c '\''migrate --check'\'''
+fettle_as() {
+  fettle_no= fettle_c=0 fettle_r=
+  if [ "$(uname -s)" = Linux ]; then
+    { fettle_r=$(su -s /bin/sh "$1" -c "echo + >&9 || exit 126; exec 9>&-; $2" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1
+  elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then
+    fettle_h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
+    if [ -z "$fettle_h" ]; then case $1 in *[!A-Za-z0-9_.-]*) fettle_h=/ ;; *) eval "fettle_h=~$1" ;; esac; fi
+    if chmod 0711 "$fettle_d" && true >"$fettle_d/s" && chown "$1" "$fettle_d/s"; then
+      fettle_s=$2 fettle_u=$1 fettle_h=$fettle_h fettle_m=$fettle_d/s su -fm "$1" -c 'exec /bin/sh -c '\''echo + >"$fettle_m" || exit 126; HOME=$fettle_h; USER=$fettle_u; LOGNAME=$fettle_u; SHELL=/bin/sh; export HOME USER LOGNAME SHELL; fettle_t=$fettle_s; fettle_f=$fettle_m; unset fettle_s fettle_h fettle_u fettle_m; /bin/sh -c "$fettle_t"; fettle_c=$?; echo "$fettle_c" >>"$fettle_f"; exit "$fettle_c"'\''' || fettle_c=$?
+      fettle_r=$(cat "$fettle_d/s")
+      if [ "$fettle_r" = + ] && [ "$fettle_c" = 0 ]; then fettle_c=137; fi
+    fi
+    rm -rf "$fettle_d"
+  fi
+  if [ -n "$fettle_r" ]; then return "$fettle_c"; fi
+  if id -u "$1" >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
+  else fettle_no="there is no user \`$1\` on the host"; fi
+  printf 'fettle: not run: %s\n' "$fettle_no" >&2
+  return 126
+}
+fettle_as deploy 'cd /srv/app || exit 1; export RAILS_ENV=production; exec /bin/sh -c '\''migrate --check'\'''

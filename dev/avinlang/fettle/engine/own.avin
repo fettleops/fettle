@@ -90,11 +90,12 @@ class OwnKindProvider(val kinds: OwnKinds): Provider
     val c = kinds.probe(node)?
     val line = commandLine(c, node.user)?
     c match
-      CommandV(_, _, None, _) -> Ok([Shell(line)])
-      CommandV(_, _, Some(StrV(t)), _) -> Ok([Shell(s"printf '%s' ${quote(t)?} | $line")])
+      CommandV(_, _, None, _) -> Ok([Shell(withRunAs(node.user, line))])
+      CommandV(_, _, Some(StrV(t)), _) ->
+        Ok([Shell(withRunAs(node.user, s"printf '%s' ${quote(t)?} | $line"))])
       // A secret is read from the probe script's own input, never written into its text (decision 269).
       CommandV(_, _, Some(SecretV(source, parts)), _) ->
-        Ok([Fed(line, ctx.secretOf(SecretV(source, parts))?)])
+        Ok([Fed(withRunAs(node.user, line), ctx.secretOf(SecretV(source, parts))?)])
       CommandV(_, _, Some(other), _) ->
         Err(s"a command's standard input is a string, not `${other.shown}`")
       other -> Err(s"its `probe` is `${other.shown}`, not a command")
@@ -111,6 +112,11 @@ class OwnKindProvider(val kinds: OwnKinds): Provider
     // apply, whatever it found meanwhile (decision 296).
     val waits = startedBefore(node, kinds.needs(node)?, ctx)
     if waits.nonEmpty then return Ok(Delta(Modify, waitsNote(waits), [], None, current))
+    notRunWhy(o.code, o.stderr) match
+      Some(why) ->
+        leftToEarlier(node, ctx, becomeLack(node.user, why), s"its probe could not be run: $why")?
+        return Ok(Delta(Modify, becomeNote(node.user), [], None, current))
+      None -> ()
     if couldNotRun(o.code)
       // A program an earlier resource may still install defers the probe to the apply (decision 229).
       val probe = kinds.probe(node).toOption
@@ -176,4 +182,6 @@ class OwnKindProvider(val kinds: OwnKinds): Provider
   private commandStep(c: Value, node: Node, ctx: Context) -> Result[Vector[Step], string]
     val line = commandLine(c, node.user)?
     val (input, secret) = stdinOf(c, ctx)?
-    Ok([Step(line + "\n", input, line, secret)])
+    Ok([
+      Step(withRunAs(node.user, line + "\n"), input, commandShown(c, node.user, ctx)?, secret),
+    ])
