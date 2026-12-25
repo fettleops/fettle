@@ -810,7 +810,7 @@ Chosen from facts per host; a program can force one (`package "x"` with `provide
 | `package` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | brew |
 | `upgrade` | apt, dnf, apk, pacman, zypper, FreeBSD's pkg (330) | |
 | `debconf` | debconf (Debian, Ubuntu) | |
-| `service` | systemd, openrc | launchd |
+| `service` | systemd, openrc, FreeBSD's rc | launchd |
 | `user`/`group` | shadow utils (`useradd`…), busybox (`adduser`) | macOS `dscl` |
 | `kernelModule` | kmod's or BusyBox's `modprobe`; `modules-load.d` (systemd, OpenRC); FreeBSD's `kldload` and `kld_list` (468) | |
 | `selinux`/`seboolean`/`sefcontext` | libselinux-utils, policycoreutils, `semanage` (RHEL family, Fedora) | |
@@ -1515,7 +1515,7 @@ user.
     run `apt-get update` once after; a removed one (`rm -f` of its file and keys) does not refresh.
     Every `package` is ordered after every `aptRepository` (a known relationship, shown as "packages
     and upgrades come after package repositories", 241). Review with the user.
-54. **Services.** systemd's probe reads `LoadState`, `is-enabled`, `is-active` and
+54. **Services.** systemd's probe reads `LoadState`, `is-enabled`, `is-active`, `SubState` (446) and
     `NeedDaemonReload`. `enabled`, `enabled-runtime`, `linked` and `linked-runtime` are enabled.
     `is-enabled` answers `alias` for another name of a unit whether or not the unit is enabled
     (Fedora's `dnf-automatic.timer` is `dnf5-automatic.timer`), so the probe then asks about the
@@ -1528,8 +1528,8 @@ user.
     unit file changed in this run since the last reload (243); an action reloads first under the
     same rule. On OpenRC, enabled means
     in the `default` runlevel (`rc-update add|del <name> default`), running is `rc-service <name>
-    status`, and existence `rc-service --exists`. A host whose `init` is `NoInit`, `Launchd` or
-    `BsdRc` cannot plan a service, and says so. Actions run as named (`systemctl reload`, `rc-service <name>
+    status`, and existence `rc-service --exists`. FreeBSD's rc is 462. A host whose `init` is `NoInit`
+    or `Launchd` cannot plan a service, and says so. Actions run as named (`systemctl reload`, `rc-service <name>
     reload`), so a reload of a stopped service fails. Review with the user.
 55. **A restart does what a reload or a start would**: when one run asks for a restart and a reload
     of one service (from triggers or the pending record), the plan shows one restart with the
@@ -5017,7 +5017,7 @@ user.
     whole apply takes longer than one install, hence the longer wait than 231's five minutes and
     no field of its own. `flock` is util-linux's on Debian, Ubuntu, Fedora and Rocky and busybox's
     applet on Alpine; busybox's has no `-w`, so the script tries `flock -n` once a second. A host
-    without `flock` is not planned, saying so. After a `reboot`, which ends the holding script, the
+    without `flock` uses `lockf` (452). After a `reboot`, which ends the holding script, the
     lock is taken again on the new connection before anything else runs. For tests only, the
     controller's `FETTLE_TEST_STATE`, a plain name, puts the record and the lock in a directory of
     that name under the state directory, so integration runs sharing hosts keep their state apart;
@@ -5407,8 +5407,8 @@ user.
     then fails with pacman's own words. zypper run by root takes its lock even to search, so the
     probes set `ZYPP_READONLY_HACK`, libzypp's own switch, which was tried against a held lock. (g)
     **FreeBSD has not been run**: it cannot be a container on Linux. Its output is read as its manual
-    pages and source give it, under stubs. An apply there also needs `flock` (294), which FreeBSD's
-    base system lacks. (h) **Tests** run on two new targets, `leap16` and `arch`. Arch Linux's image is
+    pages and source give it, under stubs. An apply there takes its lock with the base
+    system's `lockf` (452). (h) **Tests** run on two new targets, `leap16` and `arch`. Arch Linux's image is
     for amd64 only and the targets' machine is arm64, so `arch` is Arch Linux ARM, its root made by
     Alpine's pacman from the project's signed packages rather than run under emulation. Review with the
     user.
@@ -5688,9 +5688,7 @@ stays out too, its `rescue` having run.
     serves one thread, which may be in a long step, a slow plan, a question at the terminal or a wait
     for another host. The cost is one more login for each host applied. (d) On the machine fettle runs
     on the lock is the process's own and needs no lease. A host without `timeout` keeps the lock as
-    long as the connection stands. (e) Without `flock`, `lockf -s -t 0 FD` is used, as FreeBSD's 14.3
-    and 15.0 manuals give it: **read, not run**. A `lockf` without that form, and a host with
-    neither program, are refused.
+    long as the connection stands. (e) Without `flock`, `lockf` is used (452).
 
 430. **A step begins only under the lock** (2026-12-24). Review with the user. A laptop that wakes after
     its lease ran out would go on where it was. So each step, each write of the pending record and
@@ -5699,7 +5697,7 @@ stays out too, its `rescue` having run.
     the step or keeps it from beginning. A step kept from beginning has the lock taken again, waiting for
     it as at first. If nobody else had it meanwhile the run goes on; if another run did, it stops on that
     host, saying who, as what it planned may no longer hold. The same goes for a connection made again
-    and for a `reboot`.
+    and for a `reboot`. What is done about a step already begun is told in 476.
 
 431. **A waiting apply says what it waits for** (2026-12-24; amends 294 and 352). Review with the user.
     Another apply; one that no longer answers, whose lock ends within a minute or with its step; or a
@@ -6562,6 +6560,24 @@ stays out too, its `rescue` having run.
     else `DEBIAN_CODENAME` (Mint's edition made from Debian), else `VERSION_CODENAME`, which Raspbian
     shares with Debian. One that gives only a name of its own, as Kali's `kali-rolling`, keeps it.
 
+452. **Without `flock`, the apply lock is taken with `lockf`** (found 2026-12-24 on FreeBSD 15.0 and 14.5,
+    where no apply ran; completes 294 and 429). Review with the user. FreeBSD's base system has no
+    `flock`; its `lockf` takes a lock on an open descriptor. (a) **The same lock**: both programs call
+    flock(2), whose lock belongs to the open file, so it outlives the program that took it and goes when
+    the last process closes the file. On both FreeBSD systems a second descriptor was refused after
+    `lockf` had ended, and got the lock once the first was closed. The lease, the check before a step,
+    its gate (430, 470) and the waiting lines are therefore the same. (b) **The forms**: `flock -n FD` is
+    `lockf -s -t 0 FD`, `flock FD` is `lockf -s FD`. No wait with a limit is asked of either (busybox's
+    `flock` has none): the script tries once a second. `-k` is implied with a descriptor, so the file is
+    not removed. (c) **`lockf` says 75 when another holds the lock.** Any other failure, of the lock or of
+    its gate, ends the attempt at once in `lockf`'s words, and a step does not begin on it. `flock`'s
+    handling is unchanged. (d) `flock` is used wherever it is installed. A `lockf` older than FreeBSD 13.3
+    and 14.1 wants a command and ends with 64; that host is refused as one with neither program, both
+    named. (e) **A Mac reached over SSH** has no `flock` either. Where its `lockf` has the descriptor form,
+    as macOS 27's has, an apply now runs; an older Mac is refused as before. macOS has no `timeout`, so
+    the lock there stays until the connection ends (429d). The machine fettle runs on locks the file
+    itself and needs neither; what a step there goes by then is told in 470g.
+
 453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
     Review with the user. (a) A step at work is known by its process number and when that process started.
     Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the
@@ -6688,8 +6704,7 @@ stays out too, its `rescue` having run.
     name has the shape of `OpenRc`, which is another rc, and says whose it is. (a) **It is there where
     `/etc/rc.subr` is.** rc runs its scripts at the start and ends, so no process and no directory
     under `/run` shows it, and its services are managed by those scripts, in a jail too. A jail made
-    for one program, without them, is `NoInit`. (b) `service` is refused, as under launchd:
-    `services under FreeBSD's rc are not supported yet`. (c) A program whose `match` on `host.init`
+    for one program, without them, is `NoInit`. (b) `service` works by them (462). (c) A program whose `match` on `host.init`
     names every variant and has no `_` needs one case more, which `fettle check` says.
 
 459. **The disk and machine facts on FreeBSD, and ZFS on every system** (2026-12-24; extends 249).
@@ -6703,6 +6718,90 @@ stays out too, its `rescue` having run.
     dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
     in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
     `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+446. **A service waiting for its next try is not running** (found 2026-12-24: a crash loop planned as
+    `no changes`). Review with the user. systemd calls it `activating`, as it does a slow start; its
+    `SubState` tells them apart (`auto-restart` against `start-pre`, `start`, `start-post`). How the last
+    try ended does not matter: a program that goes to the background under `Restart=always` loops with a
+    success each time. (a) The plan says `start (it keeps ending, and systemd is waiting to start it
+    again)`, and the step is a `restart`, since a `start` would wait until the next try is due. (b) With
+    `running = false` it is not stopped either, so it is stopped. (c) A plan takes what it sees at that
+    moment: a loop caught while its process runs looks active, and one look cannot tell it from a service
+    that was started again once, last week. (d) A unit systemd gave up on (`start-limit-hit`) is
+    `failed`, which never counted as running. Before each start and restart fettle has systemd forget the
+    failed ones (`reset-failed`), or it refuses to start what has been put right since. (e) OpenRC's
+    `crashed` never counted as running, but `rc-service start` takes such a service for started and does
+    nothing, so it is restarted. A service `supervise-daemon` starts again and again is `started` to
+    OpenRC until it gives up, and counts as running until then.
+
+447. **A start, restart or reload fails when the service does not stay up** (2026-12-24). Review with the
+    user. The step looks at the unit once the command is done, a trigger's action as well as the
+    resource's own change: one that waits for its next try or has failed fails the step, with the last 15
+    lines its journal got since the step began. They are shown where `systemctl` itself fails too. (a)
+    **Only some services are waited for**: systemd calls a `Type=` of `simple`, `exec` or `idle` started as
+    soon as its process runs, so where `Restart=` would start it again, the step looks a second time after
+    two seconds. So it does where systemd already waits for the next try, which may be the one that lasts.
+    Every other type has said that it is ready, or has ended, when `systemctl` returns, and
+    costs nothing more. (b) **A loop that runs whenever it is looked at** is told by `NRestarts` (systemd
+    235): one that grew in those two seconds gives the service two more, three times in all, so a
+    service that needed a second try passes. (c) **Not seen**: a service that first ends after more than
+    two seconds, which the next plan shows. (d) On OpenRC the step asks for the status once, without a
+    wait, and fails on `crashed`; OpenRC keeps no journal to show.
+
+460. **The integration tests run on a real host where no container can stand for it** (2026-12-24).
+    Review with the user. `FETTLE_SSH_TARGETS=<dir>` has `tests/integration/run.zsh` use the hosts of
+    the `ssh_config` in that directory and bring no container up. (a) **A host is a target by its
+    alias**, the one a test already names, so a test needs nothing new to run on either. (b) **What the
+    configuration does not name is skipped, saying so**, though the run is `required`: a target that is
+    named must answer, and no other is looked for, by DNS or otherwise. A pattern names nothing.
+    (c) **Nothing is removed but the run's own state directory**, whose name is the run's process and
+    time, and only on hosts named `fettle-…`: a configuration may hold others. (d) **The host must be one
+    that may be thrown away**, which the documentation says; nothing asks. (e) `prepare-freebsd.sh`
+    makes on a fresh host what a container's image holds. `fettlepw` has a password everyone knows, so
+    sshd is first told to take a key and nothing else from both accounts.
+
+461. **The FreeBSD tests take turns, and say what is wrong as well as what works** (2026-12-24). Review
+    with the user. (a) One lock on the controller lets one of them on the host at a time, since one
+    restarts it and pkg serves one at a time. (b) What fettle is known to do wrong there has a test of what
+    is right, marked `ignore` with the bug's number. (c) What it refuses has a test of the refusal and its
+    words, one for each kind, so that a kind which starts to work fails that test and no other. (d) A
+    fettle killed in a step is acted by ending its connections from the host and sending nothing more: to
+    the host it is the same.
+
+462. **`service` on FreeBSD's rc asks the service's script** (2026-12-25; extends 54, 243, 458). Review with
+    the user. rc keeps no record of what runs, so everything is asked through `service <name> …`. (a)
+    **Every start, stop, restart and reload is the `one` form** (`service nginx onerestart`). Without it
+    rc does nothing for a service that is not enabled, prints `Cannot 'restart' nginx. Set nginx_enable to
+    YES …` and exits 0. `running` and `enabled` are two fields, so the one must not need the other. (b)
+    **`enabled` is what `service <name> enabled` says**, which reads the script's variable as the start of
+    the system does: /etc/defaults/rc.conf, rc.conf, rc.conf.d and a default in the script. `enable` and
+    `disable` write it where it is set already, else in rc.conf; the step asks again afterwards and fails
+    where another file still wins. (c) **A script no variable turns off** (`hostname`) is run at every
+    start: `enabled = true` holds, and `enabled = false` is refused by the plan. (d) **A script without
+    a `status`** (`netif`) says so with the exit status of a stopped service. `running` is refused for it,
+    both ways, since it would be started at every apply; its actions work. (e) A script that is not
+    there plans as `not installed yet`, by `service`'s words, as its exit status is that of a stopped
+    service too. One that does not answer `rcvar` as rc's do is refused. (f) `masked = true` and `user` are
+    systemd's and refused, as on OpenRC. (g) `service` exits 1 for a start of what runs and a stop of
+    what does not; the actions leave those out, as systemd and OpenRC do. A reload of a stopped service
+    fails, as there.
+
+463. **On FreeBSD a start is looked at again after two seconds** (2026-12-25; the counterpart of 447). Review
+    with the user. rc calls a program started that ended at once under `daemon`, and has nobody who would
+    say so later. (a) After a start, and after a restart or reload of what ran before, the step asks for the
+    status, waiting up to five seconds for a program that writes the number of its process late, and once
+    more two seconds later. One that does not run then fails the step: `nginx does not stay up: nginx is not
+    running.` Every start costs those two seconds, since rc does not tell a program that said it is ready
+    from one that did not. (b) **A program `daemon -r` starts again and again** is told by the number of
+    its process: a new one gives the service two seconds more, three times in all. Where the script
+    names the process of `daemon` itself, or several, a loop is not seen. (c) **A script that does a task
+    and ends** (`sysctl`, `newsyslog`) has a `status` too, always `is not running`. An action on a service that
+    did not run before, and is not declared `running = true`, is therefore not failed for it; with
+    `running = true` such a script fails, as nothing of it runs. (d) A stop is looked at in the same
+    way, and fails where the service runs five seconds later. (e) **What rc starts gets a file as its
+    output**, not the step's: a program that keeps it open would hold the step until its time is up. The
+    file is removed at the step's end, so what such a program prints later is lost, and takes room on the
+    disk until it ends.
 
 466. **`sysctl` on FreeBSD keeps its value as a line of `/etc/sysctl.conf`** (2026-12-25; found on
     FreeBSD 15.0 and 14.5, where it was refused as there is no `/proc`; extends 236). Review with the
@@ -6778,7 +6877,7 @@ stays out too, its `rescue` having run.
     it. (f) **Needed** is as an `upgrade` notes it: `freebsd-version -k` is not `uname -r`. A kernel
     built anew under the same name (`-STABLE`, `-CURRENT`) is not told. (g) **Known limits**: a jail is
     refused as a container without an init; mounting another `devfs` over `/dev` looks like a restart.
-    The start of a step at work (453) moved with a set clock too, which 471 cures.
+    What a set clock does to the start of a step at work is told in 471.
 
 470. **A step is known to the host from the moment it was asked for until its end is written down**
     (2026-12-25; completes 352, 428 and 430). Review with the user. What may not happen is a step run a
@@ -6800,7 +6899,8 @@ stays out too, its `rescue` having run.
     **No step begins beside one at work**: it would take its place in the file. The lock is taken again
     instead, which waits for it. (g) **On the machine fettle runs on** the same holds: a step begins only
     while fettle has the lock, so none begins once fettle was killed. The gate needs `flock` or `lockf`;
-    where that machine has neither, the lock's name is checked and the gate is not. (h) **Not known still**:
+    where that machine has neither, or a `lockf` that wants a command (452d), the lock's name is checked
+    and the gate is not. (h) **Not known still**:
     how a step ended where the waiting shell was killed, or the disk full, between the step's end and the
     writing of `step.code`. It is said to be so, and never taken for ended well or for not begun. (i)
     **Known limit**: on a full disk, where what waits for the step is killed too and the step is not, nothing
@@ -6815,6 +6915,18 @@ stays out too, its `rescue` having run.
     where the boot's time was had once and not the other time, it is waited for. (d) Linux and macOS are
     read as before: `/proc` counts from the boot, and macOS keeps the time at which the process started.
     (e) Tried on stand-ins that print what FreeBSD 15 printed; **not run on a host whose clock was set**.
+
+476. **A run ends and forgets no step but its own** (2026-12-25; completes 428 and 430). Review with the
+    user. A run whose lease ran out may still have a script on its way to the host while another run is at
+    work there. (a) **Ending a step at its timeout goes by the step's name.** `step.id` must name it,
+    which is looked at, and the step ended, behind the lock's gate, so no other step takes its place in
+    between. Who has the lock is not asked: the step is this run's whoever has it, and is better ended.
+    Where the name could not be written, as on a full disk, the host ends the step by itself (426a). (b)
+    **How a step ended is asked by its name too**, and nothing of another's step is changed: the mark
+    that a step may no longer begin (470e) names that step alone. (c) **What is kept of a step is
+    forgotten only under the lock**, and so is an earlier apply's told of, which forgets it (428d). The check
+    and the removal are one act, as for a step. Where another run has the lock nothing is removed: what is
+    there is its own, or it sees to it.
 
 480. **`mount` on FreeBSD mounts first and writes `/etc/fstab` after it, and plans nothing that would stop
     the host at its next start** (2026-12-25; extends 236). Review with the user. A line rc cannot
@@ -6869,6 +6981,7 @@ stays out too, its `rescue` having run.
     whose own URL is https or socks, and goes straight to the server. (g) **Left as it is**: a
     redirect to a relative address without a leading `/` fails, and a chunked answer that ends
     within a chunk passes for whole, which only the SHA-256 finds, so it is not tried again.
+
 484. **A line or a block declared absent beside an edit made on the control machine is planned with a
     second probe.** Removals run last (135), so on one path an absent `lineInFile` or `blockInFile`
     comes after the `replaceInFile`s and `iniSetting`s, whose result only the control machine knows,
@@ -6882,3 +6995,4 @@ stays out too, its `rescue` having run.
     An edit that cannot be planned because one before it on its path cannot says which and why. The
     kinds that edit part of a file are one closed type (`PartKind`), matched whole wherever they are
     told apart, so the compiler names each place a new one is missing from. Review with the user.
+

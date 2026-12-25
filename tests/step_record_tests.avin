@@ -4,8 +4,8 @@ import avin.fs
 import avin.time.{seconds}
 
 import dev.avinlang.fettle.engine.{
-  Running, endStepScript, fenceOpens, leftoverLines, locked, lockFunctions, lockLost, resultScript,
-  runningFunction, stepScript
+  Running, earlierScript, endStepScript, fenceOpens, forgetStepScript, leftoverLines, locked,
+  lockFunctions, lockLost, resultScript, runningFunction, stepScript
 }
 
 import dev.avinlang.fettle.transport.{LocalTransport}
@@ -171,6 +171,94 @@ notBesideAnother()
   assertEq(lockLost(local(stepIn(dir, "b", s"echo ran >>$d/log"))), true)
   assertEq((textAt(s"$dir/log"), textAt(s"$dir/step")), ("(missing)", named))
   soon(s"[ -e $d/step.code ]", s": >$d/go")
+  letLockGo(dir)
+
+@test(
+    "a step the lock refuses is not written down, and nobody takes it for one at work",
+    timeout: 240,
+)
+refusedLeavesNothing()
+  val dir = lockedDir("record-refused")
+  val d = sq(dir)
+  assertEq(local(stepIn(dir, "a", s"echo a >>$d/log")).succeeded, true)
+  val before = entriesOf(dir)
+  _ = shOut(s"echo other >$d/lock")
+  assertEq(lockLost(local(stepIn(dir, "b", s"echo b >>$d/log"))), true)
+  assertEq((textAt(s"$dir/step.id"), textAt(s"$dir/log")), ("a\n", "a\n"))
+  assertEq((textAt(s"$dir/step.code"), entriesOf(dir)), ("0 a\n\n", before))
+  assertEq(takes(dir, 0), "on\n")
+  letLockGo(dir)
+
+@test(
+    "a run whose lock another has by now neither ends that one's step, nor forgets or changes it",
+    timeout: 240,
+)
+theirsLeftAlone()
+  val dir = lockedDir("record-theirs")
+  val d = sq(dir)
+  val f = sq(s"$dir/step")
+  val mine = fenceOpens(s"$dir/lock", "me").ok.get
+  _ = shOut(s"echo other >$d/lock")
+  val theirs = stepScript(
+    Running(
+      f,
+      "t",
+      left = Some(600),
+      shown = "sh theirs.sh",
+      fence = fenceOpens(s"$dir/lock", "other").ok.get,
+      by = "other",
+    ),
+    s"${untilThere(s"$d/go")}\necho ran >>$d/log",
+  )
+  leftAtWork(theirs, f)
+  val named = textAt(s"$dir/step")
+  assertEq(shOut(endStepScript(f, "m")), "")
+  // Nor where the mark that keeps a late step from beginning cannot be written.
+  assertEq(shOut(endStepScript(f, "m").replace("fettle_void() (", "fettle_void() ( exit 1")), "")
+  assertEq(shOut(resultScript(f, "m")), "not begun\n")
+  assertEq(lockLost(local(mine + forgetStepScript(f))), true)
+  assertEq(shOut(s"$runningFunction\nfettle_running $f && echo yes"), "yes\n")
+  assertEq((textAt(s"$dir/step"), fs.exists(s"$dir/step.over")), (named, false))
+  soon(s"[ -e $d/step.code ]", s": >$d/go")
+  // Ended by now, and still theirs to read.
+  val left = entriesOf(dir)
+  assertEq(lockLost(local(mine + forgetStepScript(f))), true)
+  assertEq(shOut(mine + earlierScript(f)), "")
+  assertEq((entriesOf(dir), textAt(s"$dir/log")), (left, "ran\n"))
+  assertEq(shOut(resultScript(f, "t")), "ended 0\n")
+  letLockGo(dir)
+
+@test("while a run ends its step no other step can take its place", timeout: 240)
+endedBehindTheGate()
+  val dir = lockedDir("record-ending")
+  val d = sq(dir)
+  val f = sq(s"$dir/step")
+  leftAtWork(stepIn(dir, "a", "sleep 4461"), f)
+  soon(
+    s"[ -e $d/at ]",
+    inBackground(heldUpIn(dir, endStepScript(f, "a"), "fettle_stop") + s"\nexec 8>&-\n: >$d/done"),
+  )
+  val gate =
+    s"exec 8>>$d/lock.gate\n$lockFunctions\nif fettle_try 8; then echo open; else echo shut; fi"
+  assertEq(shOut(gate), "shut\n")
+  soon(s"[ -e $d/done ]", s": >$d/go")
+  assertEq((shOut(gate), shOut("ps -A -o args= | grep -c '^sleep 4461$'").trim), ("open\n", "0"))
+  letLockGo(dir)
+
+@test("a step given up at its timeout before its first line does nothing afterwards", timeout: 240)
+givenUpWhileStarting()
+  val dir = lockedDir("record-given-up")
+  val d = sq(dir)
+  soon(
+    s"[ -e $d/at ]",
+    inBackground(heldUpIn(dir, stepIn(dir, "a", s"echo ran >>$d/log"), "fettle_main")),
+  )
+  _ = shOut(endStepScript(sq(s"$dir/step"), "a"))
+  soon(s"[ -e $d/step.code ]", s": >$d/go")
+  assertEq(
+    (textAt(s"$dir/log"), textAt(s"$dir/step.code").startsWith("over a")),
+    ("(missing)", true),
+  )
   letLockGo(dir)
 
 @test(
