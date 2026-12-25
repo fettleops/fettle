@@ -2,9 +2,9 @@ module dev.avinlang.fettle.engine
 
 // Where a host keeps fettle's state, and the lock an apply holds on it (decision 294): one apply at a
 // time per host, from before it reads the pending record until after its last write. The lock is
-// `flock` on a file beside the record, held by a script kept running on the host for the whole run,
-// so the kernel lets it go when the script ends, however the run that started it ended. The script ends
-// too when it has heard nothing from fettle for a minute (`leaseTime`, decision 429), and a step begins
+// `flock` (or `lockf`, decision 452) on a file beside the record, held by a script kept running on the
+// host for the whole run, so the kernel lets it go when the script ends, however the run that started it
+// ended. The script ends too when it has heard nothing from fettle for a minute (`leaseTime`, decision 429), and a step begins
 // only while its run still holds the lock (`fenceOpens`, decision 430).
 
 import avin.fs
@@ -155,15 +155,22 @@ val leaseTime: Duration = time.seconds(60)
 val beatTime: Duration = time.seconds(15)
 
 // The shell functions that lock the open file whose number they are given: `fettle_try` at once or not
-// at all, `fettle_gate` waiting for it. They are `flock`'s, or `lockf`'s where there is no `flock`, as on
-// FreeBSD, whose manual (14.3, 15.0) gives this form; it was read, not run.
+// at all, `fettle_gate` waiting for it; `fettle_held` succeeds while another has it locked. They are
+// `flock`'s, or `lockf`'s where there is no `flock`, as in the base systems of FreeBSD and macOS. Both make
+// the same lock, flock(2)'s, which belongs to the open file and not to the program that took it, so it
+// stays until every process has closed the file. `$fettle_busy` is the status that alone says another
+// holds the lock, where the program has one: `lockf` ends with 75 then, and with others for a failure.
 private val lockFunctions: string = [
   "if command -v flock >/dev/null 2>&1; then",
   "  fettle_try() { flock -n \"$1\"; }",
   "  fettle_gate() { flock \"$1\"; }",
+  "  fettle_held() { ! flock -n \"$1\"; }",
+  "  fettle_busy=",
   "else",
   "  fettle_try() { lockf -s -t 0 \"$1\"; }",
   "  fettle_gate() { lockf -s \"$1\"; }",
+  "  fettle_held() { lockf -s -t 0 \"$1\"; [ $? = 75 ]; }",
+  "  fettle_busy=75",
   "fi",
 ].mkString("\n")
 
@@ -180,7 +187,7 @@ fenceOpens(file: string, holder: string) -> Result[string, string]
     lockFunctions,
     "exec 8>>\"$fettle_lock.gate\"",
     "fettle_gate 8",
-    s"if [ \"$$(head -n 1 \"$$fettle_lock\")\" != $h ] || ( exec 9>>\"$$fettle_lock\"; fettle_try 9 ); then",
+    s"if [ \"$$(head -n 1 \"$$fettle_lock\")\" != $h ] || ! ( exec 9>>\"$$fettle_lock\"; fettle_held 9 ); then",
     s"  echo '$lostMark' >&2; exit $lostStatus",
     "fi",
     "",
@@ -260,6 +267,8 @@ lockScript(
       "r=0; fettle_try 9 || r=$?",
       // An older `lockf` takes the number for a file's name, and wants a command.
       "if [ \"$r\" = 64 ]; then none; fi",
+      // It has said why on standard error, and no wait would help.
+      "if [ \"$r\" != 0 ] && [ \"$r\" != \"${fettle_busy:-$r}\" ]; then exit 1; fi",
       "if [ \"$r\" != 0 ]; then",
       "  if [ -n \"$mine\" ]; then kill \"$(sed -n 2p \"$f\")\" 2>/dev/null || :; fi",
       "  told=",
@@ -383,7 +392,7 @@ private newsOf(h: Holding, wait: Duration) -> News
       Some(l) if l.startsWith("fettle-lock: ") ->
         val said = l.stripPrefix("fettle-lock: ")
         if said == "no flock"
-          return Refused(cannotLock("neither `flock` (util-linux, or busybox's applet) nor a `lockf` that locks an open file (FreeBSD 14.3) is installed on it"))
+          return Refused(cannotLock("neither `flock` (util-linux, or busybox's applet) nor a `lockf` that locks an open file (in the base system since FreeBSD 13.3 and 14.1) is installed on it"))
         if said.startsWith("taken") then return Taken(said.stripPrefix("taken").trim)
         blocker(said.stripPrefix("held ")) match
           Some(b) if said.startsWith("held ") -> return Refused(lockHeldText(b, wait))

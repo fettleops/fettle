@@ -5012,7 +5012,7 @@ user.
     whole apply takes longer than one install, hence the longer wait than 231's five minutes and
     no field of its own. `flock` is util-linux's on Debian, Ubuntu, Fedora and Rocky and busybox's
     applet on Alpine; busybox's has no `-w`, so the script tries `flock -n` once a second. A host
-    without `flock` is not planned, saying so. After a `reboot`, which ends the holding script, the
+    without `flock` uses `lockf` (452). After a `reboot`, which ends the holding script, the
     lock is taken again on the new connection before anything else runs. For tests only, the
     controller's `FETTLE_TEST_STATE`, a plain name, puts the record and the lock in a directory of
     that name under the state directory, so integration runs sharing hosts keep their state apart;
@@ -5402,8 +5402,8 @@ user.
     then fails with pacman's own words. zypper run by root takes its lock even to search, so the
     probes set `ZYPP_READONLY_HACK`, libzypp's own switch, which was tried against a held lock. (g)
     **FreeBSD has not been run**: it cannot be a container on Linux. Its output is read as its manual
-    pages and source give it, under stubs. An apply there also needs `flock` (294), which FreeBSD's
-    base system lacks. (h) **Tests** run on two new targets, `leap16` and `arch`. Arch Linux's image is
+    pages and source give it, under stubs. An apply there takes its lock with the base
+    system's `lockf` (452). (h) **Tests** run on two new targets, `leap16` and `arch`. Arch Linux's image is
     for amd64 only and the targets' machine is arm64, so `arch` is Arch Linux ARM, its root made by
     Alpine's pacman from the project's signed packages rather than run under emulation. Review with the
     user.
@@ -5684,9 +5684,7 @@ stays out too, its `rescue` having run.
     serves one thread, which may be in a long step, a slow plan, a question at the terminal or a wait
     for another host. The cost is one more login for each host applied. (d) On the machine fettle runs
     on the lock is the process's own and needs no lease. A host without `timeout` keeps the lock as
-    long as the connection stands. (e) Without `flock`, `lockf -s -t 0 FD` is used, as FreeBSD's 14.3
-    and 15.0 manuals give it: **read, not run**. A `lockf` without that form, and a host with
-    neither program, are refused.
+    long as the connection stands. (e) Without `flock`, `lockf` is used (452).
 
 430. **A step begins only under the lock** (2026-12-24). Review with the user. A laptop that wakes after
     its lease ran out would go on where it was. So each step, each write of the pending record and
@@ -5701,6 +5699,23 @@ stays out too, its `rescue` having run.
     Another apply; one that no longer answers, whose lock ends within a minute or with its step; or a
     step an earlier apply left at work, whose run is named by a `by:` line in `step`. Each line gives the
     longest wait, and a new one is printed when the reason changes. The failure uses the same words.
+
+452. **Without `flock`, the apply lock is taken with `lockf`** (found 2026-12-24 on FreeBSD 15.0 and 14.5,
+    where no apply ran; completes 294 and 429). Review with the user. FreeBSD's base system has no
+    `flock`; its `lockf` takes a lock on an open descriptor. (a) **The same lock**: both programs call
+    flock(2), whose lock belongs to the open file, so it outlives the program that took it and goes when
+    the last process closes the file. On both FreeBSD systems a second descriptor was refused after
+    `lockf` had ended, and got the lock once the first was closed. The lease, the check before a step and
+    the waiting lines are therefore the same. (b) **The forms**: `flock -n FD` is `lockf -s -t 0 FD`,
+    `flock FD` is `lockf -s FD`. No wait with a limit is asked of either (busybox's `flock` has none):
+    the script tries once a second. `-k` is implied with a descriptor, so the file is not removed. (c)
+    **`lockf` says 75 when another holds the lock.** Any other failure ends the attempt at once in
+    `lockf`'s words, and a step does not begin on it. `flock`'s handling is unchanged. (d) `flock` is
+    used wherever it is installed. A `lockf` older than FreeBSD 13.3 and 14.1 wants a command and ends
+    with 64; that host is refused as one with neither program, both named. (e) **A Mac reached over SSH**
+    has no `flock` either. Where its `lockf` has the descriptor form, as macOS 27's has, an apply now
+    runs; an older Mac is refused as before. macOS has no `timeout`, so the lock there stays until the
+    connection ends (429d). The machine fettle runs on locks the file itself and needs neither.
 
 390. **A `purge` runs last, and only when nothing on the host failed** (found 2026-12-22 writing the
     Caddy package: a renewed certificate is a new file, named by its content; the Caddyfile naming
