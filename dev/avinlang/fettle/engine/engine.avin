@@ -859,9 +859,9 @@ class Engine(
         (_, Err(e), _) -> Err(e)
         (_, _, Err(e)) -> Err(e)
         (Ok(_), _, Ok(GuardedOff)) -> Ok(Delta(InSync, "", [], None, Probed([], None)))
-        (Ok(_), _, Ok(GuardsDeferred(program))) -> Ok(Delta(
+        (Ok(_), _, Ok(GuardsDeferred(note))) -> Ok(Delta(
           Modify,
-          notInstalledNote(program),
+          note,
           [],
           None,
           Probed([], None),
@@ -1594,7 +1594,26 @@ class Engine(
     val accepted = r.ending match
       ExitCode(c) -> step.okStatus.contains(c)
       KilledBy(_) -> false
-    if not accepted
+    val notRun = r.ending match
+      ExitCode(c) -> notRunWhy(c, r.err)
+      KilledBy(_) -> None
+    if notRun.isDefined
+      val said = r.err.lines.filter(l -> not l.startsWith(notRunMark)).mkString("\n")
+      Some(Failure(
+        notRun.get,
+        step.shown,
+        "",
+        if step.withheld then hidden else lastLines(said, 20),
+        passing = passingOf(r.err + "\n" + r.out),
+      ))
+    else if accepted and not whole and r.ending == ExitCode(notRunStatus)
+      Some(Failure(
+        s"$lostWhile, and its output, which holds a secret, was not kept to tell whether it ran",
+        step.shown,
+        r.endingText,
+        hidden,
+      ))
+    else if not accepted
       val ending = r.ending match
         ExitCode(_) if step.okStatus != [0] ->
           s"${r.endingText}, which `okStatus = [${step.okStatus.mkString(", ")}]` does not accept"
