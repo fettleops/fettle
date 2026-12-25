@@ -1,5 +1,6 @@
 module dev.avinlang.fettle.engine
 
+import dev.avinlang.fettle.facts.{distroName, managedAs}
 import dev.avinlang.fettle.graph.{Node, SecretV, StrV}
 
 import dev.avinlang.fettle.kinds.{
@@ -54,15 +55,16 @@ private answerOf(node: Node, ctx: Context, reveal: bool) -> Result[Answer, strin
   if not validPackageName(owner) then return Err(s"`$owner` is not a package name")
   Ok(Answer(question, kind, value, owner, secret or kind == "password"))
 
-// Whether the host whose facts `ctx` holds keeps debconf's answers: Debian and Ubuntu, whose
-// packages ask their questions through it.
+// Whether the host whose facts `ctx` holds keeps debconf's answers: Debian and Ubuntu and what is
+// made from them, whose packages ask their questions through it.
 private debconfHost(ctx: Context) -> Result[unit, string]
   val f = ctx.facts match
     Some(x) -> x
     None -> return Err("the host's facts are not known")
-  if f.distro == "Debian" or f.distro == "Ubuntu" then Ok(())
+  val family = managedAs(f)?
+  if family == "Debian" or family == "Ubuntu" then Ok(())
   else
-    Err(s"a `debconf` answer is for Debian and Ubuntu, whose packages ask their questions through debconf; this host is ${f.distro}")
+    Err(s"a `debconf` answer is for Debian and Ubuntu, whose packages ask their questions through debconf; this host is ${distroName(f)}")
 
 // The probe of the question `question` (a shell word), read from the file `file` of debconf's
 // database under `root`, the answer printed only when `show`.
