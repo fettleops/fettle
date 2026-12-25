@@ -1,0 +1,296 @@
+module tests
+
+import avin.fs
+import dev.avinlang.fettle.engine.{Plan}
+import dev.avinlang.fettle.graph.{BoolV, GraphBuilder, ModeV, Node, StrV, editsLines}
+import dev.avinlang.fettle.kinds.{builtinKinds}
+
+// Every pair of the kinds that edit part of a file on one path, each present and absent, in both
+// orders: what the plan shows is what the apply makes of the file, and a second plan is empty.
+
+// One way to edit `editedConf` below: its name, the resource for a file and a line of the program, whether
+// it edits on the control machine, and its kind.
+data Form(name: string, kind: string, onControl: bool, make: (string, int) -> Node)
+
+val editForms: Vector[Form] = [
+  Form("line", "lineInFile", false, (f, at) -> lif(f, "new", at)),
+  Form("line absent", "lineInFile", false, (f, at) -> noLine(f, "gone", at)),
+  Form(
+    "line absent by pattern",
+    "lineInFile",
+    false,
+    (f, at) -> lif(f, "t", at, [("replaces", StrV("t[a-z]*[0-9]")), ("present", BoolV(false))]),
+  ),
+  Form(
+    "block",
+    "blockInFile",
+    false,
+    (f, at) -> bif(f, "in", "x = 1\ny = 2", at, [("insertBefore", StrV("tail"))]),
+  ),
+  Form("block absent", "blockInFile", false, (f, at) -> noBlock(f, "out", at)),
+  Form(
+    "replacement",
+    "replaceInFile",
+    true,
+    (f, at) -> rif(f, "^one$", StrV("two\ngone\ntmp9"), at),
+  ),
+  Form("setting", "iniSetting", true, (f, at) -> ini(f, Some("s"), "k", Some("2"), at)),
+  Form("setting absent", "iniSetting", true, (f, at) -> noIni(f, Some("s"), "old", at)),
+]
+
+// A file every form changes, and where each changes what another reads: the replacement puts in lines
+// that the absent lines name, and it and the settings edit inside the absent block.
+val editedConf: string = linesOf([
+  "[s]", "k = 1", "old = 1", "one", "gone", "tmp1", "# BEGIN fettle out", "old = 2", "k = 3", "one",
+  "# END fettle out", "tail",
+])
+
+// The first number of a range of a hunk's heading (`-3,2`, `+4`), and how many lines it is of.
+private rangeOf(word: string) -> (int, int)
+  val parts = word.slice(1, word.byteLength).split(',').toVector
+  val first = int(parts(0).toLongOption.get)
+  (first, if parts.length == 1 then 1 else int(parts(1).toLongOption.get))
+
+// `text` as the hunks of a plan leave it, each line they remove being there to remove.
+private patched(text: string, hunks: Vector[string]) -> string
+  val old = text.lines.toVector
+  val out = Buffer[string]()
+  var at = 0
+  for h in hunks
+    if h.startsWith("@@ ")
+      val (first, count) = rangeOf(h.split(' ').toVector(1))
+      val start = if count == 0 then first else first - 1
+      out ++= old.slice(at, start)
+      at = start
+    else if h.startsWith("-")
+      assertEq(old(at), h.slice(1, h.byteLength))
+      at += 1
+    else out += h.slice(1, h.byteLength)
+  out ++= old.slice(at, old.length)
+  linesOf(out.toVector)
+
+// What is wrong with the plan and the apply of `nodes` on a file holding `text`, if anything is: a
+// resource that cannot be planned or has nothing to do, a file that is not as the plan showed it, or
+// work a second plan still finds. Otherwise what the file then holds.
+private ranAsPlanned(
+    dir: string,
+    f: string,
+    text: string,
+    nodes: Vector[Node],
+) -> Result[string, string]
+  _ = fs.writeText(f, text)
+  val g = graphOf(nodes)
+  var foreseen = text
+  for e in linePlan(dir, g).entries
+    e.delta match
+      Ok(_) if e.node.id.kind == "file" -> ()
+      Ok(d) if d.inSync -> return Err(s"${e.node.id.shown} has nothing to do")
+      Ok(d) -> foreseen = patched(foreseen, d.hunks)
+      Err(why) -> return Err(s"${e.node.id.shown}: $why")
+  val outcomes = outcomesOf(lineApply(dir, g))
+  val held = textAt(f)
+  if held != foreseen then Err(s"$outcomes, foreseen <$foreseen>, held <$held>")
+  else if linePlan(dir, g).hasWork then Err("a second plan has work")
+  else Ok(held)
+
+// The graph's errors of `nodes`.
+private graphRefusals(nodes: Vector[Node]) -> string
+  val b = GraphBuilder()
+  for n in nodes
+    b.add(n)
+  _ = b.finish()
+  errorsOf(b)
+
+@test("every pair of edits of one path, in both orders, is planned as it is applied", timeout: 900)
+everyPair()
+  val (dir, f) = lineHost("path-pairs", editedConf)
+  val wrong = Buffer[string]()
+  for a in editForms
+    for b in editForms
+      if a.name != b.name
+        val nodes = [a.make(f, 1), b.make(f, 2)]
+        val said = graphRefusals(nodes)
+        // The one order there is not: a line or a block declared after an edit made on the control
+        // machine.
+        if a.onControl and not b.onControl
+          if not said.startsWith("2 E0331 ") then wrong += s"${a.name}, ${b.name}: <$said>"
+        else if said.nonEmpty then wrong += s"${a.name}, ${b.name}: $said"
+        else
+          ranAsPlanned(dir, f, editedConf, nodes) match
+            Ok(_) -> ()
+            Err(why) -> wrong += s"${a.name}, ${b.name}: ${why.replace(dir, "/T")}"
+  assertEq(wrong.mkString("\n"), "")
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "every edit of a path beside a `file` that declares only its mode, and one that declares it whole",
+    timeout: 600,
+)
+besideFile()
+  val (dir, f) = lineHost("path-file", editedConf)
+  val wrong = Buffer[string]()
+  val mode = (at: int) -> node("file", f, at, [("mode", ModeV(0o600))])
+  for a in editForms
+    for nodes in [[mode(1), a.make(f, 2)], [a.make(f, 1), mode(2)]]
+      ranAsPlanned(dir, f, editedConf, nodes) match
+        Ok(_) -> ()
+        Err(why) -> wrong += s"${a.name}: ${why.replace(dir, "/T")}"
+    // A template is the file's `content` by the time the graph is built.
+    for field in [
+      ("content", StrV("a\n")),
+      ("source", StrV("files/conf")),
+      ("present", BoolV(false)),
+    ]
+      for nodes in [
+        [node("file", f, 1, [field]), a.make(f, 2)],
+        [a.make(f, 1), node("file", f, 2, [field])],
+      ]
+        val said = graphRefusals(nodes)
+        if not said.contains(" E0403 ") then wrong += s"${a.name}, a file's `${field.0}`: <$said>"
+  // With the mode declared, a replacement and an absent block are planned as they are alone.
+  ranAsPlanned(
+    dir,
+    f,
+    editedConf,
+    [mode(1), noBlock(f, "out", 2), rif(f, "^one$", StrV("two"), 3)],
+  ) match
+    Ok(held) -> assertEq(held, "[s]\nk = 1\nold = 1\ntwo\ngone\ntmp1\ntail\n")
+    Err(why) -> wrong += why
+  assertEq(wrong.mkString("\n"), "")
+  _ = fs.removeDirAll(dir)
+
+@test("an absent block and a replacement of one path: the plan shows the block as the replacement leaves it")
+absentBlockAfterReplacement()
+  val (dir, f) = lineHost("path-absent-block", editedConf)
+  val nodes = [noBlock(f, "out", 1), rif(f, "^one$", StrV("two\nthree"), 2)]
+  assertEq(
+    lineShown(dir, graphOf(nodes)),
+    " ~ replaceInFile /T/etc/conf \"^one$\" 2 matches replaced\n @@ -4 +4,2 @@\n -one\n +two\n +three\n @@ -10 +11,2 @@\n -one\n +two\n +three\n ~ blockInFile /T/etc/conf \"out\" block removed\n @@ -8,6 +7,0 @@\n -# BEGIN fettle out\n -old = 2\n -k = 3\n -two\n -three\n -# END fettle out",
+  )
+  assertEq(edited(dir, f, nodes), "[s]\nk = 1\nold = 1\ntwo\nthree\ngone\ntmp1\ntail\n")
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "every edit of a path at once: the absent ones follow in reverse, each planned on what those before it leave",
+    timeout: 300,
+)
+allTogether()
+  val (dir, f) = lineHost("path-all", editedConf)
+  val nodes = editForms.zipWithIndex.map((x, i) -> x.make(f, i + 1)).toVector
+  assertEq(graphRefusals(nodes), "")
+  val b = GraphBuilder()
+  for n in nodes
+    b.add(n)
+  assertEq(
+    b.finish().nodes.map(n -> n.id.shown).mkString(", "),
+    [0, 3, 5, 6, 7, 4, 2, 1].map(i -> nodes(i).id.shown).mkString(", "),
+  )
+  assertEq(
+    ranAsPlanned(dir, f, editedConf, nodes),
+    Ok("[s]\nk = 2\ntwo\n# BEGIN fettle in\nx = 1\ny = 2\n# END fettle in\ntail\nnew\n"),
+  )
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "an absent line and block after a replacement read the file byte for byte: CRLF, no last line end, other letters",
+    timeout: 300,
+)
+absentAfterReplacementEdges()
+  val (dir, f) = lineHost("path-edges", "")
+  val nodes = [
+    lif(f, "é.", 1, [("replaces", StrV("é+ \\\\.*")), ("present", BoolV(false))]),
+    noBlock(f, "out", 2),
+    rif(f, "^one", StrV("é \\"), 3),
+  ]
+  for (was, now) in [
+    ("a\r\none\r\n# BEGIN fettle out\r\none\r\n# END fettle out\r\nb", "a\r\nb\n"),
+    ("a\none 1\n# BEGIN fettle out\n# END fettle out", "a\n"),
+    ("one\n", ""),
+  ]
+    _ = fs.writeText(f, was)
+    _ = lineApply(dir, graphOf(nodes))
+    assertEq(textAt(f), now)
+    assertEq(linePlan(dir, graphOf(nodes)).hasWork, false)
+  // Nothing to remove, an empty file and no file at all are as declared.
+  for text in ["b\n", ""]
+    _ = fs.writeText(f, text)
+    assertEq(linePlan(dir, graphOf(nodes)).hasWork, false)
+  val none = s"$dir/none"
+  assertEq(linePlan(dir, graphOf([noBlock(none, "out", 1)])).errors, 0)
+  _ = fs.removeDirAll(dir)
+
+// Why each resource of `p` cannot be planned, `planned` for one that can.
+private whys(p: Plan) -> Vector[string] = p.entries.map(
+  e -> e.delta match
+    Ok(_) -> "planned"
+    Err(why) -> why
+).toVector
+
+@test("an edit that cannot be planned says why, and what follows it on its path says that it waits for it")
+unplannedBefore()
+  val (dir, f) = lineHost("path-unplanned", editedConf)
+  val runaway = rif(f, "(a|aa)+c\\1", StrV("b"), 2)
+  _ = fs.writeText(f, editedConf + "a".repeat(40) + "\n")
+  val g = graphOf([noBlock(f, "out", 1), runaway])
+  val said = whys(linePlan(dir, g))
+  assertEq(said(0).startsWith("`pattern`: "), true, said(0))
+  assertEq(
+    said(1).replace(dir, "/T"),
+    s"`replaceInFile /T/etc/conf \"(a|aa)+c\\\\1\"`, before it on this path, cannot be planned: ${said(0)}",
+  )
+  // The markers of the block itself do not pair up once the replacement is made.
+  _ = fs.writeText(f, editedConf)
+  val unpaired = graphOf([noBlock(f, "out", 1), rif(f, "^# END .*$", StrV("end"), 2)])
+  assertEq(
+    whys(linePlan(dir, unpaired))(1),
+    "the markers of this block in the file do not pair up: line 7 begins the block, and no line after it ends it",
+  )
+  _ = fs.removeDirAll(dir)
+
+// How many scripts a plan of `nodes` sends the stub host `dir`.
+private askedOf(dir: string, nodes: Vector[Node]) -> int
+  val t = StubTransport(dir)
+  _ = stubPlan(stubEngine(dir, t), graphOf(nodes), "debian12")
+  t.scripts.length
+
+@test("only an edit after one made on the control machine is asked about twice")
+askedTwice()
+  val (dir, f) = lineHost("path-asked", editedConf)
+  assertEq(askedOf(dir, [noLine(f, "gone", 1), noBlock(f, "out", 2)]), 1)
+  assertEq(askedOf(dir, [lif(f, "new", 1), rif(f, "^one$", StrV("two"), 2)]), 1)
+  assertEq(askedOf(dir, [noBlock(f, "out", 1), rif(f, "^one$", StrV("two"), 2)]), 2)
+  _ = fs.removeDirAll(dir)
+
+@test("the edits of one path in an `at` block are planned as they are applied", timeout: 300)
+editsAtTarget()
+  val dir = scratchDir("path-at")
+  val f = s"$dir/conf"
+  _ = fs.writeText(f, editedConf)
+  val body = [
+    "at lb1", "  blockInFile \"/T/conf\"", "    name = \"out\"", "    present = false",
+    "  lineInFile \"/T/conf\"", "    line = \"gone\"", "    present = false",
+    "  replaceInFile \"/T/conf\"", "    pattern = \"^one$\"", "    replacement = \"gone\"",
+    "  iniSetting \"/T/conf\"", "    section = \"s\"", "    option = \"old\"",
+    "    present = false",
+  ]
+  val r = aloneRun(dir, body)
+  assertEq((r.plan.errors, r.applied.failed), (0, 0), r.heard)
+  assertEq(textAt(f), "[s]\nk = 1\ntmp1\ntail\n")
+  val again = aloneRun(dir, body)
+  assertEq((again.plan.hasWork, again.applied.changed), (false, 0), again.heard)
+  _ = fs.removeDirAll(dir)
+
+@test("each kind that edits part of a file is one the graph knows as such, and is among the pairs here")
+everyEditKind()
+  // What sets a kind that edits a file apart is `validate`, with no content of its own.
+  val named = builtinKinds.filter(k ->
+    k.fields.exists(x -> x.name == "validate") and not k.fields.exists(x -> x.name == "content"))
+  assertEq(
+    builtinKinds.filter(k -> editsLines(k.name)).map(k -> k.name).mkString(" "),
+    named.map(k -> k.name).mkString(" "),
+  )
+  for k in named
+    val own = editForms.filter(x -> x.kind == k.name).map(x -> x.make("/etc/conf", 1))
+    val absent = own.count(n -> n.field("present") == Some(BoolV(false)))
+    assertEq(own.length > absent, true, k.name)
+    assertEq(absent > 0, k.fields.exists(x -> x.name == "present"), k.name)
