@@ -96,6 +96,9 @@ private val endingFunctions: string = raw"""
 // `fettle_record` writes the step file, whole or not at all. Under a fence (`fenceOpens`) `fettle_start`
 // writes it first, naming its own shell, and only then lets the gate go: whoever takes the lock from then
 // on finds a step there. `fettle_main` then names itself in its place.
+//
+// The step and what waits for it run as `( … )`, not as a function given redirections: for one of those a
+// shell keeps copies of what it redirects, and whoever has a copy of a pipe keeps the connection open.
 private val stepFunctions: string = raw"""
   fettle_group() (
     while IFS= read -r l; do
@@ -143,7 +146,7 @@ private val stepFunctions: string = raw"""
       fettle_g=$(fettle_group "$$fettle_m")
     fi
     fettle_record "$$fettle_m" "$$fettle_b" "$$fettle_g"
-    fettle_body <&3 3<&- 5>&- 6>&- 7>&- &
+    ( fettle_body ) <&3 3<&- 5>&- 6>&- 7>&- &
     fettle_c=$!
     { echo "child:$$fettle_c" >>"$$fettle_step"; } 2>/dev/null
     fettle_w=
@@ -167,7 +170,7 @@ private val stepFunctions: string = raw"""
       $letGateGo
     fi
     exec 3<&0 6>&1 7>&2
-    fettle_r=$({ { fettle_main 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
+    fettle_r=$({ { ( fettle_main ) 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
     case $$fettle_r in ''|*[!0-9]*) fettle_r=124 ;; esac
     exit "$$fettle_r"
   }
