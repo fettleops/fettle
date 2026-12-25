@@ -926,7 +926,8 @@ reaches a root-owned path through the same channel (4.3), so no SFTP permission 
 - **Host keys** are strict by default against `~/.ssh/known_hosts`. `hostKey = "SHA256:…"` pins one
   in the inventory. `fettle trust <targets>` connects, prints each fingerprint and adds it on
   confirmation; `--accept-new` does that during a run, for throwaway machines.
-- One session per host per run, with keepalives; every command is an exec on it.
+- One session per host per run, with keepalives, by which a host that vanished is noticed (decision
+  438); every command is an exec on it.
 
 ---
 
@@ -6592,6 +6593,42 @@ stays out too, its `rescue` having run.
     (cured by 471).
     macOS keeps the time at which the process started, which a set clock does not move.
 
+438. **A host that says nothing for three keepalive intervals of 30 seconds is lost** (2026-12-24). Review
+    with the user. A host that restarts at once, or whose network goes, closes no connection, and a step
+    waited for it until the step's own timeout, a plan for ever. (a) **The bound**: while fettle waits,
+    it asks the host for an answer every `ServerAliveInterval` of the SSH configuration, else 30 seconds.
+    After `ServerAliveCountMax` of these intervals together, else 3, in which not one byte came, the
+    connection is lost. The interval under way when the host went does not count, so by default a
+    lost host is noticed after 90 to 120 seconds; while input is sent to it a few intervals later, as this
+    machine's own buffers go on taking bytes for a while. Any byte begins the count again, and sshd
+    answers whatever the command does, so a living host's silent command runs for as long as its
+    timeout allows. (b) **What follows** is what follows any lost connection (351): it is made again, how
+    the step ended is read (428), and the ending says `reconnected 1`. As there, a loss while a run first
+    connects, gathers facts or takes the lock ends the host's run with its reason, now within the bound.
+    (c) **Reaching a host** keeps its own limit, `ConnectTimeout` or ten seconds, for the connection and
+    the handshake; the bound ends a handshake only where that limit is longer. (d) **The login** has no
+    limit but the bound, as nothing may be asked of a host before it is over: a host that takes longer
+    than all the intervals together, 90 seconds by default, to answer one question of the login is given
+    up. sshd itself closes a login that is not over in 120 seconds, and a loaded host or a slow directory
+    service answers well within 90. But a `ServerAliveInterval` of 5 leaves such a host 15 seconds, where `ssh`,
+    which does not count before the login, would go on waiting. Raising the user's figures behind their back would
+    make the bound they asked for untrue, and the package has one count for the whole session. (e) A
+    host that goes silent in the handshake or the login of a connection made again is one that cannot be
+    reached, which is tried again as 351 says, and not a refused login. A host key that changed
+    meanwhile, or a login refused, still ends the host's run at once. (f) There is no option of fettle's own: the SSH
+    configuration has both figures already, for every program that reads it.
+
+439. **A step whose input may have been cut short has not ended as its exit code says** (2026-12-25; amends
+    428). Review with the user. A lost connection ends a step's input as its last byte does. (a) A kind
+    that writes a file counts what came, refuses less than all of it and has changed nothing: it is run
+    again by itself, as a built-in kind is (351), where 428 reported `the input was cut short` as its
+    failure. Where the step handles a secret its words are not kept, so any failure of it is taken
+    for this one. (b) **A `command` with `stdin`** cannot be asked what it read, and one that got half its input
+    may exit with 0. So how it ended stays unknown (351): a guard or its `retries` decide, and it is not run again
+    by itself. That is so too where all of the input had arrived before the connection was lost, as
+    fettle cannot tell. Counting the bytes on the host as they pass would tell, at the price of a copying
+    process between sshd and every such command.
+
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
     declared kinds, `gitCheckout`, `venv` and `nodeModules` with an owner, and the skeleton of an
@@ -6661,7 +6698,6 @@ stays out too, its `rescue` having run.
     quoted word is still sent as that. (c) **The same line is used for all**, as finding out the shell
     takes a connection's round trip and a shell can be changed. (d) **`not installed` is said only where
     the shell that looked for the program names it**; status 127 alone can come from anything.
-
 
 458. **FreeBSD's init system is `BsdRc`** (found 2026-12-24 on FreeBSD 15.0, where `host.init` was
     `NoInit` and `service` said the host runs no init system; extends 31). Review with the user. The
@@ -6837,3 +6873,28 @@ stays out too, its `rescue` having run.
     `mount` is waited for. (h) **A jail** mounts nothing from its `/etc/fstab`, so a `mount` is
     declared on its host. `kern.securelevel` above 0 forbids only a type whose module is not loaded.
     (i) The root file system's options and line are managed; it is never unmounted.
+
+481. **FreeBSD's `fetch` is the third fetcher, after `curl` and `wget`** (2026-12-25; extends 48, 235, 286
+    and 350). Review with the user. (a) **Only on FreeBSD, and only where the other two are missing.**
+    `download`, `archive` and a `waitFor` of a URL use it; the scripts sent to any other host do not
+    name it. A host with none of the three is told so with all three names. (b) **Its words are put
+    in those of the others.** `fetch` exits 1 for everything and names a status without its number, so
+    the number is found by the name its library gives it: `The requested URL returned error: 503
+    Service Unavailable`. A connection that was not made or broke off, a transfer that stalled and a
+    file cut short are `network failure: …`; so 350's tries are the same. The URL is left out. (c) **Time**: `fetch`
+    has one limit, 60 seconds for a download, which holds for connecting and being answered together
+    and then for each pause; `curl` has 30 for connecting. A `waitFor` gives it 10, and `timeout 10`
+    for the whole. (d) **What it cannot do as the others do is refused by the plan**, with the reason:
+    a user name or a password in the URL, which would be in the process list and in its messages; a
+    `%` or `#` in an ftp or file URL, which it does not decode; a host in other letters than ASCII, or
+    an IPv6 address with a zone; a URL with `?` straight after the host; a `status` its library has
+    no name for (429 among them), as it cannot tell it from others; and `contains` with a status
+    other than 200, as it keeps no other body. A `waitFor` refused so is still left to the apply
+    when a resource before it may install `curl`. (e) **Certificates** are checked against
+    FreeBSD's own roots, `/etc/ssl/cert.pem` and `/etc/ssl/certs`, which `certctl` keeps. One that is
+    not trusted is named; a host with no roots at all is told that instead. `insecure` is
+    `--no-verify-peer --no-verify-hostname`. (f) **Proxies**: `fetch` uses `HTTP_PROXY` for https too
+    and knows no `https_proxy`, so it is given that one's value for an https URL. It uses no proxy
+    whose own URL is https or socks, and goes straight to the server. (g) **Left as it is**: a
+    redirect to a relative address without a leading `/` fails, and a chunked answer that ends
+    within a chunk passes for whole, which only the SHA-256 finds, so it is not tried again.

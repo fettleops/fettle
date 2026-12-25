@@ -14,8 +14,8 @@ import dev.avinlang.ssh
 
 // Where an SSH transport goes and how it logs in. What it leaves out, the SSH configuration
 // (`~/.ssh/config`) fills in, as `ssh` would: `HostName`, `Port`, `User`, `IdentityFile`,
-// `ProxyJump`, `StrictHostKeyChecking`, `UserKnownHostsFile`, `ConnectTimeout` and
-// `ServerAliveInterval`.
+// `ProxyJump`, `StrictHostKeyChecking`, `UserKnownHostsFile`, `ConnectTimeout`,
+// `ServerAliveInterval` and `ServerAliveCountMax`.
 data SshTarget(
   // The host as named: an alias of the SSH configuration, a host name or an address.
   host: string,
@@ -60,7 +60,10 @@ data SshPlan(
   hostKeys: ssh.HostKeys,
   knownHosts: string,
   connectTimeout: Duration,
-  keepalive: Option[Duration]
+  // How often the host is asked for an answer while it is waited for, and how many of these intervals
+  // together it may be silent for before the connection is given up as lost.
+  keepalive: Duration,
+  keepaliveMax: int
 )
 
 impl SshPlan
@@ -122,7 +125,8 @@ planFor(target: SshTarget, config: ssh.SshConfig) -> Result[SshPlan, TransportEr
     hostKeys = hostKeys,
     knownHosts = target.knownHosts.map(k -> expandHome(k)).orElse(h.knownHosts).getOrElse(ssh.defaultKnownHosts()),
     connectTimeout = target.connectTimeout.orElse(h.connectTimeout).getOrElse(10.seconds),
-    keepalive = h.keepalive.orElse(Some(30.seconds)),
+    keepalive = h.keepalive.getOrElse(30.seconds),
+    keepaliveMax = h.keepaliveMax.getOrElse(3),
   ))
 
 // The account a connection to `target` logs in as under the SSH configuration `config`: the
@@ -142,11 +146,13 @@ private optionsOf(plan: SshPlan, timeout: Option[Duration]) -> ssh.Options =
     timeout = timeout,
     hostKeys = plan.hostKeys,
     knownHosts = Some(plan.knownHosts),
-    keepalive = plan.keepalive,
+    keepalive = Some(plan.keepalive),
+    keepaliveMax = plan.keepaliveMax,
   )
 
 // `e`, from reaching or using the host `where`, as a transport error of the kind it is. Before the
-// login, anything but a host key or a login refused means the host could not be reached.
+// login, anything but a host key or a login refused means the host could not be reached: one that went
+// silent in the handshake or the login too, so that a connection being made again is tried again.
 sshFailure(e: ssh.SshError, where: string, connecting: bool) -> TransportError
   val text = s"ssh $where: ${e.message}"
   e match

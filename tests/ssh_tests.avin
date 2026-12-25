@@ -3,7 +3,7 @@ module tests
 import avin.net.TcpListener
 import avin.process
 import avin.threads.spawn
-import avin.time.{millis, seconds}
+import avin.time.{millis, monotonic, seconds}
 
 import dev.avinlang.fettle.transport.{
   Broken, HostKeyRefused, LoginRefused, SshTarget, Unreachable, connectSsh, expandHome,
@@ -20,7 +20,7 @@ noConfig() -> ssh.SshConfig = sshConfig("")
 
 @test("a plan takes what the target says over the SSH configuration, and the configuration over the defaults")
 plans()
-  val config = sshConfig("Host web\n  HostName 10.0.0.11\n  Port 2222\n  User deploy\n  IdentityFile /keys/web\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /kh\n  ConnectTimeout 3\n  ServerAliveInterval 7\n")
+  val config = sshConfig("Host web\n  HostName 10.0.0.11\n  Port 2222\n  User deploy\n  IdentityFile /keys/web\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /kh\n  ConnectTimeout 3\n  ServerAliveInterval 7\n  ServerAliveCountMax 5\n")
   val p = planFor(SshTarget("web"), config).ok.get
   assertEq(p.hostName, "10.0.0.11")
   assertEq(p.port, 2222)
@@ -29,7 +29,7 @@ plans()
   assertEq(p.hostKeys, ssh.AcceptNew)
   assertEq(p.knownHosts, "/kh")
   assertEq(p.connectTimeout, 3.seconds)
-  assertEq(p.keepalive, Some(7.seconds))
+  assertEq((p.keepalive, p.keepaliveMax), (7.seconds, 5))
   assertEq(p.useAgent, true)
   assertEq(p.where, "deploy@10.0.0.11:2222")
   val q = planFor(
@@ -81,7 +81,7 @@ planDefaults()
   assertEq(p.keys.map(k -> k.split('/').last), ["id_ed25519", "id_ecdsa", "id_rsa"])
   assertEq(p.named, [])
   assertEq(p.connectTimeout, 10.seconds)
-  assertEq(p.keepalive, Some(30.seconds))
+  assertEq((p.keepalive, p.keepaliveMax), (30.seconds, 3))
   assertEq(p.proxyJump, None)
 
 @test("IdentitiesOnly turns the agent off; ProxyJump is kept for the connection")
@@ -232,3 +232,56 @@ connectNotSsh()
     Ok(_) -> assertEq("connected", "handshake failed")
   server.join()
   _ = l.close()
+
+// The packet of `payload`, as the handshake sends one before anything is encrypted.
+private plainPacket(payload: Vector[int]) -> Array[byte]
+  val pad = 4 + (8 - (payload.length + 9) rem 8) rem 8
+  val size = payload.length + 1 + pad
+  ([size / 16777216, size / 65536 rem 256, size / 256 rem 256, size rem 256, pad].toVector
+    ++ payload
+    ++ Vector.fill(pad, 0)).map(n -> byte(n)).toArray()
+
+@test("a server with no algorithm in common fails the handshake at once, in its own words")
+connectNothingInCommon()
+  val l = TcpListener.bind("127.0.0.1", 0).ok.get
+  val port = l.port()
+  val name = "none-such@example.com".utf8.map(b -> int(b)).toVector
+  val list = [0, 0, 0, name.length].toVector ++ name
+  // `KEXINIT`: its type, a cookie, ten lists of names, a flag and four bytes kept for later.
+  val hello = plainPacket([20].toVector
+    ++ Vector.fill(16, 7)
+    ++ (0..<10).toVector.flatMap(_ -> list)
+    ++ Vector.fill(5, 0))
+  val sent = hello.toVector
+  val server = spawn(() ->
+    l.accept() match
+      Ok(c) ->
+        _ = c.writeText("SSH-2.0-None\r\n")
+        _ = c.write(sent.toArray())
+        // Until the client goes: what it says is not answered.
+        while c.read(65536).exists(b -> b.nonEmpty) do ()
+        _ = c.close()
+      Err(_) -> ())
+  val began = monotonic()
+  val got = connectSsh(
+    SshTarget("127.0.0.1", port = Some(port), user = Some("nobody")),
+    sshConfig("Host *\n  ConnectTimeout 20\n  ServerAliveInterval 5\n"),
+  )
+  assertEq(got.err.map(e -> e.failure), Some(Unreachable))
+  val why = got.err.map(e -> e.reason).getOrElse("")
+  assert(why.contains("the SSH handshake failed") and not why.contains("keepalive"), why)
+  assert(monotonic() - began < 4.seconds)
+  server.join()
+  _ = l.close()
+
+@test("a server silent in the handshake is unreachable, once its keepalive intervals are over")
+connectSilent()
+  val l = TcpListener.bind("127.0.0.1", 0).ok.get
+  val got = connectSsh(
+    SshTarget("127.0.0.1", port = Some(l.port()), user = Some("nobody")),
+    sshConfig("Host *\n  ConnectTimeout 30\n  ServerAliveInterval 1\n  ServerAliveCountMax 2\n"),
+  )
+  _ = l.close()
+  assertEq(got.err.map(e -> e.failure), Some(Unreachable))
+  val why = got.err.map(e -> e.reason).getOrElse("")
+  assert(why.contains("nothing came from the host in 2 keepalive intervals"), why)
