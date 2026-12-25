@@ -75,7 +75,7 @@ private val distros: Vector[string] = [
 ]
 
 private val cpuNames: Vector[string] = ["Amd64", "Arm64"]
-private val inits: Vector[string] = ["Systemd", "OpenRc", "Launchd", "NoInit"]
+private val inits: Vector[string] = ["Systemd", "OpenRc", "Launchd", "BsdRc", "NoInit"]
 
 // `f` when each of its names is a variant of its type and a version that must be a whole number is
 // one, otherwise what is wrong.
@@ -317,8 +317,9 @@ private roundSize(bytes: long) -> string
 
 // The facts script: POSIX `sh` with `uname`, `id`, `getconf` and `/etc/os-release`, read-only, printing
 // one `key=value` line a fact. `init` is what is running as the init system: systemd when
-// `/run/systemd/system` exists, OpenRC when `/run/openrc` does, launchd on Darwin. (`$$` is how the
-// literal writes the shell's `$` before a name.)
+// `/run/systemd/system` exists, OpenRC when `/run/openrc` does, launchd on Darwin, and FreeBSD's rc
+// where its scripts are: rc is no process that could be found running (decision 458). (`$$` is how
+// the literal writes the shell's `$` before a name.)
 //
 // The network is read from `/sys/class/net`, `ip` (iproute2's or busybox's) and `/proc/net`; where
 // there is no `ip`, the IPv4 addresses come from the kernel's table of local ones, and its routes
@@ -326,7 +327,8 @@ private roundSize(bytes: long) -> string
 // A mount is asked for its size only when it is the root or is on a disk of the host: one of a
 // server that does not answer would hold the script for ever. Those that container managers make
 // for themselves are passed over, and so are single files mounted over others. macOS and FreeBSD
-// have `ifconfig`, `route` and `mount` instead. `packages=` lists the names of the installed
+// have `ifconfig`, `route` and `mount` instead; there a ZFS dataset, whose name may hold blanks, is
+// known by its type, as its device is no path. `packages=` lists the names of the installed
 // packages on one line, from the first of dpkg, rpm, apk, pacman and FreeBSD's pkg the host has.
 // `usr=ro` says that the file system holding `/usr` is mounted read-only, as a system updated as a
 // whole has it.
@@ -355,6 +357,7 @@ val factsScript: string = raw"""
   if [ -d /run/systemd/system ]; then fettle_i=systemd
   elif [ -d /run/openrc ]; then fettle_i=openrc
   elif [ "$$fettle_s" = Darwin ]; then fettle_i=launchd
+  elif [ "$$fettle_s" = FreeBSD ] && [ -r /etc/rc.subr ]; then fettle_i=bsdrc
   else fettle_i=none
   fi
   printf 'init=%s\n' "$$fettle_i"
@@ -444,17 +447,26 @@ val factsScript: string = raw"""
     route -n get -inet6 default 2>/dev/null | sed -n 's/^ *interface: */net.default6=/p'
     mount 2>/dev/null | while IFS= read -r fettle_l; do
       case "$$fettle_l" in
-        /dev/*' on /'*'('*', local'*) ;;
+        *' on /var/db/containers/'*) continue ;;
+        *' on / ('*|/dev/*' on /'*'('*', local'*|*' on /'*' (zfs, local'*) ;;
         *) continue ;;
       esac
-      fettle_y=$${fettle_l#* on }
+      fettle_y=/$${fettle_l#* on /}
       fettle_y=$${fettle_y% (*}
       fettle_t=$${fettle_l##* (}
-      printf 'disk.mount=%s %s %s\n' "$${fettle_t%%,*}" "$${fettle_l%% on *}" "$$fettle_y"
+      fettle_t=$${fettle_t%%,*}
+      printf 'disk.mount=%s %s %s\n' "$${fettle_t%)}" "$${fettle_l%% on /*}" "$$fettle_y"
       df -Pk "$$fettle_y" 2>/dev/null | sed -n '2s/^/disk.df=/p'
     done
-    printf 'virt.product=%s\n' "$(sysctl -n hw.model 2>/dev/null)"
-    printf 'virt.guest=%s\n' "$(sysctl -n kern.hv_vmm_present 2>/dev/null)"
+    if [ "$$fettle_s" = FreeBSD ]; then
+      fettle_v=$(sysctl -n vm.swap_total 2>/dev/null)
+      if [ -n "$$fettle_v" ]; then printf 'swap=%s\n' "$$fettle_v"; fi
+      printf 'virt.bsd=%s\n' "$(sysctl -n kern.vm_guest 2>/dev/null)"
+      if [ "$(sysctl -n security.jail.jailed 2>/dev/null)" = 1 ]; then printf 'virt.mark=jail\n'; fi
+    else
+      printf 'virt.product=%s\n' "$(sysctl -n hw.model 2>/dev/null)"
+      printf 'virt.guest=%s\n' "$(sysctl -n kern.hv_vmm_present 2>/dev/null)"
+    fi
   fi
   if command -v sw_vers >/dev/null 2>&1; then printf 'macos=%s\n' "$(sw_vers -productVersion)"; fi
   if command -v dpkg-query >/dev/null 2>&1; then
@@ -556,6 +568,7 @@ private initOf(name: string) -> Result[string, string] = name match
   "systemd" -> Ok("Systemd")
   "openrc" -> Ok("OpenRc")
   "launchd" -> Ok("Launchd")
+  "bsdrc" -> Ok("BsdRc")
   "none" -> Ok("NoInit")
   other -> Err(s"the fact `init` is garbled: `$other`")
 
