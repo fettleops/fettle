@@ -26,12 +26,34 @@ if [ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ] && command -v git >/dev/null
     if g rev-parse -q --verify refs/stash >/dev/null 2>&1; then echo stash=yes; else echo stash=no; fi
   else echo checkout=no; fi
 fi
+fettle_as() {
+  fettle_no= fettle_c=0 fettle_r=
+  if [ "$(uname -s)" = Linux ]; then
+    { fettle_r=$(su -s /bin/sh "$1" -c "echo + >&9 || exit 126; exec 9>&-; $2" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1
+  elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then
+    fettle_h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
+    if [ -z "$fettle_h" ]; then case $1 in *[!A-Za-z0-9_.-]*) fettle_h=/ ;; *) eval "fettle_h=~$1" ;; esac; fi
+    if chmod 0711 "$fettle_d" && true >"$fettle_d/s" && chown "$1" "$fettle_d/s"; then
+      fettle_s=$2 fettle_u=$1 fettle_h=$fettle_h fettle_m=$fettle_d/s su -fm "$1" -c 'exec /bin/sh -c '\''echo + >"$fettle_m" || exit 126; HOME=$fettle_h; USER=$fettle_u; LOGNAME=$fettle_u; SHELL=/bin/sh; export HOME USER LOGNAME SHELL; fettle_t=$fettle_s; fettle_f=$fettle_m; unset fettle_s fettle_h fettle_u fettle_m; /bin/sh -c "$fettle_t"; fettle_c=$?; echo "$fettle_c" >>"$fettle_f"; exit "$fettle_c"'\''' || fettle_c=$?
+      fettle_r=$(cat "$fettle_d/s")
+      if [ "$fettle_r" = + ] && [ "$fettle_c" = 0 ]; then fettle_c=137; fi
+    fi
+    rm -rf "$fettle_d"
+  fi
+  if [ -n "$fettle_r" ]; then return "$fettle_c"; fi
+  if id -u "$1" >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
+  else fettle_no="there is no user \`$1\` on the host"; fi
+  printf 'fettle: not run: %s\n' "$fettle_no" >&2
+  return 126
+}
 if command -v git >/dev/null 2>&1; then
   o=app
   if [ -n "$o" ] && [ "$(id -un 2>/dev/null)" != "$o" ]; then
-    if [ "$(id -u)" = 0 ] && id -u "$o" >/dev/null 2>&1; then r=$(su -s /bin/sh "$o" -c 'cd / && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='\''ssh -o BatchMode=yes'\'' git ls-remote git@example.com:team/app.git refs/tags/v1.4 '\''refs/tags/v1.4^{}'\''' 2>&1); c=$?; else r=; c=-; fi
+    if [ "$(id -u)" = 0 ] && id -u "$o" >/dev/null 2>&1; then r=$(fettle_as "$o" 'cd / && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='\''ssh -o BatchMode=yes'\'' git ls-remote git@example.com:team/app.git refs/tags/v1.4 '\''refs/tags/v1.4^{}'\''' 2>&1); c=$?; else r=; c=-; fi
   else r=$( (cd / && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote git@example.com:team/app.git refs/tags/v1.4 'refs/tags/v1.4^{}') 2>&1); c=$?; fi
-  if [ "$c" = 0 ]; then
+  n=; if [ "$c" = 126 ]; then n=$(printf '%s\n' "$r" | sed -n 's/^fettle: not run: //p' | head -n 1); fi
+  if [ -n "$n" ]; then printf 'refused=%s\n' "$n"
+  elif [ "$c" = 0 ]; then
     printf 'remote=%s\n' "$(printf '%s\n' "$r" | awk -v a=refs/tags/v1.4 -v b='refs/tags/v1.4^{}' '$2 == a { t = $1 } b != "" && $2 == b { p = $1 } END { print (p != "" ? p : t) }')"
   elif [ "$c" != - ]; then
     printf 'unread=%s\n' "$(printf '%s\n' "$r" | grep -v '^[[:space:]]*$' | head -n 1)"
@@ -73,9 +95,11 @@ fi
 if command -v git >/dev/null 2>&1 && [ ! -e "$d/.git" ] && [ ! -L "$d/.git" ]; then
   o=''
   if [ -n "$o" ] && [ "$(id -un 2>/dev/null)" != "$o" ]; then
-    if [ "$(id -u)" = 0 ] && id -u "$o" >/dev/null 2>&1; then r=$(su -s /bin/sh "$o" -c 'cd / && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='\''ssh -o BatchMode=yes'\'' git ls-remote https://e.com/a.git refs/heads/release/1.4' 2>&1); c=$?; else r=; c=-; fi
+    if [ "$(id -u)" = 0 ] && id -u "$o" >/dev/null 2>&1; then r=$(fettle_as "$o" 'cd / && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='\''ssh -o BatchMode=yes'\'' git ls-remote https://e.com/a.git refs/heads/release/1.4' 2>&1); c=$?; else r=; c=-; fi
   else r=$( (cd / && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote https://e.com/a.git refs/heads/release/1.4) 2>&1); c=$?; fi
-  if [ "$c" = 0 ]; then
+  n=; if [ "$c" = 126 ]; then n=$(printf '%s\n' "$r" | sed -n 's/^fettle: not run: //p' | head -n 1); fi
+  if [ -n "$n" ]; then printf 'refused=%s\n' "$n"
+  elif [ "$c" = 0 ]; then
     printf 'remote=%s\n' "$(printf '%s\n' "$r" | awk -v a=refs/heads/release/1.4 -v b='' '$2 == a { t = $1 } b != "" && $2 == b { p = $1 } END { print (p != "" ? p : t) }')"
   elif [ "$c" != - ]; then
     printf 'unread=%s\n' "$(printf '%s\n' "$r" | grep -v '^[[:space:]]*$' | head -n 1)"

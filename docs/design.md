@@ -1454,7 +1454,8 @@ user.
     when they say no, so a command its own guards just ran is not run again by a trigger. `run` is
     required (`E0245`, the code for any required field). Review with the user.
 47. **`as` runs a command, and its guards, through `su -s /bin/sh <user> -c <line>`**, which needs a
-    root login (anything else cannot be planned until `become` exists). Review with the user.
+    root login (anything else cannot be planned until `become` exists). How the user is become, on
+    Linux and elsewhere, is decision 454. Review with the user.
 48. **`download`** is titled by its path, with `url` (`https`, `http`, `ftp` or `file`, one line) and
     `sha256` (64 hex digits, any case) required, and `owner`, `group`, `mode` as a file's (mode
     0644 when not declared and nothing is replaced). The probe is the file's plus which of `curl`
@@ -6541,6 +6542,36 @@ stays out too, its `rescue` having run.
     the clock is set by a second or more, or by less across a second's edge, is still taken for ended.
     macOS keeps the time at which the process started, which a set clock does not move.
 
+454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
+    the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
+    declared kinds, `gitCheckout`, `venv` and `nodeModules` with an owner, and the skeleton of an
+    interrupted account. (a) **Linux** keeps `su -s /bin/sh <user> -c <line>`. The `su` of FreeBSD and
+    macOS takes no shell (`-s` is another option there, so `/bin/sh` was read as the user's name). There it is `su -fm <user>`,
+    which runs the shell of the account that calls it. That may be `csh`, so the line is handed to
+    `/bin/sh` in a variable, by words both shells read alike, and `HOME`, `USER`, `LOGNAME` and `SHELL` are
+    set from the user's account. A user whose own shell is `nologin` or `csh` works on both. (b) **Not
+    become is not a status.** `su` ends with 1 when it refuses, as a command may, so `okStatus = [0, 1]`
+    called a command that never ran `changed`. The shell that has become the user now says so
+    before it runs the line; without that word nothing ran, whatever the status. The step then prints
+    `fettle: not run: <why>` and ends with 126, and the engine fails it whatever `okStatus` lists, all 256
+    statuses included. Where a step with a secret is lost with its
+    connection and is found to have ended with 126, its output was not kept to tell, and it fails.
+    A command's missing user, missing directory and closed directory are said in the
+    same way, as they had the same fault. (c) **In a plan** a guard or a declared kind's probe that could
+    not run as its user is no answer: it waits for a `user` of that name, a package, a command or an
+    archive still to apply before it, and otherwise cannot be planned. Before, `onlyIf` read it as "not
+    wanted" and the resource was silently left alone. A branch or tag not read, and an environment not
+    read, for this reason say so too; the environment is not rebuilt. (d) **A user is a name**, never a
+    number, as before. An environment whose owner has no account is refused by BSD's bare number as it is by
+    `UNKNOWN`. (e) FreeBSD's `su` ends with 0 when the shell below it is killed; that is a failure, 137.
+    There the word is a file in a directory made under `/tmp` for the run of the line, since `csh`
+    closes the descriptors it is given; on Linux it is a pipe, and nothing is written to the disk.
+
+455. **What is the system's own is given to `0:0`, by number** (2026-12-24). Review with the user. A new
+    `/etc/ssh/ssh_known_hosts` was given to `root:root`, and FreeBSD and macOS have no group `root`: theirs
+    of that number is `wheel`. An existing file keeps the owner and group it has. No other place in fettle
+    names an owner or a group the program does not.
+
 458. **FreeBSD's init system is `BsdRc`** (found 2026-12-24 on FreeBSD 15.0, where `host.init` was
     `NoInit` and `service` said the host runs no init system; extends 31). Review with the user. The
     name has the shape of `OpenRc`, which is another rc, and says whose it is. (a) **It is there where
@@ -6615,4 +6646,3 @@ stays out too, its `rescue` having run.
     (g) A module another one needs cannot be unloaded, which `kldstat`'s references tell the plan; one
     in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
     above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
-
