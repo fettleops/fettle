@@ -529,13 +529,16 @@ private asleep(seconds: string) -> int =
 leftoverPastItsTime()
   val dir = pollHost("leftover-late")
   val f = sq(s"$dir/step")
-  // The step says itself when it has started all it starts: its time may be up before anyone looks.
+  // The step says itself when it has started all it starts, and its time begins then.
   val begin = (left: long, seconds: string) ->
     val up = sq(s"$dir/up$seconds")
     leftAtWork(
-      stepScript(
-        Running(f, "a", left = Some(left)),
-        s"sleep $seconds &\nsh -c ': >\"$$1\"; sleep $seconds; :' sh $up\nwait",
+      timedFrom(
+        s"[ -e $up ]",
+        stepScript(
+          Running(f, "a", left = Some(left)),
+          s"sleep $seconds &\nsh -c ': >\"$$1\"; sleep $seconds; :' sh $up\nwait",
+        ),
       ),
       f,
       s"[ -e $up ]",

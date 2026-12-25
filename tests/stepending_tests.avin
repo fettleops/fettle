@@ -48,8 +48,9 @@ stepAsBefore()
 endedByTheHost()
   val dir = scratchDir("step-over")
   val f = sq(s"$dir/step")
-  val body = s"sleep 4411 &\nsh -c 'trap \"\" TERM; sleep 4411; sleep 4411; :' &\nsleep 4411\ntouch ${sq(dir)}/mark"
-  val r = local(stepScript(Running(f, "a", left = Some(1)), body))
+  val up = sq(s"$dir/up")
+  val body = s"sleep 4411 &\nsh -c 'trap \"\" TERM; : >\"$$1\"; sleep 4411; sleep 4411; :' sh $up &\nsleep 4411\ntouch ${sq(dir)}/mark"
+  val r = local(timedFrom(s"[ -e $up ]", stepScript(Running(f, "a", left = Some(1)), body)))
   assertEq(r.ending, ExitCode(124))
   assertEq((sleeping("4411"), textAt(s"$dir/mark")), (0, "(missing)"))
   assertEq(said(asked(f, "a")), "over")
@@ -186,9 +187,13 @@ secretNotKept()
 daemonStays()
   val dir = scratchDir("step-daemon")
   val f = sq(s"$dir/step")
-  val r = local(stepScript(
-    Running(f, "a", left = Some(3)),
-    "sleep 4414 </dev/null >/dev/null 2>&1 &\nexit 0",
+  val up = sq(s"$dir/up")
+  val r = local(timedFrom(
+    s"[ -e $up ]",
+    stepScript(
+      Running(f, "a", left = Some(3)),
+      s"sleep 4414 </dev/null >/dev/null 2>&1 &\n: >$up\nexit 0",
+    ),
   ))
   assertEq(r.ending, ExitCode(0))
   assertEq(shOut(s"$runningFunction\nfettle_running $f && echo yes"), "")
