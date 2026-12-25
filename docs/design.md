@@ -6483,7 +6483,26 @@ stays out too, its `rescue` having run.
     `pkg` has not been run. (g) **Each automatic cure has its own count**: the repair of dpkg (350) and
     this refresh are each made once for a change, whatever it was tried again for before, where a lost
     connection or a wait for a lock used to use up dpkg's repair. Review with the user.
-
+434. **A pattern is rewritten to what every host's `awk` reads alike** (supersedes 131 where it left
+    the reading to the host; 159 and 239 follow it). The program's text is no longer sent. The
+    `awk`s were run on Debian 12, Rocky 9, Alpine 3, Ubuntu 26.04, Leap 16, Arch and the Mac: the
+    mawk of Debian 12 (and Ubuntu 22.04) takes `a{3}` as characters, so the old line was not found
+    and the new one was put beside it; `server {` matched nothing on Alpine; `^a$` nothing on the
+    Mac; `\s` and `\w` were classes to gawk and BusyBox only; `[\.]` held a backslash to BusyBox.
+    So fettle reads the pattern itself and writes an interval out (as nested halves: mawk refuses
+    some fifty groups in one another), a brace that is a character as `[{]`, an empty alternative as
+    `(…)?`, `\s \w \d` and their opposites as classes, a bracket expression with its special
+    characters where each is itself, and leaves out a `^` at the start and a `$` at the end. **A
+    backslash in brackets escapes**, as POSIX has it for `awk`, so `[\]` is not closed. Refused
+    (`E0256` where written out, at plan where computed): back-references, `\<`, `\b`, `a+?`, a
+    repetition with nothing before it, more than 255 times, `[[.a.]]`, an unknown class, an anchor
+    in the middle, a character of several bytes in `[^…]`. Refusing intervals was the other choice:
+    they are common, and the rewriting is exact. Review with the user.
+435. **Each system's real output is a fixture** (`tests/fixtures/hosts`), recorded by
+    `tests/integration/host-tools-probe.sh`, and the parsers are tested by running fettle's own
+    scripts with stubs that print it. A stub answers only the words that were recorded, so a script
+    that comes to run another command fails its test. A new system is its file and a row in each
+    table. Review with the user.
 453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
     Review with the user. (a) A step at work is known by its process number and when that process started.
     Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the
