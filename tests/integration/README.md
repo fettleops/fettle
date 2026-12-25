@@ -97,6 +97,10 @@ inside such a container, with the scripts in `package-files/`: `make-deb.sh` and
 sign them, and `serve.sh` serves them there over HTTP. They install the build tools and the packages'
 dependencies from the distribution's repositories, so they need the network.
 
+The tests of `upgrade` (`tests/upgrade_integration_tests.avin`) do the same with the scripts in
+`upgrades/`, which install older packages than the one repository they leave in the container holds.
+`make-apk.sh` and `make-rpm.sh` fetch the package builder over the network; `make-deb.sh` needs none.
+
 ## How tests use them
 
 The keypair, the known_hosts file and the generated config live in the state directory, which

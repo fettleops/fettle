@@ -1,0 +1,122 @@
+module tests
+
+// `upgrade` against an archive that has newer versions of what is installed (decision 473), on a
+// container of each system's own made from its target's image, as an upgrade takes every package of the
+// host. The packages are made there by the scripts of `tests/integration/upgrades/`, and the archive,
+// a directory of the container, is the only repository left, so what is planned is known to the line.
+// apk's and dnf's package builders come from the distribution, over the network.
+import avin.fs
+
+import dev.avinlang.fettle.transport.{BecomeTransport, Sudo, connectSsh}
+
+// What a system's package manager is asked, and what `upgrade` is to do there.
+private class Archived(
+  val script: string,
+  // The argument the script adds the last packages with, before `full`; none where they are there
+  // from the start.
+  val more: string,
+  // The lines `safe` plans.
+  val safe: Vector[string],
+  // The package `safe` then refuses to remove; none where the manager leaves such an upgrade.
+  val refused: string,
+  // The lines `full` plans.
+  val full: Vector[string],
+  // The installed packages of the test, `<name> <version>` a line, sorted, and what they are before,
+  // after `safe` and after `full`.
+  val installed: string,
+  val before: string,
+  val afterSafe: string,
+  val afterFull: string,
+)
+
+private val aptArchive = Archived(
+  "make-deb.sh",
+  "",
+  ["~ fettle-upkeep 1.0 -> 1.1"],
+  "",
+  [
+    "- fettle-before 1.0", "+ fettle-part 1.0", "~ fettle-grown 1.0 -> 2.0",
+    "~ fettle-heir 1.0 -> 2.0"
+  ],
+  "dpkg-query -W -f '${db:Status-Status} ${Package} ${Version}\\n' 'fettle-*' | awk '$1 == \"installed\" { print $2, $3 }' | sort",
+  "fettle-before 1.0, fettle-grown 1.0, fettle-heir 1.0, fettle-upkeep 1.0",
+  "fettle-before 1.0, fettle-grown 1.0, fettle-heir 1.0, fettle-upkeep 1.1",
+  "fettle-grown 2.0, fettle-heir 2.0, fettle-part 1.0, fettle-upkeep 1.1",
+)
+
+private val apkArchive = Archived(
+  "make-apk.sh",
+  "grown",
+  ["~ fettle-upkeep 1.0-r0 -> 1.1-r0"],
+  "fettle-lib",
+  [
+    "~ fettle-ahead 3.0-r0 -> 2.0-r0",
+    "+ fettle-part 1.0-r0",
+    "~ fettle-grown 1.0-r0 -> 2.0-r0",
+    "- fettle-lib 1.0-r0",
+  ],
+  "apk info -v 2>/dev/null | awk '/^fettle-/ { n = $1; sub(/-r0$/, \"\", n); v = n; sub(/.*-/, \"\", v); sub(/-[^-]*$/, \"\", n); print n, v }' | sort",
+  "fettle-ahead 3.0, fettle-grown 1.0, fettle-lib 1.0, fettle-upkeep 1.0",
+  "fettle-ahead 3.0, fettle-grown 1.0, fettle-lib 1.0, fettle-upkeep 1.1",
+  "fettle-ahead 2.0, fettle-grown 2.0, fettle-part 1.0, fettle-upkeep 1.1",
+)
+
+private val dnfArchive = Archived(
+  "make-rpm.sh",
+  "heir",
+  ["~ fettle-dropped 1.0-1 -> 1.1-1", "~ fettle-upkeep 1.0-1 -> 1.1-1"],
+  "fettle-before",
+  [
+    "~ fettle-heir 1.0-1 -> 2.0-1", "- fettle-before 1.0-1", "+ fettle-successor 1.0-1",
+    "- fettle-dropped 1.1-1"
+  ],
+  "rpm -qa --qf '%{NAME} %{VERSION}\\n' 'fettle-*' | sort",
+  "fettle-before 1.0, fettle-dropped 1.0, fettle-heir 1.0, fettle-upkeep 1.0",
+  "fettle-before 1.0, fettle-dropped 1.1, fettle-heir 1.0, fettle-upkeep 1.1",
+  "fettle-heir 2.0, fettle-successor 1.0, fettle-upkeep 1.1",
+)
+
+// `upgrade "safe"`, then `upgrade "full"`, on a container of the system `name`.
+upgradeFromArchive(name: string)
+  val s = system(name)
+  val a = if s.usesApt then aptArchive else if s.usesDnf then dnfArchive else apkArchive
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val (target, container) = restartableOf(name, kh, "up") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(container)
+  val root = BecomeTransport(connectSsh(target, emptyConfig()).ok.get, Sudo)
+  defer _ = root.close()
+  val h = FileHost(target, container, root, dir, kh)
+  val installed = () -> h.sh(a.installed).trim.lines.mkString(", ")
+  // The archive as the script leaves it, given `argument`.
+  val archive = (argument: string) ->
+    val made = h.sh(s"sh /root/make.sh $argument >/root/make.log 2>&1 && echo made || tail -n 15 /root/make.log")
+    assert(made == "made\n", s"$name: the archive was not made: $made")
+  // `upgrade "<mode>"` plans `lines` of the test's packages and no other, and then nothing.
+  val takes = (mode: string, lines: Vector[string]) ->
+    h.body([s"upgrade \"$mode\""])
+    val planned = h.planned()
+    val found = planned.lines.map(l -> l.trim).filter(l ->
+      ["~ fettle-", "+ fettle-", "- fettle-"].exists(p -> l.startsWith(p)))
+    assert(found.sorted == lines.sorted, s"$name: `$mode` planned:\n$planned")
+    assertEq((mode, h.plan()), (mode, 2))
+    assertEq((mode, h.apply()), (mode, 0))
+    assertEq((mode, h.plan()), (mode, 0))
+
+  val text = fs.readText(s"tests/integration/upgrades/${a.script}").ok.get
+  _ = outOf(root, "cat >/root/make.sh", text.utf8)
+  archive("")
+  assertEq(installed(), a.before)
+  takes("safe", a.safe)
+  assertEq(installed(), a.afterSafe)
+  if a.more.nonEmpty then archive(a.more)
+  if a.refused.nonEmpty
+    h.refuses(
+      ["upgrade \"safe\""],
+      s"the upgrade would remove `${a.refused}`, which `safe` does not: `upgrade \"full\"` does",
+    )
+    assertEq((h.plan(), installed()), (1, a.afterSafe))
+  takes("full", a.full)
+  assertEq(installed(), a.afterFull)

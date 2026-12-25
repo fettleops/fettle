@@ -50,11 +50,16 @@ pacmanIndexAge(root: string) -> string =
 
 // The lines that print `index-age=` for apk's index on a host whose files are under `root`: the age
 // of its newest cached `APKINDEX`, which apk writes anew at each refresh that succeeds and at no other
-// time. One of a repository no longer in use stays old, so the oldest does not tell.
+// time. One of a repository no longer in use stays old, so the oldest does not tell. apk keeps no copy
+// of the index of a repository on the host's own disk, as it reads that itself each time, so where the
+// host has no other repository its index is never old (decision 473).
 apkIndexAge(root: string) -> string =
   s"f=$$(ls -t $root/var/cache/apk/APKINDEX.*.tar.gz $root/etc/apk/cache/APKINDEX.*.tar.gz 2>/dev/null | head -n 1)\n"
     + "[ -n \"$f\" ] || f=/nonexistent\n"
     + indexAgeLine("$f")
+    + s"if [ $$f = /nonexistent ] && [ -e $root/etc/apk/repositories ]; then\n"
+    + s"  cat $root/etc/apk/repositories $root/etc/apk/repositories.d/*.list 2>/dev/null | grep -v -e '^[[:space:]]*#' -e 'file:' | grep -q '://' || echo index-age=0\n"
+    + "fi\n"
 
 // The command that touches the stamp `f`; a host that does not let it goes without.
 private touchStamp(f: string) -> string =

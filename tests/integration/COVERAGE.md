@@ -5,14 +5,14 @@ Written from the tests by `tests/coverage_tests.avin`, which fails where this fi
 on the system, `n/a` that the system has no such thing, **gap** that nothing tests it there. A number
 says that a test exists, not that it passes: `tests/integration/run.zsh` says that.
 
-Gaps: 151.
+Gaps: 145.
 
 ## Kinds
 
 | Kind | debian12 | ubuntu2404 | ubuntu2604 | alpine3 | fedora44 | rocky9 | leap16 | arch | debian13 | ubuntu2204 | fedora43 | rocky10 | rocky8 | alma10 | alma9 | alma8 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| package | 7 | 6 | 6 | 5 | 8 | 8 | 6 | 5 | 6 | 6 | 8 | 8 | 8 | 3 | 3 | 3 |
-| upgrade | **gap** | **gap** | **gap** | **gap** | 2 | 2 | 1 | 2 | **gap** | **gap** | 2 | 2 | 2 | 1 | 1 | 1 |
+| package | 9 | 6 | 6 | 5 | 9 | 10 | 7 | 5 | 6 | 6 | 8 | 8 | 8 | 3 | 3 | 3 |
+| upgrade | 1 | 1 | 1 | 1 | 3 | 3 | 1 | 2 | 1 | 1 | 3 | 3 | 3 | 1 | 1 | 1 |
 | reboot | 1 | **gap** | **gap** | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
 | service | 3 | 2 | 2 | 1 | 3 | 3 | 1 | 1 | 2 | 2 | 3 | 3 | 3 | 2 | 2 | 2 |
 | user | 3 | 3 | 3 | 4 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 2 | 2 | 2 |
@@ -29,7 +29,7 @@ Gaps: 151.
 | iniSetting | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | command | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | download | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
-| archive | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | **gap** |
+| archive | 5 | 3 | 4 | 5 | 3 | 4 | 2 | 2 | 3 | 3 | 3 | 3 | 3 | **gap** | **gap** | **gap** |
 | aptRepository | 1 | **gap** | **gap** | n/a | n/a | n/a | n/a | n/a | **gap** | **gap** | n/a | n/a | n/a | n/a | n/a | n/a |
 | rpmRepository | n/a | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a | n/a | 1 | 1 | 1 | 1 | 1 | 1 |
 | cron | 2 | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |

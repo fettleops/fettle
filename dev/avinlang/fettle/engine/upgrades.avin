@@ -37,17 +37,28 @@ private val aptSimulated: string = "$1 == \"Inst\" { if ($3 ~ /^\\[/) { o = $3; 
 
 // The awk program that reads rpm's installed packages (`have <name>.<arch> <version>`), then `dnf
 // check-update`: `<name>.<arch> <version> <repository>` for each upgrade (one row may wrap onto the
-// next line; dnf5 puts the heading `Upgrades` above them), then, under `Obsoleting Packages`, each
-// package that replaces others followed by the indented packages it replaces. A replacement of a
-// package by its own newer version is already one of the upgrades.
+// next line; dnf5 puts the heading `Upgrades` above them), then the line `replaced` and `dnf list
+// --obsoletes`: under a heading, each package that replaces others followed by the indented packages it
+// replaces. What `check-update` itself prints under such a heading is passed over, as dnf5 5.2 leaves
+// out what no upgrade replaces. A package replaced by its own newer version is one of the upgrades.
+//
+// With `full` set, a package that another replaces is removed, whether or not it has a newer version
+// too. Without it, only what one of the upgrades replaces is, as rpm removes what a package it installs
+// obsoletes whatever dnf's `obsoletes` is set to.
 private val dnfChecked: string = "$1 == \"have\" { have[$2] = $3; next } "
-  + "/^Obsoleting/ { obs = 1; k = 0; next } "
-  + "NF == 0 || (k == 0 && NF == 1 && $1 !~ /\\./) { next } "
+  + "$0 == \"replaced\" { part = 1; skip = 1; k = 0; next } "
+  + "/^Obsoleting/ { skip = !part; k = 0; next } "
+  + "skip || NF == 0 || (k == 0 && NF == 1 && $1 !~ /\\./) { next } "
   + "{ if (k == 0) lead = substr($0, 1, 1); for (i = 1; i <= NF; i++) w[k++] = $i; if (k < 3) next; k = 0; "
   + "n = w[0]; sub(/\\.[^.]*$/, \"\", n); "
-  + "if (!obs) { up[n] = 1; print \"upgrade:\" n \"=\" ((w[0] in have) ? have[w[0]] \" \" : \"\") w[1] } "
-  + "else if (lead != \" \" && lead != \"\\t\") { cur = n; if (!(n in up)) print \"install:\" n \"=\" w[1] } "
-  + "else if (n != cur) print \"remove:\" n \"=\" w[1] }"
+  + "if (!part) { up[w[0]] = 1; id[++ups] = w[0]; name[ups] = n; new[ups] = w[1] } "
+  + "else if (lead != \" \" && lead != \"\\t\") { cur = w[0]; by = n; ver = w[1] } "
+  + "else if (n != by && (full || (cur in up))) { "
+  + "if (!(cur in up) && !(cur in added)) { added[cur] = 1; more[++rows] = \"install:\" by \"=\" ver } "
+  + "if (!(w[0] in gone)) { gone[w[0]] = 1; more[++rows] = \"remove:\" n \"=\" w[1] } } } "
+  + "END { for (i = 1; i <= ups; i++) if (!(id[i] in gone)) "
+  + "print \"upgrade:\" name[i] \"=\" ((id[i] in have) ? have[id[i]] \" \" : \"\") new[i]; "
+  + "for (i = 1; i <= rows; i++) print more[i] }"
 
 // The awk program that reads `apk upgrade --simulate`: `(i/n) Upgrading <name> (<installed> ->
 // <new>)`, `Downgrading` and `Replacing` alike, `Installing <name> (<version>)`, `Purging …`.
@@ -107,15 +118,17 @@ private dnfObsoletes(mode: UpgradeMode) -> string =
   if mode == Full then "--setopt=obsoletes=True" else "--setopt=obsoletes=False"
 
 // The probe of an upgrade in `mode` on a dnf host. `dnf check-update` exits 100 when there are
-// upgrades and 0 when there are none.
+// upgrades and 0 when there are none; dnf5 5.2 exits 0 and prints nothing where installed packages are
+// only replaced, so `dnf list --obsoletes`, which every dnf answers alike, tells those (decision 472).
 dnfUpgradeProbe(mode: UpgradeMode) -> string =
   "export LC_ALL=C\n"
     + "command -v dnf >/dev/null 2>&1 || { echo 'dnf is not on this host' >&2; exit 1; }\n"
     + s"s=$$(dnf -q check-update ${dnfObsoletes(mode)})\n"
     + "c=$?\n"
     + "[ $c -eq 0 ] || [ $c -eq 100 ] || exit 1\n"
-    + "{ rpm -qa --qf 'have %{NAME}.%{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n'; printf '%s\\n' \"$s\"; }"
-    + " | awk '" + dnfChecked + "'\n"
+    + "r=$(dnf -q list --obsoletes --setopt=obsoletes=True) || exit 1\n"
+    + "{ rpm -qa --qf 'have %{NAME}.%{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n'; printf '%s\\nreplaced\\n%s\\n' \"$s\" \"$r\"; }"
+    + s" | awk${if mode == Full then " -v full=1" else ""} '" + dnfChecked + "'\n"
     + rebootNeedLines(Dnf, "")
     + "exit 0"
 

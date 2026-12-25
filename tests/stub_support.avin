@@ -222,7 +222,9 @@ val rpmStub: string = "#!/bin/sh\n"
 // dnf first reads the repositories of `yum.repos.d/` that are enabled, so a package one of them
 // serves (`serves/<id>/<name>`, its version) is in `repo/` from then on. `dnf -q check-update
 // --setopt=obsoletes=…` prints the upgrades as dnf does (`sim` in place of them when the host has
-// one), the obsoleting packages when obsoletes are on, and exits 100 when there are any. A name a
+// one), the obsoleting packages when obsoletes are on, and exits 100 when there are any; with the file
+// `dnf52` it leaves those out and says there is nothing where there is no more, as dnf5 5.2 does. `dnf -q
+// list --obsoletes` prints them alone (`sim-obsoletes` in place of them), and exits with 0. A name a
 // package provides installs and upgrades that package, but removes nothing, as with dnf5.
 val dnfStub: string = "#!/bin/sh\n"
   + pendingLogic
@@ -231,17 +233,25 @@ val dnfStub: string = "#!/bin/sh\n"
   + "  id=${f##*/}; id=${id%.repo}\n"
   + "  if [ -d \"$STUB/serves/$id\" ]; then cp \"$STUB/serves/$id/\"* \"$STUB/repo/\" 2>/dev/null; fi\n"
   + "done\n"
+  + "obsoleting() {\n"
+  + "  printf '%s\\n' \"$1\" | grep -q '^[ng]' || return 0\n"
+  + "  printf '\\nObsoleting Packages\\n'\n"
+  + "  printf '%s\\n' \"$1\" | awk '$1 == \"new\" { printf \"%-32s %-24s %s\\n\", $2 \".x86_64\", $3, \"baseos\" } $1 == \"gone\" { printf \"    %-28s %-24s %s\\n\", $2 \".x86_64\", $3, \"@System\" }'\n"
+  + "}\n"
   + "if [ \"$1\" = -q ] && [ \"$2\" = check-update ]; then\n"
   + "  if [ -f \"$STUB/sim\" ]; then cat \"$STUB/sim\"; exit 100; fi\n"
   + "  full=; [ \"$3\" = --setopt=obsoletes=True ] && full=1\n"
   + "  p=$(pending \"$full\")\n"
+  + "  [ ! -f \"$STUB/dnf52\" ] || p=$(printf '%s\\n' \"$p\" | grep '^up ')\n"
   + "  [ -n \"$p\" ] || exit 0\n"
   + "  printf '%s\\n' \"$p\" | awk '$1 == \"up\" { printf \"%-32s %-24s %s\\n\", $2 \".x86_64\", $4, \"baseos\" }'\n"
-  + "  if printf '%s\\n' \"$p\" | grep -q '^[ng]'; then\n"
-  + "    printf '\\nObsoleting Packages\\n'\n"
-  + "    printf '%s\\n' \"$p\" | awk '$1 == \"new\" { printf \"%-32s %-24s %s\\n\", $2 \".x86_64\", $3, \"baseos\" } $1 == \"gone\" { printf \"    %-28s %-24s %s\\n\", $2 \".x86_64\", $3, \"@System\" }'\n"
-  + "  fi\n"
+  + "  obsoleting \"$p\"\n"
   + "  exit 100\n"
+  + "fi\n"
+  + "if [ \"$1\" = -q ] && [ \"$2\" = list ] && [ \"$3\" = --obsoletes ]; then\n"
+  + "  if [ -f \"$STUB/sim-obsoletes\" ]; then cat \"$STUB/sim-obsoletes\"; exit 0; fi\n"
+  + "  obsoleting \"$(pending 1)\"\n"
+  + "  exit 0\n"
   + "fi\n"
   + "if [ \"$1\" = -q ] && [ \"$2\" = repoquery ] && [ \"$3\" = --whatprovides ]; then\n"
   + "  echo \"$4\" >>\"$STUB/asked\"; latest=; [ \"$5\" = --latest-limit ] && latest=1\n"
