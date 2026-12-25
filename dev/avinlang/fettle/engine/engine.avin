@@ -866,7 +866,7 @@ class Engine(
           None,
           Probed([], None),
         ))
-        (Ok(at), _, _) -> providers(node.id.kind).get.delta(node, at.map(k -> outputs(k)), ctx)
+        (Ok(at), _, _) -> needOf(providers(node.id.kind).get, node, at.map(k -> outputs(k)))
         (Err(e), _, _) -> Err(e)
       if standings(i) != Selected
         val e = Entry(node, delta, [], standings(i), guarded = guarded)
@@ -1363,7 +1363,22 @@ class Engine(
         val o = runProbes(commands)?
         probed(key) = o
         o
-    p.delta(node, outputs, ctx)
+    needOf(p, node, outputs)
+
+  // What `node` needs, from what its probe printed and, where its provider asks further, from a
+  // second probe. That one is answered from an earlier run of the same commands on the same input
+  // since the host last changed, if there is one.
+  private needOf(p: Provider, node: Node, outputs: Vector[Output]) -> Result[Delta, string]
+    val more = p.further(node, outputs, ctx)?
+    if more.isEmpty then return p.delta(node, outputs, ctx)
+    val key = keyOf(more)
+    val found = probed.get(key) match
+      Some(o) -> o
+      None ->
+        val o = runProbes(more)?
+        probed(key) = o
+        o
+    p.delta(node, outputs ++ found, ctx)
 
   // What tells the probe `commands` apart from others: their text, and a `Fed` command's input too, so
   // one command given two inputs is two probes. It is kept in memory only.
@@ -1388,7 +1403,7 @@ class Engine(
       None if commands.isEmpty -> []
       None -> probeFrom(plan, i, commands, key)?
     probed(key) = outputs
-    p.delta(node, outputs, ctx)
+    needOf(p, node, outputs)
 
   // Runs `commands`, the probe of the resource at `i`, known by `key`, and in the same script the
   // probes of the steady resources after it that have no answer yet, up to `span` resources in all

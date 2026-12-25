@@ -3698,7 +3698,8 @@ user.
     file as the `awk` programs of the lines and blocks before it leave it, the replacements before
     it then made on the control machine. A line or a block cannot follow a replacement, whose
     result the host's `awk` never sees, so one declared after a `replaceInFile` of its path is
-    `E0331` (`declare the replaceInFile after it`). A replacement of a line a `lineInFile` before
+    `E0331` (`declare the replaceInFile after it`). One declared absent runs after the replacement all
+    the same, as every removal does (135), and is planned by a second probe (484). A replacement of a line a `lineInFile` before
     it declares fights that line on every run (each run adds it back and replaces it), which the
     apply reports as `it did not converge`; as for 134's patterns with special characters, no
     engine of both dialects exists to detect it before. `E0403`
@@ -6803,3 +6804,16 @@ stays out too, its `rescue` having run.
     whose own URL is https or socks, and goes straight to the server. (g) **Left as it is**: a
     redirect to a relative address without a leading `/` fails, and a chunked answer that ends
     within a chunk passes for whole, which only the SHA-256 finds, so it is not tried again.
+484. **A line or a block declared absent beside an edit made on the control machine is planned with a
+    second probe.** Removals run last (135), so on one path an absent `lineInFile` or `blockInFile`
+    comes after the `replaceInFile`s and `iniSetting`s, whose result only the control machine knows,
+    while the lines are compared by the host's `awk`. Its first probe therefore sends the file's text as
+    a `replaceInFile`'s does (239); the control machine makes those edits of it; and a second probe
+    gives the result to the `awk` program on its standard input, which reports the lines it would
+    remove. The other ways weighed: running such a removal before the edits would except it from 135;
+    comparing on the control machine would need a second engine for the host's patterns, and a plan
+    could then differ from its apply, which 132 rules out. The cost is one more round trip for such a
+    resource, and none for any other; the file has the limits of a `replaceInFile` (16 MiB, UTF-8).
+    An edit that cannot be planned because one before it on its path cannot says which and why. The
+    kinds that edit part of a file are one closed type (`PartKind`), matched whole wherever they are
+    told apart, so the compiler names each place a new one is missing from. Review with the user.
