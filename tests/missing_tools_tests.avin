@@ -2,8 +2,12 @@ module tests
 
 import avin.fs
 
-import dev.avinlang.fettle.engine.{UserProvider, VenvProvider, timezoneProbe, userProbe}
+import dev.avinlang.fettle.engine.{
+  RecurseProvider, UserProvider, VenvProvider, stepAskFunctions, timezoneProbe, userProbe
+}
+
 import dev.avinlang.fettle.facts.{factsScript, parseFacts}
+import dev.avinlang.fettle.graph.{After, GraphBuilder, StrV}
 import dev.avinlang.fettle.transport.{Ran}
 
 // What fettle's scripts do on a host that lacks a small program (decision 479). A script runs here
@@ -51,18 +55,22 @@ private val oddNames: List[string] = [
 
 // Runs in `dir` the step that finishes the account `ana` on a host without `find`: its passwd entry
 // has this login's uid, `$dir/home` is its home, which `homeUid` owns as far as `stat` says, and
-// `$dir/skel` the skeleton. `chown` only writes what it is given to `$dir/chowned`.
-private finishedWithoutFind(dir: string, homeUid: string) -> Ran
+// `$dir/skel` the skeleton. `chown` only writes what it is given to `$dir/chowned`. The host has a `su`
+// only where `withSu`.
+private finishedWithoutFind(dir: string, homeUid: string, withSu: bool = true) -> Ran
   val uid = shOut("id -u").trim
   val gid = shOut("id -g").trim
   val home = s"$dir/home"
   _ = fs.writeText(s"$dir/passwd", s"ana:x:$uid:$gid::$home:/bin/sh\n")
   _ = fs.writeText(s"$dir/group", s"ana:x:$gid:\n")
   _ = fs.writeText(s"$dir/user-ana", s"home $home\n")
-  val lacking = hostWithout(dir, ["find"])
+  val lacking = hostWithout(dir, ["find", "su"])
   standIn(dir, "useradd", s"echo SKEL=${sq(dir)}/skel\n")
   standIn(dir, "chown", s"for a; do :; done\nprintf '%s\\n' \"$$a\" >>${sq(dir)}/chowned\n")
-  standIn(dir, "su", "exec /bin/sh -c \"$5\"\n")
+  if withSu then standIn(dir, "su", "exec /bin/sh -c \"$5\"\n")
+  // The host is a Linux one, whose `su` is told the shell.
+  standIn(dir, "uname", "echo Linux\n")
+  standIn(dir, "id", s"if [ \"$$2\" = ana ]; then echo $uid; else exec /usr/bin/id \"$$@\"; fi\n")
   // GNU's `stat`, by this machine's own.
   standIn(
     dir,
@@ -190,12 +198,83 @@ userServiceWithoutRunuser()
   assertEq((own.succeeded, own.out.contains("load=active\n")), (true, true))
   _ = fs.removeDirAll(dir)
 
-@test("another account's environment on a host without `su` stops the probe, not reads as one to make again")
-venvWithoutSu()
+@test("a host without `su` is told so in one form of words, by a probe and by a step")
+withoutSu()
   val dir = scratchDir("nosu")
   val lacking = hostWithout(dir, ["su"])
   _ = shOut(s"mkdir -p ${sq(dir)}/venv/bin && touch ${sq(dir)}/venv/pyvenv.cfg && ln -s /usr/bin/true ${sq(dir)}/venv/bin/python")
   standIn(dir, "id", "case $1 in -u) echo 0 ;; *) echo root ;; esac\n")
-  val ran = local(lacking + probeText(VenvProvider(), resourceOf("venv", s"$dir/venv")))
-  assertEq((ran.succeeded, ran.err), (false, "fettle: the host has no `su`\n"))
+  // Another account's environment is not read as one to make again.
+  val node = resourceOf("venv", s"$dir/venv")
+  val ran = local(lacking + probeText(VenvProvider(), node))
+  assertEq((ran.succeeded, ran.out.contains("\nrefused=the host has no `su`\n")), (true, true))
+  val said = planned(deltaOf(VenvProvider(), node, [printed(ran.out)]))
+  assert(said.startsWith(s"error: $dir/venv cannot be read as `"), said)
+  assert(said.endsWith("`: the host has no `su`"), said)
   _ = fs.removeDirAll(dir)
+  // The finishing of an account stops, and its record stays for the next apply.
+  val other = scratchDir("nosufinish")
+  oddSkeleton(other)
+  _ = fs.createDirAll(s"$other/home")
+  val finish = finishedWithoutFind(other, shOut("id -u").trim, withSu = false)
+  assertEq(
+    (finish.succeeded, finish.err, fs.exists(s"$other/user-ana")),
+    (false, "fettle: not run: the host has no `su`\n", true),
+  )
+  _ = fs.removeDirAll(other)
+
+@test("a virtual environment made anew is emptied of all but fettle's record on a host without `find`")
+venvAnewWithoutFind()
+  val dir = scratchDir("nofindvenv")
+  val lacking = hostWithout(dir, ["find"])
+  _ = shOut(s"mkdir -p ${sq(dir)}/venv/sub && cd ${sq(dir)}/venv && touch -- .hidden ..two -n 'a b' '*' sub/x .fettle && ln -s /nowhere gone")
+  // The interpreter says what it is given to make the environment in, and goes no further.
+  standIn(dir, "python3", s"ls -A \"$$3\" >${sq(dir)}/left\nexit 1\n")
+  val me = shOut("id -un").trim
+  val node = resourceOf("venv", s"$dir/venv")
+  val p = VenvProvider()
+  val found = printed(s"login=$me\ntype=venv\nowner=$me:staff\nabove=$me\ntool=3.11\nensure=yes\nmade=3.11.2\nstate=making\n")
+  val ran = deltaOf(p, node, [found]).flatMap(d -> p.steps(node, d, rootContext())) match
+    Ok(steps) -> local(lacking + steps(0).script)
+    Err(e) -> fail(e)
+  assertEq((ran.succeeded, ran.err, textAt(s"$dir/left")), (false, "", ".fettle\n"))
+  _ = fs.removeDirAll(dir)
+
+@test("what is left of a step is found in its cgroup and those below it on a host without `find`")
+stepsGroupsWithoutFind()
+  val dir = scratchDir("nofindstep")
+  val lacking = hostWithout(dir, ["find"])
+  _ = shOut(s"mkdir -p ${sq(dir)}/g/a/deep ${sq(dir)}/g/.b && cd ${sq(dir)}/g && echo 11 >cgroup.procs && printf '12\n0\n' >a/cgroup.procs && echo 13 >a/deep/cgroup.procs && echo 14 >.b/cgroup.procs")
+  val ran = local(lacking
+    + stepAskFunctions
+    + s"\ng=${sq(dir)}/g\nfettle_left\necho $$r\nfettle_groups \"$$g\"\n")
+  assertEq(
+    (ran.err, ran.out.replace(dir, "/T")),
+    ("", "13 12 14 11\n/T/g/a/deep\n/T/g/a\n/T/g/.b\n/T/g\n"),
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("`recurse` on a host without `find` cannot be planned, unless what is before it may bring it")
+recurseWithoutFind()
+  val dir = scratchDir("nofindrecurse")
+  val lacking = hostWithout(dir, ["find"])
+  val p = RecurseProvider()
+  // Said of a directory that is still to be made too.
+  for title in [dir, s"$dir/absent"]
+    val node = resourceOf("recurse", title, [("owner", StrV("app"))])
+    val ran = local(lacking + probeText(p, node))
+    assertEq((ran.err, ran.out), ("", "find=no\n"))
+    assertEq(
+      planned(deltaOf(p, node, [printed(ran.out)])),
+      "error: find is not installed: declare `package \"findutils\"` before this",
+    )
+  _ = fs.removeDirAll(dir)
+  val b = GraphBuilder()
+  val k = b.add(resourceOf("package", "findutils"))
+  val r = b.add(resourceOf("recurse", "/srv/app", [("owner", StrV("app"))]))
+  b.order(k, r, After, at(2))
+  val g = b.finish()
+  val ctx = contextOn("rocky93", g)
+  val n = g.nodes.find(x -> x.id.kind == "recurse").get
+  ctx.toApply += g.nodes.find(x -> x.id.kind == "package").get.id
+  assertEq(planned(deltaOf(p, n, [printed("find=no\n")], ctx)), "~ (find is not installed yet)")

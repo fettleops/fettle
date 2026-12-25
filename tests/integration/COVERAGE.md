@@ -5,13 +5,13 @@ Written from the tests by `tests/coverage_tests.avin`, which fails where this fi
 on the system, `n/a` that the system has no such thing, **gap** that nothing tests it there. A number
 says that a test exists, not that it passes: `tests/integration/run.zsh` says that.
 
-Gaps: 151.
+Gaps: 213.
 
 ## Kinds
 
 | Kind | debian12 | ubuntu2404 | ubuntu2604 | alpine3 | fedora44 | rocky9 | leap16 | arch | debian13 | ubuntu2204 | fedora43 | rocky10 | rocky8 | alma10 | alma9 | alma8 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| package | 7 | 6 | 6 | 5 | 8 | 8 | 6 | 5 | 6 | 6 | 8 | 8 | 8 | 3 | 3 | 3 |
+| package | 9 | 8 | 7 | 5 | 10 | 11 | 8 | 6 | 7 | 8 | 9 | 9 | 9 | 3 | 3 | 3 |
 | upgrade | **gap** | **gap** | **gap** | **gap** | 2 | 2 | 1 | 2 | **gap** | **gap** | 2 | 2 | 2 | 1 | 1 | 1 |
 | reboot | 1 | **gap** | **gap** | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
 | service | 3 | 2 | 2 | 1 | 3 | 3 | 1 | 1 | 2 | 2 | 3 | 3 | 3 | 2 | 2 | 2 |
@@ -27,9 +27,9 @@ Gaps: 151.
 | blockInFile | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | replaceInFile | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | iniSetting | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
-| command | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
+| command | 3 | 2 | 2 | 3 | 2 | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | download | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
-| archive | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | **gap** |
+| archive | 4 | 2 | 3 | 4 | 2 | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | **gap** |
 | aptRepository | 1 | **gap** | **gap** | n/a | n/a | n/a | n/a | n/a | **gap** | **gap** | n/a | n/a | n/a | n/a | n/a | n/a |
 | rpmRepository | n/a | n/a | n/a | n/a | 1 | 1 | n/a | n/a | n/a | n/a | 1 | 1 | 1 | 1 | 1 | 1 |
 | cron | 2 | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
@@ -65,13 +65,18 @@ Gaps: 151.
 | triggers | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | the package manager's own lock | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | the apply lock | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
-| a killed apply finished | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** | **gap** | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| a killed apply finished | 2 | 2 | 2 | 1 | 1 | 1 | 1 | **gap** | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | a killed account finished | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | try, rescue, always | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | timeout of a change | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | retries | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | secrets left nowhere | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
-| a command's user, dir, environment | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
+| a command's user, dir, environment | 2 | 1 | 1 | 2 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
+| how a step ends | 1 | **gap** | **gap** | 1 | **gap** | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
+| a replaced file's list and attributes | 1 | **gap** | **gap** | 1 | **gap** | 1 | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
+| a full disk | 2 | **gap** | **gap** | 2 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
+| an old package index | 1 | **gap** | 1 | 1 | **gap** | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
+| an `at` block | 8 | **gap** | **gap** | 8 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
 
 ## Real host only
 

@@ -97,7 +97,15 @@ val engineRows: Vector[Row] = [
   Row("timeout of a change", ["a step past its timeout"]),
   Row("retries", ["tried again until"]),
   Row("secrets left nowhere", ["is left nowhere"]),
-  Row("a command's user, dir, environment", ["a command in its dir"]),
+  Row(
+    "a command's user, dir, environment",
+    ["a command in its dir", "a command runs as a user the plan makes"],
+  ),
+  Row("how a step ends", ["how steps end"]),
+  Row("a replaced file's list and attributes", ["keeps the list and attributes"]),
+  Row("a full disk", ["do not fit on", "far bigger than the disk"]),
+  Row("an old package index", ["index age"]),
+  Row("an `at` block", ["ssh target: at: "]),
 ]
 
 private integrationTests() -> Vector[Covering] =
@@ -105,8 +113,10 @@ private integrationTests() -> Vector[Covering] =
     testsOf(fs.readText(s"tests/$n").getOrElse("")))
 
 // The tests of the source `text`. A test runs on the systems its title names; one whose title names
-// none runs on those its body connects to.
+// none runs on those its body connects to, or else on those the file makes containers from.
 private testsOf(text: string) -> Vector[Covering] =
+  val made =
+    targetSystems.filter(s -> text.contains(s"restartableOf(\"${s.name}\"")).map(s -> s.name)
   text.split("\n@test(").drop(1).flatMap(part ->
     val from = part.indexOf("\"ssh target")
     if from < 0 then []
@@ -115,7 +125,7 @@ private testsOf(text: string) -> Vector[Covering] =
       val title = rest.slice(0, rest.indexOf("\n")).replace("\\\"", "\"")
       val named = targetSystems.filter(s -> names(title, s.name)).map(s -> s.name)
       val body = targetSystems.filter(s -> rest.contains(s"\"${s.alias}")).map(s -> s.name)
-      [Covering(title, if named.nonEmpty then named else body)])
+      [Covering(title, if named.nonEmpty then named else if body.nonEmpty then body else made)])
 
 // Whether `text` has the word `name`: `archive` does not name `arch`.
 private names(text: string, name: string) -> bool =

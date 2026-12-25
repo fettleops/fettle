@@ -2,8 +2,8 @@ module dev.avinlang.fettle.engine
 
 import dev.avinlang.fettle.shell.{quote}
 
-// What makes an account whole whose making was cut off (decisions 412 and 413). `useradd` and
-// `adduser` write the account first and fill its home after, so one that is killed, or finds the
+// What makes an account whole whose making was cut off (decisions 412, 413 and 465). `useradd`,
+// `adduser` and FreeBSD's `pw` write the account first and fill its home after, so one that is killed, or finds the
 // disk full, leaves an account that looks made. The step that makes a user therefore keeps a record
 // beside fettle's other state from before it starts until the account is whole: `user-<name>`, one
 // line, `home <path>` for the home the step makes, or `home` where it makes none. The user's probe
@@ -25,12 +25,15 @@ recordProbe(record: string) -> string =
 // where there is nothing at its path, or where an earlier record already says so. The home is the
 // shell word `home` where the program names it, else the one the tools choose. The record is on the
 // disk before the account is, so a power cut does not lose it alone.
-recordLines(makes: bool, home: Option[string], busybox: bool) -> string
-  val place = home.getOrElse(if busybox then "/home/\"$n\""
-    else "$(useradd -D | awk -F= '$1 == \"HOME\" { print $2 }')/\"$n\"")
+recordLines(makes: bool, home: Option[string], tools: AccountTools) -> string
+  val place = (home, tools) match
+    (Some(h), _) -> s"h=$h\n"
+    (None, BusyboxTools) -> "h=/home/\"$n\"\n"
+    (None, ShadowTools) -> "h=$(useradd -D | awk -F= '$1 == \"HOME\" { print $2 }')/\"$n\"\n"
+    (None, PwTools) -> pwHome
   val said =
     if makes
-      s"h=$place\nif { [ -e \"$$h\" ] || [ -L \"$$h\" ]; } && [ \"$$(cat \"$$r\" 2>/dev/null)\" != \"home $$h\" ]; then h=; fi\n"
+      s"${place}if { [ -e \"$$h\" ] || [ -L \"$$h\" ]; } && [ \"$$(cat \"$$r\" 2>/dev/null)\" != \"home $$h\" ]; then h=; fi\n"
     else "h=\n"
   said + [
     "( umask 077; mkdir -p \"${r%/*}\"; echo \"home${h:+ $h}\" >\"$r.new\" )",
@@ -66,7 +69,8 @@ private val accountLines: string = [
 // the same tools, which gives it everything they give; its primary group alone is made as they make
 // it. From there on someone may have used the account, so it is only added to (`homeLines`). An account that is not in the host's own
 // `/etc/passwd` is not one the step made.
-finishLines(remake: string, busybox: bool, bare: bool, system: bool) -> string
+finishLines(remake: string, tools: AccountTools, bare: bool, system: bool) -> string
+  val busybox = tools == BusyboxTools
   val remove = if busybox then "deluser" else "userdel"
   val addGroup = if busybox then "addgroup" else "groupadd"
   s"if ${localEntry("passwd")}; then\n"
@@ -77,7 +81,7 @@ finishLines(remake: string, busybox: bool, bare: bool, system: bool) -> string
     + "elif ! awk -F: -v n=\"$n\" -v g=\"$g\" '$1 == n || $3 == g { f = 1 } END { exit !f }' /etc/group; then\n"
     + s"  $addGroup -g \"$$g\" \"$$n\"\n"
     + "fi\n"
-    + homeLines(busybox, bare, system)
+    + homeLines(tools, bare, system)
     + "fi\n"
     + "rm -f \"$r\"\n"
 
@@ -87,15 +91,21 @@ finishLines(remake: string, busybox: bool, bare: bool, system: bool) -> string
 // copy cut short does, is copied again, which loses nothing. A home of root's is the user's to have
 // only while all in it is the skeleton's. The files are copied into it by the user itself, so nothing
 // it put in its home (a link) can lead root's hand elsewhere, and from a copy given to it, as only
-// root may read the skeleton of SUSE. Then the SELinux labels, and the mailbox where the host's
+// root may read the skeleton of SUSE. On FreeBSD a file may be left root's, as `pw` gives a file away once
+// it is copied; that too is copied again. Then the SELinux labels, and the mailbox where the host's
 // `useradd` makes one.
-homeLines(busybox: bool, bare: bool, system: bool) -> string
+homeLines(tools: AccountTools, bare: bool, system: bool) -> string
+  val busybox = tools == BusyboxTools
+  val pw = tools == PwTools
+  val (uidOf, modeOf) = if pw then ("stat -f %u", "stat -f %Lp") else ("stat -c %u", "stat -c %a")
   val skeleton =
     if bare or busybox and system then "k="
+    else if pw then pwSkeleton
     else if busybox then "k=/etc/skel"
     else "k=$(useradd -D | awk -F= '$1 == \"SKEL\" || $1 == \"USRSKEL\" { print $2 }')"
   val mode =
     if busybox then ["m=2755"]
+    else if pw then pwHomeMode
     else
       [
         "defs() { cat /usr/etc/login.defs /etc/login.defs /etc/login.defs.d/*.defs 2>/dev/null | awk -v k=\"$1\" '$1 == k { v = $2 } END { print v }'; }",
@@ -103,7 +113,7 @@ homeLines(busybox: bool, bare: bool, system: bool) -> string
         "if [ -z \"$m\" ]; then m=$(defs UMASK); m=$(printf '%o' $((0777 & ~0${m:-022}))); fi",
       ]
   val mailbox =
-    if busybox or system then []
+    if busybox or pw or system then []
     else
       [
         "    s=$(defs MAIL_DIR)/$n",
@@ -113,7 +123,7 @@ homeLines(busybox: bool, bare: bool, system: bool) -> string
         "      if selinuxenabled 2>/dev/null; then restorecon \"$s\"; fi",
         "    fi",
       ]
-  runAsFunction + accountLines + ([
+  (if pw then pwConf else "") + runAsFunction + accountLines + ([
       "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)",
       "if [ \"$(cat \"$r\")\" = \"home $h\" ]; then",
       walkFunction.trim,
@@ -127,7 +137,7 @@ homeLines(busybox: bool, bare: bool, system: bool) -> string
       "    ( umask 077; mkdir \"$h\" )",
       "  fi",
       "  o=",
-      "  if [ -d \"$h\" ] && [ ! -L \"$h\" ]; then o=$(stat -c %u \"$h\"); fi",
+      s"  if [ -d \"$$h\" ] && [ ! -L \"$$h\" ]; then o=$$($uidOf \"$$h\"); fi",
       "  if [ \"$o\" = 0 ] && [ \"$u\" != 0 ]; then",
       "    fettle_entry() {",
       "      f=; for d in $k; do if [ -e \"$d/$1\" ] || [ -L \"$d/$1\" ]; then f=1; fi; done",
@@ -140,7 +150,7 @@ homeLines(busybox: bool, bare: bool, system: bool) -> string
       "      fettle_give \"$h\"",
       "      o=$u",
       "    fi",
-      "  elif [ \"$o\" = \"$u\" ] && [ \"$(stat -c %a \"$h\")\" = 0 ]; then chmod \"$m\" \"$h\"",
+      s"  elif [ \"$$o\" = \"$$u\" ] && [ \"$$($modeOf \"$$h\")\" = 0 ]; then chmod \"$$m\" \"$$h\"",
       "  fi",
       "  if [ \"$o\" = \"$u\" ]; then",
       "    for d in $k; do",
@@ -148,15 +158,17 @@ homeLines(busybox: bool, bare: bool, system: bool) -> string
       "      s=$(mktemp -d /tmp/fettle.XXXXXX)",
       "      cp -RpP \"$d/.\" \"$s\"",
       "      fettle_give \"$s\"",
-      s"      fettle_skel=${if busybox then "$s" else "$d"}; fettle_from=$$s; fettle_to=$$h",
+      s"      fettle_skel=${if busybox or pw then "$s" else "$d"}; fettle_from=$$s; fettle_to=$$h",
       "      export fettle_skel fettle_from fettle_to",
-      s"      fettle_as \"$$n\" ${quote(fillScript).getOrElse("")}",
+      s"      fettle_as \"$$n\" ${quote(fillScript(pw)).getOrElse("")}",
       "      rm -rf \"$s\"",
       "    done",
       "    if selinuxenabled 2>/dev/null; then restorecon -R \"$h\"; fi",
     ]
     ++ mailbox
-    ++ ["  fi", "fi", ""]).mkString("\n")
+    ++ ["  fi"]
+    ++ (if pw and not bare then ["  if [ -n \"$k\" ]; then rm -rf \"$k\"; fi"] else [])
+    ++ ["fi", ""]).mkString("\n")
 
 // The shell function that gives a directory and all below it to the user, what a directory holds
 // before the directory itself, so the user has no part of the tree while root still changes it.
@@ -172,9 +184,10 @@ private val giveFunction: string = [
 
 // The script, run as the user, that copies into its home `$fettle_to` what it lacks of the skeleton
 // `$fettle_skel`, whose copy is `$fettle_from`, with its modes and times; a link into the skeleton leads
-// into the home, as `useradd` has it (busybox copies it as it is, so for it `$fettle_skel` is the copy,
-// which no link names). What stands below a directory the user cannot write in is left.
-private val fillScript: string = "set -e\nLC_ALL=C\n"
+// into the home, as `useradd` has it (busybox and `pw` copy it as it is, so for them `$fettle_skel` is the
+// copy, which no link names). What stands below a directory the user cannot write in is left.
+// With `pw`, FreeBSD's `stat` is asked, and a file that is not the user's own is copied again too.
+private fillScript(pw: bool) -> string = "set -e\nLC_ALL=C\n"
   + walkFunction
   + [
     "fettle_put() {",
@@ -189,11 +202,13 @@ private val fillScript: string = "set -e\nLC_ALL=C\n"
     "    if [ -d \"$t\" ] && [ ! -L \"$t\" ] && [ ! -O \"$t\" ]; then rmdir \"$t\" 2>/dev/null || :; fi",
     "    if [ -e \"$t\" ] || [ -L \"$t\" ]; then return 0; fi",
     "    mkdir \"$t\"",
-    "    chmod \"$(stat -c %a \"$1\")\" \"$t\"",
+    s"    chmod \"$$(${if pw then "stat -f %Mp%Lp" else "stat -c %a"} \"$$1\")\" \"$$t\"",
     "  elif [ -f \"$1\" ]; then",
     "    if [ -f \"$t\" ] && [ ! -L \"$t\" ]; then",
-    "      s=$(stat -c %s \"$t\")",
-    "      if [ \"$s\" -ge \"$(stat -c %s \"$1\")\" ]; then return 0; fi",
+    s"      s=$$(${sizeOf(pw)} \"$$t\")",
+    if pw
+      "      z=$(stat -f %z \"$1\"); if [ \"$s\" -gt \"$z\" ] || { [ \"$s\" = \"$z\" ] && [ -O \"$t\" ]; }; then return 0; fi"
+    else "      if [ \"$s\" -ge \"$(stat -c %s \"$1\")\" ]; then return 0; fi",
     "      if [ \"$s\" != 0 ] && [ \"$(head -c \"$s\" \"$1\" | cksum)\" != \"$(cksum <\"$t\")\" ]; then return 0; fi",
     "      rm -f \"$t\"",
     "    fi",
@@ -207,4 +222,7 @@ private val fillScript: string = "set -e\nLC_ALL=C\n"
     "}",
     "cd \"$fettle_from\"",
     "fettle_walk .",
-  ].mkString("\n")
+    ].mkString("\n")
+
+// The command that prints the size of a file.
+private sizeOf(pw: bool) -> string = if pw then "stat -f %z" else "stat -c %s"

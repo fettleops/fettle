@@ -5,7 +5,8 @@ mkdir "$d"
 chown app "$d"
 fettle_as() {
   fettle_no= fettle_c=0 fettle_r=
-  if [ "$(uname -s)" = Linux ]; then
+  if ! command -v su >/dev/null 2>&1; then :
+  elif [ "$(uname -s)" = Linux ]; then
     { fettle_r=$(su -s /bin/sh "$1" -c "echo + >&9 || exit 126; exec 9>&-; $2" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1
   elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then
     fettle_h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
@@ -18,8 +19,9 @@ fettle_as() {
     rm -rf "$fettle_d"
   fi
   if [ -n "$fettle_r" ]; then return "$fettle_c"; fi
-  if id -u "$1" >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
-  else fettle_no="there is no user \`$1\` on the host"; fi
+  if ! id -u "$1" >/dev/null 2>&1; then fettle_no="there is no user \`$1\` on the host"
+  elif command -v su >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
+  else fettle_no='the host has no `su`'; fi
   printf 'fettle: not run: %s\n' "$fettle_no" >&2
   return 126
 }
@@ -31,7 +33,17 @@ export HOME
 ours || { HOME=$(mktemp -d); trap '\''rm -rf "$HOME"'\'' EXIT; }
 d=/srv/app/venv
 echo making >"$d/.fettle"
-find "$d" -mindepth 1 -maxdepth 1 ! -name .fettle -exec rm -rf {} +
+fettle_walk() {
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf '\''fettle: the directory %s cannot be read\n'\'' "$1" >&2
+    exit 1
+  fi
+  for fettle_e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$fettle_e" ] || [ -L "$fettle_e" ]; then fettle_entry "$fettle_e" "$2"; fi
+  done
+}
+fettle_entry() { if [ "$1" != "$d/.fettle" ]; then rm -rf "$1"; fi; }
+( LC_ALL=C; fettle_walk "$d" )
 python3 -m venv "$d"
 echo installing >"$d/.fettle"
 if ! "$d/bin/python" -I -c '\''import pip'\'' 2>/dev/null; then "$d/bin/python" -I -m ensurepip; fi

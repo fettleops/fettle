@@ -14,6 +14,28 @@ elif [ -e "$d" ]; then echo type=file
 else echo type=absent; fi
 a=$(who /srv/app)
 printf 'above=%s\n' "${a%%:*}"
+fettle_as() {
+  fettle_no= fettle_c=0 fettle_r=
+  if ! command -v su >/dev/null 2>&1; then :
+  elif [ "$(uname -s)" = Linux ]; then
+    { fettle_r=$(su -s /bin/sh "$1" -c "echo + >&9 || exit 126; exec 9>&-; $2" 9>&1 >&8 8>&-) || fettle_c=$?; } 8>&1
+  elif fettle_d=$(mktemp -d /tmp/fettle.XXXXXX); then
+    fettle_h=$(getent passwd "$1" 2>/dev/null | cut -d: -f6)
+    if [ -z "$fettle_h" ]; then case $1 in *[!A-Za-z0-9_.-]*) fettle_h=/ ;; *) eval "fettle_h=~$1" ;; esac; fi
+    if chmod 0711 "$fettle_d" && true >"$fettle_d/s" && chown "$1" "$fettle_d/s"; then
+      fettle_s=$2 fettle_u=$1 fettle_h=$fettle_h fettle_m=$fettle_d/s su -fm "$1" -c 'exec /bin/sh -c '\''echo + >"$fettle_m" || exit 126; HOME=$fettle_h; USER=$fettle_u; LOGNAME=$fettle_u; SHELL=/bin/sh; export HOME USER LOGNAME SHELL; fettle_t=$fettle_s; fettle_f=$fettle_m; unset fettle_s fettle_h fettle_u fettle_m; /bin/sh -c "$fettle_t"; fettle_c=$?; echo "$fettle_c" >>"$fettle_f"; exit "$fettle_c"'\''' || fettle_c=$?
+      fettle_r=$(cat "$fettle_d/s")
+      if [ "$fettle_r" = + ] && [ "$fettle_c" = 0 ]; then fettle_c=137; fi
+    fi
+    rm -rf "$fettle_d"
+  fi
+  if [ -n "$fettle_r" ]; then return "$fettle_c"; fi
+  if ! id -u "$1" >/dev/null 2>&1; then fettle_no="there is no user \`$1\` on the host"
+  elif command -v su >/dev/null 2>&1; then fettle_no="\`su\` on the host did not become \`$1\`"
+  else fettle_no='the host has no `su`'; fi
+  printf 'fettle: not run: %s\n' "$fettle_no" >&2
+  return 126
+}
 if [ -n "$r" ]; then if [ -f "$r" ]; then echo file=yes; else echo file=no; fi; fi
 if command -v "$w" >/dev/null 2>&1; then
   printf 'tool=%s\n' "$("$w" -I -B -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)"
@@ -86,8 +108,10 @@ for text in wanted + sys.argv[2:]:
         told.add(name)
         say("need", " ".join((found[0], name, str(r.specifier).replace(" ", "") or "*", found[1])))'\'' /srv/app/requirements.txt '\''gunicorn==23.0.0'\'''
     if [ "$(id -u)" = 0 ] && [ "$o" != "$me" ]; then
-      command -v su >/dev/null 2>&1 || { echo 'fettle: the host has no `su`' >&2; exit 1; }
-      su -s /bin/sh "$o" -c "$c" 2>/dev/null
+      if id -u "$o" >/dev/null 2>&1; then
+        fettle_as "$o" "$c" 2>/dev/null
+        if [ -n "$fettle_no" ]; then printf 'refused=%s\n' "$fettle_no"; fi
+      fi
     else sh -c "$c" 2>/dev/null; fi
   fi
 fi

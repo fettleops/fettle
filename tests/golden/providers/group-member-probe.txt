@@ -1,9 +1,11 @@
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 n=deploy
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '$1 == n { print; exit }' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: 'NR == 1 { $2 = "x"; print }')
+else e=$(awk -F: -v OFS=: -v n="$n" '$1 == n { $2 = "x"; print; exit }' /etc/passwd); fi
 printf 'passwd=%s\n' "$e"
 n=docker
 if command -v getent >/dev/null 2>&1; then e=$(getent group "$n" | head -n 1)
