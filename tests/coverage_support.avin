@@ -13,22 +13,25 @@ import dev.avinlang.fettle.kinds.{builtinKinds}
 class Covering(val title: string, val on: Vector[string])
 
 // A line of the table: a kind or a behaviour of the engine, and what the titles of its tests hold.
-// `without` gives the systems it does not exist on, by name, distribution or init, each with why.
+// `without` gives the systems it does not exist on, by name, distribution or init, each with why, and
+// `refused` those fettle refuses it on so far, each with what a test shows of that.
 class Row(
     val name: string,
     val titles: Vector[string],
     val without: Vector[(string, string)] = [],
+    val refused: Vector[(string, string)] = [],
 )
 
 private val whole: string = "plan and apply a package, directory, files, service and triggers"
 
 private val noDnf: Vector[(string, string)] = ["Debian", "Ubuntu", "Alpine", "Suse", "Arch"].map(d ->
-  (d, "for dnf"))
+  (d, "a repository of dnf's, which only Fedora and the RHEL family have"))
 
 private val noApt: Vector[(string, string)] = ["Alpine", "Fedora", "Rhel", "Suse", "Arch"].map(d ->
-  (d, "for apt"))
+  (d, "apt's, which only Debian and Ubuntu have"))
 
-private val noOpenRc: Vector[(string, string)] = [("OpenRc", "for systemd")]
+private val noLocale: Vector[(string, string)] = ["Suse", "Arch"].map(d ->
+  (d, "fettle does not make locales there yet: the plan says so, which is tested"))
 
 // One line for each kind, by the kind's name, in the order of `builtinKinds`.
 val kindRows: Vector[Row] = [
@@ -63,7 +66,7 @@ val kindRows: Vector[Row] = [
   Row("hostname", ["the base settings"]),
   Row("timezone", ["the base settings"]),
   Row("mount", ["the base settings"]),
-  Row("locale", ["a locale "]),
+  Row("locale", ["a locale "], refused = noLocale),
   Row("kernelModule", ["a kernel module"]),
   Row("selinux", ["SELinux is refused"]),
   Row("seboolean", ["SELinux is refused"]),
@@ -123,13 +126,17 @@ private names(text: string, name: string) -> bool =
 
 val covering: Vector[Covering] = integrationTests()
 
-// Why `row` does not exist on `s`, where it does not.
-private lacking(row: Row, s: System) -> Option[string] =
-  row.without.find(w -> [s.name, s.distro, s.init].contains(w.0)).map(w -> w.1)
+// Why `s` is among `those`, systems by name, distribution or init, where it is.
+private whyAmong(those: Vector[(string, string)], s: System) -> Option[string] =
+  those.find(w -> [s.name, s.distro, s.init].contains(w.0)).map(w -> w.1)
 
-private cell(row: Row, s: System) -> string = lacking(row, s) match
-  Some(_) -> "n/a"
-  None ->
+private cell(row: Row, s: System) -> string = (
+  whyAmong(row.without, s),
+  whyAmong(row.refused, s),
+) match
+  (Some(_), _) -> "n/a"
+  (_, Some(_)) -> "no"
+  _ ->
     val n = covering.filter(c ->
       c.on.contains(s.name) and row.titles.exists(t -> c.title.contains(t))).size
     if n == 0 then "**gap**" else s"$n"
@@ -140,6 +147,15 @@ private table(first: string, rows: Vector[Row]) -> string =
   val lines =
     rows.map(r -> s"| ${r.name} | ${targetSystems.map(s -> cell(r, s)).mkString(" | ")} |")
   ([head, rule] ++ lines).mkString("\n")
+
+// A line for each kind some systems are without and each reason, naming those systems.
+private withoutText() -> string =
+  val lines = (kindRows ++ engineRows).flatMap(r ->
+    val whys = targetSystems.flatMap(s ->
+      whyAmong(r.without ++ r.refused, s).map(w -> (w, s.name)).toVector)
+    whys.map(w -> w.0).distinct.map(why ->
+      s"- **${r.name}** on ${whys.filter(w -> w.0 == why).map(w -> w.1).mkString(", ")}: $why."))
+  lines.mkString("\n")
 
 // What no container shows, whichever system it holds.
 private val realHostOnly: string = """
@@ -160,8 +176,9 @@ coverageText() -> string =
 
 Written from the tests by `tests/coverage_tests.avin`, which fails where this file is out of date;
 `FETTLE_WRITE=1 avin test . "the coverage table"` writes it. A number is how many tests of the line run
-on the system, `n/a` that the system has no such thing, **gap** that nothing tests it there. A number
-says that a test exists, not that it passes: `tests/integration/run.zsh` says that.
+on the system, `n/a` that the system has no such thing, `no` that fettle refuses it there, **gap** that
+nothing tests it there. A number says that a test exists, not that it passes:
+`tests/integration/run.zsh` says that.
 
 Gaps: $gaps.
 
@@ -172,6 +189,10 @@ ${table("Kind", kindRows)}
 ## Engine and transport
 
 ${table("Behaviour", engineRows)}
+
+## Why not
+
+${withoutText()}
 
 ## Real host only
 

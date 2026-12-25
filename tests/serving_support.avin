@@ -1,0 +1,50 @@
+module tests
+
+import dev.avinlang.fettle.transport.{Transport}
+
+// A web server on a target, for a test that waits for one or fetches from it. It needs no Python, which
+// several systems have not: systemd's own `systemd-socket-activate` listens and starts a shell for each
+// connection, and BusyBox's `nc` does so where there is no systemd.
+
+// Answers the request on standard input with the file of that name in the directory `$1`.
+private val answerScript: string = """
+read -r method name version
+while read -r line && [ "${#line}" -gt 1 ]; do :; done
+if [ -f "$1$name" ]; then printf 'HTTP/1.0 200 OK\\r\\n\\r\\n'; cat "$1$name"
+else printf 'HTTP/1.0 404 Not Found\\r\\n\\r\\n'; fi
+"""
+
+// The server, run by `sh -c` with the port, the directory, the seconds before it begins and `answerScript`.
+// Once it listens it makes the file `ready` in the directory, and it ends by itself in three minutes.
+private val serverScript: string = """
+sleep "$3"
+if command -v systemd-socket-activate >/dev/null 2>&1; then
+  timeout 180 systemd-socket-activate -l "127.0.0.1:$1" --accept --inetd sh -c "$4" answer "$2" &
+else
+  timeout 180 nc -lk -s 127.0.0.1 -p "$1" -e sh -c "$4" answer "$2" &
+fi
+echo $! >"$2/.pid"
+until grep -q ":$(printf %04X "$1") 00000000:0000 0A " /proc/net/tcp; do sleep 0.2; done
+touch "$2/ready"
+"""
+
+// Starts a server of the files in `dir`, a directory of the target that `root` reaches as root, on
+// `port` of its loopback address, listening `delay` seconds from now.
+serve(root: Transport, dir: string, port: int, delay: int = 0)
+  val start =
+    s"setsid sh -c ${sq(serverScript)} server $port $dir $delay ${sq(answerScript)} >/dev/null 2>&1 </dev/null &"
+  assertEq(root.run(start, Array.empty[byte]()).map(r -> r.succeeded), Ok(true))
+
+// Waits until the server of `dir` listens.
+awaitServer(root: Transport, dir: string) =
+  assertEq(
+    outOf(
+      root,
+      s"i=0; until [ -e $dir/ready ] || [ $$i -ge 100 ]; do sleep 0.2; i=$$((i + 1)); done; ls $dir/ready",
+    ),
+    s"$dir/ready\n",
+  )
+
+// Ends the server of `dir` and removes the directory.
+stopServer(root: Transport, dir: string)
+  _ = root.run(s"kill $$(cat $dir/.pid) 2>/dev/null; rm -rf $dir", Array.empty[byte]())

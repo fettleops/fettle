@@ -3,11 +3,13 @@
 # answer fails the run rather than being skipped.
 #
 #   tests/integration/run.zsh [filter]                      on the shared targets (`ssh target`)
-#   tests/integration/run.zsh --on <system,...|all> [filter]  the tests of every system, on those named
+#   tests/integration/run.zsh --on <system,...|all> [filter...]
+#                                                           the tests of every system, on those named
 #
 # With `--on` the systems are taken two at a time, as the virtual machine is small: those that are not
 # up are built, started, and removed when their tests end; one that was up is left as it is. Without a
-# filter each system's own tests run (`ssh target on <system>:`); a filter picks among them.
+# filter each system's own tests run (`ssh target on <system>:`); a filter picks among them, and
+# several are run one after another while the systems are up.
 #
 # FETTLE_SYSTEMS names the systems of the run: a test of another system passes without running,
 # and is counted below, so that it is not taken for a pass.
@@ -65,9 +67,9 @@ if [[ ${1:-} != --on ]]; then
   exit $result
 fi
 
-[[ -n ${2:-} ]] || { print -u2 "usage: run.zsh --on <system,...|all> [filter]"; exit 2 }
+[[ -n ${2:-} ]] || { print -u2 "usage: run.zsh --on <system,...|all> [filter...]"; exit 2 }
 if [[ $2 == all ]]; then systems=(${(f)"$($here/targets.zsh names)"}); else systems=(${(s:,:)2}); fi
-filter=${3:-}
+filters=("${@:3}")
 while (( $#systems )); do
   group=(${systems[1,2]})
   systems=(${systems[3,-1]})
@@ -75,8 +77,8 @@ while (( $#systems )); do
     [[ $'\n'"$($here/targets.zsh status)" == *$'\n'"$s: running"* ]] || started+=($s)
     $here/targets.zsh up $s || { print "$s: did not start, so none of its tests ran"; result=1 }
   done
-  if [[ -n $filter ]]; then
-    tests $filter ${(j:,:)group}
+  if (( $#filters )); then
+    for filter in $filters; do tests $filter ${(j:,:)group}; done
   else
     for s in $group; do tests "ssh target on $s:" $s; done
   fi

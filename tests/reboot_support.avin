@@ -1,7 +1,7 @@
 module tests
 
-// The `reboot` kind (decision 255) on containers that truly restart: each test starts one of its own
-// from a target's image (`tests/integration/targets.zsh restartable`), as the targets are shared by
+// The `reboot` kind (decision 255) on containers that truly restart: the test of a system starts one of its
+// own from the target's image (`tests/integration/targets.zsh restartable`), as the targets are shared by
 // every run on the machine, and removes it at its end. Its init ends at a reboot and docker starts it
 // again, so the connection is lost, refused and made again as a machine's is. The kernel goes on
 // running: that a machine's boot id changes is all these tests cannot show.
@@ -92,11 +92,30 @@ private changeReboots(target: SshTarget, user: string, become: string)
   assertEq(asRoot(target, started), now)
   _ = fs.removeDirAll(dir)
 
-// A host made to ask for a reboot by `ask` is restarted by one apply and not by the next.
-private needReboots(target: SshTarget, ask: string)
+// What makes a host of the system `s` ask for a restart by its own sign, and what is run first where the
+// program that reads the sign is to be installed: the file apt's hosts leave, a package of the names
+// `needs-restarting` knows, one with zypper's hint, and on Alpine and Arch Linux the modules of a kernel
+// that is not the running one.
+private rebootSign(s: System) -> (string, string)
+  val quietly = (command: string) -> s"$command >/dev/null 2>&1 || echo failed"
+  if s.usesApt
+    ("true", "echo libc6 >/var/run/reboot-required.pkgs; touch /var/run/reboot-required")
+  else if s.usesDnf then (
+    if s.distro == "Rhel" then quietly("dnf -y install dnf-utils") else "true",
+    quietly("dnf -y install linux-firmware"),
+  )
+  else if s.distro == "Suse" then ("true", quietly("zypper -n install fettle-kernel"))
+  else ("true", "mkdir -p /lib/modules/0.0.0-no-such-kernel")
+
+// A host made to ask for a reboot by its system's own sign is restarted by one apply and not by the
+// next. On Alpine and Arch Linux it asks still after the restart, as the container's kernel is the
+// virtual machine's, and that is not answered with another.
+private needReboots(target: SshTarget, s: System)
   val (dir, kh) = scratchKnownHosts()
   val args = boxArgs(dir, kh)
+  val (first, ask) = rebootSign(s)
   writeProject(dir, target, "Sudo", ["reboot \"if needed\"", "  delay = 1s", "  timeout = 2m"])
+  assertEq(asRoot(target, first), "")
   assertEq(planCommand(args), 0)
   assertEq(asRoot(target, ask), "")
   val before = asRoot(target, started)
@@ -110,28 +129,20 @@ private needReboots(target: SshTarget, ask: string)
   assertEq(asRoot(target, started), now)
   _ = fs.removeDirAll(dir)
 
-@test(
-    "ssh target: debian12 restarted by a change (sudo with a password) and by reboot-required",
-    timeout: 300,
-)
-rebootDebian()
-  val (scratch, kh) = scratchKnownHosts()
-  defer _ = fs.removeDirAll(scratch)
-  val (target, name) = restartableOf("debian12", kh) match
-    Some(x) -> x
-    None -> return
-  defer removeContainer(name)
-  changeReboots(target, "fettlepw", "SudoPassword(secret.literal(\"fettlepw\"))")
-  needReboots(target, "echo libc6 >/var/run/reboot-required.pkgs; touch /var/run/reboot-required")
-  // A host whose sshd does not start again: the apply ends with the reboot's timeout.
-  val (dir, known) = scratchKnownHosts()
+// A host whose sshd does not start again: the apply ends with the reboot's timeout.
+private staysAway(target: SshTarget, s: System)
+  val (dir, kh) = scratchKnownHosts()
+  val off =
+    if s.init == "OpenRc" then "rc-update del sshd default"
+    else if s.usesApt then "systemctl disable ssh"
+    else "systemctl disable sshd"
   writeProject(
     dir,
     target,
     "Sudo",
     [
       "val off = command \"off\"",
-      "  run = cmd\"systemctl disable ssh\"",
+      s"  run = cmd\"$off\"",
       "  always = true",
       "reboot \"on change\"",
       "  on off -> restart",
@@ -139,21 +150,18 @@ rebootDebian()
       "  timeout = 15s",
     ],
   )
-  assertEq(applyCommand(boxArgs(dir, known) ++ ["--yes"]), 1)
+  assertEq(applyCommand(boxArgs(dir, kh) ++ ["--yes"]), 1)
   _ = fs.removeDirAll(dir)
 
-@test(
-    "ssh target: alpine3 restarted by a change and, once, for a kernel whose modules are gone",
-    timeout: 300,
-)
-rebootAlpine()
+// A host of the system `s` restarted by a change, by a user whose sudo wants a password; by the sign
+// that it needs to be; and by a reboot it does not come back from.
+rebootsOn(s: System)
   val (scratch, kh) = scratchKnownHosts()
   defer _ = fs.removeDirAll(scratch)
-  val (target, name) = restartableOf("alpine3", kh) match
+  val (target, name) = restartableOf(s.name, kh) match
     Some(x) -> x
     None -> return
   defer removeContainer(name)
-  changeReboots(target, "fettle", "Sudo")
-  // The container's kernel is the virtual machine's, so it still asks after the restart, which a
-  // second apply does not answer with another.
-  needReboots(target, "mkdir -p /lib/modules/0.0.0-no-such-kernel")
+  changeReboots(target, "fettlepw", "SudoPassword(secret.literal(\"fettlepw\"))")
+  needReboots(target, s)
+  staysAway(target, s)

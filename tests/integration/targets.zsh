@@ -21,8 +21,11 @@
 # and accept only the key they were built with, so by default the state is one directory for every
 # worktree of the repository: `fettle-integration` under its common git directory. A checkout that
 # is not a git repository keeps it in `.state` beside this script.
+# FETTLE_TARGET_SET (lower-case letters and digits) gives every command a set of targets of its own,
+# with containers, images, known_hosts and ssh_config apart from the shared ones and the same keypair:
+# for images that have changed while other runs use the shared targets. None of a set is shared.
 
-setopt err_exit no_unset pipe_fail
+setopt err_exit no_unset pipe_fail extended_glob
 
 here=${0:A:h}
 
@@ -53,7 +56,14 @@ state_dir() {
 stdir=$(state_dir)
 profile=${FETTLE_COLIMA_PROFILE:-fettle}
 ctx=${FETTLE_DOCKER_CONTEXT:-colima-$profile}
-prefix=fettle-target-
+own=${FETTLE_TARGET_SET:-}
+[[ -z $own || $own == [a-z0-9]## ]] || { print -u2 "targets: FETTLE_TARGET_SET is lower-case letters and digits"; exit 2 }
+prefix=fettle-target-${own:+$own-}
+img=fettle-target-img-${own:+$own-}
+config=$stdir/ssh_config${own:+-$own}
+known_hosts=$stdir/known_hosts${own:+-set-$own}
+# A container of `restartable` is named by its caller, whichever set its image is of.
+single=fettle-target-
 
 # The targets, as systems.tsv lists them: the directory each is built from, and the BASE it is built
 # with where that is not the directory's own. The shared ones are kept running for every test run on
@@ -92,7 +102,7 @@ ensure_key() {
   if [[ ! -f $stdir/id_ed25519 ]]; then
     ssh-keygen -q -t ed25519 -N "" -C fettle-integration -f $stdir/id_ed25519
   fi
-  touch $stdir/known_hosts
+  touch $known_hosts
 }
 
 # The container's mapped port on 127.0.0.1, or nothing.
@@ -112,7 +122,7 @@ run_args() {
 }
 
 write_config() {
-  ssh_config_block > $stdir/ssh_config
+  ssh_config_block > $config
 }
 
 ssh_config_block() {
@@ -129,7 +139,7 @@ ssh_config_block() {
     print -- "  IdentitiesOnly yes"
     print -- "  PasswordAuthentication no"
     print -- "  StrictHostKeyChecking accept-new"
-    print -- "  UserKnownHostsFile $stdir/known_hosts"
+    print -- "  UserKnownHostsFile $known_hosts"
     print -- "  LogLevel ERROR"
     print -- "  ConnectTimeout 5"
     print -- ""
@@ -141,7 +151,7 @@ ssh_config_block() {
     print -- "  IdentitiesOnly yes"
     print -- "  PasswordAuthentication no"
     print -- "  StrictHostKeyChecking accept-new"
-    print -- "  UserKnownHostsFile $stdir/known_hosts"
+    print -- "  UserKnownHostsFile $known_hosts"
     print -- "  LogLevel ERROR"
     print -- "  ConnectTimeout 5"
     print -- ""
@@ -158,17 +168,17 @@ start_one() {
   fi
   dk rm -f $prefix$n >/dev/null 2>&1 || true
   print "$n: building image"
-  dk build -q -t fettle-target-img-$n --build-arg "PUBKEY=$(<$stdir/id_ed25519.pub)" $base \
+  dk build -q -t $img$n --build-arg "PUBKEY=$(<$stdir/id_ed25519.pub)" $base \
     $image >/dev/null
   print "$n: starting"
   dk run -d --name $prefix$n --hostname $n --label fettle.target=$n \
-    ${=$(run_args $n)} -p 127.0.0.1::22 fettle-target-img-$n >/dev/null
+    --label fettle.set=${own:-shared} ${=$(run_args $n)} -p 127.0.0.1::22 $img$n >/dev/null
   p=$(port_of $n)
   [[ -n $p ]] || die "$n: no mapped port"
-  ssh-keygen -q -R "[127.0.0.1]:$p" -f $stdir/known_hosts >/dev/null 2>&1 || true
+  ssh-keygen -q -R "[127.0.0.1]:$p" -f $known_hosts >/dev/null 2>&1 || true
   write_config
   for i in {1..60}; do
-    if ssh -F $stdir/ssh_config fettle-$n true >/dev/null 2>&1; then
+    if ssh -F $config fettle-$n true >/dev/null 2>&1; then
       print "$n: ssh ready on 127.0.0.1:$p"
       return 0
     fi
@@ -191,9 +201,9 @@ cmd_up() {
 cmd_down() {
   local ids
   colima status -p $profile >/dev/null 2>&1 || { print "colima profile $profile is not running; nothing to remove"; return 0 }
-  ids=$(dk ps -aq --filter label=fettle.target)
+  ids=$(dk ps -aq --filter ${${own:+label=fettle.set=$own}:-label=fettle.target})
   [[ -z $ids ]] || dk rm -f ${=ids} >/dev/null
-  rm -f $stdir/ssh_config
+  rm -f $config
   print "targets removed"
 }
 
@@ -202,7 +212,7 @@ cmd_stop() {
   (( $# )) || die "usage: targets.zsh stop <names...>"
   for n in "$@"; do
     valid_name $n
-    [[ ${shared_targets[(Ie)$n]} -eq 0 ]] || die "$n is shared by every test run; 'reset' recreates it, 'down' removes all"
+    [[ -n $own || ${shared_targets[(Ie)$n]} -eq 0 ]] || die "$n is shared by every test run; 'reset' recreates it, 'down' removes all"
   done
   for n in "$@"; do dk rm -f $prefix$n >/dev/null; done
   write_config
@@ -250,13 +260,13 @@ cmd_restartable() {
   [[ $# -eq 2 && $2 == [a-z0-9]* ]] || die "usage: targets.zsh restartable <target> <name>"
   valid_name $1
   local name=$2 p i known=$stdir/known_hosts-$2
-  dk image inspect fettle-target-img-$1 >/dev/null 2>&1 || die "$1 is not up"
+  dk image inspect $img$1 >/dev/null 2>&1 || die "$1 is not up"
   # Docker picks a new port at every start of a container published on port 0, so one is chosen here.
   for i in {1..20}; do
     p=$(( 20000 + RANDOM % 12000 ))
-    dk run -d --name $prefix$name --hostname $name --label fettle.restartable=$name --restart always \
-      ${=$(run_args $1)} -p 127.0.0.1:$p:22 fettle-target-img-$1 >/dev/null 2>&1 && break
-    dk rm -f $prefix$name >/dev/null 2>&1 || true
+    dk run -d --name $single$name --hostname $name --label fettle.restartable=$name --restart always \
+      ${=$(run_args $1)} -p 127.0.0.1:$p:22 $img$1 >/dev/null 2>&1 && break
+    dk rm -f $single$name >/dev/null 2>&1 || true
     p=
   done
   [[ -n $p ]] || die "$name: no container could be started"
@@ -278,7 +288,7 @@ cmd_restartable() {
 cmd_remove() {
   [[ $# -eq 1 ]] || die "usage: targets.zsh remove <name>"
   [[ -n "$(dk ps -aq --filter label=fettle.restartable=$1)" ]] || die "no restartable container '$1'"
-  dk rm -f $prefix$1 >/dev/null
+  dk rm -f $single$1 >/dev/null
   rm -f $stdir/known_hosts-$1 $stdir/known_hosts-$1.config
 }
 

@@ -1,0 +1,56 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+
+// The pin of Docker's key for Debian and Ubuntu.
+private val dockerKeyPin = "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"
+
+// Docker's own apt repository on a container of this run's own of the system `s`, as what a target's apt
+// reads is every test's: added in one run, its signing key fetched from download.docker.com by fettle
+// (decision 275), as the image has neither `curl` nor `wget`; read by apt with that key; and removed.
+aptRepositoryOn(s: System)
+  val (scratch, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(scratch)
+  val (target, name) = restartableOf(s.name, kh, "repokey") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  assertEq(asRoot(target, "command -v curl wget || true").trim, "")
+  val (dir, known) = scratchKnownHosts()
+  val site = s"https://download.docker.com/linux/${s.distro.toLower}"
+  val body = (present: bool) -> [
+    "aptRepository \"docker\"",
+    s"  uris = [\"$site\"]",
+    "  suites = [host.codename.orElse(\"none\")]",
+    "  components = [\"stable\"]",
+    s"  key = \"$site/gpg\"",
+    s"  keySha256 = \"$dockerKeyPin\"",
+    s"  present = $present",
+  ]
+  val offers = "apt-cache policy docker-ce | grep -c 'download.docker.com' || true"
+  val args = boxArgs(dir, known)
+  writeProject(dir, target, "Sudo", body(true))
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(asRoot(target, "ls /etc/apt/keyrings").trim, "docker.asc")
+  assertEq(
+    asRoot(target, "sha256sum </etc/apt/keyrings/docker.asc | cut -d' ' -f1").trim,
+    dockerKeyPin,
+  )
+  // apt read the repository of this release with the key: it offers Docker's packages.
+  assertEq(
+    asRoot(target, "grep '^Suites:' /etc/apt/sources.list.d/docker.sources").trim,
+    s"Suites: ${s.codename.get}",
+  )
+  assertEq(asRoot(target, offers).trim == "0", false)
+  assertEq(planCommand(args), 0)
+  // Declared absent, its file goes, and apt offers the packages no more.
+  writeProject(dir, target, "Sudo", body(false))
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(asRoot(target, "ls /etc/apt/sources.list.d | grep -c docker || true").trim, "0")
+  assertEq(asRoot(target, s"apt-get update >/dev/null 2>&1; $offers").trim, "0")
+  assertEq(planCommand(args), 0)
+  _ = fs.removeDirAll(dir)

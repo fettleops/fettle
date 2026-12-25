@@ -257,6 +257,32 @@ archiveChecks()
     "~ replace the symlink with the archive, unpack into /opt/a",
   )
 
+@test("an archive on a host with neither curl nor wget waits for what may install one before it")
+archiveFetcherToCome()
+  val curl = resourceOf("package", "curl")
+  val node = archive("/opt/a.tar", "https://e.com/a.tar", sha("x"), "/opt/a")
+  val ctx = contextOn("debian12", graphOf([curl, node]))
+  val plan = (kept: string) -> planned(deltaOf(
+    ArchiveProvider(),
+    node,
+    probed(kept, "dir", "", "none"),
+    ctx,
+  ))
+  val none = "error: the host has neither `curl` nor `wget` to fetch with"
+  assertEq(plan("type=absent\n"), none)
+  ctx.toApply += curl.id
+  val yet = " (curl or wget is not installed yet)"
+  assertEq(plan("type=absent\n"), s"+ from https://e.com/a.tar into /opt/a$yet")
+  assertEq(
+    plan("type=link\ntarget=2f78\n"),
+    s"~ replace the symlink with the archive, unpack into /opt/a$yet",
+  )
+  val old = plan(s"type=file\nattrs=644 root root\nsize=1\nsha256=${sha("y")}\n")
+  assertEq(old.endsWith(s" into /opt/a$yet"), true)
+  ctx.toApply.clear()
+  ctx.blocked(curl.id) = true
+  assertEq(plan("type=absent\n"), s"$none, and `package curl` failed")
+
 @test("an archive whose tool the host lacks is planned saying so, and its steps stop naming the package")
 archiveMissingTools()
   val good = sha("x")

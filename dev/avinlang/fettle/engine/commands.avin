@@ -581,12 +581,18 @@ private wantedHash(node: Node, ctx: Context) -> Result[(string, Option[string]),
     val name = checksumFileName(urlOf(node)?)?
     Ok((hashFromSums(ctx.checksumFile(from)?, name, from)?, Some(from)))
 
-// Whether the host can fetch: the probe found `curl` or `wget`.
-private fetchable(fetcher: string) -> Result[string, string] =
-  if fetcher == "curl" or fetcher == "wget"
-    Ok(fetcher)
-  else
-    Err("the host has neither `curl` nor `wget` to fetch with")
+// What the plan notes of `node`'s fetch: nothing where the probe found `curl` or `wget`, and that they
+// are still to be installed where a resource before it may do that (decision 229); an error where
+// nothing may.
+private fetchNote(node: Node, fetcher: string, ctx: Context) -> Result[string, string]
+  if fetcher == "curl" or fetcher == "wget" then return Ok("")
+  val lack = Lack(
+    "the host has neither `curl` nor `wget` to fetch with",
+    n -> mayInstall(n),
+    titled(["curl", "wget"]),
+  )
+  leftToEarlier(node, ctx, lack, lack.what)?
+  Ok(" (curl or wget is not installed yet)")
 
 // The first twelve digits of a SHA-256, as the plan shows it.
 private shortHash(h: string) -> string = if h.byteLength > 12 then h.slice(0, 12) else h
@@ -606,16 +612,17 @@ class DownloadProvider(): Provider
     val p = Probed(probed.entries ++ [("fetcher", fetcher)], None)
     f.kind match
       "absent" ->
-        _ = fetchable(fetcher)?
+        val note = fetchNote(node, fetcher, ctx)?
         val source = from match
           Some(f) -> s"from $url (sha256 ${shortHash(sha)} from $f)"
           None -> s"from $url"
-        Ok(Delta(Create, ([source] ++ declaredAttributes(node)).mkString(", "), [], None, p))
+        val words = ([source] ++ declaredAttributes(node)).mkString(", ")
+        Ok(Delta(Create, words + note, [], None, p))
       "link" ->
-        _ = fetchable(fetcher)?
+        val note = fetchNote(node, fetcher, ctx)?
         Ok(Delta(
           Modify,
-          "replace the symlink with a download",
+          s"replace the symlink with a download$note",
           [FieldChange("type", "symlink", "file")],
           None,
           p,
@@ -624,9 +631,9 @@ class DownloadProvider(): Provider
         val changes = Buffer[FieldChange]()
         val words = Buffer[string]()
         if f.sha256 != sha
-          _ = fetchable(fetcher)?
+          val note = fetchNote(node, fetcher, ctx)?
           changes += FieldChange("sha256", f.sha256, sha)
-          words += s"fetch $url (sha256 ${shortHash(f.sha256)} -> ${shortHash(sha)})"
+          words += s"fetch $url (sha256 ${shortHash(f.sha256)} -> ${shortHash(sha)})$note"
         val attrs = attributeChanges(node, f)
         changes ++= attrs
         if not attrs.isEmpty then words += changesText(attrs)

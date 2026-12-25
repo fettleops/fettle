@@ -12,6 +12,7 @@
 #     fettle-rival           1.0 and 2.0, the newer of which conflicts with fettle-keeper
 #     fettle-slow            1.0, whose install makes /run/fettle-slow and then takes five seconds
 #     fettle-broken          1.0, whose script after the install fails
+#     fettle-kernel          1.0, whose hint tells zypper that the host needs a restart
 set -eu
 
 out=$1
@@ -20,7 +21,7 @@ mkdir -p "$out/base"
 # The distribution's packages, with the dependencies the target lacks. This comes before the build
 # tools are installed, as what is installed here is taken to be installed there.
 zypper -n --pkg-cache-dir "$out/cache" install --no-recommends --download-only --force \
-  $(rpm -qa --qf '%{NAME}\n' | grep -v '^gpg-pubkey$') nginx tree cronie
+  $(rpm -qa --qf '%{NAME}\n' | grep -v '^gpg-pubkey$') nginx tree cronie git
 for f in $(ls -R "$out/cache" | awk '/:$/ { d = substr($0, 1, length($0) - 1) } /\.rpm$/ { print d "/" $0 }'); do
   mv "$f" "$out/base/"
 done
@@ -63,5 +64,6 @@ package fettle-rival 1.0
 package fettle-rival 2.0 'Conflicts: fettle-keeper'
 package fettle-slow 1.0 '' 'touch /run/fettle-slow; sleep 5'
 package fettle-broken 1.0 '' '' 'exit 3'
+package fettle-kernel 1.0 'Provides: installhint(reboot-needed)'
 
 createrepo_c "$out/base"

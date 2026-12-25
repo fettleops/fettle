@@ -4,8 +4,15 @@ import avin.fs
 import avin.process
 import avin.time.{now}
 
-import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+import dev.avinlang.fettle.cli.{
+  RunArgs,
+  apply as applyCommand,
+  plan as planCommand,
+  plans as runPlans,
+}
+
 import dev.avinlang.fettle.facts.{gather}
+import dev.avinlang.fettle.report.{showRunPlan}
 import dev.avinlang.fettle.transport.{BecomeTransport, SshTarget, Sudo}
 
 // The behaviours tested on every system: each is one function taking the system, and
@@ -119,7 +126,7 @@ val behaviours: Vector[Behaviour] = [
     "applies killed midway end as declared when run again",
     600,
     s -> interruptedOn(s.name),
-    on = s -> s.hasGit,
+    on = s -> s.usesApt or s.usesDnf or s.distro == "Alpine",
     smoke = true,
   ),
   Behaviour(
@@ -189,6 +196,14 @@ val behaviours: Vector[Behaviour] = [
     s -> localeFor(s),
     on = s -> s.usesApt or s.usesDnf or s.init == "OpenRc",
     packages = true,
+    smoke = true,
+  ),
+  Behaviour(
+    "localeRefused",
+    "locale is refused at plan, as fettle makes none there",
+    60,
+    s -> localeRefusedOn(s),
+    on = s -> s.distro == "Suse" or s.distro == "Arch",
   ),
   Behaviour(
     "cron",
@@ -211,6 +226,13 @@ val behaviours: Vector[Behaviour] = [
     300,
     s -> systemdOn(s.alias, s.pam.getOrElse("")),
     on = s -> s.pam.isDefined,
+    smoke = true,
+  ),
+  Behaviour(
+    "reboot",
+    "restarted by a change, once by its own sign that it needs to be, and one that stays away",
+    400,
+    s -> rebootsOn(s),
     smoke = true,
   ),
   Behaviour(
@@ -281,19 +303,25 @@ val behaviours: Vector[Behaviour] = [
     s -> accountsRemovedTogetherOn(s.alias),
   ),
   Behaviour(
+    "download",
+    "a download refused for its hash, fetched, replaced, and checked by its release's checksum file",
+    300,
+    s -> downloadOn(s),
+    smoke = true,
+  ),
+  Behaviour(
     "gitCheckout",
     "a gitCheckout after git's package, as its owner, moved, refused while changed, removed",
     400,
     s -> gitCheckoutOn(s.alias),
-    on = s -> s.hasGit,
     packages = true,
+    smoke = true,
   ),
   Behaviour(
     "freshCheckout",
     "one first run makes an account and checks out as it, at its home and through its git configuration",
     400,
     s -> freshCheckoutOn(s.alias),
-    on = s -> s.hasGit,
     packages = true,
   ),
   Behaviour(
@@ -301,14 +329,13 @@ val behaviours: Vector[Behaviour] = [
     "waitFor a port, a path and, where the system has a fetcher, a URL",
     300,
     s -> waitsOn(s.alias, s.fetcher.isDefined),
-    on = s -> s.python,
+    smoke = true,
   ),
   Behaviour(
     "urlWaits",
     "a waitFor URL with a list of statuses, which cannot be planned where nothing fetches",
     300,
     s -> urlWaitsOn(s.alias),
-    on = s -> s.python or s.fetcher.isEmpty,
   ),
   Behaviour(
     "tree",
@@ -399,6 +426,13 @@ val behaviours: Vector[Behaviour] = [
     "package extras: a debconf answer applied and replanned clean",
     300,
     s -> debconfOn(s.alias),
+    on = s -> s.usesApt,
+  ),
+  Behaviour(
+    "aptRepository",
+    "Docker's apt repository is added with neither curl nor wget, read by apt and removed",
+    300,
+    s -> aptRepositoryOn(s),
     on = s -> s.usesApt,
   ),
   Behaviour(
@@ -494,6 +528,26 @@ private venvFor(s: System) =
 
 private localeFor(s: System) =
   if s.usesDnf then langpackOn(s.alias) else localeOn(s.alias, s.init == "OpenRc")
+
+// A locale on a system fettle makes none on yet: the plan says so, and nothing is changed.
+localeRefusedOn(s: System)
+  val t = onTarget(s.alias) match
+    Some(x) -> x
+    None -> return
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val state = "cat /etc/locale.conf /etc/locale.gen 2>/dev/null | cksum"
+  val before = outOf(t, state)
+  val body = ["locale \"fr_CA.UTF-8\"", "  default = true"]
+  writeProject(dir, direct(s.alias, kh).get, "Sudo", body)
+  val shown = runPlans(
+    RunArgs(false, "", true, dir, Some("/dev/null"), Some(kh), true, ["box"]),
+    noVaults(),
+  ).map(showRunPlan).getOrElse("")
+  assert(shown.contains(s"cannot be planned: locales on ${s.distro} are not supported yet"), shown)
+  assertEq(applyCommand(boxArgs(dir, kh) ++ ["--yes"]), 1)
+  assertEq(outOf(t, state), before)
+  _ = t.close()
 
 // A project of `body` on the target `alias` under sudo, applied: its exit code.
 private appliedBody(dir: string, target: SshTarget, kh: string, body: Vector[string]) -> int

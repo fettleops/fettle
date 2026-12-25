@@ -1847,6 +1847,11 @@ private cronWanted(files: bool, schedule: string) -> string =
     + "@daily fettle true\n644 root\n"
   else s"# fettle: cron $cronJob\n$schedule $cronItCommand\n# fettle: cron $cronJob2\n@daily true\n"
 
+// Fetches the package index with apt, whose images come without one; the others install from a
+// repository in the image.
+private val aptIndex: string =
+  "if command -v apt-get >/dev/null; then apt-get update >/dev/null 2>&1; fi"
+
 // What a crontab holds apart from the jobs fettle manages in it (each a marker line and its command
 // line), which other runs of these tests have in the same crontabs.
 private val crontabOthers: string = "sed '/^# fettle: cron /{N;d;}'"
@@ -1867,7 +1872,7 @@ cronOn(alias: string, files: bool, cron: string = "cron")
   // A host with neither job, and for the package a package index to install from.
   val fresh =
     if files
-      s"rm -f /etc/cron.d/$cronJob /etc/cron.d/$cronJob2; command -v dnf >/dev/null || apt-get update >/dev/null 2>&1"
+      s"rm -f /etc/cron.d/$cronJob /etc/cron.d/$cronJob2; $aptIndex"
     else
       s"for u in root fettle; do f=/etc/crontabs/$$u; [ -f \"$$f\" ] && sed -i '/^# fettle: cron $cronJob/,+1d' \"$$f\"; done; [ -s /etc/crontabs/fettle ] || rm -f /etc/crontabs/fettle"
   if not root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
@@ -1956,7 +1961,7 @@ cronEnvOn(alias: string, files: bool, cron: string = "cron", daemon: string = "c
   val args = boxArgs(dir, kh)
   val fresh =
     if files
-      s"rm -f /etc/cron.d/$envJob $envFile; command -v dnf >/dev/null || apt-get update >/dev/null 2>&1"
+      s"rm -f /etc/cron.d/$envJob $envFile; $aptIndex"
     else
       s"sed -i '/^# fettle: cron $envJob/,+1d' /etc/crontabs/root; rm -f $envFile; apk update >/dev/null 2>&1"
   if not root.run(fresh, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
@@ -2033,8 +2038,7 @@ systemdOn(alias: string, pam: string = "libpam-systemd")
   val args = boxArgs(dir, kh)
   val name = named("fettle-unit")
   val who = account("fu")
-  val index = "command -v dnf >/dev/null || apt-get update >/dev/null 2>&1"
-  if not root.run(index, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
+  if not root.run(aptIndex, Array.empty[byte]()).map(r -> r.succeeded).getOrElse(false)
     _ = t.close()
     _ = fs.removeDirAll(dir)
     skipping(s"$alias has no package index (no network?)")
@@ -3433,6 +3437,26 @@ private gitBody(revision: string, present: bool = true, field: string = "revisio
   s"  present = $present",
 ]
 
+// Shell that installs git on a target of any system where it is not there, and that takes it away: on
+// openSUSE the program is in `git-core`, which `git` needs.
+private val installGit: string = """
+command -v git >/dev/null 2>&1 || {
+  if command -v apk; then apk add -q git
+  elif command -v dnf; then dnf -y -q install git
+  elif command -v zypper; then zypper -n -q install --no-recommends git
+  elif command -v pacman; then pacman -S --noconfirm git
+  else apt-get update -q && apt-get install -y -q --no-install-recommends git; fi >/dev/null
+}
+""".trim
+
+private val removeGit: string = """
+if command -v apk; then apk del -q git
+elif command -v dnf; then dnf -y -q remove git
+elif command -v zypper; then zypper -n -q remove git git-core
+elif command -v pacman; then pacman -R --noconfirm git
+else apt-get remove -y -q git; fi >/dev/null
+""".trim
+
 // A gitCheckout's life on the target `alias`: with git removed, planned after the package still to
 // install and checked out as its owner; left alone; moved; refused while a tracked file is changed,
 // which stays; and removed once clean.
@@ -3449,14 +3473,14 @@ gitCheckoutOn(alias: string)
   val setup = [
     "set -e",
     s"rm -rf $gitDir",
-    s"id $gitAccount >/dev/null 2>&1 || useradd -m -s /bin/sh $gitAccount 2>/dev/null || adduser -D -s /bin/sh $gitAccount",
-    "command -v git >/dev/null 2>&1 || { if command -v apk >/dev/null; then apk add -q git; elif command -v dnf >/dev/null; then dnf -y -q install git >/dev/null; else apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null; fi; }",
+    s"id $gitAccount >/dev/null 2>&1 || useradd -m -U -s /bin/sh $gitAccount 2>/dev/null || adduser -D -s /bin/sh $gitAccount",
+    installGit,
     s"mkdir $gitDir",
     s"install -d -o $gitAccount $gitDir/src $gitDir/origin.git",
     asOwner(s"set -e; cd $gitDir; git init -q --bare origin.git; cd src; git init -q; "
       + s"for i in 1 2; do echo v$$i >f; git add f; $gitCfg commit -q -m c$$i; git rev-parse HEAD >>commits; done; "
       + "git push -q ../origin.git HEAD:refs/heads/main"),
-    "if command -v apk >/dev/null; then apk del -q git; elif command -v dnf >/dev/null; then dnf -y -q remove git >/dev/null; else apt-get remove -y -q git >/dev/null; fi",
+    removeGit,
   ].mkString("\n")
   assertEq(root.run(setup, Array.empty[byte]()).map(r -> r.succeeded), Ok(true))
   val commits = outOf(root, s"cat $gitDir/src/commits").trim.split('\n')
@@ -3537,7 +3561,7 @@ freshCheckoutOn(alias: string)
   val setup = [
     "set -e",
     s"rm -rf $top",
-    "command -v git >/dev/null 2>&1 || { if command -v apk >/dev/null; then apk add -q git; elif command -v dnf >/dev/null; then dnf -y -q install git >/dev/null; else apt-get update -q >/dev/null && apt-get install -y -q --no-install-recommends git >/dev/null; fi; }",
+    installGit,
     "mkdir -p /etc/skel",
     "[ -n \"$(ls -A /etc/skel)\" ] || echo x >/etc/skel/.profile",
     s"mkdir -p $top/src",
@@ -3773,41 +3797,19 @@ replaceOn(alias: string)
   _ = t.close()
   _ = fs.removeDirAll(dir)
 
-// `waitFor` on a target (decision 235): a listener that starts six seconds after it is launched,
-// written in Python's `socket` alone (`python3-minimal` on Debian), takes connections on a loopback
-// port, answers each with a small HTTP response, and writes a file once it listens.
+// `waitFor` on a target (decision 235): a server that listens six seconds after it is started, with
+// the page `/health`, in a directory of its own for the waits and one for the URL waits.
 private val waitDir: string = named("/tmp/fettle-wait")
-private val waitPid: string = named("/tmp/fettle-wait-pid")
-
-// The listener's directory and process file of the URL waits, apart from the others'.
 private val urlWaitDir: string = named("/tmp/fettle-url-wait")
-private val urlWaitPid: string = named("/tmp/fettle-url-wait-pid")
 
-// The listener, run by `sh -c` with the port, the file to write and the file to keep its pid in.
-private val listener: string = "echo $$ >\"$3\"\nexec python3 -c 'import socket, sys, time\n"
-  + "time.sleep(6)\n"
-  + "s = socket.socket()\n"
-  + "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
-  + "s.bind((\"127.0.0.1\", int(sys.argv[1])))\n"
-  + "s.listen(8)\n"
-  + "open(sys.argv[2], \"w\").close()\n"
-  + "s.settimeout(1)\n"
-  + "end = time.time() + 90\n"
-  + "while time.time() < end:\n"
-  + "  try:\n"
-  + "    c, _ = s.accept()\n"
-  + "  except OSError:\n"
-  + "    continue\n"
-  + "  try:\n"
-  + "    c.recv(4096)\n"
-  + "    c.sendall(b\"HTTP/1.0 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\nstatus: ok\\n\")\n"
-  + "  except OSError:\n"
-  + "    pass\n"
-  + "  c.close()' \"$1\" \"$2\""
+// Makes `dir` and starts a server of its `/health` on `port`, listening in six seconds.
+private serveHealth(root: Transport, dir: string, port: int)
+  assertEq(outOf(root, s"mkdir $dir && echo 'status: ok' >$dir/health && echo made"), "made\n")
+  serve(root, dir, port, 6)
 
-// The waits on a target whose `bash` connects to the port (Debian) or whose BusyBox `awk` finds it
-// listening in `/proc/net/tcp` (Alpine), the URL fetched where the host has a fetcher (BusyBox `wget`
-// on Alpine): the plan shows each wait, the apply waits until the listener is up and then runs the
+// The waits on a target whose `bash` connects to the port or whose BusyBox `awk` finds it listening in
+// `/proc/net/tcp` (Alpine), the URL fetched where the host has a fetcher (`curl`, or BusyBox's `wget`
+// on Alpine): the plan shows each wait, the apply waits until the server is up and then runs the
 // command after them, nothing is left to do the second time, and a port nothing opens fails the
 // apply once its timeout passes.
 waitsOn(alias: string, url: bool)
@@ -3837,19 +3839,14 @@ waitsOn(alias: string, url: bool)
     s"  run = cmd\"touch $waitDir/after\"",
     s"  creates = \"$waitDir/after\"",
   ]
-  assertEq(
-    root.run(s"rm -rf $waitDir; mkdir -p $waitDir", Array.empty[byte]()).map(r -> r.succeeded),
-    Ok(true),
-  )
   writeProject(dir, target, "Sudo", body.toVector)
-  val start = s"setsid sh -c ${sq(listener)} listener $port $waitDir/ready $waitPid >/dev/null 2>&1 </dev/null &"
-  assertEq(root.run(start, Array.empty[byte]()).map(r -> r.succeeded), Ok(true))
+  serveHealth(root, waitDir, port)
   val began = now().epochMillis
   assertEq(planCommand(args), 2)
   assertEq(applyCommand(args ++ ["--yes"]), 0)
-  // The command after the waits could only run once the listener was up, six seconds after it began.
+  // The command after the waits could only run once the server was up, six seconds after it began.
   assertEq(now().epochMillis - began >= 5000, true)
-  assertEq(outOf(root, s"ls $waitDir | tr '\\n' ' '"), "after ready ")
+  assertEq(outOf(root, s"ls $waitDir | tr '\\n' ' '"), "after health ready ")
   assertEq(planCommand(args), 0)
   assertEq(applyCommand(args ++ ["--yes"]), 0)
   // A port nothing opens: the apply fails once the wait's timeout has passed.
@@ -3861,14 +3858,13 @@ waitsOn(alias: string, url: bool)
   )
   assertEq(planCommand(args), 2)
   assertEq(applyCommand(args ++ ["--yes"]), 1)
-  _ = root.run(s"kill $$(cat $waitPid) 2>/dev/null; rm -rf $waitDir $waitPid", Array.empty[byte]())
+  stopServer(root, waitDir)
   _ = t.close()
   _ = fs.removeDirAll(dir)
 
-// A health check on the target `alias` (decision 286): where the host has `curl` or `wget` and
-// Python for the listener, the wait holds once the URL answers a listed status with the text, and one
-// listing only statuses the URL never answers fails at its timeout; where it has neither fetcher,
-// the wait cannot be planned.
+// A health check on the target `alias` (decision 286): where the host has `curl` or `wget`, the
+// wait holds once the URL answers a listed status with the text, and one listing only statuses the URL
+// never answers fails at its timeout; where it has neither, the wait cannot be planned.
 urlWaitsOn(alias: string)
   val t = onTarget(alias) match
     Some(x) -> x
@@ -3892,16 +3888,8 @@ urlWaitsOn(alias: string)
     // Nothing before the wait may install one: it cannot be planned.
     writeProject(dir, target, "Sudo", wait("[200]", "1m"))
     assertEq(planCommand(args), 1)
-  else if outOf(root, "command -v python3 >/dev/null 2>&1 && echo yes") == "yes\n"
-    assertEq(
-      root.run(
-        s"rm -rf $urlWaitDir; mkdir -p $urlWaitDir",
-        Array.empty[byte](),
-      ).map(r -> r.succeeded),
-      Ok(true),
-    )
-    val start = s"setsid sh -c ${sq(listener)} listener $port $urlWaitDir/ready $urlWaitPid >/dev/null 2>&1 </dev/null &"
-    assertEq(root.run(start, Array.empty[byte]()).map(r -> r.succeeded), Ok(true))
+  else
+    serveHealth(root, urlWaitDir, port)
     writeProject(dir, target, "Sudo", wait("[204, 200]", "1m"))
     assertEq(planCommand(args), 2)
     assertEq(applyCommand(args ++ ["--yes"]), 0)
@@ -3910,10 +3898,7 @@ urlWaitsOn(alias: string)
     writeProject(dir, target, "Sudo", wait("[204, 401]", "3s"))
     assertEq(planCommand(args), 2)
     assertEq(applyCommand(args ++ ["--yes"]), 1)
-    _ = root.run(
-      s"kill $$(cat $urlWaitPid) 2>/dev/null; rm -rf $urlWaitDir $urlWaitPid",
-      Array.empty[byte](),
-    )
+    stopServer(root, urlWaitDir)
   _ = t.close()
   _ = fs.removeDirAll(dir)
 
