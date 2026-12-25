@@ -72,7 +72,7 @@ while (( $#systems )); do
   group=(${systems[1,2]})
   systems=(${systems[3,-1]})
   for s in $group; do
-    $here/targets.zsh status | grep -q "^$s: running" || started+=($s)
+    [[ $'\n'"$($here/targets.zsh status)" == *$'\n'"$s: running"* ]] || started+=($s)
     $here/targets.zsh up $s || { print "$s: did not start, so none of its tests ran"; result=1 }
   done
   if [[ -n $filter ]]; then

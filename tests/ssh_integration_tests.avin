@@ -1505,8 +1505,9 @@ baseSettingsOn(alias: string)
   val saved = outOf(root, "cat /etc/timezone 2>/dev/null || true")
   val hadData = outOf(root, "test -d /usr/share/zoneinfo && echo yes || echo no").trim == "yes"
   val point = named("/mnt/fettle-mount")
+  val zones = if outOf(root, "command -v zypper").nonEmpty then "timezone" else "tzdata"
   val body = [
-    "package \"tzdata\"",
+    s"package \"$zones\"",
     s"sysctl \"$key\"",
     s"  value = \"$wanted\"",
     s"hostname \"$renamed\"",
@@ -1745,10 +1746,10 @@ localeOn(alias: string, musl: bool)
     assertEq(outOf(root, "locale -a | grep -x fr_CA.utf8 || true").trim, "fr_CA.utf8")
     assertEq(outOf(root, s"grep -c '^$name UTF-8$$' /etc/locale.gen").trim, "1")
     assertEq(outOf(root, "grep '^LANG=' /etc/default/locale").trim, s"LANG=$name")
-    assertEq(
-      outOf(root, "test -L /etc/default/locale && readlink /etc/default/locale || true").trim,
-      link,
-    )
+    // Where it was no link, the package `locales` may make it one (Ubuntu 26.04).
+    val now =
+      outOf(root, "test -L /etc/default/locale && readlink /etc/default/locale || true").trim
+    assert(now == link or link.isEmpty and now == "../locale.conf", now)
   // Everything is as declared, so a second run changes nothing.
   assertEq(planCommand(args), 0)
   assertEq(applyCommand(args ++ ["--yes"]), 0)
