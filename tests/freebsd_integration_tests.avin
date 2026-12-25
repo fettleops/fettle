@@ -13,7 +13,9 @@ import avin.threads.{sleep}
 import avin.time.{now, seconds}
 
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
-import dev.avinlang.fettle.engine.{Engine, applyLock, builtinProvider, locked, pendingRecord}
+import dev.avinlang.fettle.engine.{
+  Blocker, Engine, SilentApply, applyLock, builtinProvider, fenceCloses, fenceOpens, lockLost, locked, pendingRecord, stepPrologue, takeLock
+}
 import dev.avinlang.fettle.facts.{Facts, gather}
 import dev.avinlang.fettle.graph.{CommandV, PathV, StrV}
 
@@ -135,7 +137,8 @@ bsdFiles()
   ])
   assertEq(h.sh(s"stat -f '%Su:%Sg %Mp%Lp' $b/d"), "nobody:nobody 0750\n")
   assertEq(shown(s"$b/d/a"), "nobody:operator 4750\none\n")
-  assertEq(shown(s"$b/d/b"), "root:wheel 0644\nfrom the project\n")
+  // A new file has its directory's group on a BSD, where none is declared.
+  assertEq(shown(s"$b/d/b"), "root:nobody 0644\nfrom the project\n")
   assertEq(h.sh(s"readlink $b/l"), "/etc/motd\n")
   h.converges([
     s"directory \"$b/d\"",
@@ -210,7 +213,7 @@ bsdLines()
   h.converges([
     s"lineInFile \"$b/lines\"",
     "  line = \"b = 2\"",
-    "  replaces = \"^b =\"",
+    "  replaces = \"b = .*\"",
     s"blockInFile \"$b/lines\"",
     "  name = \"app\"",
     "  block = \"one\\ntwo\"",
@@ -476,7 +479,7 @@ bsdFetched()
   // curl is there, as git is installed with it. The page is served by the host itself.
   _ = h.sh(s"pkg install -y python3; mkdir $b/www; echo page >$b/www/p; ${sourceRepository(b)}")
   val port = runId(3)
-  _ = h.sh(s"daemon -p $b/www.pid python3 -m http.server --bind 127.0.0.1 --directory $b/www $port")
+  _ = h.sh(s"daemon -f -p $b/www.pid python3 -m http.server --bind 127.0.0.1 --directory $b/www $port")
   defer _ = h.sh(s"kill $$(cat $b/www.pid)")
   val page = h.sh(s"sha256 -q $b/www/p").trim
   h.converges([
@@ -775,10 +778,91 @@ bsdCsh()
     h.clean()
     assertEq(h.sh(s"cat ${h.base}/$login"), "it's !me\n")
 
+// --- The apply lock ------------------------------------------------------------------------------
+
+// FreeBSD has no `flock`; the lock is taken with `lockf` (decision 452), which the first test is about.
+@test("ssh target: freebsd: an apply takes the lock with lockf, there being no flock", timeout: 3600)
+bsdLockf()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  assertEq(h.sh("command -v flock || echo none"), "none\n")
+  h.converges([s"file \"${h.base}/a\"", "  content = \"x\\n\""])
+  assertEq(h.sh(s"cat ${h.base}/a"), "x\n")
+
+@test("ssh target: freebsd: a second apply waits for the first, and says so", timeout: 3600)
+bsdTwoApplies()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  h.body([
+    "command \"slow\"", s"  run = sh\"sleep 20; echo x >>${h.base}/count\"", "  always = true"
+  ])
+  val args = boxArgs(h.dir, h.kh) ++ ["--yes"]
+  val (both, text) = printedBy(
+    h.dir,
+    () ->
+      val first = spawn(() -> applyCommand(args))
+      sleep(3.seconds)
+      val second = applyCommand(args)
+      first.join() * 10 + second,
+  )
+  assertEq(both, 0, text)
+  assert(text.contains("fettle: waiting for another fettle apply on box ("), text)
+  assertEq(h.sh(s"cat ${h.base}/count"), "x\nx\n")
+
+// A connection to `target` as root.
+private rootOver(target: SshTarget) -> Result[Transport, TransportError] =
+  connectSsh(target, emptyConfig()).map(t -> BecomeTransport(t, Sudo))
+
+// The holder is not heard from, its connection standing: a fettle cut off by its network. `beat` is
+// longer than the lease, so no line comes.
+@test("ssh target: freebsd: a silent holder loses the lock, and its next step does nothing", timeout: 3600)
+bsdSilentHolder()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val target = h.target
+  val root = () -> rootOver(target)
+  val file = s"${h.base}/lock"
+  val t = root().ok.get
+  val one = takeLock(
+    t, file, "one", 5.seconds, _ -> (), Some(root), lease = 4.seconds, beat = 60.seconds
+  ).ok.get
+  val waits = Buffer[Blocker]()
+  val began = now().epochMillis
+  val two = takeLock(t, file, "two", 30.seconds, w -> waits += w).ok.get
+  val took = now().epochMillis - began
+  assert(waits.contains(SilentApply("one")), waits.mkString(" "))
+  assert(took < 15000, s"it took $took ms")
+  val step = (who: string) -> fenceOpens(file, who).ok.get
+    + stepPrologue(s"${h.base}/step", false, 0) + fenceCloses(who).ok.get
+    + s"echo $who >>${h.base}/began"
+  assertEq(lockLost(t.run(step("one"), Array.empty[byte]()).ok.get), true)
+  assertEq(h.sh(s"test -e ${h.base}/began && echo began || echo nothing"), "nothing\n")
+  assertEq(lockLost(t.run(step("two"), Array.empty[byte]()).ok.get), false)
+  assertEq(h.sh(s"cat ${h.base}/began"), "two\n")
+  two.release()
+  one.release()
+  _ = t.close()
+
+@test("ssh target: freebsd: the lock is held, let go and leased as on Linux", timeout: 3600)
+bsdLease()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  applyLockOn(bsdAlias)
+  lockLeaseOn(bsdAlias)
+
 // --- A run that is cut ---------------------------------------------------------------------------
 
-// Ends every connection of the login `fettle` from the host's side. Its own text does not match it.
-private val cutSessions: string = "pkill -9 -f '[s]shd(-session)?: fettle[@ ]'"
+// Ends every connection of the login `fettle` from the host's side, the one it runs under too, which
+// FreeBSD's `pkill` leaves out without `-a`. Its own text does not match it.
+private val cutSessions: string = "pkill -9 -a -f '[s]shd(-session)?: fettle[@ ]'"
 
 // The body of a step that takes `takes` seconds, having noted in `base`/count that it ran and, a second
 // later, run `base`/cut in the background; and of a file after it.
