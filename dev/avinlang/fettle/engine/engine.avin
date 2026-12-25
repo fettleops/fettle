@@ -1,6 +1,7 @@
 module dev.avinlang.fettle.engine
 
 import avin.collections.mutable.{Map as Table}
+import avin.process
 import avin.random.{Random}
 import avin.threads
 import avin.threads.{withTimeout}
@@ -532,7 +533,8 @@ private hostPath(file: string) -> Result[string, string] =
 // that lent them keeps the record of them. A connection that is lost is made again (decision 351), and
 // `onReconnect` hears of it; `onAway` hears, while the host is waited for, why it cannot be connected
 // to and for how many milliseconds it is still tried (decision 451). `stepFile` names the step at work
-// on the host, where that is not beside the pending record (decision 352).
+// on the host, where that is not beside the pending record (decision 352). `onEarlier`, given where the
+// apply lock is held, hears how a step ended that an apply cut off left at work (decision 428).
 class Engine(
     val transport: Transport,
     val ctx: Context,
@@ -554,6 +556,7 @@ class Engine(
     val others: Option[Others] = None,
     val lent: Vector[Pending] = [],
     val stepFile: Option[string] = None,
+    val onEarlier: Option[(string) -> unit] = None,
 )
   // The engine whose apply this one works for, as a section of its or a block: what is tried and made
   // again here counts there too.
@@ -587,6 +590,21 @@ class Engine(
   // When the person was last told of the wait under way.
   private var toldAt: Option[long] = None
   private var waited: long = 0
+
+  // While a step runs, and after one was cut off: whether it is left to go on past its time.
+  private var underway: Option[bool] = None
+
+  // How many steps were named (`nextStepId`).
+  private var ids = 0
+
+  // Whether a step was run since `begin`, so that the host still keeps how the last one ended.
+  private var stepped = false
+
+  // Whether the connection was made again since the change now failing was cut off in it.
+  private var rejoined = false
+
+  // Whether it could not be made again at once then, so that the next try is one after a pause.
+  private var unreached = false
 
   // Whether the connection was lost and could not be made again, and why it could not.
   private var severed = false
@@ -720,6 +738,11 @@ class Engine(
     val f = hostPath(pendingFile)?
     val commands = Buffer[Command]()
     commands += Shell(s"f=$f\nif [ -f \"$$f\" ]; then cat \"$$f\"; fi")
+    // Under the lock, what an apply that was cut off left at work has ended by now.
+    val earlierAt = if onEarlier.isEmpty then None else stepWord.toOption.map(w ->
+      commands += Shell(earlierScript(w))
+      commands.length - 1
+    )
     val slots = Buffer[Result[Vector[int], string]]()
     // Each resource's own `unless` and `onlyIf` commands, after its probe's (decision 303).
     val guardSlots = Buffer[Vector[int]]()
@@ -771,6 +794,8 @@ class Engine(
     val outputs = runProbes(commands.toVector)?
     if not outputs(0).succeeded
       return Err(s"the pending record cannot be read: ${outputs(0).stderr.trim}")
+    earlierAt.flatMap(k -> earlierText(outputs(k).stdout)).foreach(t ->
+      onEarlier.foreach(tell -> tell(t)))
     val boot = bootAt.map(k -> readProbed(outputs(k).stdout).value("boot")).getOrElse("")
     val before = readBoots(outputs(0).stdout)
     // A `restart` asked for before the host last started is done, whoever restarted it.
@@ -937,7 +962,7 @@ class Engine(
       faulted: Option[string],
       lent: Vector[Pending],
   ) -> Result[Engine, string]
-    val gone = (r: Result[Engine, TransportError]) -> r.err.exists(e -> unreached(e))
+    val gone = (r: Result[Engine, TransportError]) -> r.err.exists(e -> notReached(e))
     val connect = () -> o.engine(target, change, faulted, lent)
     val first = connect()
     val waits = change and gone(first) and not o.turns.lost(target)
@@ -1447,18 +1472,18 @@ class Engine(
   // Whether `e` is a connection that was lost and can be made again. A host told to restart is waited
   // for by its `reboot`, and one that could not be connected to again is not tried a second time.
   private mayReconnect(e: TransportError) -> bool =
-    not away and not severed and transport.renewable and unreached(e)
+    not away and not severed and transport.renewable and notReached(e)
 
   // Whether `e` is a host that was not reached or a connection that broke, which waiting may cure; a
   // host key, a login or a lock that was refused is not.
-  private unreached(e: TransportError) -> bool = e.failure == Broken or e.failure == Unreachable
+  private notReached(e: TransportError) -> bool = e.failure == Broken or e.failure == Unreachable
 
   // Makes the lost connection again, for as long as `reconnectWait` says, or answers why it cannot be
   // made. A host nobody could connect to for all that time is tried once.
   private reconnect() -> Result[unit, string]
     val limit = if others.exists(o -> o.turns.lost(thisHost)) then long(0) else reconnectWait
     val got = awaited(limit, onAway, () -> inTurn(() -> transport.renew()))
-    others.foreach(o -> o.turns.setLost(thisHost, got.err.exists(e -> unreached(e))))
+    others.foreach(o -> o.turns.setLost(thisHost, got.err.exists(e -> notReached(e))))
     got match
       Ok(_) ->
         connectedAgain()
@@ -1491,7 +1516,7 @@ class Engine(
       tries += 1
       val left = leftOf()
       got match
-        Err(e) if unreached(e) and left > 0 ->
+        Err(e) if notReached(e) and left > 0 ->
           val at = clock.now()
           if toldAt.forall(t -> at - t >= awayEvery)
             toldAt = Some(at)
@@ -1500,7 +1525,7 @@ class Engine(
     waited += clock.now() - since
     waitingSince = None
     got.mapErr(e ->
-      if limit > 0 and unreached(e)
+      if limit > 0 and notReached(e)
         TransportError(s"${e.reason} (tried for ${durationText(limit)})", e.failure)
       else e)
 
@@ -1510,9 +1535,11 @@ class Engine(
 
   // The failure of a step whose time ran out while a host that went away was waited for, which is not
   // the step's own doing: the wait goes on, and then the step is one that a lost connection cut off.
-  private cutWaiting() -> Failure = reconnect() match
-    Ok(_) -> Failure(lostWhile, running, "", [], lost = true)
-    Err(why) -> Failure(s"$lostWhile; $why", running, "", [], false, true)
+  private cutWaiting() -> Failure
+    underway = None
+    reconnect() match
+      Ok(_) -> Failure(lostWhile, running, "", [], lost = true)
+      Err(why) -> Failure(s"$lostWhile; $why", running, "", [], false, true)
 
   // Makes the connection again, at once and then as `reconnect` does; whether it could be.
   private renewed() -> bool = inTurn(() -> transport.renew()) match
@@ -1562,40 +1589,149 @@ class Engine(
   private run(step: Step, of: Option[Node] = None) -> Option[Failure]
     forget()
     running = step.shown
-    val prologue = hostPath(stepFile.getOrElse(stepFileBeside(pendingFile))).map(f ->
-      stepPrologue(f, of.exists(n -> repeatable(n)), step.input.length, secondsLeft)).getOrElse("")
-    transport.run(prologue + step.script, step.input) match
-      Err(e) -> Some(lostStep(e, step.shown))
-      Ok(r) ->
-        val hidden: Vector[string] = ["(not shown: the step handles a secret)"]
-        val accepted = r.ending match
-          ExitCode(c) -> step.okStatus.contains(c)
-          KilledBy(_) -> false
-        if not accepted
-          val ending = r.ending match
-            ExitCode(_) if step.okStatus != [0] ->
-              s"${r.endingText}, which `okStatus = [${step.okStatus.mkString(", ")}]` does not accept"
-            _ -> r.endingText
-          Some(Failure(
-            "a command failed",
-            step.shown,
-            ending,
-            if step.withheld then hidden else lastLines(r.err, 20),
-            passing = passingOf(r.err + "\n" + r.out),
-          ))
-        else if step.failText.nonEmpty and (r.out.contains(step.failText)
-            or r.err.contains(step.failText))
-          val lines = (r.out.lines ++ r.err.lines).filter(l -> l.contains(step.failText))
-          val shown = if step.withheld then hidden else lastLines(lines.mkString("\n"), 20)
-          Some(Failure(
-            s"its output holds `${step.failText}` (`failIfOutputHas`)",
-            step.shown,
-            r.endingText,
-            shown,
-          ))
-        else
-          if r.out.contains(unseenMark) then unseen = true
-          None
+    val file = stepWord match
+      Ok(f) -> f
+      Err(e) -> return Some(Failure(e, step.shown, "", []))
+    val keep = of.exists(n -> goesOnPastItsTime(n.id.kind))
+    var sent = 0
+    while true
+      sent += 1
+      val id = nextStepId()
+      val how = Running(
+        file,
+        id,
+        step.input.length,
+        secondsLeft,
+        of.exists(n -> repeatable(n)),
+        keep,
+        step.withheld,
+        if of.isDefined then step.shown else "",
+      )
+      underway = Some(keep)
+      stepped = true
+      transport.run(stepScript(how, step.script), step.input) match
+        Ok(r) ->
+          underway = None
+          return judged(step, r, true, of)
+        Err(e) ->
+          val f = lostStep(e, step.shown)
+          if not f.lost then return Some(f)
+          // How it ended is asked of the host, which waits there for one still at work.
+          val told = transport.run(resultScript(file, id), Array.empty[byte]()).map(r ->
+            readLost(r)).getOrElse(LostUnknown)
+          underway = None
+          told match
+            LostEnded(r) -> return judged(step, r, not step.withheld, of)
+            LostOver ->
+              return Some(f with {
+                reason = "it was ended at its timeout",
+                lost = false,
+                timedOut = true,
+              })
+            LostNotBegun if sent < 3 -> ()
+            _ -> return Some(f)
+    None
+
+  // A name for the next step, which no other step of this run or another's has.
+  private nextStepId() -> string
+    ids += 1
+    s"${process.pid()}-${time.now().toString}-$ids"
+
+  // The step file on the host, as a shell word.
+  private stepWord -> Result[string, string] =
+    hostPath(stepFile.getOrElse(stepFileBeside(pendingFile)))
+
+  // Why `step`, which ran as `r` says, failed, if it did. Its output is not all there where `whole` is
+  // false: it handles a secret and the connection was lost, so nobody has it. `of` is the resource it is a
+  // step of, whose provider knows a package index that names a file its archive no longer has.
+  private judged(step: Step, r: Ran, whole: bool, of: Option[Node]) -> Option[Failure]
+    val hidden: Vector[string] = ["(not shown: the step handles a secret)"]
+    val accepted = r.ending match
+      ExitCode(c) -> step.okStatus.contains(c)
+      KilledBy(_) -> false
+    if not accepted
+      val ending = r.ending match
+        ExitCode(_) if step.okStatus != [0] ->
+          s"${r.endingText}, which `okStatus = [${step.okStatus.mkString(", ")}]` does not accept"
+        _ -> r.endingText
+      val printed = r.err + "\n" + r.out
+      val outdated = of.flatMap(n ->
+        providers(n.id.kind).flatMap(p -> p.outdated(n, printed, ctx)))
+      val (reason, passing) = (passingOf(printed), outdated) match
+        (Some(p), _) -> ("a command failed", Some(p))
+        (None, Some(Ok(s))) -> (
+          "a command failed",
+          Some(Passing(goneWhy, refresh = Some(Refresh(s.script, s.shown)))),
+        )
+        (None, Some(Err(why))) -> (why, None)
+        (None, None) -> ("a command failed", None)
+      Some(Failure(
+        reason,
+        step.shown,
+        ending,
+        if step.withheld then hidden else lastLines(r.err, 20),
+        passing = passing,
+      ))
+    else if step.failText.nonEmpty and not whole
+      Some(Failure(
+        s"$lostWhile, and its output, which holds a secret, was not kept to look for `${step.failText}` in (`failIfOutputHas`)",
+        step.shown,
+        r.endingText,
+        hidden,
+      ))
+    else if step.failText.nonEmpty and (r.out.contains(step.failText)
+        or r.err.contains(step.failText))
+      val lines = (r.out.lines ++ r.err.lines).filter(l -> l.contains(step.failText))
+      val shown = if step.withheld then hidden else lastLines(lines.mkString("\n"), 20)
+      Some(Failure(
+        s"its output holds `${step.failText}` (`failIfOutputHas`)",
+        step.shown,
+        r.endingText,
+        shown,
+      ))
+    else
+      if r.out.contains(unseenMark) then unseen = true
+      None
+
+  // The failure of a change or action that ran longer than its timeout of `ms` milliseconds, `command`
+  // being at work. A step still running on the host is ended there, with all it started, and the failure
+  // says so; the host ends it by itself where it cannot be reached (`stepScript`). A package manager goes on
+  // (`goesOnPastItsTime`).
+  private overdue(ms: long, command: string) -> Failure
+    val f = timedOutFailure(ms, command)
+    val keeps = underway
+    underway = None
+    val more = keeps match
+      None -> ""
+      Some(true) ->
+        "; its package manager is left to finish on the host, as one ended half way leaves packages half installed, and the next apply waits for it"
+      Some(false) -> endedThere() match
+        Some("ended") -> ", so it was ended"
+        Some("left") -> ", and it could not be ended on the host"
+        Some(_) -> ""
+        None -> ", and the host, which could not be reached, ends it by itself"
+    f with {reason = f.reason + more}
+
+  // Ends the step cut off at its timeout, over a connection made again where it can be, as the one it ran
+  // in cannot be trusted: what `endStepScript` printed, or `None` where the host cannot be reached.
+  private endedThere() -> Option[string]
+    if severed then return None
+    if transport.renewable
+      if inTurn(() -> transport.renew()).isErr
+        unreached = true
+        return None
+      rejoined = true
+    stepWord.toOption.flatMap(f ->
+      withTimeout(60000.millis, _ -> transport.run(endStepScript(f), Array.empty[byte]())) match
+        Some(Ok(r)) if r.succeeded -> Some(r.out.trim)
+        _ -> None
+    )
+
+  // Has the host forget how the last step ended, once nothing more is asked of it.
+  private forgetStep()
+    if not stepped or severed or cutOff then return
+    stepped = false
+    stepWord.toOption.foreach(f -> _ = transport.run(forgetStepScript(f), Array.empty[byte]()))
 
   // How many seconds the step at work has left until fettle gives it up, rounded up: at the end of its
   // resource's or action's time, or of the host's (`cutOffAt`) where that is sooner.
@@ -1692,6 +1828,10 @@ class Engine(
         c.answers += Answering(k, (done :: held.toList).max, not held.isEmpty)
     course = Some(c)
     cutOff = false
+    underway = None
+    stepped = false
+    rejoined = false
+    unreached = false
     tries = TryRuns(
       g,
       plan.owed.toBuffer(),
@@ -1835,6 +1975,7 @@ class Engine(
       answer(c, i, true)
       c.acting = false
       c.next = i + 1
+    forgetStep()
     work = None
     None
 
@@ -2041,7 +2182,8 @@ class Engine(
   // it left a connection that cannot be made again (decision 364).
   private permitted(node: Node, o: Outcome) -> Outcome = o match
     Failed(f) ->
-      if f.timedOut then cutOff = true
+      if f.timedOut and not rejoined then cutOff = true
+      rejoined = false
       if severed or not mayFail(node) then o
       else if not f.timedOut or reconnected().isEmpty then Tolerated(f)
       else o
@@ -2059,7 +2201,8 @@ class Engine(
       cutOff = false
       return broken.map(e -> Failure(e.message, "", "", []))
     forget()
-    val back = if cutOff then renewed() else reconnect().isOk
+    val back = if cutOff and not unreached then renewed() else reconnect().isOk
+    unreached = false
     if not back then return lost()
     cutOff = false
     None
@@ -2125,7 +2268,7 @@ class Engine(
       if a.outcomes.exists(o -> o match
         Failed(f) -> f.timedOut
         _ -> false
-      ) then cutOff = true
+      ) then cutOff = e.cutOff
     )
     SectionRun(t, word, result)
 
@@ -2408,14 +2551,16 @@ class Engine(
     val began = busyTime()
     var attempt = 1
     var own = 0
+    val cures = Table[string, int]()
     while true
       val o = body()
       o match
         Failed(f) ->
-          automaticPause(node, f, own, busyTime() - began) match
+          automaticPause(node, f, cures.get(cureOf(f)).getOrElse(0), busyTime() - began) match
             Some(ms) ->
               tryAgain(Retry(node, a, attempt + own, 0, f, ms))
               own += 1
+              cures(cureOf(f)) = cures.get(cureOf(f)).getOrElse(0) + 1
               continue
             None -> ()
           if retriable(f) and attempt <= wanted
@@ -2428,15 +2573,23 @@ class Engine(
     Unchanged
 
   // Tells of the try `r`, waits its pause and runs what repairs the host before the next, if anything
-  // does; a repair that fails leaves the next try to say why.
+  // does; a repair that fails leaves the next try to say why. The marks of the run then
+  // say that the package index was refreshed.
   private tryAgain(r: Retry)
     triedAgain()
     onRetry(r)
     clock.pause(r.delay)
     val repair = if r.attempts == 0 then r.failure.passing.map(p -> p.repair).getOrElse("") else ""
-    if repair.nonEmpty
-      val step = Step(s"set -e\n$repair\n", Array.empty[byte](), repair)
-      _ = timed(resourceTimeout(r.node), () -> run(step).map(f -> Failed(f)).getOrElse(Changed))
+    val refresh = r.failure.passing.flatMap(p -> p.refresh)
+    if refresh.isDefined then ctx.mark("index")
+    if repair.nonEmpty or refresh.isDefined
+      val step = refresh match
+        Some(r) -> Step(r.script, Array.empty[byte](), r.shown)
+        None -> Step(s"set -e\n$repair\n", Array.empty[byte](), repair)
+      _ = timed(
+        resourceTimeout(r.node),
+        () -> run(step, Some(r.node)).map(f -> Failed(f)).getOrElse(Changed),
+      )
 
   // What `body` answers, run for at most `ms` milliseconds; a failure past the time, or no answer in
   // it, is the timeout's failure naming the command at work.
@@ -2448,10 +2601,10 @@ class Engine(
     allowance = None
     val late = (time.monotonic() - began).toMillis >= ms
     ended match
-      Some(Failed(f)) if late -> Failed(timedOutFailure(ms, f.command))
+      Some(Failed(f)) if late -> Failed(overdue(ms, f.command))
       Some(o) -> o
       None if waitingSince.isDefined -> Failed(cutWaiting())
-      None -> Failed(timedOutFailure(ms, running))
+      None -> Failed(overdue(ms, running))
 
   // The actions to run right after the resource at `i`, each with the resource it runs on: those a
   // source fired this run, then those pending, whose `actionAfter` is `i`. An action another on the
@@ -2703,6 +2856,8 @@ class Engine(
     val wanted = group.map((k, _) -> retriesOf(g.nodes(k)).getOrElse(0)).max
     val began = busyTime()
     var own = 0
+    // The tries of `own` made for each cure (`cureOf`).
+    val cures = Table[string, int]()
     val delay = group.map((k, _) -> delayOf(g.nodes(k))).max
     val ended = Table[int, Outcome]()
     // The tries made at each resource's change.
@@ -2720,7 +2875,8 @@ class Engine(
           _ -> ()
       if failing.isEmpty then break
       // The try after this one is fettle's own where every failure passes, the longest pause first.
-      val pauses = failing.map((k, f) -> automaticPause(g.nodes(k), f, own, busyTime() - began))
+      val pauses = failing.map((k, f) ->
+        automaticPause(g.nodes(k), f, cures.get(cureOf(f)).getOrElse(0), busyTime() - began))
       val automatic = pauses.forall(p -> p.isDefined)
       val cut = failing.exists((_, f) -> f.lost)
       if not automatic and attempt > wanted and not cut then break
@@ -2741,16 +2897,24 @@ class Engine(
       val again = Buffer[(int, Delta)]()
       for (k, f) in failing
         probeOne(provider, g.nodes(k)) match
+          // The refreshed index says why by itself: it lacks the pinned version.
+          Err(e) if f.passing.exists(p -> p.refresh.isDefined) ->
+            ended(k) = Failed(f with {reason = e, passing = None})
           Err(e) -> ended(k) = Failed(Failure(s"it cannot be probed again: $e", "", "", []))
           Ok(d) if d.inSync -> ended(k) = settled(g, k, provider, d, triggers, fired)
           Ok(_) if not runsAgain -> ended(k) = Failed(f with {reason = lostUnknown})
           Ok(d) -> again += (k, d)
       left = again.toVector
-      if automatic then own += 1 else attempt += 1
+      if automatic
+        own += 1
+        for c in failing.map((_, f) -> cureOf(f)).toVector.distinct
+          cures(c) = cures.get(c).getOrElse(0) + 1
+      else attempt += 1
     group.map(
       (k, needed) -> ended(k) match
         Failed(f) ->
-          val why = explained(provider, g.nodes(k), needed, f)
+          val told = if f.passing.exists(p -> p.refresh.isDefined) then f with {reason = goneStill} else f
+          val why = explained(provider, g.nodes(k), needed, told)
           Failed(if tries(k) > 1 and retriable(f) then triedFailure(why, tries(k)) else why)
         o -> o
     )
@@ -2773,9 +2937,9 @@ class Engine(
     val late = (time.monotonic() - began).toMillis >= limit
     ended match
       Some(out) if not late or not out.exists(o -> o.blocks) -> out
-      Some(out) -> all(Failed(timedOutFailure(limit, failedCommand(out))))
+      Some(out) -> all(Failed(overdue(limit, failedCommand(out))))
       None if waitingSince.isDefined -> all(Failed(cutWaiting()))
-      None -> all(Failed(timedOutFailure(limit, running)))
+      None -> all(Failed(overdue(limit, running)))
 
   // The command of the first failure among `outcomes`, empty for none.
   private failedCommand(outcomes: Vector[Outcome]) -> string

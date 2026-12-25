@@ -263,11 +263,19 @@ class UpgradeProvider(val root: string = ""): Provider
         refreshOf(node),
       )
     if refresh
-      if m != Pacman then out += commandStep(m, refreshLine(m, wait), wait, root)
+      if m != Pacman then out += refreshStep(m, wait, root)
       ctx.mark("index")
     val words = wordsOf(upgradedNames(delta.current))?
-    out += commandStep(m, upgradeAllLine(m, mode, wait, words, refresh), wait, root)
+    val all = commandStep(m, upgradeAllLine(m, mode, wait, words, refresh), wait, root)
+    out += (if refresh and m == Pacman then stamped(m, all, root) else all)
     Ok(out.toVector)
+
+  override outdated(
+      node: Node,
+      printed: string,
+      ctx: Context,
+  ) -> Option[Result[Step, string]] =
+    managerOf(ctx).ok.flatMap(m -> outdatedIndex(m, node, printed, root))
 
   override notes(
       node: Node,
