@@ -142,7 +142,8 @@ private bsdMountHost(name: string, zfs: bool = false) -> string
   ]
     _ = fs.writeText(s"$dir/bin/$program", text.trim + "\n")
   // The scratch directory may be under /tmp, which is to be on the root file system.
-  val table = if zfs then freebsd15Mounts.filter(l -> not l.contains(" on /tmp ")) else freebsd145Mounts
+  val table =
+    if zfs then freebsd15Mounts.filter(l -> not l.contains(" on /tmp ")) else freebsd145Mounts
   put(dir, "mounts", table.mkString("\n"))
   put(dir, "etc/fstab", freebsd145Fstab)
   put(dir, "vfs", s"ufs\ndevfs\nmsdosfs\nnfs\ncd9660\nprocfs${if zfs then "\nzfs" else ""}")
@@ -152,7 +153,14 @@ private bsdMountHost(name: string, zfs: bool = false) -> string
   put(dir, "sysctls/kern.module_path", "/boot/kernel;/boot/modules")
   for m in ["tmpfs", "nullfs", "ext2fs", "fdescfs"]
     put(dir, s"boot/kernel/$m.ko", "")
-  for p in ["fsck_ufs", "fsck_msdosfs", "mount_nullfs", "mount_msdosfs", "mount_nfs", "mount_cd9660"]
+  for p in [
+    "fsck_ufs",
+    "fsck_msdosfs",
+    "mount_nullfs",
+    "mount_msdosfs",
+    "mount_nfs",
+    "mount_cd9660",
+  ]
     put(dir, s"sbin/$p", "")
   _ = shOut(s"chmod +x ${sq(dir)}/bin/* ${sq(dir)}/sbin/*")
   dir
@@ -169,7 +177,10 @@ private bsdMountPlanned(e: Engine, nodes: Vector[Node]) -> Plan =
     Err(m) -> fail(s"the plan failed: $m")
 
 private bsdMountPlan(dir: string, nodes: Vector[Node]) -> string =
-  planText(bsdMountPlanned(bsdMountEngine(dir), nodes), dir).lines.drop(1).takeWhile(l -> l.nonEmpty)
+  planText(
+    bsdMountPlanned(bsdMountEngine(dir), nodes),
+    dir,
+  ).lines.drop(1).takeWhile(l -> l.nonEmpty)
     .mkString("\n")
 
 private bsdMountApply(dir: string, nodes: Vector[Node]) -> string
@@ -206,7 +217,12 @@ private bsdMountContext(n: Node) -> Context
   c
 
 // What `n` needs when its probe printed `entries`, `mounts` and the lines `fstab`.
-private bsdMountNeeds(n: Node, entries: string, mounts: Vector[string], fstab: string = "") -> string
+private bsdMountNeeds(
+    n: Node,
+    entries: string,
+    mounts: Vector[string],
+    fstab: string = "",
+) -> string
   val text = s"at=${n.id.title}\nup=/\njail=0\nsecurelevel=-1\nloaded=yes\nmodule=yes\nprogram=yes\nfsck=yes\n$entries\n--\n"
     + mounts.map(m -> s"m $m\n").mkString("")
     + fstab.lines.filter(l -> l.nonEmpty).map(l -> s"f $l\n").mkString("")
@@ -229,7 +245,10 @@ bsdMountLines()
     "zroot/ROOT/default|/|zfs|local+nfsv4acls\ndevfs|/dev|devfs|\n/dev/gpt/efiboot0|/boot/efi|msdosfs|local\nzroot/tmp|/tmp|zfs|local+nosuid+nfsv4acls",
   )
   assertEq(shown("tmpfs on /srv/m (tmpfs, local)"), "tmpfs|/srv/m|tmpfs|local")
-  assertEq(shown("zroot/my data on /my data (x) (zfs, local)"), "zroot/my data|/my data (x)|zfs|local")
+  assertEq(
+    shown("zroot/my data on /my data (x) (zfs, local)"),
+    "zroot/my data|/my data (x)|zfs|local",
+  )
   assertEq(shown("<above>:/srv/a on /srv/b (unionfs, local)"), "/srv/a|/srv/b|unionfs|local")
   assertEq((shown(""), shown("mount: no")), ("none", "none"))
 
@@ -302,9 +321,23 @@ bsdMountDeltas()
   // Linux's `defaults` alone is a line FreeBSD does not read.
   assertEq(bsdMountNeeds(n, "", on, "/dev/gpt/data /data ufs defaults 0 0"), "~ change /etc/fstab")
   // Mounted by hand with other options than the line's.
-  assertEq(bsdMountNeeds(n, "", freebsd145Mounts ++ ["/dev/gpt/data on /data (ufs, local, read-only)"], line), "~ remount")
-  assertEq(bsdMountNeeds(n, "", freebsd145Mounts ++ ["/dev/ada9p1 on /data (ufs, local)"], line), "~ unmount and mount again")
-  assertEq(bsdMountNeeds(n, "", freebsd145Mounts ++ ["tmpfs on /data (tmpfs, local)"], line), "~ unmount and mount again, which empties the tmpfs")
+  assertEq(
+    bsdMountNeeds(
+      n,
+      "",
+      freebsd145Mounts ++ ["/dev/gpt/data on /data (ufs, local, read-only)"],
+      line,
+    ),
+    "~ remount",
+  )
+  assertEq(
+    bsdMountNeeds(n, "", freebsd145Mounts ++ ["/dev/ada9p1 on /data (ufs, local)"], line),
+    "~ unmount and mount again",
+  )
+  assertEq(
+    bsdMountNeeds(n, "", freebsd145Mounts ++ ["tmpfs on /data (tmpfs, local)"], line),
+    "~ unmount and mount again, which empties the tmpfs",
+  )
   assertEq(bsdMountNeeds(n, "", on, s"$line\n$line"), "~ change /etc/fstab")
   val down = mountOf("/data", "/dev/gpt/data", "ufs", [("mounted", BoolV(false))])
   assertEq(bsdMountNeeds(down, "", on, line), "~ unmount")
@@ -313,11 +346,24 @@ bsdMountDeltas()
   assertEq(bsdMountNeeds(mountAbsent("/data"), "", freebsd145Mounts), "=")
   assertEq(bsdMountNeeds(n, "", []), "error: this host's `mount` does not say what is mounted")
   // The root file system, whose flags change where it is and whose source is the loader's to say.
-  val root = mountOf("/", "/dev/gpt/rootfs", "ufs", [optionsOf("rw,noatime"), ("dump", IntV(1)), ("passno", IntV(1))])
-  assertEq(bsdMountNeeds(root, "", freebsd145Mounts, freebsd145Fstab), "~ change /etc/fstab, remount")
+  val root = mountOf(
+    "/",
+    "/dev/gpt/rootfs",
+    "ufs",
+    [optionsOf("rw,noatime"), ("dump", IntV(1)), ("passno", IntV(1))],
+  )
+  assertEq(
+    bsdMountNeeds(root, "", freebsd145Mounts, freebsd145Fstab),
+    "~ change /etc/fstab, remount",
+  )
   // procfs shows its own name for its source, and a type mounted by a program shows another type.
   assertEq(
-    bsdMountNeeds(mountOf("/proc", "proc", "procfs"), "", freebsd145Mounts ++ ["procfs on /proc (procfs, local)"], "proc /proc procfs rw 0 0"),
+    bsdMountNeeds(
+      mountOf("/proc", "proc", "procfs"),
+      "",
+      freebsd145Mounts ++ ["procfs on /proc (procfs, local)"],
+      "proc /proc procfs rw 0 0",
+    ),
     "=",
   )
   val ntfs = "/dev/da0s1 /usb ntfs rw,mountprog=/usr/local/bin/ntfs-3g 0 0"
@@ -354,7 +400,11 @@ bsdMountBoot()
   assertEq(needs(tmp([]), entries, "f zroot/home /home zfs rw 0 0\n"), "+ tmpfs (tmpfs), mount")
   assertEq(needs(tmp([]), "up=/", ""), "+ tmpfs (tmpfs), mount")
   assertEq(
-    needs(mountOf("/mnt", "/home/a", "nullfs"), "up=/\nfrom=/home/a\nfromup=/home/a", "").contains("the source is on /home (zfs)"),
+    needs(
+      mountOf("/mnt", "/home/a", "nullfs"),
+      "up=/\nfrom=/home/a\nfromup=/home/a",
+      "",
+    ).contains("the source is on /home (zfs)"),
     true,
   )
   // NFS is mounted once the network is up, after ZFS.
@@ -380,13 +430,20 @@ bsdMountDatasets()
   assertEq(needs(mountOf("/home", "tmpfs", "tmpfs"), "own=/home on", ""), own)
   // One that ZFS leaves alone is unmounted.
   assertEq(needs(mountAbsent("/home"), "own=/home noauto", ""), "- unmount")
-  assertEq(needs(mountAbsent("/home"), "own=legacy on", "f zroot/home /home zfs rw 0 0\n"), "- remove from /etc/fstab, unmount")
+  assertEq(
+    needs(mountAbsent("/home"), "own=legacy on", "f zroot/home /home zfs rw 0 0\n"),
+    "- remove from /etc/fstab, unmount",
+  )
   assertEq(
     needs(mountOf("/home", "zroot/home", "zfs"), "own=/home on\nsrc=/home on", ""),
     "error: ZFS mounts its dataset `zroot/home` at /home by itself at every start, whatever /etc/fstab holds: run `zfs set mountpoint=legacy zroot/home` before this to have it mounted from there, or `zfs set mountpoint=/home zroot/home` and no `mount`",
   )
   assertEq(
-    needs(mountOf("/home", "zroot/home", "zfs"), "own=legacy on\nsrc=legacy on", "f zroot/home /home zfs rw 0 0\n"),
+    needs(
+      mountOf("/home", "zroot/home", "zfs"),
+      "own=legacy on\nsrc=legacy on",
+      "f zroot/home /home zfs rw 0 0\n",
+    ),
     "=",
   )
 
@@ -407,7 +464,10 @@ bsdMountForbidden()
     "error: this host is a jail, which mounts nothing from its /etc/fstab when it starts: declare the mount on the jail's own host, at the path the jail has there",
   )
   assertEq(needs(mountAbsent("/data"), "jail=1", ""), "=")
-  assertEq(needs(mountAbsent("/data"), "jail=1", "f tmpfs /data tmpfs rw 0 0\n"), "- remove from /etc/fstab")
+  assertEq(
+    needs(mountAbsent("/data"), "jail=1", "f tmpfs /data tmpfs rw 0 0\n"),
+    "- remove from /etc/fstab",
+  )
   assertEq(
     needs(mountAbsent("/boot/efi"), "jail=1", ""),
     "error: `/boot/efi` is mounted, and this host is a jail: unmount it on the jail's own host",
@@ -450,7 +510,9 @@ bsdMountApplies()
   assertEq(mountsRun(dir), "mount -u -o rw,noatime,nosuid,failok /T/data\n")
   assertEq(bsdMountSettled(dir, tuned), true)
   // Options only rc reads change the line alone.
-  val late: Vector[Node] = [mountOf(data, "/dev/gpt/data", "ufs", [optionsOf("noatime,nosuid,late")])]
+  val late: Vector[Node] = [
+    mountOf(data, "/dev/gpt/data", "ufs", [optionsOf("noatime,nosuid,late")]),
+  ]
   assertEq(bsdMountPlan(dir, late), " ~ mount /T/data change /etc/fstab")
   assertEq((bsdMountApply(dir, late), mountsRun(dir)), ("changed", ""))
   // An option taken out is taken from the mounted file system too.
@@ -474,7 +536,10 @@ bsdMountTmpfs()
   assertEq(bsdMountApply(dir, [sized("size=8m")]), "changed")
   assertEq(mountsRun(dir), "mount -t tmpfs -o rw,size=8m tmpfs /T/m\n")
   assertEq(bsdMountApply(dir, [sized("ro,size=8m")]), "changed")
-  assertEq((mountsRun(dir), lastMount(dir)), ("mount -u -o ro /T/m\n", "tmpfs on /T/m (tmpfs, local, read-only)"))
+  assertEq(
+    (mountsRun(dir), lastMount(dir)),
+    ("mount -u -o ro /T/m\n", "tmpfs on /T/m (tmpfs, local, read-only)"),
+  )
   assertEq(bsdMountSettled(dir, [sized("ro,size=8m")]), true)
   assertEq(
     bsdMountPlan(dir, [sized("size=16m")]),
@@ -487,7 +552,10 @@ bsdMountTmpfs()
   assertEq(bsdMountApply(dir, [sized("size=16m,mode=1777")]), "changed")
   _ = mountsRun(dir)
   assertEq(bsdMountApply(dir, [sized("size=16m,mode=1777,nosuid")]), "changed")
-  assertEq(mountsRun(dir), "umount /T/m\nmount -t tmpfs -o rw,size=16m,mode=1777,nosuid tmpfs /T/m\n")
+  assertEq(
+    mountsRun(dir),
+    "umount /T/m\nmount -t tmpfs -o rw,size=16m,mode=1777,nosuid tmpfs /T/m\n",
+  )
   _ = fs.removeDirAll(dir)
 
 @test("mount on FreeBSD: a file system in use, or one that cannot be mounted, leaves fstab as it was")
@@ -496,7 +564,10 @@ bsdMountFails()
   val data = s"$dir/data"
   val before = fstabOf(dir)
   assertEq(
-    bsdMountFailure(dir, [mountOf(data, "/dev/gpt/bad", "ufs")]).contains("mount: /dev/gpt/bad: Invalid argument"),
+    bsdMountFailure(
+      dir,
+      [mountOf(data, "/dev/gpt/bad", "ufs")],
+    ).contains("mount: /dev/gpt/bad: Invalid argument"),
     true,
   )
   assertEq(fstabOf(dir), before)
@@ -505,9 +576,18 @@ bsdMountFails()
   // What was there is mounted again when the new one cannot be.
   val failed = bsdMountFailure(dir, [mountOf(data, "/dev/gpt/bad", "ufs")])
   assertEq(failed.contains("what was mounted at /T/data before is mounted there again"), true)
-  assertEq((lastMount(dir), bsdMountSettled(dir, good)), ("/dev/gpt/data on /T/data (ufs, local, soft-updates)", true))
+  assertEq(
+    (lastMount(dir), bsdMountSettled(dir, good)),
+    ("/dev/gpt/data on /T/data (ufs, local, soft-updates)", true),
+  )
   put(dir, "busy", "")
-  assertEq(bsdMountFailure(dir, [mountAbsent(data)]).contains("umount: unmount of /T/data failed: Device busy"), true)
+  assertEq(
+    bsdMountFailure(
+      dir,
+      [mountAbsent(data)],
+    ).contains("umount: unmount of /T/data failed: Device busy"),
+    true,
+  )
   assertEq(bsdMountSettled(dir, good), true)
   _ = fs.removeDirAll(dir)
 
@@ -518,12 +598,21 @@ bsdMountLinks()
   val nodes: Vector[Node] = [mountOf(s"$dir/home/code", s"$dir/src", "nullfs", [optionsOf("ro")])]
   assertEq(bsdMountApply(dir, nodes), "changed")
   assertEq(lastMount(dir), "/T/usr/src on /T/usr/home/code (nullfs, local, read-only)")
-  assertEq((bsdMountSettled(dir, nodes), mountsRun(dir)), (true, "mount -t nullfs -o ro /T/src /T/home/code\n"))
+  assertEq(
+    (bsdMountSettled(dir, nodes), mountsRun(dir)),
+    (true, "mount -t nullfs -o ro /T/src /T/home/code\n"),
+  )
   // nullfs takes no change where it is.
   val writable: Vector[Node] = [mountOf(s"$dir/home/code", s"$dir/src", "nullfs")]
-  assertEq(bsdMountPlan(dir, writable), " ~ mount /T/home/code change /etc/fstab, unmount and mount again")
+  assertEq(
+    bsdMountPlan(dir, writable),
+    " ~ mount /T/home/code change /etc/fstab, unmount and mount again",
+  )
   assertEq(bsdMountApply(dir, writable), "changed")
-  assertEq((bsdMountSettled(dir, writable), bsdMountApply(dir, [mountAbsent(s"$dir/home/code")])), (true, "changed"))
+  assertEq(
+    (bsdMountSettled(dir, writable), bsdMountApply(dir, [mountAbsent(s"$dir/home/code")])),
+    (true, "changed"),
+  )
   assertEq(textAt(s"$dir/mounts"), freebsd145Mounts.mkString("\n") + "\n")
   _ = fs.removeDirAll(dir)
 
@@ -532,7 +621,10 @@ bsdMountLegacy()
   val dir = bsdMountHost("bsd-mount-legacy", true)
   put(dir, "datasets", "zroot/data /zdata on")
   val m = mountOf(s"$dir/data", "zroot/data", "zfs")
-  assertEq(bsdMountPlan(dir, [m]).contains("ZFS mounts its dataset `zroot/data` at /zdata by itself"), true)
+  assertEq(
+    bsdMountPlan(dir, [m]).contains("ZFS mounts its dataset `zroot/data` at /zdata by itself"),
+    true,
+  )
   val nodes: Vector[Node] = [
     node(
       "command",
@@ -552,15 +644,30 @@ bsdMountProbed()
   val dir = bsdMountHost("bsd-mount-probed")
   val at = s"$dir/x"
   // ext2fs is a module that mounting loads; xfs is nowhere.
-  assertEq(bsdMountPlan(dir, [mountOf(at, "/dev/ada1p1", "ext2fs")]), " + mount /T/x /dev/ada1p1 (ext2fs), mount")
-  assertEq(bsdMountPlan(dir, [mountOf(at, "/dev/ada1p1", "xfs")]).contains("no file system `xfs`"), true)
   assertEq(
-    bsdMountPlan(dir, [mountOf(at, "/dev/ada1p1", "ext2fs", [("passno", IntV(2))])]).contains("`fsck_ext2fs`"),
+    bsdMountPlan(dir, [mountOf(at, "/dev/ada1p1", "ext2fs")]),
+    " + mount /T/x /dev/ada1p1 (ext2fs), mount",
+  )
+  assertEq(
+    bsdMountPlan(dir, [mountOf(at, "/dev/ada1p1", "xfs")]).contains("no file system `xfs`"),
+    true,
+  )
+  assertEq(
+    bsdMountPlan(
+      dir,
+      [mountOf(at, "/dev/ada1p1", "ext2fs", [("passno", IntV(2))])],
+    ).contains("`fsck_ext2fs`"),
     true,
   )
   // A program a package brings is waited for.
   val ntfs = mountOf(at, "/dev/da0s1", "ntfs", [optionsOf("mountprog=/usr/local/bin/ntfs-3g")])
-  assertEq(bsdMountPlan(dir, [ntfs]).contains("`/usr/local/bin/ntfs-3g`, which mounts `ntfs`, is not on this host"), true)
+  assertEq(
+    bsdMountPlan(
+      dir,
+      [ntfs],
+    ).contains("`/usr/local/bin/ntfs-3g`, which mounts `ntfs`, is not on this host"),
+    true,
+  )
   val install = node("command", "ntfs", 1, [("run", shc("true")), ("always", BoolV(true))])
   assertEq(
     bsdMountPlan(dir, [install, ntfs]).lines.toVector.last,

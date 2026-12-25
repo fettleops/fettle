@@ -241,8 +241,11 @@ bsdMountProbe(root: string, s: BsdMountSpec) -> Result[string, string]
           "if fettle_there \"fsck_$T\"; then echo fsck=yes; else echo fsck=no; fi",
           "case $S in /*) printf 'from=%s\\n' \"$(realpath \"$S\" 2>/dev/null)\" ;; esac",
         ].map(l -> l + "\n").mkString("")
-        + (if bound then "case $S in /*) printf 'fromup=%s\\n' \"$(fettle_up \"$S\")\" ;; esac\n" else "")
-        + (if s.kind == "zfs" then "if [ \"$l\" = yes ]; then printf 'src=%s\\n' \"$(fettle_zfs \"$S\")\"; fi\n"
+        + (if bound then "case $S in /*) printf 'fromup=%s\\n' \"$(fettle_up \"$S\")\" ;; esac\n"
+          else "")
+        + (if s.kind
+            == "zfs"
+            then "if [ \"$l\" = yes ]; then printf 'src=%s\\n' \"$(fettle_zfs \"$S\")\"; fi\n"
           else "")
   Ok(head
     + body
@@ -256,7 +259,8 @@ private zfsMounts(properties: string) -> Option[string]
   val cut = properties.lastIndexOf(" ")
   if cut < 0 then return None
   val point = properties.slice(0, cut).trim
-  if properties.slice(cut + 1, properties.byteLength) == "on" and point.startsWith("/") then Some(point)
+  if properties.slice(cut + 1, properties.byteLength) == "on" and point.startsWith("/")
+    Some(point)
   else None
 
 // Of the options `words`, those `mount` shows once in force, in its words.
@@ -475,7 +479,13 @@ class BsdMountProvider(val root: string = ""): Provider
               changes += FieldChange("mounted", before, s.line(3))
               words += s"unmount and mount again$empties"
     if changes.isEmpty then return Ok(Delta(InSync, "", [], None, p))
-    Ok(Delta(if lines.isEmpty then Create else Modify, words.mkString(", "), changes.toVector, None, p))
+    Ok(Delta(
+      if lines.isEmpty then Create else Modify,
+      words.mkString(", "),
+      changes.toVector,
+      None,
+      p,
+    ))
 
   // What is mounted changes first and the line of `/etc/fstab` after it, so neither a file system that
   // cannot be mounted nor one in use leaves a line that says otherwise.
