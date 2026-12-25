@@ -6298,7 +6298,8 @@ stays out too, its `rescue` having run.
 
 427. **Which processes are a step's: those in its cgroup** (2026-12-24). Review with the user. (a) **As
     root, a cgroup for each step**, `fettle-<pid>`, made below the one the login is in, with cgroup v2 or
-    in systemd's own hierarchy of v1. Nothing a process does by itself leaves it: not `setsid`, not
+    in systemd's own hierarchy of v1. The host itself says which: EL8 boots with v1, and so does
+    CloudLinux 9; a v1 line is found by its name, as its number differs between hosts. Nothing a process does by itself leaves it: not `setsid`, not
     forking twice, not an empty environment. (b) **A plain directory, not `systemd-run --scope`.**
     systemd's manual wants one writer for each part of the tree and gives a part away only with
     `Delegate=yes`, which a login session's scope does not have; so the directory is a breach of its
