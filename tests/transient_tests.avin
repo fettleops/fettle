@@ -244,6 +244,10 @@ pausesGiven()
   assertEq(automaticPause(node("package"), busy, 0, 0), Some(long(5000)))
   assertEq(automaticPause(node("package"), busy, 9, 299999), Some(long(15000)))
   assertEq(automaticPause(node("package"), busy, 9, 300000), None)
+  // A repair is made once, however long the locks before it were waited for.
+  val cut = net with {passing = Some(Passing("cut", repair = "true"))}
+  assertEq(automaticPause(node("package"), cut, 0, 300000), Some(long(0)))
+  assertEq(automaticPause(node("package"), cut, 1, 0), None)
   assertEq(automaticPause(node("command"), net, 0, 0), None)
   assertEq(automaticPause(node("myKind"), net, 0, 0), None)
   assertEq(automaticPause(node("service"), net, 0, 0), None)
@@ -253,6 +257,68 @@ pausesGiven()
     (repeatable(node("file")), repeatable(node("command")), repeatable(node("myKind"))),
     (true, false, false),
   )
+
+// A stub Debian host whose `apt-get install` fails each time with the next line of `says`, empty for a
+// try that succeeds. `dpkg --configure -a` logs that it ran. The repository holds nginx.
+private failingApt(name: string, says: Vector[string]) -> string
+  val dir = stubHost(name)
+  freshApt(dir)
+  put(dir, "repo/nginx", "1.0")
+  _ = fs.writeText(s"$dir/says", says.map(l -> l + "\n").mkString(""))
+  _ = shOut(s"mv ${sq(dir)}/bin/apt-get ${sq(dir)}/bin/apt-get.real")
+  _ = fs.writeText(
+    s"$dir/bin/apt-get",
+    "#!/bin/sh\nif [ \"$1\" = install ]; then\n  l=$(head -n 1 \"$STUB/says\"); tail -n +2 \"$STUB/says\" >\"$STUB/says.new\"; mv \"$STUB/says.new\" \"$STUB/says\"\n"
+      + "  if [ -n \"$l\" ]; then echo install >>\"$STUB/log\"; echo \"$l\" >&2; exit 100; fi\nfi\nexec \"$STUB/bin/apt-get.real\" \"$@\"\n",
+  )
+  _ = fs.writeText(s"$dir/bin/dpkg", "#!/bin/sh\necho repair >>\"$STUB/log\"\n")
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  dir
+
+private val dpkgCut: string = "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem."
+
+private val aptLocked: string =
+  "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 7 (apt)"
+
+private val fileMissing: string = "E: Failed to fetch http://deb.debian.org/nginx_1.0_amd64.deb  404  Not Found [IP: 203.0.113.10 80]"
+
+// nginx installed on the host `dir` through `t`: how it ended, and the first word or two of what ran.
+private aptTries(dir: string, t: Transport) -> (Applied, string)
+  val e = Engine(t, testContext(), pendingIn(dir), stubProviders(dir), clock = FakeClock())
+  val a = e.apply(stubPlan(e, graphOf([node("package", "nginx", 1)]), "debian12"))
+  val ran = logOf(dir).lines.map(l ->
+    if l.startsWith("apt-get install") then "installed" else if l.startsWith("apt-get update") then "update" else l)
+  (a, ran.mkString(" "))
+
+@test("each cure has a count of its own: dpkg is repaired after a lost connection and after a lock's wait")
+curesApart()
+  val a = failingApt("cure-lost", [dpkgCut, ""])
+  val (one, ranOne) = aptTries(a, Lossy(a, "apt-get install", false))
+  assertEq((outcomesOf(one), ranOne), ("changed", "install repair installed"))
+  _ = fs.removeDirAll(a)
+  val b = failingApt("cure-lock", [aptLocked, aptLocked, dpkgCut, ""])
+  val (two, ranTwo) = aptTries(b, StubTransport(b))
+  assertEq((outcomesOf(two), ranTwo), ("changed", "install install install repair installed"))
+  assertEq(two.retried, 3)
+  _ = fs.removeDirAll(b)
+  val c = failingApt("cure-gone", [dpkgCut, fileMissing, ""])
+  val (three, ranThree) = aptTries(c, StubTransport(c))
+  assertEq((outcomesOf(three), ranThree), ("changed", "install repair install update installed"))
+  _ = fs.removeDirAll(c)
+
+@test("the same cause twice is not cured twice, and the tries told are all that were made")
+cureOnce()
+  val a = failingApt("cure-twice", [aptLocked, dpkgCut, dpkgCut, ""])
+  val (one, ranOne) = aptTries(a, StubTransport(a))
+  assertEq(failedAs(one, 0).reason, "a command failed (tried 3 times)")
+  assertEq(failedAs(one, 0).stderr, [dpkgCut])
+  assertEq(ranOne, "install install repair install")
+  _ = fs.removeDirAll(a)
+  val b = failingApt("gone-twice", [fileMissing, dpkgCut, fileMissing, ""])
+  val (two, ranTwo) = aptTries(b, StubTransport(b))
+  assert(failedAs(two, 0).reason.endsWith("refreshing the index did not help (tried 3 times)"))
+  assertEq(ranTwo, "install update install repair install")
+  _ = fs.removeDirAll(b)
 
 // A stub `curl` that answers its `$STUB/fails` first tries with the status 503 (404 where
 // `$STUB/gone` exists) and then writes `hi`.
@@ -355,6 +421,59 @@ stepAtWork()
     "no",
   )
   _ = fs.removeDirAll(dir)
+
+@test("a step is known to be at work whatever the time zone and locale of the host or the login are by then")
+stepAtWorkInAnotherZone()
+  val dir = pollHost("step-zone")
+  val f = sq(s"$dir/step")
+  val under = (zone: string, locale: string) -> s"TZ=$zone LC_ALL=$locale\nexport TZ LC_ALL\n"
+  val step = under("America/New_York", "fr_FR.UTF-8") + stepScript(Running(f, "a"), "sleep 9")
+  _ = shOut(s"( exec sh -c ${sq(step)} ) >/dev/null 2>&1 &\nsleep 1")
+  for (zone, locale) in [
+    ("America/New_York", "fr_FR.UTF-8"),
+    ("Asia/Tokyo", "fr_FR.UTF-8"),
+    ("America/New_York", "C"),
+    ("Asia/Kolkata", "ja_JP.UTF-8"),
+    ("UTC0", "C"),
+  ]
+    assertEq(
+      (
+        zone,
+        locale,
+        shOut(under(zone, locale) + s"$runningFunction\nfettle_running $f && echo yes").trim,
+      ),
+      (zone, locale, "yes"),
+    )
+  // So the next apply waits for it, and runs nothing beside it.
+  assertEq(
+    shOut(under("Asia/Tokyo", "C")
+      + "n=20\n"
+      + leftoverLines(f, "echo busy", "echo held; exit 4")
+      + "\necho on"),
+    "busy\non\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+// FreeBSD 15's `ps` for one process: the lines it printed on a host in New York's time, with
+// `TZ=Asia/Tokyo` and in French, and the same instant in UTC.
+private val freeBsdPs: string = raw"""
+  ps() {
+    case "$$*" in *stat=*) echo Is; return ;; esac
+    case "$${TZ-}/$${LC_ALL-}" in
+      /) echo 'Thu Dec 24 21:13:32 2026' ;;
+      Asia/Tokyo/) echo 'Fri Dec 25 11:13:32 2026' ;;
+      /fr_FR.UTF-8) echo 'jeu. 24 déc. 21:13:32 2026' ;;
+      UTC0/C) echo 'Fri Dec 25 02:13:32 2026' ;;
+    esac
+  }
+  """
+
+@test("the start of a process on FreeBSD is one text in every time zone and locale")
+startOnFreeBsd()
+  // No system has a process of this number, so `/proc` is not read on Linux either.
+  val since = (setting: string) -> shOut(s"unset TZ LC_ALL\n$setting\n$freeBsdPs\n$runningFunction\nfettle_since 99999999")
+  for setting in ["", "TZ=Asia/Tokyo; export TZ", "LC_ALL=fr_FR.UTF-8; export LC_ALL"]
+    assertEq((setting, since(setting)), (setting, "Fri_Dec_25_02:13:32_2026"))
 
 // The processes running `sleep <seconds>` that `dir` started, `seconds` being the test's own.
 private asleep(seconds: string) -> int =
