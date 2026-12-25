@@ -6541,3 +6541,14 @@ stays out too, its `rescue` having run.
     reached, which is tried again as 351 says, and not a refused login. A host key that changed
     meanwhile, or a login refused, still ends the host's run at once. (f) There is no option of fettle's own: the SSH
     configuration has both figures already, for every program that reads it.
+
+439. **A step whose input may have been cut short has not ended as its exit code says** (2026-12-25; amends
+    428). Review with the user. A lost connection ends a step's input as its last byte does. (a) A kind
+    that writes a file counts what came, refuses less than all of it and has changed nothing: it is run
+    again by itself, as a built-in kind is (351), where 428 reported `the input was cut short` as its
+    failure. Where the step handles a secret its words are not kept, so any failure of it is taken
+    for this one. (b) **A `command` with `stdin`** cannot be asked what it read, and one that got half its input
+    may exit with 0. So how it ended stays unknown (351): a guard or its `retries` decide, and it is not run again
+    by itself. That is so too where all of the input had arrived before the connection was lost, as
+    fettle cannot tell. Counting the bytes on the host as they pass would tell, at the price of a copying
+    process between sshd and every such command.
