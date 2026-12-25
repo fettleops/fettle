@@ -20,8 +20,8 @@ import dev.avinlang.fettle.shell.{
 }
 
 import dev.avinlang.fettle.transport.{
-  BecomeRefused, Broken, ExitCode, HostKeyRefused, KilledBy, Ran, Transport, TransportError,
-  Unreachable
+  BecomeRefused, Broken, ExitCode, HostKeyRefused, KilledBy, LockRefused, Ran, Transport,
+  TransportError, Unreachable
 }
 
 // The engine: a host's graph probed in one round trip and compared with what it declares (the
@@ -1490,7 +1490,38 @@ class Engine(
     above.foreach(e -> e.connectedAgain())
 
   // Why nothing more can be done on the host, once its connection is lost for good.
-  private goneFor -> string = s"the connection was lost and could not be made again: $severedBy"
+  private goneFor -> string =
+    if lockGone then severedBy
+    else s"the connection was lost and could not be made again: $severedBy"
+
+  // Whether the lock, and not the connection, is what was lost for good.
+  private lockGone -> bool = transport match
+    l: LockedTransport -> l.lapsed
+    _ -> false
+
+  // `prologue`, the lines before a step's script, so that the step begins only while this run holds the
+  // host's lock, where it took one (decision 430).
+  private fenced(prologue: string) -> string = transport match
+    l: LockedTransport -> l.fenced(prologue).getOrElse(prologue)
+    _ -> prologue
+
+  // Runs `script`, a step begun by `fenced`: once more where it did not begin, the lock having run
+  // out, and could be had again. Where it could not, the host is given up.
+  private runFenced(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    var tries = 0
+    loop
+      val r = transport.run(script, input)?
+      if not lockLost(r) then return Ok(r)
+      tries += 1
+      val again = transport match
+        l: LockedTransport if tries < 3 -> inTurn(() -> l.relock())
+        _ -> Err(TransportError("this run could not keep its lock on the host", LockRefused))
+      again match
+        Ok(_) -> ()
+        Err(e) if mayReconnect(e) -> return Err(e)
+        Err(e) ->
+          sever(e.message)
+          return Err(e)
 
   // Keeps that the connection is lost for good, because of `why`.
   private sever(why: string)
@@ -1511,7 +1542,9 @@ class Engine(
     running = step.shown
     val prologue = hostPath(stepFile.getOrElse(stepFileBeside(pendingFile))).map(f ->
       stepPrologue(f, of.exists(n -> repeatable(n)), step.input.length, secondsLeft)).getOrElse("")
-    transport.run(prologue + step.script, step.input) match
+    runFenced(fenced(prologue) + step.script, step.input) match
+      Err(e) if e.failure == LockRefused ->
+        Some(Failure(e.message, step.shown, "", [], false, true))
       Err(e) -> Some(lostStep(e, step.shown))
       Ok(r) ->
         val hidden: Vector[string] = ["(not shown: the step handles a secret)"]
@@ -2195,6 +2228,7 @@ class Engine(
             false,
             true,
           ))
+        Some(Err(e)) if lockGone -> return Err(Failure(e.message, "", "", [], false, true))
         Some(Err(e)) -> last = e.message
         None -> last = "it took the connection and gave no answer"
     val after = found match
@@ -2233,12 +2267,13 @@ class Engine(
   // off or a program killed at it is what a restart does, not a failure.
   private refusedRestart(s: Step) -> Option[Failure]
     forget()
-    withTimeout(30000.millis, _ -> transport.run(s.script, s.input)) match
+    withTimeout(30000.millis, _ -> runFenced(fenced("") + s.script, s.input)) match
       Some(Ok(r)) -> r.ending match
         ExitCode(c) if c != 0 and c < 128 ->
           Some(Failure("the host refused to restart", s.shown, r.endingText, lastLines(r.err, 20)))
         _ -> None
-      Some(Err(e)) if e.failure == BecomeRefused -> Some(Failure(e.message, s.shown, "", []))
+      Some(Err(e)) if e.failure == BecomeRefused or e.failure == LockRefused ->
+        Some(Failure(e.message, s.shown, "", []))
       _ -> None
 
   // What the probe of `node`, a `reboot`, finds now, over a connection made again where `again` says.
