@@ -1806,6 +1806,9 @@ class Engine(
       underway = Some(keep)
       stepped = true
       runFenced(stepScript(how, step.script), step.input) match
+        // The host gave it up, or it had not all of its input, over a connection that still works.
+        Ok(r) if sent < 3 and r.ending == ExitCode(lostStatus) and r.err.contains(inputCutShort) ->
+          ()
         Ok(r) ->
           underway = None
           return judged(step, r, true, of)
@@ -1820,7 +1823,6 @@ class Engine(
             readLost(r)).getOrElse(LostUnknown)
           underway = None
           told match
-            LostEnded(r) if inputUnsure(step, r) -> return Some(f)
             LostEnded(r) -> return judged(step, r, not step.withheld, of)
             LostOver ->
               return Some(f with {
@@ -1829,17 +1831,9 @@ class Engine(
                 timedOut = true,
               })
             LostNotBegun if sent < 3 -> ()
+            LostUnfed if sent < 3 -> ()
             _ -> return Some(f)
     None
-
-  // Whether `step`, which ended as `r` says after its connection was lost, may have had only part of its
-  // input, which ends with the connection as it does with its last byte. A step that looks
-  // (`takeInput`) fails then and has changed nothing; its words are not kept where it handles a secret.
-  // Of any other step with an input nobody knows, a command that ended well among them.
-  private inputUnsure(step: Step, r: Ran) -> bool =
-    step.input.length > 0
-      and (if not step.script.contains(inputCutShort) then true
-        else not r.succeeded and (step.withheld or r.err.contains(inputCutShort)))
 
   // A name for the next step, which no other step of this run or another's has.
   private nextStepId() -> string

@@ -5,6 +5,9 @@ module dev.avinlang.fettle.engine
 // time is up, and with its exit code and output kept until fettle has them, whatever became of the
 // connection.
 
+import avin.time
+import avin.time.{Duration}
+
 import dev.avinlang.fettle.shell.{quote}
 import dev.avinlang.fettle.transport.{ExitCode, Ran}
 
@@ -107,6 +110,14 @@ private val endingFunctions: string = raw"""
 // Under a fence `fettle_start` begins nothing beside a step that is at work, nor a step fettle was told had not
 // begun (`fettle_void`): its script may be late, and another is sent in its place.
 //
+// A step does nothing on the host before it has all of its input (decision 485). While it is taken,
+// `<step>.taking` is there and names the file it goes to (`fettle_taking`); `fettle_took` renames that to
+// `<step>.took`, and whoever ends the step for want of input renames it to `<step>.cut`. Only one of the
+// two can, so a step is never ended for that once it goes on. `fettle_starve` does so where that file has
+// not grown for `$fettle_takes` seconds: whoever sent the input is gone, and the host need not have heard. Such
+// a step, or one whose input ended early, has `cut` for its exit code, and the scratch files it noted are
+// removed (`fettle_scraps`).
+//
 // The step and what waits for it run as `( … )`, not as a function given redirections: for one of those a
 // shell keeps copies of what it redirects, and whoever has a copy of a pipe keeps the connection open.
 private val stepFunctions: string = raw"""
@@ -141,6 +152,30 @@ private val stepFunctions: string = raw"""
     fettle_note over 1
     fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"
   }
+  fettle_taking() { ( umask 077; printf '%s\n' "$$1" >"$$fettle_step.taking" ) 2>/dev/null || :; }
+  fettle_took() { mv -f "$$fettle_step.taking" "$$fettle_step.took" 2>/dev/null || [ ! -e "$$fettle_step.cut" ]; }
+  fettle_starve() {
+    trap 'kill -9 "$!"; exit' TERM; trap '' HUP
+    fettle_n=0; fettle_z=
+    while [ "$$fettle_n" -lt "$$fettle_takes" ]; do
+      sleep $starvePause &
+      wait "$!"
+      if [ -e "$$fettle_step.took" ]; then exit 0; fi
+      fettle_f=; { IFS= read -r fettle_f <"$$fettle_step.taking"; } 2>/dev/null
+      fettle_f=$(ls -ln "$$fettle_f" 2>/dev/null | { read -r a b c d e f; echo "$$e"; })
+      if [ -z "$$fettle_f" ]; then continue; fi
+      if [ "$$fettle_f" = "$$fettle_z" ]; then fettle_n=$((fettle_n + $starvePause)); else fettle_n=0; fi
+      fettle_z=$$fettle_f
+    done
+    trap '' TERM
+    mv -f "$$fettle_step.taking" "$$fettle_step.cut" || exit 0
+    fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"
+  }
+  fettle_scraps() {
+    while IFS= read -r fettle_f; do
+      case $${fettle_f##*/} in $scrapNames) rm -rf "$$fettle_f" ;; esac
+    done <"$$fettle_step"
+  } 2>/dev/null
   fettle_record() { ( umask 077; { echo "$$1 $$2$${fettle_time:+ $(($(date +%s) + fettle_time))}" &&
       { [ -z "$$fettle_by" ] || printf 'by:%s\n' "$$fettle_by"; } &&
       { [ -z "$$3" ] || echo "group:$$3"; } &&
@@ -182,12 +217,23 @@ private val stepFunctions: string = raw"""
       ( fettle_watch ) </dev/null >/dev/null 2>&1 3<&- 5>&- 6>&- 7>&- 8>&- &
       fettle_w=$!
     fi
+    fettle_q=
+    if [ -n "$$fettle_takes" ]; then
+      ( fettle_starve ) </dev/null >/dev/null 2>&1 3<&- 5>&- 6>&- 7>&- 8>&- &
+      fettle_q=$!
+    fi
     while :; do fettle_h=; wait "$$fettle_c"; fettle_r=$?; [ -n "$$fettle_h" ] || break; done
-    if [ -n "$$fettle_w" ]; then { kill "$$fettle_w"; wait "$$fettle_w"; } 2>/dev/null; fi
-    if [ -e "$$fettle_step.over" ]; then fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=over; fi
+    for fettle_w in $$fettle_w $$fettle_q; do { kill "$$fettle_w"; wait "$$fettle_w"; } 2>/dev/null; done
+    if [ -e "$$fettle_step.over" ]; then fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=over
+    elif [ -e "$$fettle_step.cut" ]; then
+      fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=cut; echo '$inputCutShort' >&2
+    elif [ -e "$$fettle_step.taking" ]; then fettle_r=cut; fi
+    if [ "$$fettle_r" = cut ]; then fettle_scraps; fi
+    rm -f "$$fettle_step.taking" "$$fettle_step.cut" "$$fettle_step.took" "$$fettle_step.in" 2>/dev/null
     if [ -n "$$fettle_g" ]; then fettle_ungroup "$$fettle_g"; fi
     fettle_note code "$$fettle_r $$fettle_id
   $$fettle_what"
+    if [ "$$fettle_r" = cut ]; then fettle_r=$lostStatus; fi
     echo "$$fettle_r" >&5
   }
   fettle_start() {
@@ -195,6 +241,7 @@ private val stepFunctions: string = raw"""
       echo '$lostMark' >&2; exit $lostStatus
     fi
     rm -f "$$fettle_step.code" "$$fettle_step.out" "$$fettle_step.err" "$$fettle_step.over" 2>/dev/null
+    rm -f "$$fettle_step.taking" "$$fettle_step.cut" "$$fettle_step.took" "$$fettle_step.in" 2>/dev/null
     fettle_v=$(grep '^void ' "$$fettle_step.id" 2>/dev/null)
     ( umask 077; { echo "$$fettle_id" && { [ -z "$$fettle_v" ] || printf '%s\n' "$$fettle_v"; }; } >"$$fettle_step.new" &&
       mv -f "$$fettle_step.new" "$$fettle_step.id" ) 2>/dev/null || rm -f "$$fettle_step.id" 2>/dev/null
@@ -213,8 +260,8 @@ private val stepFunctions: string = raw"""
 // how many seconds it has before fettle gives it up; whether the scratch files it makes with `mktemp` are
 // noted, to be removed where it is cut off; whether it is left to go on past its time, as a package manager
 // is; whether it handles a secret, so that its output is written to no file; the step as a report
-// shows it, for a later run (`earlierScript`); and the lines that let it begin only under the apply lock
-// (`fenceOpens`) with the name its run has there, or both empty.
+// shows it, for a later run (`earlierScript`); the lines that let it begin only under the apply lock
+// (`fenceOpens`) with the name its run has there, or both empty; and how long it waits for more input.
 data Running(
     file: string,
     id: string,
@@ -226,7 +273,15 @@ data Running(
     shown: string = "",
     fence: string = "",
     by: string = "",
+    starves: Duration = starveTime,
 )
+
+// How long a step waits for more of its input before the host gives it up: as long as fettle itself may
+// take to notice, while it sends, that the host no longer answers (decision 438).
+val starveTime: Duration = time.seconds(180)
+
+// How many seconds apart the host looks whether more has come.
+private val starvePause: int = 5
 
 // The kinds whose steps are a package manager's, which is not ended half way at its timeout: killed
 // while it unpacks or configures, it leaves packages half installed and its lock behind (decisions 350,
@@ -236,8 +291,17 @@ goesOnPastItsTime(kind: string) -> bool = kind == "package" or kind == "upgrade"
 
 // `script`, the script of a step, as it is run on a host (`r`). It exits as `script` does, or with 124
 // where it was ended when its time was up. Every process of the step is in its cgroup or has its mark,
-// the first process of all too.
+// the first process of all too. A `script` that does not take its input itself (`takeInput`), as a command,
+// begins once all of it is in a file of the step's own, which has no name any more by then. Where that
+// file cannot be made it reads the connection. One without input reads nothing.
 stepScript(r: Running, script: string) -> string
+  val takes = script.contains(inputCutShort)
+  val spooled = if takes then ""
+  else if r.input == 0 then "exec </dev/null\n"
+  else
+    "fettle_f=$fettle_step.in\nif ( umask 077; : >\"$fettle_f\" ) 2>/dev/null; then\n"
+      + takeInput("fettle_f")
+      + "exec <\"$fettle_f\"\nrm -f \"$fettle_f\"\nfi\n"
   val shown = quote(r.shown.lines.mkString(" ")).getOrElse("''")
   val by = quote(r.by.lines.mkString(" ")).getOrElse("''")
   val flag = (b: bool) -> if b then "1" else ""
@@ -247,36 +311,48 @@ stepScript(r: Running, script: string) -> string
       + "{ printf '%s\\n' \"$fettle_t\" >>\"$fettle_step\"; } 2>/dev/null || :; printf '%s\\n' \"$fettle_t\"; }\n"
   s"${r.fence}fettle_input=${r.input}\nfettle_step=${r.file}\nfettle_id=${r.id}\n"
     + s"fettle_time=${r.left.map(n -> n.toString).getOrElse("")}\nfettle_keep=${flag(r.keep)}\n"
+    + s"fettle_takes=${if takes or r.input > 0 then r.starves.toSeconds.toString else ""}\n"
     + s"fettle_secret=${flag(r.withheld)}\nfettle_what=$shown\nfettle_by=$by\n"
     + (if r.fence.isEmpty then "fettle_lock=\n" else "")
     + s"$runningFunction\n$endingFunctions\n$stepFunctions\n"
     + "fettle_body() {\n"
     + "if [ -n \"$fettle_g\" ]; then echo 0 >\"$fettle_g/cgroup.procs\"\n"
     + "elif [ -n \"$fettle_k\" ]; then FETTLE_STEP=$fettle_k; export FETTLE_STEP; fi\n"
-    + s"$noted$script\n}\nfettle_start\n"
+    + s"$spooled$noted$script\n}\nfettle_start\n"
 
 // The shell functions that deal with the step the file `"$s"` names: `fettle_names` reads the file, and
 // `fettle_stop` ends the step, whose end is then recorded as past its time, and waits until it is.
+// `fettle_unfed` does so to one that has not had all of its input, recorded as `cut`, and fails where the step
+// has it all or does not take it yet. Only the run whose step it is may ask that, over a new connection.
 // `fettle_void <id>` succeeds where the host has not begun the step `<id>`, another's name being in its place,
 // and keeps it from beginning later, should its script still be on the way. It is asked behind the gate, which
 // `fettle_door` shuts.
 private val leftStepFunctions: string = raw"""
   fettle_names() {
-    p=; b=; u=; g=; c=; keep=
+    p=; b=; u=; g=; c=; y=; keep=
     { IFS=' ' read -r p b u || :
       while IFS= read -r t; do
         case $$t in
           group:*/fettle-*) g=$${t#group:} ;;
           child:*) c=$${t#child:}; c=$${c%% *} ;;
+          by:*) y=$${t#by:} ;;
           keep) keep=1 ;;
         esac
       done; } <"$$s"
   }
   fettle_stop() {
     ( umask 077; echo 1 >"$$s.over" ) 2>/dev/null || :
+    fettle_ended
+  }
+  fettle_ended() {
     fettle_end "$$g" "$$c" "$$p-$$b" || :
     i=0
     while [ "$$i" -lt 25 ] && fettle_running "$$s"; do fettle_nap; i=$((i + 1)); done
+  }
+  fettle_unfed() {
+    mv -f "$$s.taking" "$$s.cut" 2>/dev/null || return 1
+    fettle_names
+    fettle_ended
   }
   fettle_due() { [ -n "$$u" ] && [ "$(date +%s)" -ge "$$u" ]; }
   fettle_door() { fettle_shut "$${s%/*}/lock.gate" || :; }
@@ -310,8 +386,9 @@ endStepScript(file: string, id: string) -> string =
 
 // The script that reads how the step `id` that `file` names ended, once the connection it ran over was
 // lost, waiting for it where it is still at work. Its first line is `ended` and the exit code, or `over`
-// for a step ended at its timeout, and then its output follows; `not begun`, where the host never ran it;
-// and then never does; or `unknown`, where the host restarted or could not write it down.
+// for a step ended at its timeout, or `cut` for one that never had all of its input, and then its output
+// follows; `not begun`, where the host never ran it, and then never does; or `unknown`, where the host
+// restarted or could not write it down. A step still waiting for its input is ended, as no more can come.
 resultScript(file: string, id: string) -> string =
   s"s=$file\nid=$id\n$gateFunctions\n$stepAskFunctions\n" + raw"""
     fettle_door
@@ -319,7 +396,16 @@ resultScript(file: string, id: string) -> string =
     $letGateGo
     i=; { read -r i <"$$s.id"; } 2>/dev/null || :
     if [ "$$i" != "$$id" ]; then echo unknown; exit 0; fi
-    while fettle_running "$$s"; do fettle_nap; done
+    while fettle_running "$$s"; do
+      if [ -e "$$s.taking" ]; then
+        # Behind the gate the step stays this one: another's may have begun meanwhile.
+        fettle_door
+        i=; { read -r i <"$$s.id"; } 2>/dev/null || :
+        if [ "$$i" = "$$id" ]; then fettle_unfed; fi
+        $letGateGo
+      fi
+      fettle_nap
+    done
     r=; i=; { read -r r i <"$$s.code"; } 2>/dev/null || :
     if [ "$$i" != "$$id" ]; then echo unknown; exit 0; fi
     # What copies the output may be a moment behind.
@@ -330,11 +416,13 @@ resultScript(file: string, id: string) -> string =
     """
 
 // How a step whose connection was lost ended: with the exit code and output it had; ended at its
-// timeout; never begun; or nobody knows.
+// timeout; never begun, or not beyond its input; or nobody knows.
 data LostStep
   LostEnded(ran: Ran)
   LostOver
   LostNotBegun
+  // It never had all of its input, and changed nothing.
+  LostUnfed
   LostUnknown
 
 // What `resultScript` printed, read.
@@ -344,6 +432,7 @@ readLost(r: Ran) -> LostStep
   string.fromUtf8Lossy(r.stdout.slice(0, nl)) match
     "not begun" -> LostNotBegun
     "ended over" -> LostOver
+    "ended cut" -> LostUnfed
     l if l.startsWith("ended ") -> l.stripPrefix("ended ").toIntOption match
       Some(c) -> LostEnded(Ran(ExitCode(c), r.stdout.slice(nl + 1, r.stdout.length), r.stderr))
       None -> LostUnknown
@@ -354,7 +443,8 @@ readLost(r: Ran) -> LostStep
 // ends: what is kept may be of another run's step once the lock is another's.
 forgetStepScript(file: string) -> string =
   s"s=$file\n$runningFunction\n"
-    + "fettle_running \"$s\" || rm -f \"$s\" \"$s.code\" \"$s.out\" \"$s.err\" \"$s.over\"\n"
+    + "fettle_running \"$s\" || rm -f \"$s\" \"$s.code\" \"$s.out\" \"$s.err\" \"$s.over\""
+    + " \"$s.taking\" \"$s.cut\" \"$s.took\" \"$s.in\"\n"
 
 // The script that prints, for an apply that holds the lock and behind its gate, as `forgetStepScript` is
 // run, how the last step of an apply that was cut off ended, and forgets it: the exit code or `over`, the
@@ -383,5 +473,6 @@ earlierText(printed: string, lost: string = earlierApply) -> Option[string]
   val how = lines(0) match
     "0" -> "it went on to its end, and ended well"
     "over" -> "it was ended at its timeout"
+    "cut" -> "its input never came whole, and it did nothing"
     c -> s"it went on, and exited with status $c"
   Some(s"$lost `${lines(1)}`; $how" + lines.drop(2).map(l -> s"\n    $l").mkString(""))

@@ -36,13 +36,18 @@ class Relay(val port: int, target: int)
   val endsAtHost = Atomic[bool](false)
   // The connections numbered below this have gone silent.
   private val quiet = Atomic[int](0)
+  // The one connection that has gone silent by itself, -1 for none.
+  private val muted = Atomic[int](-1)
   private val finished = Atomic[bool](false)
 
   // Goes silent on every connection open now, closing none; later ones are passed on.
   silence() = quiet.store(taken.load())
 
+  // Goes silent on the connection numbered `n` alone, as where a router forgets one of two.
+  silenceOnly(n: int) = muted.store(n)
+
   // Whether the connection `n` has gone silent.
-  isSilent(n: int) -> bool = n < quiet.load()
+  isSilent(n: int) -> bool = n < quiet.load() or n == muted.load()
 
   // Whether the test is over.
   isOver -> bool = finished.load()
