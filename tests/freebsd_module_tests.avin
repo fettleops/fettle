@@ -128,17 +128,24 @@ private bsdModuleHost(name: string) -> string
     put(dir, s"loads/${f.slice(0, f.byteLength - 3)}", f)
   put(dir, "loads/re", "if_re.ko")
   _ = shOut(s"cp ${sq(dir)}/klds/zfs.ko ${sq(dir)}/klds/ipfw.ko ${sq(dir)}/kld/")
-  // Files whose modules the kernel holds already.
-  for (f, m, i) in [("if_em", "pci/em", "em"), ("if_tap", "if_tuntap", "if_tap")]
+  // Files whose modules the kernel holds already, as FreeBSD 15.0's `kldxref -d` printed them: a driver has
+  // another name there than in `kldstat -v`, and may offer no interface.
+  val held = [
+    (
+      "if_em",
+      "  module em_pci\n  depends on kernel.1500068 (1500068,1500068)\n  depends on pci.1 (1,1)",
+    ),
+    (
+      "if_tuntap",
+      "  module if_tuntap\n  interface if_tuntap.1\n  interface if_tun.1\n  interface if_tap.1",
+    ),
+  ]
+  for (f, lines) in held
     put(dir, s"boot/kernel/$f.ko", "")
     put(dir, s"inkernel/$f", "")
-    put(
-      dir,
-      s"xref/$f.ko",
-      s"  depends on kernel.1500068 (1500068,1599999)\n  interface $i.1\n  module $m",
-    )
+    put(dir, s"xref/$f.ko", lines)
   put(dir, "xref/if_re.ko", "  interface re.1\n  module pci/rtl")
-  put(dir, "xref/kernel", "  interface em.1\n  interface if_tap.1\n  interface tcpmd5.1")
+  put(dir, "xref/kernel", "  interface if_tap.1\n  interface tcpmd5.1")
   put(dir, "boot/kernel/linker.hints", "\u0001re\u0002if_re.ko\u0001ipfw_nat")
   dir
 
@@ -327,6 +334,32 @@ bsdModuleBusy()
   // Unless what needs it is unloaded first.
   assertEq(bsdNeeds(dir, ipfw, [kmod("ipfw_nat", bsdAbsent)]), "- unload")
   assertEq(bsdNeeds(dir, ipfw, [kmod("ipfw_nat")]).startsWith("error:"), true)
+  // One the kernel loaded for another has a single reference, as FreeBSD 15.0 printed it.
+  _ = fs.writeText(
+    s"$dir/kld/if_bridge.ko",
+    kldLines(8, 1, "0xffffffff831f8000     8810", "if_bridge.ko", ["if_bridge"]),
+  )
+  _ = fs.writeText(
+    s"$dir/kld/bridgestp.ko",
+    kldLines(9, 1, "0xffffffff83201000     6120", "bridgestp.ko", ["bridgestp"]),
+  )
+  put(
+    dir,
+    "xref/if_bridge.ko",
+    "  module if_bridge\n  depends on kernel.1500068 (1500068,1500068)\n  interface if_bridge.1\n  depends on bridgestp.1 (1,1)",
+  )
+  put(
+    dir,
+    "xref/bridgestp.ko",
+    "  module bridgestp\n  depends on kernel.1500068 (1500068,1500068)\n  interface bridgestp.1",
+  )
+  val stp = kmod("bridgestp", bsdAbsent)
+  assertEq(
+    bsdNeeds(dir, stp),
+    "error: `bridgestp` cannot be unloaded, as what is loaded needs it: `if_bridge`: unload that one first, by a `kernelModule` declared after this one, as removals run in reverse",
+  )
+  assertEq(bsdNeeds(dir, stp, [kmod("if_bridge", bsdAbsent)]), "- unload")
+  assertEq(bsdNeeds(dir, kmod("if_bridge", bsdAbsent)), "- unload")
   // Something else uses it: the kernel says so.
   put(dir, "busy/zfs.ko", "")
   put(dir, "kld_list", "zfs")
@@ -365,7 +398,15 @@ bsdModuleCannot()
   assertEq(bsdNeeds(dir, kmod("zfs", bsdAbsent)), s"error: `zfs` is loaded, and $sealed")
   // What is loaded may still be kept for the boot.
   assertEq(bsdNeeds(dir, kmod("zfs")), "~ at boot")
+  // `kld_list` is set nowhere, as on a fresh host.
   _ = fs.remove(s"$dir/kld_list")
+  assertEq(bsdNeeds(dir, kmod("zfs")), "~ at boot")
+  // rc.conf cannot be read.
+  put(
+    dir,
+    "bin/sysrc",
+    "#!/bin/sh\necho '/etc/rc.conf: Syntax error: Unterminated quoted string' >&2\nexit 2",
+  )
   assertEq(
     bsdNeeds(dir, kmod("zfs")),
     "error: what this host loads at boot cannot be told: `sysrc -s kld kld_list` fails on it",

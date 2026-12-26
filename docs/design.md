@@ -6837,13 +6837,15 @@ stays out too, its `rescue` having run.
 468. **`kernelModule` on FreeBSD is `kldload` now and `kld_list` at boot** (2026-12-25; extends 300).
     Review with the user. (a) **Seen by `kldstat -v`**, which lists each loaded file with the modules
     in it, the kernel's own first. The title is any name `kldload` takes: the file's (`if_em`) or the
-    interface's (`em`), whose module may be called something else again (`pci/em`). What `kldstat -v`
+    interface's (`if_tap`), and a driver's module is called something else again (`pci/em`, which
+    `kldxref` calls `em_pci`). What `kldstat -v`
     does not show under the title is looked up with `kldxref -d`, in the loaded files and in the
     module's own, as `kldload` fails on a module the kernel has under another name; its `-n` would
     call that a success, so it is not given. A module built into the kernel is loaded, needs no entry,
     and cannot be unloaded. (b) **The boot** is one word in `kld_list`, added and taken out by
     `sysrc -s kld`, which works word by word on the value rc's `kld` script reads, `/etc/rc.conf.d/kld`
-    included. An entry that names the file or its path counts, and goes with `present = false`; the
+    included. On a fresh host it is set nowhere, not in the defaults either, which `sysrc` calls an
+    unknown variable: nothing is loaded. An entry that names the file or its path counts, and goes with `present = false`; the
     others stay. (c) **A module the boot loader loads** (`zfs_load` in `/boot/loader.conf`,
     `loader.conf.d` or `loader.conf.local`) needs no entry. `present = false` on it cannot be planned
     while that line is there, since it would be back after the next start and fettle does not edit
@@ -6853,9 +6855,11 @@ stays out too, its `rescue` having run.
     `command`, an `archive` or a `file` before it may bring it; Linux says so when it is applied. (f)
     **In a jail** nothing can be loaded or unloaded, and rc's `kld` does not run, so `kld_list` there
     would promise what never happens: a loaded module is as declared only with `persistent = false`.
-    (g) A module another one needs cannot be unloaded, which `kldstat`'s references tell the plan; one
-    in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
-    above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
+    (g) A module another one needs cannot be unloaded, which the plan is told by `kldxref -d` on the
+    loaded files, and names. `kldstat`'s references tell only where the module was also loaded by
+    itself: one the kernel loaded for another has a single one, as FreeBSD 15.0 showed. One in use
+    otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel` above 0
+    loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
 
 469. **A FreeBSD host's boot is the time its kernel gave `/dev`** (2026-12-25; extends 255). Review with
     the user. (a) **Why not `kern.boottime`**: it is the clock less the time the host has been up, so it
@@ -6914,7 +6918,8 @@ stays out too, its `rescue` having run.
     the host would have to go through all its process numbers in it. (c) **In doubt the step is at work**:
     where the boot's time was had once and not the other time, it is waited for. (d) Linux and macOS are
     read as before: `/proc` counts from the boot, and macOS keeps the time at which the process started.
-    (e) Tried on stand-ins that print what FreeBSD 15 printed; **not run on a host whose clock was set**.
+    (e) Run on a host whose clock was set an hour on and an hour back while a step was at work. When
+    the step's time is up is a clock's matter too: 486.
 
 476. **A run ends and forgets no step but its own** (2026-12-25; completes 428 and 430). Review with the
     user. A run whose lease ran out may still have a script on its way to the host while another run is at
@@ -6995,4 +7000,14 @@ stays out too, its `rescue` having run.
     An edit that cannot be planned because one before it on its path cannot says which and why. The
     kinds that edit part of a file are one closed type (`PartKind`), matched whole wherever they are
     told apart, so the compiler names each place a new one is missing from. Review with the user.
+
+486. **When a step's time is up is told by how long the host has been up, not by its clock**
+    (2026-12-25; amends 426). Review with the user. The step file said it in seconds of `date`. On a
+    FreeBSD host whose clock was set an hour on while a killed fettle's step was at work, the next apply
+    took the step's ten minutes to be over, ended it and ran it again; a Linux host would have done
+    the same, as when `ntpd` first sets a clock that was wrong. Now it is Linux's `/proc/uptime`, and
+    elsewhere the clock less `kern.boottime`, which setting the clock moves along; where a system tells
+    neither, the clock as before. A restart begins the count again, and leaves no step at work whose
+    time could be asked about. What the host itself ends a step by (426a) is a `sleep`, which no clock
+    moves.
 

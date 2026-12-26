@@ -4,7 +4,7 @@ import avin.fs
 
 import dev.avinlang.fettle.engine.{
   Applied, Engine, Failed, Failure, Passing, automaticPause, builtinProvider, leftoverLines,
-  passingOf, repeatable, runningFunction, Running, stepScript, takeInput
+  passingOf, repeatable, runningFunction, Running, stepAskFunctions, stepScript, takeInput
 }
 
 import dev.avinlang.fettle.graph.{
@@ -542,6 +542,27 @@ clockSetOnFreeBsd()
   assertEq(asked(freeBsdAt("", 0, "Fri Dec 25 02:13:32 2026")), "yes")
   assertEq(asked("uname() { echo FreeBSD; }\nps() { :; }\n"), "no")
   _ = fs.removeDirAll(dir)
+
+@test("a step's time is up by the time the host has been up, not by a clock that is set")
+timeUpByUptime()
+  if shOut("if [ -r /proc/uptime ]; then echo linux; fi").nonEmpty
+    println("skipped: Linux's own clock since its start is read before the stand-ins'")
+    return
+  // What FreeBSD 15.0 printed 78 s after its start, an hour on, 81 s after it, and back again.
+  val at = (boot: string, usec: int, clock: long, more: string) ->
+    shOut(s"sysctl() { echo '{ sec = $boot, usec = $usec } Sat Dec 26 00:51:11 2026'; }\ndate() { echo $clock; }\n$stepAskFunctions\n$more").trim
+  assertEq(at("1798246271", 450420, 1798246349, "fettle_clock"), "78")
+  val due = (boot: string, usec: int, clock: long) ->
+    at(boot, usec, clock, "u=138; if fettle_due; then echo due; else echo not; fi")
+  assertEq(due("1798246271", 450420, 1798246349), "not")
+  assertEq(due("1798249871", 163827, 1798249952), "not")
+  assertEq(due("1798246271", 156678, 1798246352), "not")
+  assertEq(due("1798249871", 163827, 1798250009), "due")
+  // A system that does not tell when it started: the clock.
+  assertEq(
+    shOut(s"sysctl() { return 1; }\ndate() { echo 1798246349; }\n$stepAskFunctions\nfettle_clock").trim,
+    "1798246349",
+  )
 
 @test("the start of a process on FreeBSD is one text in every time zone and locale")
 startOnFreeBsd()

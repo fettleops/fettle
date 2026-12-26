@@ -84,6 +84,24 @@ private val endingFunctions: string = raw"""
   ) 2>/dev/null
   """
 
+// The shell function `fettle_clock`, which prints the seconds since the host started, whatever its clock
+// is set to meanwhile: when a step's time is up is told by it (decision 486). Linux says it in `/proc`.
+// Elsewhere it is the clock less the boot's time, `kern.boottime`, which setting the clock moves along;
+// that is asked again after the clock, which may be set in between. Where a system tells neither it is
+// the clock's own seconds.
+val clockFunction: string = raw"""
+  fettle_clock() (
+    if [ -r /proc/uptime ]; then read -r t x </proc/uptime && echo "$${t%%.*}" && exit; fi
+    for i in 1 2 3 4 5; do
+      b=$(sysctl -n kern.boottime); t=$(date +%s)
+      if [ "$$b" = "$(sysctl -n kern.boottime)" ]; then break; fi
+    done
+    b=$${b#*sec = }; b=$${b%%,*}
+    case $$b in ''|*[!0-9]*) b=0 ;; esac
+    echo "$((t - b))"
+  ) 2>/dev/null
+  """
+
 // The shell functions that run a step, whose script is the function `fettle_body`.
 //
 // `fettle_start` runs it and exits as it did. Its output goes to the connection and, for a step that handles
@@ -141,7 +159,7 @@ private val stepFunctions: string = raw"""
     fettle_note over 1
     fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"
   }
-  fettle_record() { ( umask 077; { echo "$$1 $$2$${fettle_time:+ $(($(date +%s) + fettle_time))}" &&
+  fettle_record() { ( umask 077; { echo "$$1 $$2$${fettle_time:+ $(($(fettle_clock) + fettle_time))}" &&
       { [ -z "$$fettle_by" ] || printf 'by:%s\n' "$$fettle_by"; } &&
       { [ -z "$$3" ] || echo "group:$$3"; } &&
       { [ -z "$$fettle_keep" ] || echo keep; }; } >"$$fettle_step.new" && mv -f "$$fettle_step.new" "$$fettle_step" ) 2>/dev/null; }
@@ -249,7 +267,7 @@ stepScript(r: Running, script: string) -> string
     + s"fettle_time=${r.left.map(n -> n.toString).getOrElse("")}\nfettle_keep=${flag(r.keep)}\n"
     + s"fettle_secret=${flag(r.withheld)}\nfettle_what=$shown\nfettle_by=$by\n"
     + (if r.fence.isEmpty then "fettle_lock=\n" else "")
-    + s"$runningFunction\n$endingFunctions\n$stepFunctions\n"
+    + s"$runningFunction\n$clockFunction\n$endingFunctions\n$stepFunctions\n"
     + "fettle_body() {\n"
     + "if [ -n \"$fettle_g\" ]; then echo 0 >\"$fettle_g/cgroup.procs\"\n"
     + "elif [ -n \"$fettle_k\" ]; then FETTLE_STEP=$fettle_k; export FETTLE_STEP; fi\n"
@@ -278,7 +296,7 @@ private val leftStepFunctions: string = raw"""
     i=0
     while [ "$$i" -lt 25 ] && fettle_running "$$s"; do fettle_nap; i=$((i + 1)); done
   }
-  fettle_due() { [ -n "$$u" ] && [ "$(date +%s)" -ge "$$u" ]; }
+  fettle_due() { [ -n "$$u" ] && [ "$(fettle_clock)" -ge "$$u" ]; }
   fettle_door() { fettle_shut "$${s%/*}/lock.gate" || :; }
   fettle_void() (
     i=; read -r i <"$$s.id"
@@ -287,7 +305,8 @@ private val leftStepFunctions: string = raw"""
   """
 
 // All that is asked of a step on the host with `"$s"` its file: `runningFunction` and those above.
-val stepAskFunctions: string = s"$runningFunction\n$endingFunctions\n$leftStepFunctions"
+val stepAskFunctions: string =
+  s"$runningFunction\n$clockFunction\n$endingFunctions\n$leftStepFunctions"
 
 // The script that ends the step `file` names, given up at its timeout. It prints `ended` where the step was
 // ended for that, now or before, by the host itself; `left` where it cannot be; and nothing where the

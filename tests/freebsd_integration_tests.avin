@@ -17,12 +17,13 @@ import avin.time.{now, seconds}
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 
 import dev.avinlang.fettle.engine.{
-  Blocker, Engine, Running, SilentApply, applyLock, builtinProvider, fenceOpens, lockLost, locked,
-  pendingRecord, stepFileBeside, stepScript, takeLock
+  Blocker, Context, Engine, Running, reveal, SilentApply, applyLock, builtinProvider, fenceOpens,
+  lockLost, locked, pendingRecord, stepFileBeside, stepScript, takeLock
 }
 
 import dev.avinlang.fettle.facts.{Facts, gather}
 import dev.avinlang.fettle.graph.{CommandV, Node, PathV, StrV}
+import dev.avinlang.fettle.localfile.{sourceBytes}
 import dev.avinlang.fettle.report.{showPlan}
 
 import dev.avinlang.fettle.transport.{
@@ -826,7 +827,7 @@ bsdHostModule()
   )
   h.refusesWith(
     ["kernelModule \"bridgestp\"", "  present = false"],
-    "`bridgestp` cannot be unloaded, as another loaded module needs it",
+    "`bridgestp` cannot be unloaded, as what is loaded needs it: `if_bridge`",
   )
   h.converges(
     ["kernelModule \"if_bridge\"", "  present = false"],
@@ -835,6 +836,16 @@ bsdHostModule()
   assertEq(
     h.sh("kldstat -qn if_bridge || echo gone; echo $(sysrc -s kld -n kld_list)"),
     s"gone\n$was\n",
+  )
+  // Both at once: unloading the first, which is declared last, takes the other along.
+  h.converges(["kernelModule \"bridgestp\"", "kernelModule \"if_bridge\""])
+  h.converges([
+    "kernelModule \"bridgestp\"", "  present = false", "kernelModule \"if_bridge\"",
+    "  present = false",
+  ])
+  assertEq(
+    h.sh("kldstat | grep -c bridge; echo $(sysrc -s kld -n kld_list)"),
+    s"0\n$was\n",
   )
   // Built into the kernel, by the name of its file and by its own.
   assertEq(h.sh("kldstat -v | grep -c 'pci/em$'"), "1\n")
@@ -1135,6 +1146,9 @@ private class InJail(private val inner: Transport): Transport
   override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
     inner.run(s"exec jexec fettletest /bin/sh -c ${sq(script)}", input)
 
+  // As over SSH: it is not this machine.
+  override renewable -> bool = true
+
   override close() -> Result[unit, TransportError] = inner.close()
 
 // It has the host's own files, so nothing is applied there.
@@ -1154,7 +1168,8 @@ bsdHostJail()
   assertEq((facts.os, facts.container, facts.init), ("FreeBsd", Some("jail"), "BsdRc"))
   assert(facts.mounts.exists(m -> m.path == "/"), "no `/` among the mounts")
   val planned = (node: Node) ->
-    val e = Engine(t, testContext(), pendingRecord(true), k -> builtinProvider(k))
+    val asRoot = Context(true, f -> sourceBytes(f), v -> reveal(v))
+    val e = Engine(t, asRoot, pendingRecord(true), k -> builtinProvider(k))
     blanksOne(showPlan([e.plan("box", facts, graphOf([node])).ok.get]))
   val says = (node: Node, why: string) ->
     val text = planned(node)
@@ -1195,7 +1210,7 @@ bsdHostMember() = refusedOn(["groupMember \"operator\"", "  user = \"nobody\""],
 bsdHostLocale() =
   refusedOn(
     ["locale \"fr_CA.UTF-8\"", "  default = true"],
-    "locales on Other are not supported yet",
+    "locales on freebsd are not supported yet",
   )
 
 @test("ssh target: freebsd: what only Linux has is refused, each for its reason", timeout: 3600)
