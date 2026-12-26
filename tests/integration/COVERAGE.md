@@ -64,7 +64,7 @@ Gaps: 213.
 | a declared kind's action | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | triggers | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | the package manager's own lock | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
-| the apply lock | 2 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| the apply lock | 3 | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | a killed apply finished | 2 | 2 | 2 | 1 | 1 | 1 | 1 | **gap** | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | a killed account finished | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | try, rescue, always | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
@@ -87,3 +87,5 @@ Gaps: 213.
 - **Cloud images**: their users, cloud-init, network, firewall and mirrors. The images here are the
   distributions' container images with systemd or OpenRC, OpenSSH and sudo installed.
 - **CPU**: the targets run on arm64 alone.
+- **FreeBSD**: no container holds it. The tests whose titles name it run on a real host, and are skipped
+  where the targets' configuration names none.
