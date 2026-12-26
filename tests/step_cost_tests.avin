@@ -50,7 +50,7 @@ costedStep(dir: string, id: string, body: string, input: int = 0) -> string =
 private linux() -> bool = fs.exists("/proc/self/stat")
 
 // Without the cgroup, which only root is given.
-private plain(names: string) -> Vector[string] =
+private ungrouped(names: string) -> Vector[string] =
   names.trim.split(' ').filter(n -> n != "mkdir" and n != "rmdir").toVector
 
 // What each step starts with nothing sent to it: the gate and the lock are looked at, what the last step left
@@ -69,7 +69,7 @@ stepCost()
   if not linux() and not fs.exists("/System/Library") then return
   val dir = scratchDir("step-cost")
   val steps = ["a", "b"].map(id -> costedStep(dir, id, ":"))
-  assertEq(plain(shOut(programsOf(dir, steps))), everyStep)
+  assertEq(ungrouped(shOut(programsOf(dir, steps))), everyStep)
   _ = fs.removeDirAll(dir)
 
 @test(
@@ -82,7 +82,7 @@ inputCost()
   val steps =
     ["a", "b"].map(id -> costedStep(dir, id, s"t=${sq(dir)}/file\n${takeInput("t")}", input = 3))
   assertEq(
-    plain(shOut(programsOf(dir, steps, "printf abc"))),
+    ungrouped(shOut(programsOf(dir, steps, "printf abc"))),
     (everyStep ++ ["cat", "mv", "wc"]).sorted,
   )
   assertEq(textAt(s"$dir/file"), "abc")
@@ -95,13 +95,13 @@ recordCost()
   val steps =
     ["a", "b"].map(id -> costedStep(dir, id, recordScript(sq(s"$dir/pending")), input = 3))
   assertEq(
-    plain(shOut(programsOf(dir, steps, "printf abc"))),
+    ungrouped(shOut(programsOf(dir, steps, "printf abc"))),
     (everyStep ++ ["cat", "mv", "wc", "perl"]).sorted,
   )
   assertEq((textAt(s"$dir/pending"), fs.exists(s"$dir/pending.new")), ("abc", false))
   // Where perl cannot, `sync` writes out everything, before the record takes its place and after.
   val failing = steps.map(s -> s.replace("perl -e", "false -e"))
-  val names = plain(shOut(programsOf(dir, failing, "printf abc")))
+  val names = ungrouped(shOut(programsOf(dir, failing, "printf abc")))
   assertEq(names.filter(n -> n == "sync" or n == "perl"), ["sync", "sync"])
   assertEq((textAt(s"$dir/pending"), fs.exists(s"$dir/pending.new")), ("abc", false))
   _ = fs.removeDirAll(dir)

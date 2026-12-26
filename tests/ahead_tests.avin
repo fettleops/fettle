@@ -9,7 +9,10 @@ import dev.avinlang.fettle.engine.{
   Step, SystemClock, builtinProvider
 }
 
-import dev.avinlang.fettle.graph.{BoolV, Graph, GraphBuilder, IntV, Node, PathV, StrV, Value}
+import dev.avinlang.fettle.graph.{
+  BoolV, DurationV, Graph, GraphBuilder, IntV, Node, PathV, StrV, Value
+}
+
 import dev.avinlang.fettle.report.{progressLine}
 import dev.avinlang.fettle.select.{RoleT, Selection}
 import dev.avinlang.fettle.shell.{Command, Output, Shell, parseProbeAhead, probeScript}
@@ -148,8 +151,8 @@ twoChanges()
   val one = marked("ahead-two-alone", good)
   val r = runOf(dir, many(20))
   val alone = runOf(one, many(20), alone = true)
-  // Each change is a step and its verifying probe; 3 to 5 are probed together, and 6 to 19.
-  assertEq(r.trips, 7)
+  // Each change is a step and its verifying probe, which takes 3 to 5 along, and 6 to 19.
+  assertEq(r.trips, 5)
   assertEq(alone.trips, 22)
   assertEq(r.outcomes, alone.outcomes)
   assertEq(r.heard, alone.heard)
@@ -157,18 +160,41 @@ twoChanges()
   _ = fs.removeDirAll(dir)
   _ = fs.removeDirAll(one)
 
-@test("every resource changed as planned: no probe is run ahead, and none is wasted", timeout: 300)
+@test(
+    "every resource changed as planned: each is probed with the last one's check, and none in vain",
+    timeout: 300,
+)
 allChange()
   val dir = marked("ahead-all", [])
   val one = marked("ahead-all-alone", [])
   val r = runOf(dir, many(15))
   val alone = runOf(one, many(15), alone = true)
-  // A step and its verifying probe each, and before all but the first a probe.
-  assertEq((r.trips, alone.trips), (45, 45))
+  // A step and its verifying probe each, and where nothing is run ahead a probe before all but the first.
+  assertEq((r.trips, alone.trips), (31, 45))
   assertEq(r.probed, alone.probed)
   assertEq(r.applied.changed, 15)
   _ = fs.removeDirAll(dir)
   _ = fs.removeDirAll(one)
+
+@test(
+    "the check of a change takes no probe along where an action follows, or its time is short",
+    timeout: 300,
+)
+checkedAlone()
+  val dir = marked("ahead-check-action", ["c"])
+  val b = GraphBuilder()
+  val src = b.add(mark("a"))
+  b.add(mark("c"))
+  b.trigger([src], src, "restart", at(0))
+  val r = runOf(dir, b.finish())
+  assertEq((r.probed, r.outcomes), ("a c", "changed ok"))
+  // Its step, its check, its action, the probe of `c`, and the last; and the record is written twice.
+  assertEq(r.trips, 7)
+  _ = fs.removeDirAll(dir)
+  val short = marked("ahead-check-short", ["c"])
+  val r2 = runOf(short, graphOf([mark("a", [("timeout", DurationV(30000))]), mark("c")]))
+  assertEq((r2.probed, r2.outcomes, r2.trips), ("a c", "changed ok", 4))
+  _ = fs.removeDirAll(short)
 
 @test("nothing to change: the apply makes no round trip", timeout: 300)
 noChange()
@@ -191,7 +217,8 @@ cascade()
   val alone = runOf(one, many(15, breaks), alone = true)
   assertEq(r.applied.changed, 15)
   assertEq(r.heard, alone.heard)
-  assertEq((r.trips, alone.trips), (45, 45))
+  // The check of `m0` finds `m1` broken too.
+  assertEq((r.trips, alone.trips), (44, 45))
   // The first script's 13 probes ahead are the only ones run in vain.
   assertEq(r.probed.split(" ").length - alone.probed.split(" ").length, 13)
   _ = fs.removeDirAll(dir)
@@ -206,8 +233,8 @@ growth()
   val g = many(20, k -> alsoWhen(k == 0, "echo bad >m1"))
   val r = runOf(dir, g)
   assertEq(r.applied.changed, 2)
-  // Two round trips for `m0`; the probe that finds `m1` broken, and its two; then 1, 2, 4, 8 and 3; and the last.
-  assertEq(r.trips, 11)
+  // Two round trips for `m0`, whose check finds `m1` broken, and its two; then 1, 2, 4, 8 and 3; and the last.
+  assertEq(r.trips, 10)
   _ = fs.removeDirAll(dir)
 
 @test("a step drops every answer held: what it broke is found and put right", timeout: 300)
@@ -387,7 +414,7 @@ waitEnds()
   val w = node("waitFor", s"$dir/up", 2)
   val r = runOf(dir, graphOf([mark("a"), mark("b"), w, mark("c")]))
   assertEq(r.outcomes, "changed ok ok ok")
-  assertEq(r.trips, 6)
+  assertEq(r.trips, 5)
   _ = fs.removeDirAll(dir)
   // What the wait was for changes `c` too: `c` is probed after the wait.
   val late = marked("ahead-wait-late", ["b", "c"])

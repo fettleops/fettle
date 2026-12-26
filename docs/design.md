@@ -4249,8 +4249,8 @@ user.
     undoing another) shows it is no guide here: the next script then probes 1 resource, and each
     one after it twice as many as the last. (d) **The worst case**: a script is only run when the
     resource at hand has no answer, so an apply takes no more round trips than one probing each
-    alone, but for one more in (f). Where every resource changes as planned, the same round trips
-    and probes; where each change undoes the next resource, the same round trips and one stretch of
+    alone, but for one more in (f). Where every resource changes as planned, two round trips for each
+    and not three (489g), and the same probes; where each change undoes the next resource, the same round trips and one stretch of
     probes in vain. (e) **A probe that hangs**: those run ahead have five seconds in all, in a
     subshell the script kills then, so the resource at hand and those before the one that hangs
     have their answers. That one is not run ahead again in the run; at its turn it is probed as
@@ -7149,4 +7149,10 @@ stays out too, its `rescue` having run.
     rename, and the directory, with `F_FULLFSYNC`, which asks the drive too, as neither `sync` nor `fsync` does
     there. Two `sync` wrote out everything any program had waiting, and took ten times as long. Without perl,
     or where it fails, they do it still. (f) **It is counted, not timed**: `tests/step_cost_tests.avin` and
-    the container tests name every program a step starts, so one more fails them.
+    the container tests name every program a step starts, so one more fails them. (g) **The check of a change
+    takes the probes of the next resources along** (extends 253, whose guarantee stays: no step runs between a
+    probe and its resource's turn). A changed resource cost three round trips: its probe, its step and its check.
+    The check now asks for the resources up to the next change too, so a run of changes costs two each, on a
+    distant host a third less time. A resource is checked by itself where one of its actions runs next, where the
+    plan did not foresee its change, and where less than about a minute of its timeout is left, as a probe that hangs ahead
+    may take five seconds.

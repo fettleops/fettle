@@ -1526,19 +1526,42 @@ class Engine(
     probed(key) = outputs
     needOf(p, node, outputs)
 
+  // What the resource at `i` needs now that its change is made, from a probe that takes those of the
+  // resources after it along (`probeFrom`), so that the next one need not ask again (decision 489). It is
+  // probed alone where something runs before the next one's turn; where the plan did not foresee the change,
+  // and so tells little of what comes next; and where its time is nearly up, which is for its own probe.
+  private probeChanged(p: Provider, i: int, node: Node) -> Result[Delta, string]
+    val plan = course match
+      Some(c) -> c.plan
+      None -> return probeOne(p, node)
+    val alone = not ends(i) or plan.actions.exists(a -> a.after == i) or isBlock(node)
+      or secondsLeft.exists(s -> s < 60 + aheadSeconds)
+    if alone then return probeOne(p, node)
+    val commands = p.probes(node, ctx)?
+    val key = keyOf(commands)
+    if commands.isEmpty or probed.contains(key) then return probeOne(p, node)
+    val outputs = probeFrom(plan, i, commands, key, changed = true)?
+    probed(key) = outputs
+    needOf(p, node, outputs)
+
   // Runs `commands`, the probe of the resource at `i`, known by `key`, and in the same script the
   // probes of the steady resources after it that have no answer yet, up to `span` resources in all
-  // and none past one that `ends` it; their outputs go into `held`. Where the script gives no
+  // and none past one that `ends` it, unless that is the one at `i` and it has `changed` already; their
+  // outputs go into `held`. Where the script gives no
   // answer, whatever the reason, the resource is probed alone, so it answers only for itself.
   private probeFrom(
       plan: Plan,
       i: int,
       commands: Vector[Command],
       key: string,
+      changed: bool = false,
   ) -> Result[Vector[Output], string]
     val ahead = Buffer[(string, Vector[Command])]()
     var j = i
-    while lookAhead and not ends(j) and j + 1 < plan.entries.length and ahead.length + 1 < span
+    while (lookAhead
+        and (changed and j == i or not ends(j))
+        and j + 1 < plan.entries.length
+        and ahead.length + 1 < span)
       j += 1
       val node = plan.graph.nodes(j)
       providers(node.id.kind) match
@@ -3300,7 +3323,8 @@ class Engine(
       // A command that ran is not probed again: its exit status was its outcome.
       val verified: Result[Option[Delta], Failure] =
         if runs(d.op) then Ok(None)
-        else probeOne(provider, node) match
+        else (if k == group(group.length - 1).0 then probeChanged(provider, k, node)
+            else probeOne(provider, node)) match
           Err(e) -> Err(Failure(s"it cannot be verified: $e", "", "", []))
           Ok(after) if not after.inSync ->
             val what = if after.summary.nonEmpty then after.summary else after.changes.map(c -> c.field).mkString(", ")
