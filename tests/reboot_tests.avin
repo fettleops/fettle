@@ -2,6 +2,7 @@ module tests
 
 import avin.fs
 import avin.regex.{Regex}
+import avin.threads
 import avin.threads.{Mutex}
 import avin.time
 
@@ -20,7 +21,10 @@ import dev.avinlang.fettle.graph.{
   BoolV, DurationV, Graph, GraphBuilder, IntV, Node, ResourceId, StrV, TryBlock, Value
 }
 
-import dev.avinlang.fettle.report.{progressLine, rebootLine, showApplied, showRunApplied}
+import dev.avinlang.fettle.report.{
+  awayLine, progressLine, rebootLine, showApplied, showRunApplied
+}
+
 import dev.avinlang.fettle.runner.{Go, HostWork, Rollout, fanOut}
 
 import dev.avinlang.fettle.transport.{
@@ -81,18 +85,20 @@ private val rememberedMarker = Regex("fettle[0-9]{6,}")
 // A connection to the stub host `dir` that can be made again: `onTry(n)` is what the `n`th try to make
 // it gives, changing the host first as it likes. The facts are those of `fixture`. Where `remembers`, a
 // script run before is answered as it was then, without running it, so that a try takes no time: only
-// for a host nothing changes.
+// for a host nothing changes. While `gone` says so, a script loses the connection.
 private class Restarting(
     val dir: string,
     val onTry: (int) -> Result[unit, TransportError],
     val remembers: bool = false,
     val fixture: string = "debian12",
+    val gone: () -> bool = () -> false,
 ): Transport
   private val inner = StubTransport(dir)
   private val answered = Buffer[(string, string, Ran)]()
   var tries = 0
 
   override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if gone() then return Err(TransportError("the session broke"))
     if script == factsScript
       return Ok(Ran(
         ExitCode(0),
@@ -160,6 +166,7 @@ private rebootEngine(
   (n, a, o) -> heard += progressLine("web1", n, a, o).replace(t.dir, "/T"),
   clock = clock,
   onReboot = (n, limit) -> heard += rebootLine("web1", n, limit),
+  onAway = (why, left) -> heard += awayLine("web1", why, left),
   ownBoot = () -> ownBoot,
 )
 
@@ -722,12 +729,89 @@ neverBack()
   assertEq(e.restarting, true)
   _ = fs.removeDirAll(dir)
 
+@test("a host that answers just before the time is up has long enough to be connected to and asked")
+backAtTheEnd()
+  val dir = restartable("rb-last")
+  asksForReboot(dir)
+  // The third try is the last, made as the 12 seconds end; the login takes two more.
+  val t = Restarting(
+    dir,
+    n ->
+      if n < 3 then noAnswer()
+      else
+        threads.sleep(2000.millis)
+        cameBack(dir)
+        Ok(())
+  )
+  val clock = FakeClock()
+  val e = rebootEngine(t, clock)
+  val g = graphOf([reboot("if needed", [("timeout", DurationV(12000))])])
+  assertEq(outcomesOf(e.apply(planOf(e, g))), "changed")
+  assertEq((t.tries, clock.at), (3, 12000))
+  _ = fs.removeDirAll(dir)
+
+@test("a host that restarts once more while its services start is connected to again")
+restartsTwice()
+  val dir = restartable("rb-twice")
+  asksForReboot(dir)
+  put(dir, "state", "starting")
+  var gone = false
+  // Away again at the second pause, and up for good at the third try to connect.
+  val clock = FakeClock(n -> if n == 2 then gone = true)
+  val t = Restarting(
+    dir,
+    n ->
+      if n == 2 then noAnswer()
+      else
+        cameBack(dir, if n == 1 then "two" else "three")
+        if n > 2 then put(dir, "state", "running")
+        gone = false
+        Ok(())
+    ,
+    gone = () -> gone,
+    )
+  val e = rebootEngine(t, clock)
+  assertEq(outcomesOf(e.apply(planOf(e, graphOf([reboot("if needed")])))), "changed")
+  assertEq((t.tries, clock.at), (3, 20000))
+  _ = fs.removeDirAll(dir)
+
+@test("the wait of a reboot says every minute that it goes on, why, and for how long still")
+waitTold()
+  val dir = restartable("rb-told")
+  asksForReboot(dir)
+  val heard = Buffer[string]()
+  val e = rebootEngine(Restarting(dir, _ -> noAnswer()), heard = heard)
+  val g = graphOf([reboot("if needed", [("timeout", DurationV(180000))])])
+  assertEq(outcomesOf(e.apply(planOf(e, g))), "timed out")
+  assertEq(
+    heard.toVector.take(3).mkString(""),
+    "web1  reboot  reboot if needed: waiting up to 3m for the host to come back\n"
+      + "web1  away    ssh web1: connection refused; waiting up to 2m more for the host to come back\n"
+      + "web1  away    ssh web1: connection refused; waiting up to 1m more for the host to come back\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("--host-timeout in the wait for a host that went away says that it was waited for")
+hostTimeoutWhileAway()
+  val dir = restartable("rb-away-timeout")
+  val t = Restarting(dir, _ -> noAnswer(), gone = () -> true)
+  val e = Engine(t, rootContext(), pendingIn(dir), rebootKinds(dir))
+  val p = stubPlan(
+    Engine(backAtOnce(dir), rootContext(), pendingIn(dir), rebootKinds(dir)),
+    graphOf([command("c", [("run", shc("true")), ("always", BoolV(true))])]),
+    "debian12",
+  )
+  assertEq(
+    appliedWithin(e, p, Some(3000.millis)).err.map(u -> u.why),
+    Some("it ran longer than --host-timeout, 3s, while applying command c (g.fettle:1:1), waiting for the host to come back"),
+  )
+  _ = fs.removeDirAll(dir)
+
 @test("a host that answers and never restarted is not taken for one that did")
 neverLeft()
   val dir = restartable("rb-stays")
   asksForReboot(dir)
-  // The last try is made as the time runs out and has a second, too little for a shell on a busy
-  // machine; remembered answers need none.
+  // Remembered answers take no time, however busy the machine.
   val t = Restarting(dir, _ -> Ok(()), remembers = true)
   val e = rebootEngine(t)
   val a = e.apply(planOf(e, graphOf([reboot("if needed", [("timeout", DurationV(30000))])])))

@@ -13,7 +13,7 @@ import dev.avinlang.fettle.graph.{StrV}
 import dev.avinlang.fettle.project.{checkProject}
 
 import dev.avinlang.fettle.report.{
-  progressLine, reconnectedLine, retryLine, sectionLine, showRunApplied, showRunPlan
+  awayLine, progressLine, reconnectedLine, retryLine, sectionLine, showRunApplied, showRunPlan
 }
 
 import dev.avinlang.fettle.select.{Selection, termsOf}
@@ -44,6 +44,9 @@ private class Alone(
   override turns -> Turns = shared
   override who -> int = 0
   override facts(target: string) -> Result[Facts, string] = Ok(targetFacts())
+
+  override waiting(target: string, why: string, left: long) -> unit =
+    heard += awayLine(s"web1 at $target", why, left)
 
   override engine(
       target: string,
@@ -83,6 +86,7 @@ private engineNamed(
   listener = (n, a, o) -> heard += progressLine(name, n, a, o),
   onRetry = r -> heard += retryLine(name, r),
   onReconnect = () -> heard += reconnectedLine(name),
+  onAway = (why, left) -> heard += awayLine(name, why, left),
   clock = clock,
   onSection = (b, word, why) -> heard += sectionLine(name, b, word, why),
   others = others,
@@ -99,13 +103,16 @@ private val here: (string, int) -> Result[Transport, TransportError] =
 private val hereToo: (string) -> Transport = _ -> LocalTransport()
 
 // The role `body`, `/T` in it written for `dir`, applied to web1, its targets lb1 and lb2 reached by
-// `reach`, and by `look` while it is planned. The text answered has `/T` for `dir` again.
+// `reach`, and by `look` while it is planned; web1 itself is reached by `own`, and is `lost` where a
+// block has waited for it in vain. The text answered has `/T` for `dir` again.
 aloneRun(
     dir: string,
     body: Vector[string],
     reach: (string, int) -> Result[Transport, TransportError] = here,
     part: Selection = Selection(),
     look: (string) -> Transport = hereToo,
+    own: Transport = LocalTransport(),
+    lost: bool = false,
 ) -> AloneRun
   val lines = ["role r()"]
     ++ body.map(l -> "  " + l.replace("/T", dir))
@@ -126,14 +133,9 @@ aloneRun(
   val clock = FakeClock()
   val heard = Buffer[string]()
   val others = Alone(dir, reach, look, clock, heard)
-  val engine = engineNamed(
-    "web1",
-    LocalTransport(),
-    s"$dir/state-web1/pending",
-    clock,
-    heard,
-    others = Some(others),
-  )
+  others.shared.setLost("web1", lost)
+  val engine =
+    engineNamed("web1", own, s"$dir/state-web1/pending", clock, heard, others = Some(others))
   val plan = engine.plan("web1", targetFacts(), e.graph, part).ok.get
   val a = engine.apply(plan)
   AloneRun(plan, a, heard.mkString("").replace(dir, "/T"), clock.pauses.length, others.shared)
@@ -214,8 +216,8 @@ atLostForGood()
   assert(text.contains("failed: web1 at lb1 file"), text)
   assert(text.contains("the connection could not be made again: no route to host"), text)
   assert(text.contains("): unreachable: no route to host"), text)
-  // Six tries in the block, and six for the one after it.
-  assertEq(r.pauses, 12)
+  // The block waits for ten minutes, and the one after it not again.
+  assertEq(r.pauses, 122)
   assertEq(r.turns.lost("lb1"), true)
   _ = aloneRun(dir, around(confFile("    ")))
   assertEq((textAt(s"$dir/conf"), loggedIn(dir)), ("new", "undo off next"))
@@ -263,7 +265,41 @@ atAwayOnce()
         == "lb1" then Err(TransportError("unreachable: no route to host", Unreachable))
       else Ok(LocalTransport()),
   )
-  assertEq((r.pauses, loggedIn(dir)), (6, "c"))
+  assertEq((r.pauses, loggedIn(dir)), (122, "c"))
+  assert(
+    r.heard.contains("web1 at lb1  away    unreachable: no route to host; waiting up to 10m more for the host to come back\n"),
+    r.heard,
+  )
+  assert(not r.heard.contains("web1  away"), r.heard)
+  _ = fs.removeDirAll(dir)
+
+@test("at: a target that restarts for a minute and a half as its block's turn comes is waited for")
+atAwayLong()
+  val dir = scratchDir("at-away-long")
+  val r = aloneRun(
+    dir,
+    ["at lb1"].toVector ++ logs("  ", "back") ++ logs("", "next"),
+    (_, n) -> if n <= 21 then Err(TransportError("unreachable: refused", Unreachable))
+      else Ok(LocalTransport()),
+  )
+  assertEq((loggedIn(dir), r.pauses, r.applied.reconnected), ("back next", 21, 1))
+  assertEq(r.turns.lost("lb1"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("at: a host a block has waited for in vain is tried once by its own part, and one it lost by blocks")
+atAwayForAll()
+  val body = logs("", "own")
+  for (lost, renewed) in [(true, 1), (false, 122)]
+    val dir = scratchDir("at-away-all")
+    val t = Cuts(["echo own"], false, false)
+    val r = aloneRun(dir, body, own = t, lost = lost)
+    assertEq((r.applied.severed, t.renewed), (true, renewed))
+    assertEq(r.turns.lost("web1"), true)
+    _ = fs.removeDirAll(dir)
+  // One that is there again after all is waited for as any other from then on.
+  val dir = scratchDir("at-back-all")
+  val r = aloneRun(dir, body, own = Cuts(["echo own"], true), lost = true)
+  assertEq((r.applied.reconnected, r.turns.lost("web1")), (1, false))
   _ = fs.removeDirAll(dir)
 
 @test("at: a step that hangs at the target ends the block and the declarer's part, not its sections")

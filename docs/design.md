@@ -5881,8 +5881,8 @@ stays out too, its `rescue` having run.
     Each try prints `web1  retry   download /opt/app: the server answered 503; again in 2s`, and the
     ending counts them (`changed 3, retried 2`).
 
-351. **A lost connection is made again** (2026-12-22). Review with the user. (a) After 1, 2, 4, 8, 15
-    and 30 seconds; a refused host key or login ends it at once. One that cannot be made again fails
+351. **A lost connection is made again** (2026-12-22). Review with the user. (a) For ten minutes
+    (decision 450 says how often, and why so long); a refused host key or login ends it at once. One that cannot be made again fails
     the resource and skips the rest of the host. The first connection of a run is not tried again:
     a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
     again. A step may have finished, so its resource is probed: as declared, it has changed and fires
@@ -6481,6 +6481,28 @@ stays out too, its `rescue` having run.
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
 
+450. **A host that goes away in an apply is waited for for ten minutes, as one a `reboot` restarts is**
+    (2026-12-24; a VPS that was away for 95 seconds was given up after 60; amends 351a and 255d). Review
+    with the user. (a) **The bound** is the `reboot` kind's own default, by one constant: both wait for the
+    same machine to come up. A server with a slow firmware takes three to eight minutes, and Ansible's
+    `reboot` waits ten too. There is no option of its own: `--host-timeout` ends either wait sooner, and a
+    `reboot`'s `timeout` stays that resource's. (b) **How often**: 1, 3 and 7 seconds after the loss, then
+    every 5 seconds, and once more as the time ends. (c) **What waiting cannot cure** ends it at once: a
+    host key, a login or a lock that is refused. (d) **The wait is not the step's time**: a step whose
+    `timeout` runs out while the host is away has not timed out, but is one that a lost connection cut
+    off; nor does the wait count in a `waitFor`'s time or in that of a lock waited for. Where the host is
+    back before that `timeout`, what is left of the change has the time that is left. (e) **A host is waited
+    for in vain once in a run**: its own part and the `at` blocks for it tell each other, and whoever comes
+    next tries once. A host that was back and goes away again has ten minutes again. (f) **The last try
+    of a `reboot`** has fifteen seconds to connect, log in and ask, so the wait may end that much late;
+    it had one, and gave up a host that was back. One that goes away again while its services start is
+    connected to again.
+
+451. **A wait for a host says that it goes on, why, and for how long still** (2026-12-24). Review with the
+    user. `web1  away    ssh web1: connection refused; waiting up to 9m more for the host to come back`, at
+    the first try that fails and then every minute, for a lost connection, for an `at` block's target, and
+    after the first minute of a `reboot`. `--host-timeout` running out meanwhile names the wait too.
+
 436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
     new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
     and every install answered 404). (a) **What misled.** Tried on Debian 12 and 13 and Ubuntu 22.04,
@@ -6623,12 +6645,8 @@ stays out too, its `rescue` having run.
     428). Review with the user. A lost connection ends a step's input as its last byte does. (a) A kind
     that writes a file counts what came, refuses less than all of it and has changed nothing: it is run
     again by itself, as a built-in kind is (351), where 428 reported `the input was cut short` as its
-    failure. Where the step handles a secret its words are not kept, so any failure of it is taken
-    for this one. (b) **A `command` with `stdin`** cannot be asked what it read, and one that got half its input
-    may exit with 0. So how it ended stays unknown (351): a guard or its `retries` decide, and it is not run again
-    by itself. That is so too where all of the input had arrived before the connection was lost, as
-    fettle cannot tell. Counting the bytes on the host as they pass would tell, at the price of a copying
-    process between sshd and every such command.
+    failure. (b) **A `command` with `stdin`** begins once all of its input is on the host, and is sent again in
+    the same way where it was not (485).
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
@@ -7017,6 +7035,31 @@ stays out too, its `rescue` having run.
     labelled by its path before git writes in it, and once more by each rule when it is in its place; what
     git writes later, and all that npm writes, has its directory's type. (c) Other file systems mounted below
     the directory are left out.
+
+485. **A step that still waits for its input has done nothing, and may be ended for that** (2026-12-25;
+    completes 352, 428 and 439). Review with the user. Where the network went while a file was sent, the
+    host went on waiting for the rest of it, and the reconnected run waited for its own dead step, up to the
+    ten minutes of the lock. (a) **Nothing before the last byte.** The kinds that write a file took their
+    input first already; what some do before that, making `~/.ssh` say, may be done twice. Any other step
+    with an input, a `command` with `stdin` above all, now begins once all of it is in the file `step.in`
+    beside the pending record, which is readable by the login alone (0600) and removed before the command begins.
+    A program never sees half its input, at the price of its bytes being on the host's disk for that
+    moment, those of a secret too, as a `file`'s are; on a full disk such a command fails before
+    it begins. A step that is sent nothing reads nothing, and waits for no connection to end. (b) **One rename
+    decides.** While the input comes `step.taking` is there. The step renames it once it has
+    everything, and whoever ends the step for want of input renames it too; one of them fails. So no step is
+    ended that has begun, nor goes on once it was given up. Its end is then `cut`, its scratch files are
+    removed, and the run sends it again, three times at most over one connection's loss. (c) **The run that owns the step** ends
+    it as soon as it is back, as it takes its lock again or asks for the step by its name; it has closed
+    the old connection by then. No other run ends it (476). (d) **A run that never comes back**: the host
+    itself ends a step whose input has not grown for three minutes, as long as fettle may take to notice,
+    while it sends, that a host is silent (438). It looks every five seconds, and only at the size,
+    so an upload may take hours as long as something comes. Until then such a step counts as at work and
+    keeps the lock (429), as the run may only have lost the lock's connection. An `sshd` that notices sooner
+    ends the input, which has the same end at once. (e) **A run that slept** longer, or whose `ServerAliveInterval` lets it wait
+    longer, finds the step ended over a connection that still works, and sends it again. (f) **Another run**
+    is told what it waits for: `a step on web1 whose input stopped coming from a fettle apply that no
+    longer answers`, which the host ends 3m after the last of it came.
 
 487. **On FreeBSD a file replaced keeps its list, attributes and flags too** (2026-12-25; extends 432 and
     433). Review with the user. FreeBSD's `cp -p` copies the access control list and the flags; fettle then

@@ -531,9 +531,10 @@ private hostPath(file: string) -> Result[string, string] =
 // to change a host; without it a block cannot be planned. `lent` are the actions the host that declares
 // a block owes at its target, in the engine of that block: it runs them as pending ones, and the host
 // that lent them keeps the record of them. A connection that is lost is made again (decision 351), and
-// `onReconnect` hears of it. `stepFile` names the step at work on the host, where that is not beside the
-// pending record (decision 352). `onEarlier`, given where the apply lock is held, hears how a step ended
-// that an apply cut off left at work (decision 428).
+// `onReconnect` hears of it; `onAway` hears, while the host is waited for, why it cannot be connected
+// to and for how many milliseconds it is still tried (decision 451). `stepFile` names the step at work
+// on the host, where that is not beside the pending record (decision 352). `onEarlier`, given where the
+// apply lock is held, hears how a step ended that an apply cut off left at work (decision 428).
 class Engine(
     val transport: Transport,
     val ctx: Context,
@@ -547,6 +548,7 @@ class Engine(
     val onReboot: (Node, long) -> unit = (_, _) -> (),
     val ownBoot: () -> string = () -> "",
     val onReconnect: () -> unit = () -> (),
+    val onAway: (string, long) -> unit = (_, _) -> (),
     val board: OnceBoard = OnceBoard(),
     val place: int = 0,
     val onSection: (TryBlock, string, string) -> unit = (_, _, _) -> (),
@@ -581,6 +583,13 @@ class Engine(
 
   // Whether the host was told to restart and has not come back yet.
   private var away = false
+
+  // When the wait for a host that went away began, by the clock, while one is waited for; and how
+  // long the waits before it took in all, in milliseconds.
+  private var waitingSince: Option[long] = None
+  // When the person was last told of the wait under way.
+  private var toldAt: Option[long] = None
+  private var waited: long = 0
 
   // While a step runs, and after one was cut off: whether it is left to go on past its time.
   private var underway: Option[bool] = None
@@ -948,7 +957,7 @@ class Engine(
 
   // An engine for a block at `target` (`Others.engine`), or why there is none. The run has reached the
   // target before a block is to `change` it, so it is connected to again as after a lost connection
-  // (decision 351); a target that stayed away for all that time is tried once by the blocks after.
+  // (decisions 351 and 450); one that stayed away for all that time is tried once by the blocks after.
   private engineAt(
       o: Others,
       target: string,
@@ -956,20 +965,17 @@ class Engine(
       faulted: Option[string],
       lent: Vector[Pending],
   ) -> Result[Engine, string]
-    val away = (r: Result[Engine, TransportError]) -> r.err.exists(e ->
-      e.failure == Broken or e.failure == Unreachable)
-    var last = o.engine(target, change, faulted, lent)
-    var tries = 1
-    if change and not o.turns.lost(target)
-      for ms in connectPauses
-        if not away(last) then break
-        clock.pause(ms)
-        last = o.engine(target, change, faulted, lent)
-        tries += 1
-    if change then o.turns.setLost(target, away(last))
+    val gone = (r: Result[Engine, TransportError]) -> r.err.exists(e -> notReached(e))
+    val connect = () -> o.engine(target, change, faulted, lent)
+    val first = connect()
+    val waits = change and gone(first) and not o.turns.lost(target)
+    val last =
+      if waits then awaited(reconnectWait, (why, left) -> o.waiting(target, why, left), connect)
+      else first
+    if change then o.turns.setLost(target, gone(last))
     val e = last.mapErr(x -> x.reason)?
     e.above = Some(self)
-    if tries > 1
+    if waits
       connectedAgain()
       e.onReconnect()
     Ok(e)
@@ -1484,25 +1490,74 @@ class Engine(
   // Whether `e` is a connection that was lost and can be made again. A host told to restart is waited
   // for by its `reboot`, and one that could not be connected to again is not tried a second time.
   private mayReconnect(e: TransportError) -> bool =
-    not away and not severed and transport.renewable and (e.failure == Broken
-      or e.failure == Unreachable)
+    not away and not severed and transport.renewable and notReached(e)
 
-  // Makes the lost connection again, waiting longer before each try, or answers why it cannot be made:
-  // a refused host key or login is not tried again.
+  // Whether `e` is a host that was not reached or a connection that broke, which waiting may cure; a
+  // host key, a login or a lock that was refused is not.
+  private notReached(e: TransportError) -> bool = e.failure == Broken or e.failure == Unreachable
+
+  // Makes the lost connection again, for as long as `reconnectWait` says, or answers why it cannot be
+  // made. A host nobody could connect to for all that time is tried once.
   private reconnect() -> Result[unit, string]
-    var last = ""
-    for ms in connectPauses
-      clock.pause(ms)
-      inTurn(() -> transport.renew()) match
-        Ok(_) ->
-          connectedAgain()
-          onReconnect()
-          return Ok(())
-        Err(e) ->
-          last = e.message
-          if e.failure != Broken and e.failure != Unreachable then break
-    sever(last)
-    Err(s"the connection could not be made again: $last")
+    val limit = if others.exists(o -> o.turns.lost(thisHost)) then long(0) else reconnectWait
+    val got = awaited(limit, onAway, () -> inTurn(() -> transport.renew()))
+    others.foreach(o -> o.turns.setLost(thisHost, got.err.exists(e -> notReached(e))))
+    got match
+      Ok(_) ->
+        connectedAgain()
+        onReconnect()
+        Ok(())
+      Err(e) ->
+        sever(e.message)
+        Err(s"the connection could not be made again: ${e.message}")
+
+  // What `connect` answers, tried again while the host is not reached, for at most `limit` milliseconds
+  // and at least once; `tell` hears why it is not, and how long it is still tried, at the first try
+  // that fails and then every `awayEvery`. A wait that a step's own timeout cut off goes on from when
+  // it began (`cutWaiting`).
+  private awaited[T](
+      limit: long,
+      tell: (string, long) -> unit,
+      connect: () -> Result[T, TransportError],
+  ) -> Result[T, TransportError]
+    val since = waitingSince.getOrElse(clock.now())
+    if waitingSince.isEmpty then toldAt = None
+    waitingSince = Some(since)
+    val leftOf = () -> (limit - (clock.now() - since)).max(0)
+    var tries = 0
+    var got: Result[T, TransportError] = Err(TransportError("it was not tried"))
+    var going = true
+    while going
+      val pause = connectPause(tries).min(leftOf())
+      if pause > 0 then clock.pause(pause)
+      got = connect()
+      tries += 1
+      val left = leftOf()
+      got match
+        Err(e) if notReached(e) and left > 0 ->
+          val at = clock.now()
+          if toldAt.forall(t -> at - t >= awayEvery)
+            toldAt = Some(at)
+            tell(e.message, left)
+        _ -> going = false
+    waited += clock.now() - since
+    waitingSince = None
+    got.mapErr(e ->
+      if limit > 0 and notReached(e)
+        TransportError(s"${e.reason} (tried for ${durationText(limit)})", e.failure)
+      else e)
+
+  // The time by the clock without the waits for a host that went away, which count in no limit of a
+  // resource's.
+  private busyTime() -> long = clock.now() - waited
+
+  // The failure of a step whose time ran out while a host that went away was waited for, which is not
+  // the step's own doing: the wait goes on, and then the step is one that a lost connection cut off.
+  private cutWaiting() -> Failure
+    underway = None
+    reconnect() match
+      Ok(_) -> Failure(lostWhile, running, "", [], lost = true)
+      Err(why) -> Failure(s"$lostWhile; $why", running, "", [], false, true)
 
   // Makes the connection again, at once and then as `reconnect` does; whether it could be.
   private renewed() -> bool = inTurn(() -> transport.renew()) match
@@ -1608,6 +1663,9 @@ class Engine(
       underway = Some(keep)
       stepped = true
       runFenced(stepScript(how, step.script), step.input) match
+        // The host gave it up, or it had not all of its input, over a connection that still works.
+        Ok(r) if sent < 3 and r.ending == ExitCode(lostStatus) and r.err.contains(inputCutShort) ->
+          ()
         Ok(r) ->
           underway = None
           return judged(step, r, true, of)
@@ -1622,7 +1680,6 @@ class Engine(
             readLost(r)).getOrElse(LostUnknown)
           underway = None
           told match
-            LostEnded(r) if inputUnsure(step, r) -> return Some(f)
             LostEnded(r) -> return judged(step, r, not step.withheld, of)
             LostOver ->
               return Some(f with {
@@ -1631,17 +1688,9 @@ class Engine(
                 timedOut = true,
               })
             LostNotBegun if sent < 3 -> ()
+            LostUnfed if sent < 3 -> ()
             _ -> return Some(f)
     None
-
-  // Whether `step`, which ended as `r` says after its connection was lost, may have had only part of its
-  // input, which ends with the connection as it does with its last byte. A step that looks
-  // (`takeInput`) fails then and has changed nothing; its words are not kept where it handles a secret.
-  // Of any other step with an input nobody knows, a command that ended well among them.
-  private inputUnsure(step: Step, r: Ran) -> bool =
-    step.input.length > 0
-      and (if not step.script.contains(inputCutShort) then true
-        else not r.succeeded and (step.withheld or r.err.contains(inputCutShort)))
 
   // A name for the next step, which no other step of this run or another's has.
   private nextStepId() -> string
@@ -1820,6 +1869,8 @@ class Engine(
     touched = false
     severed = false
     severedBy = ""
+    waitingSince = None
+    waited = 0
     allowance = None
     retries = 0
     reconnects = 0
@@ -2102,6 +2153,8 @@ class Engine(
       thereAt = target
       there = Some(e)
       val a = e.apply(p)
+      // The blocks after this one do not wait for a host that stayed away for as long again.
+      if e.severed then o.turns.setLost(target, true)
       val unsettled = p.willReboot or p.mayReboot or e.cutOff or e.severed
       if a.changed > 0 or a.failed > 0 or a.allowed > 0
         o.turns.changed(target, unsettled)
@@ -2273,6 +2326,7 @@ class Engine(
       onReboot,
       ownBoot,
       onReconnect,
+      onAway,
       faulted = heldBy(c, true).map(o -> o match
         Skipped(k) -> s"`${plan.graph.nodes(k).id.shown}` did not apply"
         NotTried(x) -> x
@@ -2377,10 +2431,11 @@ class Engine(
 
   // Restarts the host for the `reboot` at `i` and waits until it answers again running another boot
   // than before, over a connection made again, for at most the resource's `timeout`, trying every
-  // `delay` (decision 255). Where systemd runs it, the services it starts at boot are waited for too,
-  // in what is left of that time. What the run knew of the host is forgotten and its facts are gathered
-  // again; every `restart` asked for so far is done. Answers what the resource's probe found then, or
-  // why the host was not restarted. A host that does not come back stops the run on it.
+  // `delay` (decision 255), and says every `awayEvery` that it still waits. Where systemd runs it, the
+  // services it starts at boot are waited for too, in what is left of that time. What the run knew of
+  // the host is forgotten and its facts are gathered again; every `restart` asked for so far
+  // is done. Answers what the resource's probe found then, or why the host was not restarted. A host
+  // that does not come back stops the run on it.
   private restartHost(
       plan: Plan,
       i: int,
@@ -2407,6 +2462,7 @@ class Engine(
     var last = ""
     var found: Option[Delta] = None
     var starting = true
+    var told = began
     while starting
       val spent = clock.now() - began
       if spent >= limit then break
@@ -2422,6 +2478,7 @@ class Engine(
           else
             found = Some(d)
             starting = d.current.value("state") == "starting"
+            last = "it is back, and still starts its services"
         Some(Err(e)) if e.failure == HostKeyRefused ->
           return Err(Failure(
             s"${plan.host} came back with a host key that is refused: ${e.message}",
@@ -2432,8 +2489,18 @@ class Engine(
             true,
           ))
         Some(Err(e)) if lockGone -> return Err(Failure(e.message, "", "", [], false, true))
-        Some(Err(e)) -> last = e.message
-        None -> last = "it took the connection and gave no answer"
+        // A host may restart once more, as one that labels its files does, so it is connected to again.
+        Some(Err(e)) ->
+          last = e.message
+          found = None
+        None ->
+          last = "it took the connection and gave no answer"
+          found = None
+      val at = clock.now()
+      if starting and at - told >= awayEvery and at - began < limit
+        told = at
+        onAway(last, limit - (at - began))
+    others.foreach(o -> o.turns.setLost(thisHost, found.isEmpty))
     val after = found match
       Some(d) -> d
       None -> return Err(Failure(
@@ -2463,8 +2530,9 @@ class Engine(
       None -> probeOne(provider, node).mapErr(plain)
 
   // How long one try to reach the host may take when `left` milliseconds are left: at most half a
-  // minute, and at least a second, for the one made at the end.
-  private longestTry(left: long) -> long = left.min(30000).max(1000)
+  // minute, and at least a quarter of one, so that a host that answers as the time runs out is still
+  // connected to, logged in to and asked for its boot.
+  private longestTry(left: long) -> long = left.min(30000).max(15000)
 
   // Runs the step `s`, which restarts the host, answering why it was refused, if it was. A session cut
   // off or a program killed at it is what a restart does, not a failure.
@@ -2516,8 +2584,9 @@ class Engine(
     if changed then writeRecord(record) else None
 
   // Whether the host at work, this one or the target of the `at` block at work, was told to restart
-  // and has not come back yet.
-  restarting -> bool = inSection.orElse(there).map(e -> e.restarting).getOrElse(away)
+  // and has not come back yet, or went away and is waited for.
+  restarting -> bool =
+    inSection.orElse(there).map(e -> e.restarting).getOrElse(away or waitingSince.isDefined)
 
   // What the apply is at work on, or was when it was cut off; `None` before its first resource and
   // once it has ended.
@@ -2570,7 +2639,7 @@ class Engine(
   // where the failure passes (`automaticPause`).
   private retried(node: Node, a: string, body: () -> Outcome) -> Outcome
     val wanted = retriesOf(node).getOrElse(0)
-    val began = clock.now()
+    val began = busyTime()
     var attempt = 1
     var own = 0
     val cures = Table[string, int]()
@@ -2578,7 +2647,7 @@ class Engine(
       val o = body()
       o match
         Failed(f) ->
-          automaticPause(node, f, cures.get(cureOf(f)).getOrElse(0), clock.now() - began) match
+          automaticPause(node, f, cures.get(cureOf(f)).getOrElse(0), busyTime() - began) match
             Some(ms) ->
               tryAgain(Retry(node, a, attempt + own, 0, f, ms))
               own += 1
@@ -2625,6 +2694,7 @@ class Engine(
     ended match
       Some(Failed(f)) if late -> Failed(overdue(ms, f.command))
       Some(o) -> o
+      None if waitingSince.isDefined -> Failed(cutWaiting())
       None -> Failed(overdue(ms, running))
 
   // The actions to run right after the resource at `i`, each with the resource it runs on: those a
@@ -2825,10 +2895,10 @@ class Engine(
   private poll(provider: Provider, node: Node, first: Delta) -> Outcome
     val limit = resourceTimeout(node)
     val every = delayOf(node)
-    val began = clock.now()
+    val began = busyTime()
     var last = first
     while true
-      val spent = clock.now() - began
+      val spent = busyTime() - began
       if spent >= limit then break
       clock.pause(if limit - spent < every then limit - spent else every)
       forget()
@@ -2875,7 +2945,7 @@ class Engine(
       None -> ()
     val limit = group.map((k, _) -> resourceTimeout(g.nodes(k))).max
     val wanted = group.map((k, _) -> retriesOf(g.nodes(k)).getOrElse(0)).max
-    val began = clock.now()
+    val began = busyTime()
     var own = 0
     // The tries of `own` made for each cure (`cureOf`).
     val cures = Table[string, int]()
@@ -2897,7 +2967,7 @@ class Engine(
       if failing.isEmpty then break
       // The try after this one is fettle's own where every failure passes, the longest pause first.
       val pauses = failing.map((k, f) ->
-        automaticPause(g.nodes(k), f, cures.get(cureOf(f)).getOrElse(0), clock.now() - began))
+        automaticPause(g.nodes(k), f, cures.get(cureOf(f)).getOrElse(0), busyTime() - began))
       val automatic = pauses.forall(p -> p.isDefined)
       val cut = failing.exists((_, f) -> f.lost)
       if not automatic and attempt > wanted and not cut then break
@@ -2959,6 +3029,7 @@ class Engine(
     ended match
       Some(out) if not late or not out.exists(o -> o.blocks) -> out
       Some(out) -> all(Failed(overdue(limit, failedCommand(out))))
+      None if waitingSince.isDefined -> all(Failed(cutWaiting()))
       None -> all(Failed(overdue(limit, running)))
 
   // The command of the first failure among `outcomes`, empty for none.
