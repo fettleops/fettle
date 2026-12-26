@@ -6997,3 +6997,23 @@ stays out too, its `rescue` having run.
     kinds that edit part of a file are one closed type (`PartKind`), matched whole wherever they are
     told apart, so the compiler names each place a new one is missing from. Review with the user.
 
+444. **What fettle makes has the label the policy gives its path; what it replaces keeps its own**
+    (2026-12-24). Review with the user. On a host whose SELinux runs, a new file took the type of its
+    directory, which is wrong where the policy or a `sefcontext` has a rule for the path itself. (a) **A new
+    file** gets its type, by `matchpathcon` and `chcon`, while it is staged, so it is right from the moment
+    it is in its place; a new directory by `mkdir -Z`. Only the type is set, as `restorecon` does. A new link is
+    given it just after. (b) **A file or link that is there** keeps its whole label, also one no rule gives
+    it: fettle declares no labels, so it may be somebody's `chcon`. A label that an earlier fettle left wrong
+    is therefore kept, until `restorecon` is run. (c) **A new file in a tree labelled by `chcon` alone**
+    gets the policy's type and not the tree's: a `sefcontext` is how such a tree is declared. (d) **No
+    SELinux**, SELinux disabled, or no `selinuxenabled`: nothing more is run than that question, and nothing
+    is printed. A file system that keeps no labels fails no step. (e) The plan does not look at labels.
+
+445. **A tree another program writes is labelled as soon as it is written** (2026-12-24). Review with the
+    user. `tar`, `unzip` and `pip` replace files by new ones, which lose their label. (a) An `archive` and
+    a `venv` note the labels in their directory first; afterwards what is new gets the policy's and what
+    was there its own again, also where the step fails. For that moment a file has its directory's type.
+    Staging every file with its own label would take a program run for each. (b) A new `gitCheckout` is
+    labelled by its path before git writes in it, and once more by each rule when it is in its place; what
+    git writes later, and all that npm writes, has its directory's type. (c) Other file systems mounted below
+    the directory are left out.

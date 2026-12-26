@@ -309,16 +309,21 @@ class ArchiveProvider(): Provider
     val body = StringWriter()
     body.write(toolLines(spec.format))
     body.write(s"d=${quote(spec.into)?}\n")
+    body.write(mkdirFunctions + treeFunctions)
     if not fetch
-      if delta.current.value("into") == "absent" then body.write("mkdir \"$d\"\n")
+      if delta.current.value("into") == "absent" then body.write("fettle_mkdir \"$d\"\n")
+      body.write("fettle_before \"$d\"\ntrap fettle_after EXIT\n")
       body.write(unpackLines(spec.format, a, a))
+      body.write("fettle_after\ntrap - EXIT\n")
       body.write(marker)
       return Ok([
         Step(script(body.text), Array.empty[byte](), s"unpack $a into ${quote(spec.into)?}"),
       ])
     val (input, shown) = fetchLines(spec, fetcher, path, body)?
-    if delta.current.value("into") == "absent" then body.write("mkdir \"$d\"\n")
+    if delta.current.value("into") == "absent" then body.write("fettle_mkdir \"$d\"\n")
+    body.write("fettle_before \"$d\"\ntrap 'fettle_drop; fettle_after' EXIT\n")
     body.write(unpackLines(spec.format, "\"$t\"", a))
+    body.write("fettle_after\n")
     body.write(marker)
     body.write(keepLines(node, f, a, ctx)?)
     body.write("trap - EXIT\n")
@@ -346,12 +351,15 @@ private stagedSteps(
   val i = quote(spec.into)?
   val body = StringWriter()
   body.write(toolLines(spec.format))
-  body.write(s"i=$i\n")
+  body.write(s"i=$i\n$mkdirFunctions$treeFunctions" + (if fetch then "" else labelFunction))
   val (input, shown) =
     if fetch then fetchLines(spec, fetcher, path, body)? else (Array.empty[byte](), s"unpack $a")
   body.write(s"d=$$(mktemp -d ${quote(parentOf(spec.into) + "/.fettle.XXXXXX")?})\n")
-  body.write(if fetch then "trap 'fettle_drop; rm -rf \"$d\"' EXIT\n"
-    else "trap 'rm -rf \"$d\"' EXIT\n")
+  body.write(if fetch then "trap 'fettle_drop; rm -rf \"$d\"; fettle_after' EXIT\n"
+    else "trap 'rm -rf \"$d\"; fettle_after' EXIT\n")
+  // What is unpacked in it has the label of `into` when it is moved there, but for the paths with a
+  // rule of their own.
+  body.write("fettle_was=\nfettle_label \"$d\" \"$i\" dir\n")
   body.write(unpackLines(spec.format, if fetch then "\"$t\"" else a, a))
   body.write(ownerLines(node, "-hR ", "\"$d\"")?)
   val depth = spec.strip + 1
@@ -360,10 +368,11 @@ private stagedSteps(
     body.write(s"if [ -z \"$$($entries | head -n 1)\" ]; then\n")
     body.write(s"  printf 'fettle: %s holds nothing below its first %s path components (stripComponents = %s)\\n' $a ${spec.strip} ${spec.strip} >&2\n")
     body.write("  exit 1\nfi\n")
-  body.write("if [ ! -d \"$i\" ]; then mkdir \"$i\"; fi\n")
+  body.write("if [ ! -d \"$i\" ]; then fettle_mkdir \"$i\"; fi\nfettle_before \"$i\"\n")
   body.write(s"$entries -exec sh -ec 'i=$$1; shift; for e; do n=$${e##*/}; "
     + "if [ -e \"$i/$n\" ] || [ -h \"$i/$n\" ]; then cp -a \"$e\" \"$i/\"; else mv \"$e\" \"$i/\"; fi; done' "
     + "sh \"$i\" {} +\n")
+  body.write("fettle_after\n")
   body.write(marker)
   body.write(if fetch then keepLines(node, f, a, ctx)? else ownerLines(node, "", a)?)
   body.write("rm -rf \"$d\"\ntrap - EXIT\n")

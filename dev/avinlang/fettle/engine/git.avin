@@ -475,8 +475,11 @@ class GitCheckoutProvider(): Provider
       // A new checkout is made beside its path, given to its owner, and moved there once checked out.
       body.write(s"p=${quote(parentOf(d))?}\n")
       body.write("if [ ! -d \"$p\" ]; then printf 'fettle: there is no directory %s to check out into\\n' \"$p\" >&2; exit 1; fi\n")
+      body.write(labelFunction)
       body.write("t=$(mktemp -d \"$p/.fettle.XXXXXX\")\n")
       body.write("trap 'rm -rf \"$t\"' EXIT\n")
+      // What git writes in it has its label then, but for the paths with a rule of their own.
+      body.write("fettle_label \"$t\" \"$d\" dir\n")
       body.write("chmod \"$(umask -S)\" \"$t\"\n")
       body.write(ownerTreeLines(node, "", "\"$t\"", user.isDefined)?)
       body.write("cd \"$t\"\n")
@@ -488,6 +491,7 @@ class GitCheckoutProvider(): Provider
       body.write(groupTreeLines(node, "\"$t\"")?)
       body.write("mv \"$t\" \"$d\"\n")
       body.write("trap - EXIT\n")
+      body.write("if selinuxenabled 2>/dev/null; then restorecon -R \"$d\" >/dev/null 2>&1 || :; fi\n")
       return Ok([
         Step(
           script(body.text),

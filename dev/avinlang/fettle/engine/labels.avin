@@ -1,0 +1,83 @@
+module dev.avinlang.fettle.engine
+
+// The SELinux label of what a step makes (decisions 444 and 445). A new file has the type of the
+// directory it is made in, which is wrong where the policy, or a `sefcontext`, has a rule for its own
+// path; so a step gives what it makes the type `restorecon` would. What was there keeps the label it had.
+//
+// Each function asks `selinuxenabled` first. A host without SELinux, with SELinux disabled, or without
+// its tools does nothing more and prints nothing. `matchpathcon` is of the same package
+// (libselinux-utils), and `chcon`, `stat`, `mkdir -Z` and `find -printf` are GNU's, which every
+// distribution with SELinux has. A label that cannot be set, as on a file system that keeps none, never
+// fails a step.
+
+// `fettle_label NEW PATH TYPE` gives NEW the type the policy has for PATH, where NEW is to go; TYPE is
+// `file` or `dir`, as a rule may be for one of them alone. The links on the way to PATH are followed, as
+// the policy names real paths. Only the type is set, as `restorecon` does. Where the policy has no rule
+// (`<<none>>`) NEW stays as it was made.
+val labelFunction: string = [
+  "fettle_label() {",
+  "  if selinuxenabled 2>/dev/null; then",
+  "    fettle_c=$(cd \"${2%/*}/\" && pwd -P)",
+  "    fettle_c=$(matchpathcon -n -m \"$3\" \"${fettle_c%/}/${2##*/}\" 2>/dev/null) || fettle_c=",
+  "    case $fettle_c in",
+  "      *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t \"${fettle_c%%:*}\" \"$1\" 2>/dev/null || : ;;",
+  "    esac",
+  "  fi",
+  "}",
+].map(l -> l + "\n").mkString("")
+
+// `fettle_mkdir [-m MODE] DIR` is `mkdir`, the directory having its label from the moment it is there.
+// `fettle_mkdirs DIR` is `mkdir -p`; it leaves alone a directory that is there, which `mkdir -p -Z`
+// would label again.
+val mkdirFunctions: string = [
+  "fettle_mkdir() {",
+  "  if selinuxenabled 2>/dev/null; then mkdir -Z \"$@\"; else mkdir \"$@\"; fi",
+  "}",
+  "fettle_mkdirs() {",
+  "  if [ ! -d \"$1\" ]; then fettle_mkdir -p \"$1\"; fi",
+  "}",
+].map(l -> l + "\n").mkString("")
+
+// `fettle_link TARGET PATH` is `ln -sfn`. A link that is there is replaced by one with its label; a new
+// one, or one in the place of a file, is given the policy's.
+val linkFunction: string = [
+  "fettle_link() {",
+  "  fettle_c=",
+  "  if [ -L \"$2\" ] && selinuxenabled 2>/dev/null; then fettle_c=$(stat -c %C \"$2\" 2>/dev/null) || fettle_c=; fi",
+  "  ln -sfn \"$1\" \"$2\"",
+  "  if [ -n \"$fettle_c\" ]; then chcon -h \"$fettle_c\" \"$2\" 2>/dev/null || :",
+  "  elif selinuxenabled 2>/dev/null; then restorecon \"$2\" >/dev/null 2>&1 || :; fi",
+  "}",
+].map(l -> l + "\n").mkString("")
+
+// For a tree that another program (tar, unzip, pip) writes in: `fettle_before DIR` notes the label of
+// everything in it, and `fettle_after` gives what is new since then the policy's labels and what has
+// lost its own that one again, as tar and `cp -a` replace files. The second does nothing the second time,
+// so a script also sets it as its trap: a step that fails leaves no wrong label for the next one to
+// keep. Other file systems mounted below DIR are left out, and names with a line break in them.
+val treeFunctions: string = [
+  "fettle_labels() {",
+  "  find \"$fettle_tree\" -xdev ! -path '*",
+  "*' -printf '%Z %p\\n' 2>/dev/null || :",
+  "}",
+  "fettle_before() {",
+  "  fettle_was=",
+  "  if selinuxenabled 2>/dev/null; then fettle_tree=$(cd \"$1\" && pwd -P); fettle_was=$(fettle_labels); fi",
+  "}",
+  "fettle_differ() {",
+  "  printf '%s\\n\\n%s\\n' \"$fettle_was\" \"$fettle_now\" | awk -v lost=\"$1\" '",
+  "    $0 == \"\" { now = 1; next }",
+  "    { i = index($0, \" \"); c = substr($0, 1, i - 1); p = substr($0, i + 1) }",
+  "    !now { was[p] = c; next }",
+  "    !(p in was) { if (!lost) print p; next }",
+  "    lost && was[p] != \"\" && was[p] != c { print was[p]; print p }'",
+  "}",
+  "fettle_after() {",
+  "  if [ -n \"$fettle_was\" ]; then",
+  "    fettle_now=$(fettle_labels)",
+  "    fettle_differ 0 | xargs -r -d '\\n' restorecon >/dev/null 2>&1 || :",
+  "    fettle_differ 1 | xargs -r -d '\\n' -n 2 chcon -h 2>/dev/null || :",
+  "    fettle_was=",
+  "  fi",
+  "}",
+].map(l -> l + "\n").mkString("")

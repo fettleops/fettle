@@ -17,7 +17,8 @@ val unseenNote: string =
 // `fettle_stage FILE` makes the file that is to replace FILE and puts its path in `fettle_new`. Where
 // FILE is a regular file it can read, the new one has its owner, group, mode, access control list,
 // extended attributes and SELinux label, and is in a directory only this login can enter, so no one
-// can read what is written into it. Otherwise it is an empty file beside FILE, mode 0600. On Linux
+// can read what is written into it. Otherwise it is an empty file beside FILE, mode 0600, with the
+// SELinux type the policy has for FILE (`fettle_label`), so it is right when it is renamed. On Linux
 // without GNU's `cp`, which keeps all of these, the tools of the packages `acl` and `attr` carry what
 // they find, and it fails where one cannot. File capabilities, and the hashes the kernel's integrity
 // measurement keeps, belong to the content and are not carried; the kernel drops a capability `cp`
@@ -63,7 +64,10 @@ val stageFunctions: string = [
   "      if [ -r /proc/self/stat ]; then fettle_carry \"$1\"; fi",
   "    else case $(ls -ld \"$fettle_in\") in ??????????+*) fettle_list \"$1\" ;; esac; fi",
   "    if [ ! -w \"$fettle_new\" ]; then chmod u+w \"$fettle_new\"; fi",
-  "  else fettle_new=$(mktemp \"$fettle_at/.fettle.XXXXXX\"); fi",
+  "  else",
+  "    fettle_new=$(mktemp \"$fettle_at/.fettle.XXXXXX\")",
+  "    fettle_label \"$fettle_new\" \"$1\" file",
+  "  fi",
   "}",
   "fettle_beside() {",
   "  if [ -n \"$fettle_in\" ]; then",
@@ -74,6 +78,7 @@ val stageFunctions: string = [
   "  fi",
   "}",
 ].map(l -> l + "\n").mkString("")
+  + labelFunction
 
 // The lines that stage the file to replace `target`, a shell word, and put its path in the shell
 // variable `name`; the content is then written to it. The script has `stageFunctions` before them.

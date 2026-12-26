@@ -5,6 +5,36 @@ if ! command -v unzip >/dev/null 2>&1; then
   exit 1
 fi
 i=/opt/app
+fettle_mkdir() {
+  if selinuxenabled 2>/dev/null; then mkdir -Z "$@"; else mkdir "$@"; fi
+}
+fettle_mkdirs() {
+  if [ ! -d "$1" ]; then fettle_mkdir -p "$1"; fi
+}
+fettle_labels() {
+  find "$fettle_tree" -xdev ! -path '*
+*' -printf '%Z %p\n' 2>/dev/null || :
+}
+fettle_before() {
+  fettle_was=
+  if selinuxenabled 2>/dev/null; then fettle_tree=$(cd "$1" && pwd -P); fettle_was=$(fettle_labels); fi
+}
+fettle_differ() {
+  printf '%s\n\n%s\n' "$fettle_was" "$fettle_now" | awk -v lost="$1" '
+    $0 == "" { now = 1; next }
+    { i = index($0, " "); c = substr($0, 1, i - 1); p = substr($0, i + 1) }
+    !now { was[p] = c; next }
+    !(p in was) { if (!lost) print p; next }
+    lost && was[p] != "" && was[p] != c { print was[p]; print p }'
+}
+fettle_after() {
+  if [ -n "$fettle_was" ]; then
+    fettle_now=$(fettle_labels)
+    fettle_differ 0 | xargs -r -d '\n' restorecon >/dev/null 2>&1 || :
+    fettle_differ 1 | xargs -r -d '\n' -n 2 chcon -h 2>/dev/null || :
+    fettle_was=
+  fi
+}
 fettle_drop() {
   if [ -n "$fettle_in" ]; then rm -rf "$fettle_in"; fi
   if [ -n "$fettle_new" ] && [ -e "$fettle_new" ]; then rm -f "$fettle_new"; fi
@@ -38,7 +68,10 @@ fettle_stage() {
       if [ -r /proc/self/stat ]; then fettle_carry "$1"; fi
     else case $(ls -ld "$fettle_in") in ??????????+*) fettle_list "$1" ;; esac; fi
     if [ ! -w "$fettle_new" ]; then chmod u+w "$fettle_new"; fi
-  else fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX"); fi
+  else
+    fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
+    fettle_label "$fettle_new" "$1" file
+  fi
 }
 fettle_beside() {
   if [ -n "$fettle_in" ]; then
@@ -46,6 +79,15 @@ fettle_beside() {
     mv -f "$fettle_in/new" "$fettle_new"
     rmdir "$fettle_in"
     fettle_in=
+  fi
+}
+fettle_label() {
+  if selinuxenabled 2>/dev/null; then
+    fettle_c=$(cd "${2%/*}/" && pwd -P)
+    fettle_c=$(matchpathcon -n -m "$3" "${fettle_c%/}/${2##*/}" 2>/dev/null) || fettle_c=
+    case $fettle_c in
+      *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t "${fettle_c%%:*}" "$1" 2>/dev/null || : ;;
+    esac
   fi
 }
 fettle_stage /srv/app.zip
@@ -61,15 +103,19 @@ if [ "$h" != 5b7a2754b389130e138d57ba83f1eae7f05a41c66becacfa2dd2060143ae66db ];
   exit 1
 fi
 d=$(mktemp -d /opt/.fettle.XXXXXX)
-trap 'fettle_drop; rm -rf "$d"' EXIT
+trap 'fettle_drop; rm -rf "$d"; fettle_after' EXIT
+fettle_was=
+fettle_label "$d" "$i" dir
 unzip -o -q "$t" -d "$d"
 chgrp -hR apps "$d"
 if [ -z "$(find "$d" -mindepth 3 -maxdepth 3 | head -n 1)" ]; then
   printf 'fettle: %s holds nothing below its first %s path components (stripComponents = %s)\n' /srv/app.zip 2 2 >&2
   exit 1
 fi
-if [ ! -d "$i" ]; then mkdir "$i"; fi
+if [ ! -d "$i" ]; then fettle_mkdir "$i"; fi
+fettle_before "$i"
 find "$d" -mindepth 3 -maxdepth 3 -exec sh -ec 'i=$1; shift; for e; do n=${e##*/}; if [ -e "$i/$n" ] || [ -h "$i/$n" ]; then cp -a "$e" "$i/"; else mv "$e" "$i/"; fi; done' sh "$i" {} +
+fettle_after
 echo 2 >/srv/app.zip.unpacked
 chgrp apps "$t"
 chmod 0644 "$t"

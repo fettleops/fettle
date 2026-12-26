@@ -1,0 +1,152 @@
+module tests
+
+// The SELinux labels of what a step makes (decisions 444 and 445), on a stub host with stand-ins for
+// SELinux's programs. The real tools' part of it is in `labels_integration_tests.avin`.
+import avin.fs
+
+import dev.avinlang.fettle.engine.{Applied}
+import dev.avinlang.fettle.graph.{CommandV, Node, StrV}
+
+// `selinuxenabled`: yes, unless there is a file `off`.
+private val enabledStub: string = "#!/bin/sh\n[ ! -e \"$STUB/off\" ]\n"
+
+// `matchpathcon -n -m TYPE PATH`: a policy with a rule for the files in `conf.d` and one for every
+// `ruled` that is a directory. It keeps the path it was asked for.
+private val matchStub: string = "#!/bin/sh\n"
+  + "[ \"$1 $2\" = '-n -m' ] || exit 1\n"
+  + "echo \"$4\" >\"$STUB/asked\"\n"
+  + "case \"$3 $4\" in\n"
+  + "'file '*/conf.d/*) echo system_u:object_r:net_conf_t:s0 ;;\n"
+  + "'dir '*/ruled) echo system_u:object_r:bin_t:s0:c1.c2 ;;\n"
+  + "*) echo '<<none>>' ;;\n"
+  + "esac\n"
+
+// `chcon -t TYPE FILE`: logs the type, the file's inode number, which it keeps when it is renamed, and
+// whether something was at the path asked for then: `free` or `taken`.
+private val chconStub: string = "#!/bin/sh\n"
+  + "if [ -e \"$STUB/refuses\" ]; then echo 'chcon: Operation not supported' >&2; exit 1; fi\n"
+  + "i=$(ls -di \"$3\" | awk '{ print $1 }')\n"
+  + "if [ -e \"$(cat \"$STUB/asked\")\" ]; then w=taken; else w=free; fi\n"
+  + "echo \"chcon $2 $i $w\" >>\"$STUB/log\"\n"
+
+// `mkdir`: logs a `-Z`, which only GNU's has.
+private val mkdirStub: string = "#!/bin/sh\n"
+  + "if [ \"$1\" = -Z ]; then shift; echo \"mkdir -Z $*\" >>\"$STUB/log\"; fi\n"
+  + "exec /bin/mkdir \"$@\"\n"
+
+private labelHost(name: string) -> string
+  val dir = stubHost(name)
+  for (n, text) in [
+    ("selinuxenabled", enabledStub),
+    ("matchpathcon", matchStub),
+    ("chcon", chconStub),
+    ("mkdir", mkdirStub),
+    ("restorecon", restoreconStub),
+  ]
+    _ = fs.writeText(s"$dir/bin/$n", text)
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+  _ = fs.createDirAll(s"$dir/conf.d")
+  dir
+
+private labelApplied(dir: string, nodes: Vector[Node]) -> Applied
+  val e = stubEngine(dir, StubTransport(dir))
+  e.apply(stubPlan(e, graphOf(nodes), "rocky93"))
+
+private data Making(name: string, node: string -> Node)
+
+private val makings: Vector[Making] = [
+  Making("file", f -> resourceOf("file", f, [("content", StrV("new\n"))])),
+  Making(
+    "file with a check",
+    f -> resourceOf(
+      "file",
+      f,
+      [("content", StrV("new\n")), ("validate", CommandV("test -f %s", [], None, true))],
+    ),
+  ),
+  Making(
+    "download",
+    f -> resourceOf(
+      "download",
+      f,
+      [
+        ("url", StrV("file:///dev/null")),
+        ("sha256", StrV("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")),
+      ],
+    ),
+  ),
+]
+
+@test("a new file has the type the policy gives its path before it is moved there")
+newFiles()
+  for m in makings
+    val dir = labelHost("labels-new")
+    val f = s"$dir/conf.d/one"
+    val a = labelApplied(dir, [m.node(f)])
+    assertEq((m.name, outcomesOf(a)), (m.name, "changed"))
+    assertEq((m.name, logOf(dir)), (m.name, s"chcon net_conf_t ${inodeOf(f)} free\n"))
+    // The policy is asked by the real path, whatever links lead there.
+    assertEq(textAt(s"$dir/asked"), shOut(s"cd ${sq(dir)}/conf.d && pwd -P").trim + "/one\n")
+    assertEq(
+      stubPlan(stubEngine(dir, StubTransport(dir)), graphOf([m.node(f)]), "rocky93").hasWork,
+      false,
+    )
+    _ = fs.removeDirAll(dir)
+
+@test("a file that is replaced is not given another type, and one without a rule stays as it was made")
+otherFiles()
+  val dir = labelHost("labels-old")
+  put(dir, "conf.d/one", "old")
+  val nodes = ["conf.d/one", "other"].toVector.map(n ->
+    resourceOf("file", s"$dir/$n", [("content", StrV("new\n"))]))
+  assertEq(outcomesOf(labelApplied(dir, nodes)), "changed changed")
+  assertEq(logOf(dir), "")
+  // A link in the place of the file is not the file: what replaces it is new.
+  _ = shOut(s"cd ${sq(dir)}/conf.d; rm one; ln -s ../other one")
+  assertEq(outcomesOf(labelApplied(dir, [nodes(0)])), "changed")
+  assertEq(logOf(dir), s"chcon net_conf_t ${inodeOf(s"$dir/conf.d/one")} taken\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a new directory is made with its label, and a new link is given it at once")
+newDirectories()
+  val dir = labelHost("labels-dirs")
+  val nodes = [
+    resourceOf("directory", s"$dir/ruled", []),
+    resourceOf("symlink", s"$dir/link", [("target", StrV("ruled"))]),
+  ]
+  assertEq(outcomesOf(labelApplied(dir, nodes)), "changed changed")
+  assertEq(logOf(dir), s"mkdir -Z $dir/ruled\nrestorecon $dir/link\n")
+  _ = fs.removeDirAll(dir)
+
+// What a host does about labels: `nodes` applied, its log, and what the steps printed.
+private quiet(dir: string)
+  val nodes = [
+    resourceOf("file", s"$dir/conf.d/one", [("content", StrV("new\n"))]),
+    resourceOf("directory", s"$dir/ruled", []),
+    resourceOf("symlink", s"$dir/link", [("target", StrV("ruled"))]),
+  ]
+  val t = StubTransport(dir)
+  val e = stubEngine(dir, t)
+  val a = e.apply(stubPlan(e, graphOf(nodes), "rocky93"))
+  assertEq((outcomesOf(a), a.notes.isEmpty), ("changed changed changed", true))
+  assertEq(logOf(dir), "")
+
+@test("a host with SELinux disabled, or without its tools, does nothing about labels")
+withoutSelinux()
+  val off = labelHost("labels-off")
+  put(off, "off", "")
+  quiet(off)
+  _ = fs.removeDirAll(off)
+  val bare = labelHost("labels-bare")
+  _ = shOut(s"cd ${sq(bare)}/bin; rm selinuxenabled matchpathcon chcon restorecon")
+  quiet(bare)
+  _ = fs.removeDirAll(bare)
+
+@test("a file system that keeps no labels fails no step")
+refusedLabels()
+  val dir = labelHost("labels-refused")
+  put(dir, "refuses", "")
+  val node = resourceOf("file", s"$dir/conf.d/one", [("content", StrV("new\n"))])
+  assertEq(outcomesOf(labelApplied(dir, [node])), "changed")
+  assertEq((textAt(s"$dir/conf.d/one"), logOf(dir)), ("new\n", ""))
+  _ = fs.removeDirAll(dir)
