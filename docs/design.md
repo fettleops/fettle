@@ -6389,8 +6389,9 @@ stays out too, its `rescue` having run.
     the step also watches its time, the resource's or the host's where that is sooner (415), so it is
     ended where fettle was stopped or the network is gone as well. fettle then connects again and has the
     host say so before the failure is reported: `it ran longer than its timeout, 8s, so it was ended`; or
-    `…, and the host, which could not be reached, ends it by itself`. That is one more connection for
-    each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
+    `…, and the host, which could not be reached, ends it by itself`. Where another run took the lock
+    meanwhile, it says that the host ends the step by itself, and why this run goes no further (430).
+    That is one more connection for each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
     does not go on to its next command when the one it waits for is ended; then all are asked to end
     (SIGTERM), and what is there five seconds later is killed. So a step that ignores SIGTERM may still do
     something in those five seconds, and never after the report. (c) **A package manager is not ended**

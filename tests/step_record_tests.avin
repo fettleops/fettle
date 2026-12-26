@@ -233,7 +233,8 @@ endedBehindTheGate()
   val dir = lockedDir("record-ending")
   val d = sq(dir)
   val f = sq(s"$dir/step")
-  leftAtWork(stepIn(dir, "a", "sleep 4461"), f)
+  val nap = ownSleep(61)
+  leftAtWork(stepIn(dir, "a", s"sleep $nap"), f)
   soon(
     s"[ -e $d/at ]",
     inBackground(heldUpIn(dir, endStepScript(f, "a"), "fettle_stop") + s"\nexec 8>&-\n: >$d/done"),
@@ -242,7 +243,7 @@ endedBehindTheGate()
     s"exec 8>>$d/lock.gate\n$lockFunctions\nif fettle_try 8; then echo open; else echo shut; fi"
   assertEq(shOut(gate), "shut\n")
   soon(s"[ -e $d/done ]", s": >$d/go")
-  assertEq((shOut(gate), shOut("ps -A -o args= | grep -c '^sleep 4461$'").trim), ("open\n", "0"))
+  assertEq((shOut(gate), asleep(nap)), ("open\n", 0))
   letLockGo(dir)
 
 @test("a step given up at its timeout before its first line does nothing afterwards", timeout: 240)

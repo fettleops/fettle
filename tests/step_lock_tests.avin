@@ -6,7 +6,7 @@ import dev.avinlang.fettle.engine.{
   Applied, Engine, Failed, HostLock, LockedTransport, builtinProvider, lockLostText
 }
 
-import dev.avinlang.fettle.graph.{DurationV, Node, PathV}
+import dev.avinlang.fettle.graph.{DurationV, GraphBuilder, Node, PathV, TryBlock}
 import dev.avinlang.fettle.transport.{Ran, Transport, TransportError}
 
 // A step under the apply lock on a host fettle logs in to: how it ends (decisions 426 to 428) and whose
@@ -59,24 +59,62 @@ private titleNoted(dir: string, title: string, more: string = ":") -> Node =
     [("run", shc(s"echo $title >>${sq(dir)}/log; $more")), ("creates", PathV(s"$dir/$title"))],
   )
 
-@test("a step past its timeout is ended under the lock, which is taken again to end it")
-endedUnderTheLock()
-  val dir = lockedHost("lock-timeout")
-  val t = Lossy(dir, "no such text", false)
-  val slow = node(
+// A command that sleeps for `sleeps` seconds, a number of the test's own, and may take `seconds`; it makes
+// `up` once it has begun, and `mark` if it goes on to its end.
+private slowFor(dir: string, sleeps: string, seconds: int) -> Node =
+  node(
     "command",
     "slow",
     1,
     [
-      ("run", shc(s"sleep 4451; touch ${sq(dir)}/mark")),
+      ("run", shc(s": >${sq(dir)}/up; sleep $sleeps; touch ${sq(dir)}/mark")),
       ("creates", PathV(s"$dir/mark")),
-      ("timeout", DurationV(2000)),
+      ("timeout", DurationV(long(seconds) * 1000)),
     ],
   )
-  val a = appliedLocked(dir, heldOver(dir, t), [slow])
-  assertEq(reasonOf(a, 0), "it ran longer than its timeout, 2s, so it was ended")
-  assertEq(shOut("ps -A -o args= | grep -c '^sleep 4451$'").trim, "0")
+
+@test(
+    "a step past its timeout is ended under the lock, which is taken again to end it",
+    timeout: 300,
+)
+endedUnderTheLock()
+  val (dir, t, a, seconds) = givenTime(seconds ->
+    val dir = lockedHost("lock-timeout")
+    val t = Lossy(dir, "no such text", false)
+    val a = appliedLocked(dir, heldOver(dir, t), [slowFor(dir, ownSleep(51), seconds)])
+    if fs.exists(s"$dir/up") then Some((dir, t, a, seconds)) else None)
+  assertEq(reasonOf(a, 0), s"it ran longer than its timeout, ${seconds}s, so it was ended")
+  assertEq(asleep(ownSleep(51)), 0)
   assertEq((textAt(s"$dir/mark"), t.renewed), ("(missing)", 1))
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "where another run took the lock while a step past its timeout was to be ended, the host is stopped, and why is said",
+    timeout: 300,
+)
+takenWhileEnding()
+  val none = GraphBuilder().finish()
+  val (dir, a, seconds) = givenTime(seconds ->
+    val dir = lockedHost("lock-timeout-other")
+    val rescue = GraphBuilder()
+    rescue.add(titleNoted(dir, "rescued"))
+    val b = GraphBuilder()
+    b.add(slowFor(dir, ownSleep(52), seconds))
+    val g = b.finish() with {tries = [TryBlock([0], none, rescue.finish(), none, at(1))]}
+    val t = heldOver(dir, Lossy(dir, "no such text", false), "ctl2, pid 5")
+    val e = Engine(t, testContext(), pendingIn(dir), k -> builtinProvider(k), clock = FakeClock())
+    val a = e.apply(stubPlan(e, g, "debian12"))
+    if fs.exists(s"$dir/up") then Some((dir, a, seconds)) else None)
+  val why = lockLostText("ctl2, pid 5")
+  assertEq(
+    reasonOf(a, 0),
+    s"it ran longer than its timeout, ${seconds}s, and the host ends it by itself; $why",
+  )
+  assertEq((a.severed, logOf(dir).contains("rescued")), (true, false))
+  assertEq(a.sections.map(s -> s.result.err.map(f -> f.reason)), [Some(why)])
+  // It does end it by itself.
+  soon(s"! ps -A -o args= | grep -q '^sleep ${ownSleep(52)}$$'")
+  assertEq(textAt(s"$dir/mark"), "(missing)")
   _ = fs.removeDirAll(dir)
 
 @test("how a step ended is read after a lost connection, the lock taken again, and it is not run twice")

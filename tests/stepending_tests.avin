@@ -15,10 +15,6 @@ import dev.avinlang.fettle.transport.{ExitCode}
 // machine has no cgroups and need not show a process's environment, so a step's processes are found by
 // who started them; the container tests cover the rest.
 
-// How many processes run `sleep <seconds>`, `seconds` being the test's own.
-private sleeping(seconds: string) -> int =
-  shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
-
 // The gate of the lock in `dir`, a shell word.
 gateIn(dir: string) -> string = sq(s"$dir/lock.gate")
 
@@ -48,10 +44,12 @@ stepAsBefore()
 endedByTheHost()
   val dir = scratchDir("step-over")
   val f = sq(s"$dir/step")
-  val body = s"sleep 4411 &\nsh -c 'trap \"\" TERM; sleep 4411; sleep 4411; :' &\nsleep 4411\ntouch ${sq(dir)}/mark"
-  val r = local(stepScript(Running(f, "a", left = Some(1)), body))
+  val up = sq(s"$dir/up")
+  val nap = ownSleep(11)
+  val body = s"sleep $nap &\nsh -c 'trap \"\" TERM; : >\"$$1\"; sleep $nap; sleep $nap; :' sh $up &\nsleep $nap\ntouch ${sq(dir)}/mark"
+  val r = local(timedFrom(s"[ -e $up ]", stepScript(Running(f, "a", left = Some(1)), body)))
   assertEq(r.ending, ExitCode(124))
-  assertEq((sleeping("4411"), textAt(s"$dir/mark")), (0, "(missing)"))
+  assertEq((asleep(nap), textAt(s"$dir/mark")), (0, "(missing)"))
   assertEq(said(asked(f, "a")), "over")
   assertEq(shOut(endStepScript(f, "a")), "ended\n")
   _ = fs.removeDirAll(dir)
@@ -60,14 +58,15 @@ endedByTheHost()
 endedWhenAsked()
   val dir = scratchDir("step-asked")
   val f = sq(s"$dir/step")
+  val nap = ownSleep(12)
   leftAtWork(
-    stepScript(Running(f, "a", left = Some(600)), s"sleep 4412\ntouch ${sq(dir)}/mark"),
+    stepScript(Running(f, "a", left = Some(600)), s"sleep $nap\ntouch ${sq(dir)}/mark"),
     f,
-    "ps -A -o args= | grep -q '^sleep 4412$'",
+    s"ps -A -o args= | grep -q '^sleep $nap$$'",
   )
-  assertEq(sleeping("4412"), 1)
+  assertEq(asleep(nap), 1)
   assertEq(shOut(endStepScript(f, "a")), "ended\n")
-  assertEq((sleeping("4412"), textAt(s"$dir/mark")), (0, "(missing)"))
+  assertEq((asleep(nap), textAt(s"$dir/mark")), (0, "(missing)"))
   _ = local(stepScript(Running(f, "b"), "exit 3"))
   assertEq(shOut(endStepScript(f, "b")), "")
   assertEq(shOut(endStepScript(sq(s"$dir/none"), "a")), "")
@@ -81,20 +80,21 @@ packageGoesOn()
   )
   val dir = scratchDir("step-keep")
   val f = sq(s"$dir/step")
+  val nap = ownSleep(13)
   leftAtWork(
-    stepScript(Running(f, "a", left = Some(1), keep = true), "sleep 4413"),
+    stepScript(Running(f, "a", left = Some(1), keep = true), s"sleep $nap"),
     f,
-    "ps -A -o args= | grep -q '^sleep 4413$'",
+    s"ps -A -o args= | grep -q '^sleep $nap$$'",
   )
   _ = shOut("sleep 2")
-  assertEq(sleeping("4413"), 1)
+  assertEq(asleep(nap), 1)
   assertEq(
     shOut("n=2\nmine=1\n"
       + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
       + "\necho on"),
     "busy\non\n",
   )
-  assertEq((sleeping("4413"), said(asked(f, "a"))), (0, "over"))
+  assertEq((asleep(nap), said(asked(f, "a"))), (0, "over"))
   _ = fs.removeDirAll(dir)
 
 @test("a step cut off from its connection goes on, and its exit code and output are read after it")
@@ -186,17 +186,22 @@ secretNotKept()
 daemonStays()
   val dir = scratchDir("step-daemon")
   val f = sq(s"$dir/step")
-  val r = local(stepScript(
-    Running(f, "a", left = Some(3)),
-    "sleep 4414 </dev/null >/dev/null 2>&1 &\nexit 0",
+  val up = sq(s"$dir/up")
+  val nap = ownSleep(14)
+  val r = local(timedFrom(
+    s"[ -e $up ]",
+    stepScript(
+      Running(f, "a", left = Some(3)),
+      s"sleep $nap </dev/null >/dev/null 2>&1 &\n: >$up\nexit 0",
+    ),
   ))
   assertEq(r.ending, ExitCode(0))
   assertEq(shOut(s"$runningFunction\nfettle_running $f && echo yes"), "")
   assertEq(shOut("n=0\n" + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")), "")
   // Nor does its time, once the step is over, end it.
   _ = shOut("sleep 4")
-  assertEq(sleeping("4414"), 1)
-  _ = shOut("pkill -f '^sleep 4414$'")
+  assertEq(asleep(nap), 1)
+  _ = shOut(s"pkill -f '^sleep $nap$$'")
   _ = fs.removeDirAll(dir)
 
 @test("a later apply is told how a step that was cut off ended, once, and nothing of one fettle heard the end of")
