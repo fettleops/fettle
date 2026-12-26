@@ -401,7 +401,7 @@ class VenvProvider(): Provider
     val ownerFixed = owned.exists(c -> c.field == "owner")
     val body = StringWriter()
     body.write(s"d=$q\n")
-    if kind == "absent" then body.write("mkdir \"$d\"\n")
+    if kind == "absent" then body.write(mkdirFunctions + "fettle_mkdir \"$d\"\n")
     if kind == "venv" then body.write(ownerTreeLines(node, "-hR ", "\"$d\"", ownerFixed)?)
     else user match
       Some(u) -> body.write(s"chown ${quote(u)?} \"$$d\"\n")
@@ -429,7 +429,10 @@ class VenvProvider(): Provider
           lines.write(s" ${quote(r)?}")
         lines.write("\ncd /\n")
       lines.write("echo \"done $h\" >\"$d/.fettle\"\n")
+      // What the policy has a rule for in it, as it has for a `bin` below /opt, is labelled by it.
+      body.write(treeFunctions + "fettle_before \"$d\"\ntrap fettle_after EXIT\n")
       body.write(asInstaller(user, lines.text)?)
+      body.write("fettle_after\ntrap - EXIT\n")
     body.write(groupTreeLines(node, "\"$d\"")?)
     Ok([Step(script(body.text), Array.empty[byte](), s"install into the virtual environment $q")])
 

@@ -1,0 +1,225 @@
+module tests
+
+// The SELinux labels of what a step makes and replaces (decisions 444 and 445) on a Rocky container of
+// the test's own, with the distribution's policy, `matchpathcon`, `cp`, `chcon`, `stat` and `find`. The
+// containers' kernel has no SELinux: a label is then an attribute like another, which root may set, and
+// a new file has none where it would have its directory's. So `selinuxenabled` and `restorecon` are
+// stand-ins, and `chcon` and `mkdir` are given what they need of the kernel.
+import avin.fs
+
+import dev.avinlang.fettle.engine.{Engine, builtinProvider, treeFunctions}
+import dev.avinlang.fettle.graph.{Graph, IntV, Node, StrV, Value}
+import dev.avinlang.fettle.report.{outcomeWord}
+import dev.avinlang.fettle.transport.{Transport}
+
+private val labelPrograms: string = [
+  "set -e",
+  "for p in chcon mkdir; do mv /usr/bin/$p /usr/bin/$p.real; done",
+  "cat >/usr/sbin/selinuxenabled <<'EOF'",
+  "#!/bin/sh",
+  "[ ! -e /opt/off ]",
+  "EOF",
+  // `chcon -t` refuses a file without a label, which a kernel with SELinux never leaves.
+  "cat >/usr/bin/chcon <<'EOF'",
+  "#!/bin/sh",
+  "for f; do :; done",
+  "if [ \"$1\" = -t ] && ! getfattr -h -n security.selinux \"$f\" >/dev/null 2>&1; then",
+  "  exec chcon.real -h \"system_u:object_r:$2:s0\" \"$f\"",
+  "fi",
+  "exec chcon.real \"$@\"",
+  "EOF",
+  "cat >/usr/sbin/restorecon <<'EOF'",
+  "#!/bin/sh",
+  "if [ \"$1\" = -R ]; then find \"$2\" -print0 | xargs -0 restorecon; exit; fi",
+  "for f; do",
+  "  if [ -L \"$f\" ]; then t=lnk_file; elif [ -d \"$f\" ]; then t=dir; else t=file; fi",
+  "  c=$(matchpathcon -n -m $t \"$f\")",
+  "  if [ \"$c\" != '<<none>>' ]; then chcon.real -h \"$c\" \"$f\"; fi",
+  "done",
+  "EOF",
+  "cat >/usr/bin/mkdir <<'EOF'",
+  "#!/bin/sh",
+  "if [ \"$1\" != -Z ]; then exec mkdir.real \"$@\"; fi",
+  "shift; for f; do :; done",
+  "mkdir.real \"$@\" && restorecon \"$f\"",
+  "EOF",
+  "chmod 755 /usr/sbin/selinuxenabled /usr/bin/chcon /usr/sbin/restorecon /usr/bin/mkdir",
+  "echo '/srv/site(/.*)? system_u:object_r:httpd_sys_content_t:s0' >/etc/selinux/targeted/contexts/files/file_contexts.local",
+  "echo ready",
+].map(l -> l + "\n").mkString("")
+
+// The type of each of `files`, one word a file; `?` where it has no label.
+private typesOf(t: Transport, files: string) -> string =
+  outOf(
+    t,
+    s"for f in $files; do stat -c %C \"$$f\" 2>/dev/null; done | cut -d: -f3",
+  ).trim.replace("\n", " ")
+
+private changedOn(t: Transport, g: Graph)
+  val e = Engine(t, rootContext(), s"$stateBox/pending", k -> builtinProvider(k))
+  val a = e.apply(boxPlan(e, t, g))
+  for i in 0..<a.outcomes.length
+    if outcomeWord(a.outcomes(i)) != "changed"
+      val why =
+        if outcomeWord(a.outcomes(i)) == "failed" then failedAs(a, i).stderr.mkString("; ") else ""
+      fail(s"${g.nodes(i).id.shown}: ${outcomeWord(a.outcomes(i))} $why")
+  assertEq(a.notes.isEmpty, true)
+  assertEq(boxPlan(e, t, g).hasWork, false)
+
+private labelledFile(path: string) -> Node = resourceOf("file", path, [("content", StrV("new\n"))])
+
+@test(
+    "ssh target: rocky9 gives what is new the policy's label, and what is replaced its own",
+    timeout: 900,
+)
+labelsOnRocky()
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val (target, name) = restartableOf("rocky9", kh, "labels") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val t = rootOn(target)
+  assertEq(
+    outOf(
+      t,
+      "if o=$(dnf -y --enablerepo=baseos,appstream install git-core attr findutils selinux-policy-targeted libselinux-utils 2>&1); then echo installed; else printf '%s\\n' \"$o\" | tail -5; fi",
+    ),
+    "installed\n",
+  )
+  assertEq(outOf(t, labelPrograms), "ready\n")
+  assertEq(
+    outOf(t, "matchpathcon -n -m dir /srv/site; mkdir -Z /opt/first; stat -c %C /opt/first"),
+    "system_u:object_r:httpd_sys_content_t:s0\nsystem_u:object_r:usr_t:s0\n",
+  )
+  newLabels(t)
+  keptLabels(t)
+  archiveLabels(t)
+  toolLabels(t)
+  _ = outOf(t, "touch /opt/off")
+  changedOn(t, graphOf([labelledFile("/etc/cloud/cloud.cfg.d/98-fettle-hostname.cfg")]))
+  assertEq(typesOf(t, "/etc/cloud/cloud.cfg.d/98-fettle-hostname.cfg"), "?")
+
+private newLabels(t: Transport)
+  _ = outOf(
+    t,
+    s"mkdir -p $stateBox /etc/cloud/cloud.cfg.d; ln -s /etc/cloud /opt/cloud; useradd -m ana",
+  )
+  changedOn(
+    t,
+    graphOf([
+      labelledFile("/etc/cloud/cloud.cfg.d/99-fettle-hostname.cfg"),
+      labelledFile("/opt/cloud/cloud.cfg.d/97-fettle-hostname.cfg"),
+      resourceOf("directory", "/srv/site", []),
+      labelledFile("/srv/site/index.html"),
+      resourceOf("symlink", "/srv/site/link", [("target", StrV("index.html"))]),
+      resourceOf(
+        "authorizedKey",
+        "ana",
+        [("key", StrV("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJ5bGFwdG9wa2V5"))],
+      ),
+    ]),
+  )
+  assertEq(
+    typesOf(
+      t,
+      "/etc/cloud/cloud.cfg.d/99-fettle-hostname.cfg /etc/cloud/cloud.cfg.d/97-fettle-hostname.cfg /srv/site /srv/site/index.html /srv/site/link /home/ana/.ssh /home/ana/.ssh/authorized_keys",
+    ),
+    "hostname_etc_t hostname_etc_t httpd_sys_content_t httpd_sys_content_t httpd_sys_content_t ssh_home_t ssh_home_t",
+  )
+
+// Each file and the link have a label no rule gives them, and keep it whole.
+private keptLabels(t: Transport)
+  val own = "unconfined_u:object_r:net_conf_t:s0"
+  _ = outOf(
+    t,
+    s"cd /srv/site; for f in a b c d; do echo old >$$f; done; ln -s old l; chcon.real -h $own a b c d l",
+  )
+  changedOn(
+    t,
+    graphOf([
+      labelledFile("/srv/site/a"),
+      resourceOf("lineInFile", "/srv/site/b", [("line", StrV("127.0.1.1 web1"))]),
+      resourceOf("blockInFile", "/srv/site/c", [("name", StrV("x")), ("block", StrV("k = 1"))]),
+      resourceOf(
+        "replaceInFile",
+        "/srv/site/d",
+        [("pattern", StrV("old")), ("replacement", StrV("new"))],
+      ),
+      resourceOf("symlink", "/srv/site/l", [("target", StrV("a"))]),
+    ]),
+  )
+  assertEq(
+    outOf(t, "cd /srv/site; stat -c %C a b c d l | sort | uniq -c | awk '{ print $1, $2 }'"),
+    s"5 $own\n",
+  )
+
+// An archive unpacked over a tree, by itself and through a directory beside it. The kept archive is in a
+// place with a rule too.
+private archiveLabels(t: Transport)
+  _ = outOf(
+    t,
+    "cd /opt; mkdir -p src/app/bin; cd src; for f in conf bin/tool bin/new; do echo new >app/$f; done; ln -s conf app/link; tar -czf ../flat.tar.gz -C app .; tar -czf ../deep.tar.gz app",
+  )
+  for (kind, strip) in [("flat", 0), ("deep", 1)]
+    _ = outOf(
+      t,
+      s"mkdir -p /opt/$kind/bin; cd /opt/$kind; for f in conf bin/tool own; do echo old >$$f; done; restorecon -R .; chcon.real system_u:object_r:net_conf_t:s0 conf own; chcon.real system_u:object_r:user_home_t:s0 bin/tool",
+    )
+    val sum = outOf(t, s"sha256sum /opt/$kind.tar.gz").split(' ')(0)
+    val fields: List[(string, Value)] = [
+      ("url", StrV(s"file:///opt/$kind.tar.gz")),
+      ("sha256", StrV(sum)),
+      ("into", StrV(s"/opt/$kind")),
+      ("stripComponents", IntV(long(strip))),
+    ]
+    changedOn(
+      t,
+      graphOf([
+        resourceOf(
+          "archive",
+          s"/srv/site/$kind.tar.gz",
+          fields,
+        ),
+      ]),
+    )
+    val d = s"/opt/$kind"
+    assertEq((kind, outOf(t, s"cat $d/conf $d/bin/tool $d/own")), (kind, "new\nnew\nold\n"))
+    assertEq(
+      (kind, typesOf(t, s"$d/conf $d/own $d/bin/tool $d/bin/new $d/link /srv/site/$kind.tar.gz")),
+      (kind, "net_conf_t net_conf_t user_home_t bin_t usr_t httpd_sys_content_t"),
+    )
+  // An unpacking that fails leaves nothing wrongly labelled for the next one to keep.
+  assertEq(
+    outOf(
+      t,
+      s"( set -e\n${treeFunctions}fettle_before /opt/flat\ntrap fettle_after EXIT\necho x >/opt/flat/bin/half\nfalse )\necho $$?",
+    ),
+    "1\n",
+  )
+  assertEq(typesOf(t, "/opt/flat/bin/half /opt/flat/conf"), "bin_t net_conf_t")
+
+// What git and pip write in a tree of their own.
+private toolLabels(t: Transport)
+  val commit = outOf(
+    t,
+    "cd /opt/src && git init -q . && git add app && git -c user.name=a -c user.email=a@example.com commit -qm one && git rev-parse HEAD",
+  ).trim
+  changedOn(
+    t,
+    graphOf([
+      resourceOf(
+        "gitCheckout",
+        "/opt/co",
+        [("repo", StrV("file:///opt/src")), ("revision", StrV(commit))],
+      ),
+      resourceOf("venv", "/opt/venv", []),
+    ]),
+  )
+  assertEq(
+    typesOf(
+      t,
+      "/opt/co /opt/co/app/conf /opt/co/app/bin/tool /opt/venv /opt/venv/bin/python /opt/venv/pyvenv.cfg",
+    ),
+    "usr_t usr_t bin_t usr_t bin_t usr_t",
+  )
