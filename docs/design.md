@@ -7017,3 +7017,23 @@ stays out too, its `rescue` having run.
     labelled by its path before git writes in it, and once more by each rule when it is in its place; what
     git writes later, and all that npm writes, has its directory's type. (c) Other file systems mounted below
     the directory are left out.
+
+487. **On FreeBSD a file replaced keeps its list, attributes and flags too** (2026-12-25; extends 432 and
+    433). Review with the user. FreeBSD's `cp -p` copies the access control list and the flags; fettle then
+    cleared the flags, copied no extended attribute, and lost the list at its next `chmod`, as ZFS drops
+    it there by default. (a) **Order**: the attributes come first, then content, owner and mode, and the
+    list and the flags last, just before the rename. Mode and list are then read again, so a list that did
+    not take fails the step and the old file stays. (b) **A declared mode and an NFSv4 list** (ZFS, UFS with
+    `nfsv4acls`): where the permission bits stay what they were, the list comes back entry for entry. Where
+    they change, they decide for owner, group and everyone; the entries for named users and groups stay, and
+    one that allows keeps no more than the group now has. So `0600` shuts out whom the list let in, as on
+    Linux, and the next plan finds nothing to do, whatever ZFS's `aclmode` is. A right taken so does not
+    come back with a wider mode. A POSIX.1e list (UFS with `acls`) has a mask, which `chmod` sets.
+    (c) **Extended attributes**: those of `user`, and as root those of `system`, byte for byte. `lsextattr`
+    parts names by a tab, so a name with a tab or a line break in it fails the step. (d) **Flags**: all but
+    `arch`, which says the old content was archived. A file with `schg`, `uchg`, `sappnd`, `uappnd`,
+    `sunlnk` or `uunlnk` is refused by the flag's name before anything is fetched or staged: ZFS, by its
+    source, would let one with `sappnd` be replaced. (e) **Nothing is said** on a file system without
+    lists or attributes. (f) **Known limits**: root in a jail may not see the attributes of `system`, which
+    are then lost without a word; and a mode that changes alone, the content staying, is the host's own
+    `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.

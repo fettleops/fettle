@@ -1,0 +1,482 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Applied, CronProvider, Engine, Provider, bsdUnseenNote, builtinProvider, stageLines, stagingOn,
+  placeLines
+}
+
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.graph.{CommandV, ModeV, Node, PathV, StrV, Value}
+
+// What FreeBSD keeps of a file that is replaced (decision 487). The scripts run here, on a Mac, with
+// stand-ins for the programs of FreeBSD that know lists, attributes and flags. As on ZFS, a `chmod` drops
+// the list, a list that is set decides the mode, what is made in a directory with a list to inherit has
+// it, `cp -p` copies a list that says more than the mode and the flags but no attribute.
+//
+// The words of `getfacl` and the drop by `chmod` were seen on 15.0; the rest is written after the
+// sources and manual pages of 14.3 and 15.0. `freebsd_integration_tests.avin` asks a host.
+
+// Every stand-in is this one script, by its name. What it knows of a file is under
+// `$STUB/kept/<inode>`: `list`, `flags`, and an attribute as a file in `user` or `system`.
+// `$STUB/brand` is the kind of lists (`nfs4`, `posix` or `none`), `$STUB/uid` the login.
+private val bsdKeeper: string = """
+  #!/bin/sh
+  tool=${0##*/}
+  for f; do :; done
+  brand=$(cat "$STUB/brand")
+  kept() { echo "$STUB/kept/$(/usr/bin/stat -f %i "$1")"; }
+  plain() {
+    awk -v m="$(/usr/bin/stat -f %Lp "$1")" -v b="$brand" '
+      function bits(g) { return (g >= 4 ? "r" : "-") (int(g / 2) % 2 ? "w" : "-") (g % 2 ? "x" : "-") }
+      function ace(who, g, rest) { printf "%18s:%s%s--%s:-------:allow\\n", who, bits(g), int(g / 2) % 2 ? "p" : "-", rest }
+      BEGIN {
+        o = int(m / 100); g = int(m / 10) % 10; e = m % 10
+        if (b == "nfs4") { ace("owner@", o, "aARWcCos"); ace("group@", g, "a-R-c--s"); ace("everyone@", e, "a-R-c--s") }
+        else printf "user::%s\\ngroup::%s\\nother::%s\\n", bits(o), bits(g), bits(e)
+      }'
+  }
+  list() { if [ -f "$(kept "$1")/list" ]; then cat "$(kept "$1")/list"; else plain "$1"; fi; }
+  inherit() {
+    if [ "$brand" = nfs4 ] && grep -q ':f[^:]*:allow$' "$(kept "${1%/*}")/list" 2>/dev/null; then
+      mkdir -p "$(kept "$1")"
+      list "${1%/*}" >"$(kept "$1")/list"
+    fi
+  }
+  failed() { echo "$tool: $f: failed: $1" >&2; exit 1; }
+  case $tool in
+    id) if [ "$*" = -u ]; then exec cat "$STUB/uid"; fi; exec /usr/bin/id "$@" ;;
+    getconf)
+      case $1:$brand in
+        ACL_NFS4:nfs4|ACL_EXTENDED:posix) echo 1 ;;
+        ACL_NFS4:*|ACL_EXTENDED:*) echo 0 ;;
+        *) exec /usr/bin/getconf "$@" ;;
+      esac ;;
+    stat)
+      if [ "$1 $2" != "-f %Sf" ]; then exec /usr/bin/stat "$@"; fi
+      if [ -s "$(kept "$f")/flags" ]; then cat "$(kept "$f")/flags"; else echo -; fi ;;
+    chflags)
+      k=$(kept "$f"); mkdir -p "$k"
+      if [ "$1" = 0 ]; then rm -f "$k/flags"; exit; fi
+      w=$(cat "$k/flags" 2>/dev/null)
+      for n in $(echo "$1" | tr , ' '); do
+        case ,$w, in *",$n,"*) ;; *) w=${w:+$w,}$n ;; esac
+      done
+      echo "$w" >"$k/flags" ;;
+    mktemp) f=$(/usr/bin/mktemp "$@") || exit; inherit "$f"; echo "$f" ;;
+    cp)
+      /bin/cp "$@" || exit
+      inherit "$f"
+      k=$(kept "$2")
+      for n in list flags; do
+        if [ -f "$k/$n" ]; then mkdir -p "$(kept "$f")"; cat "$k/$n" >"$(kept "$f")/$n"; fi
+      done ;;
+    chmod)
+      k=$(kept "$f")
+      if [ -f "$k/list" ] && [ -f "$STUB/restricted" ]; then echo "chmod: $f: Operation not permitted" >&2; exit 1; fi
+      /bin/chmod "$@" || exit
+      if [ "$brand" = nfs4 ]; then rm -f "$k/list"
+      elif [ -f "$k/list" ]; then
+        m=$(plain "$f" | awk -F: '$1 == "group" { print $3 }')
+        awk -F: -v OFS=: -v m="$m" '$1 == "mask" { $3 = m } { print }' "$k/list" >"$k/new"
+        mv "$k/new" "$k/list"
+      fi ;;
+    getfacl) [ "$1" = -qn ] || exit 64; list "$f" ;;
+    setfacl)
+      if [ "$brand" = none ]; then echo "setfacl: $f: acl_get_file() failed: Operation not supported" >&2; exit 1; fi
+      if [ -f "$STUB/refuse" ] && [ ! -d "$f" ]; then echo "setfacl: $f: acl_set_file() failed: Invalid argument" >&2; exit 1; fi
+      l=$(list "$f")
+      while [ $# -gt 1 ]; do case $1 in
+        -b) l=$(plain "$f") ;;
+        -k) if [ "$brand" = nfs4 ]; then echo "setfacl: there are no default entries in NFSv4 ACLs" >&2; exit 1; fi ;;
+        -n) ;;
+        -a) [ "$2" = 0 ] || exit 64; l=$(printf '%s\\n%s' "$3" "$l"); shift 2 ;;
+        -x) l=$(printf '%s\\n' "$l" | awk -v n="$2" 'NR != n + 1'); shift ;;
+        -M) l=$(cat); shift ;;
+        *) echo "setfacl: $1" >&2; exit 64 ;;
+      esac; shift; done
+      k=$(kept "$f"); mkdir -p "$k"
+      if [ "$brand" = nfs4 ]; then
+        l=$(printf '%s\\n' "$l" | awk -F: '{ sub(/^ +/, ""); t = substr($0, index($0, "@:") + 1); w = $1; if ($0 ~ /^(user|group):/) { w = $1 ":" $2; t = substr($0, length(w) + 1) } printf "%18s%s\\n", w, t }')
+        m=$(printf '%s\\n' "$l" | awk -F: '
+          { w = $1; gsub(/ /, "", w); if (w !~ /@$/) next
+            for (i = 1; i <= 3; i++) if (substr($2, i, 1) != "-") for (j = 1; j <= 3; j++) {
+              if (w == "owner@" && j != 1 || w == "group@" && j != 2 || (j, i) in seen) continue
+              seen[j, i] = 1; if ($4 == "allow") d[j] += 2 ^ (3 - i)
+            } }
+          END { print d[1] + 0 "" d[2] + 0 "" d[3] + 0 }')
+      else
+        m=$(printf '%s\\n' "$l" | awk -F: '
+          function n(p) { return (p ~ /r/) * 4 + (p ~ /w/) * 2 + (p ~ /x/) }
+          $1 == "user" && $2 == "" { u = n($3) } $1 == "group" && $2 == "" && !k { g = n($3) }
+          $1 == "mask" { g = n($3); k = 1 } $1 == "other" { o = n($3) } END { print u "" g "" o }')
+      fi
+      /bin/chmod "$m" "$f"
+      if [ "$l" = "$(plain "$f")" ]; then rm -f "$k/list"; else printf '%s\\n' "$l" >"$k/list"; fi ;;
+    lsextattr)
+      q=; if [ "$1" = -q ]; then q=1; shift; fi
+      if [ -f "$STUB/bare" ]; then failed "Operation not supported"; fi
+      if [ "$1" = system ] && { [ -f "$STUB/jail" ] || [ "$(cat "$STUB/uid")" != 0 ]; }; then failed "Operation not permitted"; fi
+      s=; if [ -z "$q" ]; then printf '%s\\t' "$f"; fi
+      for a in "$(kept "$f")/$1"/*; do
+        if [ -e "$a" ]; then printf '%s%s' "$s" "${a##*/}"; s=$(printf '\\t'); fi
+      done
+      if [ -n "$s" ] || [ -z "$q" ]; then echo; fi ;;
+    getextattr) [ "$1" = -qq ] || exit 64; exec cat "$(kept "$f")/$2/$3" 2>/dev/null ;;
+    setextattr)
+      [ "$1" = -i ] || exit 64
+      if [ -f "$STUB/full" ]; then failed "No space left on device"; fi
+      mkdir -p "$(kept "$f")/$2"; cat >"$(kept "$f")/$2/$3" ;;
+  esac
+  """
+
+private val keeperTools: Vector[string] = [
+  "id", "getconf", "stat", "chflags", "mktemp", "cp", "chmod", "getfacl", "setfacl", "lsextattr",
+  "getextattr", "setextattr",
+]
+
+// A stub FreeBSD host whose lists are of the kind `brand`, the login root.
+private keeperHost(name: string, brand: string = "nfs4") -> string
+  val dir = scratchDir(name)
+  for d in ["bin", "kept", "srv"]
+    _ = fs.createDirAll(s"$dir/$d")
+  _ = fs.writeText(s"$dir/bin/keeper", bsdKeeper)
+  _ = shOut(s"cd ${sq(dir)}/bin && /bin/chmod +x keeper && for t in ${keeperTools.mkString(" ")}; do ln -s keeper $$t; done")
+  put(dir, "brand", brand)
+  put(dir, "uid", "0")
+  dir
+
+// What `script` prints on the stub host, in its `srv`.
+private keeperSh(dir: string, script: string) -> string =
+  shOut(s"PATH=${sq(dir)}/bin:$$PATH; export PATH; STUB=${sq(dir)}; export STUB; cd ${sq(dir)}/srv\n{ $script\n} 2>&1")
+
+private val keeperFacts: Facts =
+  Facts("FreeBsd", "Other", "freebsd", "X86_64", "BsdRc", 1, 1, "web1", "root", true)
+
+private keeperEngine(dir: string) -> Engine
+  val providers: (string) -> Option[Provider] = k ->
+    if k == "cron" then Some(CronProvider(s"$dir/srv", s"$dir/tabs")) else builtinProvider(k)
+  Engine(StubTransport(dir), testContext(), pendingIn(dir), providers)
+
+private keeperApply(dir: string, node: Node) -> Applied
+  val e = keeperEngine(dir)
+  e.plan("web1", keeperFacts, graphOf([node])) match
+    Ok(p) -> e.apply(p)
+    Err(m) -> fail(s"the plan failed: $m")
+
+private keeperSettled(dir: string, node: Node) -> bool =
+  keeperEngine(dir).plan("web1", keeperFacts, graphOf([node])) match
+    Ok(p) -> not p.hasWork
+    Err(m) -> fail(s"the plan failed: $m")
+
+// Named entries that are written before the three of the mode, as `setfacl -m` puts them.
+private val nobodyMay: string = "        user:65534:rw-p--a-R-c--s:-------:allow"
+private val teamMayNot: string = "        group:1300:-w-p----------:-------:deny"
+
+// Makes `srv/conf` with the mode 0640, two entries, an attribute and two flags.
+private keepable(dir: string) = assertEq(
+  keeperSh(
+    dir,
+    s"echo old >conf; chmod 640 conf; setfacl -a 0 '$nobodyMay\n$teamMayNot' conf; printf kept | setextattr -i user note conf; chflags nodump,hidden conf",
+  ),
+  "",
+)
+
+private keptOf(dir: string) -> string =
+  keeperSh(
+    dir,
+    "getfacl -qn conf; stat -f '%Lp' conf; stat -f %Sf conf; for n in user system; do lsextattr -q $n conf; done; getextattr -qq user note conf; echo",
+  )
+
+private whole(dir: string, more: List[(string, Value)] = []) -> Node =
+  resourceOf("file", s"$dir/srv/conf", ("content", StrV("new\n")) :: more)
+
+@test(
+    "on FreeBSD each kind that replaces a file keeps its list, attributes and flags",
+    timeout: 600,
+)
+bsdKeepsAll()
+  if shOut("uname").trim != "Darwin" then return
+  val dir = keeperHost("bsd-keeps")
+  _ = fs.writeText(s"$dir/body", "fetched\n")
+  val f = s"$dir/srv/conf"
+  val nodes: Vector[Node] = [
+    whole(dir),
+    whole(dir, [("mode", ModeV(0o640))]),
+    whole(dir, [("validate", CommandV("grep -q new %s", [], None, true))]),
+    resourceOf("lineInFile", f, [("line", StrV("k = 1"))]),
+    resourceOf("blockInFile", f, [("name", StrV("x")), ("block", StrV("k = 1"))]),
+    resourceOf("replaceInFile", f, [("pattern", StrV("old")), ("replacement", StrV("new"))]),
+    resourceOf(
+      "iniSetting",
+      f,
+      [("section", StrV("s")), ("option", StrV("k")), ("value", StrV("1"))],
+    ),
+    download(f, s"file://$dir/body", sha("fetched\n")),
+  ]
+  for n in nodes
+    _ = keeperSh(dir, "rm -rf conf")
+    keepable(dir)
+    val was = keptOf(dir)
+    assert(was.contains(nobodyMay) and was.contains("nodump,hidden") and was.contains("kept"), was)
+    val a = keeperApply(dir, n)
+    assertEq((n.id.kind, outcomesOf(a), failureOf(a)), (n.id.kind, "changed", ""))
+    assertEq((n.id.kind, textAt(f) == "old\n"), (n.id.kind, false))
+    assertEq((n.id.kind, keptOf(dir)), (n.id.kind, was))
+    assertEq((n.id.kind, entriesOf(s"$dir/srv"), a.notes), (n.id.kind, "conf\n", []))
+    assert(keeperSettled(dir, n), s"${n.id.kind} is not settled")
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "on FreeBSD a file of fettle's own and an archive kept beside its tree keep their attributes too",
+    timeout: 600,
+)
+bsdKeepsOwn()
+  if shOut("uname").trim != "Darwin" then return
+  val dir = keeperHost("bsd-keeps-own")
+  keepable(dir)
+  val cron = resourceOf(
+    "cron",
+    "conf",
+    [("schedule", StrV("@daily")), ("command", CommandV("true", [], None, true))],
+  )
+  _ = fs.writeText(s"$dir/bin/cron", "#!/bin/sh\n")
+  _ = shOut(s"/bin/chmod +x ${sq(dir)}/bin/cron")
+  val a = keeperApply(dir, cron)
+  assertEq((outcomesOf(a), failureOf(a)), ("changed", ""))
+  // Its mode is 0644 whatever it was: the entry that allows keeps what the group has.
+  assertEq(
+    keptOf(dir),
+    [
+      "        user:65534:r-----a-R-c--s:-------:allow",
+      teamMayNot,
+      "            owner@:rw-p--aARWcCos:-------:allow",
+      "            group@:r-----a-R-c--s:-------:allow",
+      "         everyone@:r-----a-R-c--s:-------:allow",
+      "644",
+      "nodump,hidden",
+      "note",
+      "kept",
+    ].mkString("\n")
+      + "\n",
+  )
+  _ = keeperSh(dir, "rm conf")
+  keepable(dir)
+  val was = keptOf(dir)
+  _ = shOut(s"cd ${sq(dir)} && mkdir t && echo x >t/x && tar cf a.tar t")
+  _ = keeperSh(dir, "mv conf conf.tar")
+  val tar = archiveFrom(s"$dir/srv/conf.tar", s"$dir/a.tar", fileSha(s"$dir/a.tar"), s"$dir/out")
+  val b = keeperApply(dir, tar)
+  assertEq((outcomesOf(b), failureOf(b)), ("changed", ""))
+  assertEq((entriesOf(s"$dir/srv"), textAt(s"$dir/out/t/x")), ("conf.tar\n", "x\n"))
+  _ = keeperSh(dir, "mv conf.tar conf")
+  assertEq((keptOf(dir), textAt(s"$dir/srv/conf") == "old\n"), (was, false))
+  _ = fs.removeDirAll(dir)
+
+private data ModeCase(mode: long, entry: string)
+
+@test(
+    "on FreeBSD a declared mode wins, and an entry that allows keeps no more than the group has",
+    timeout: 600,
+)
+bsdModeWins()
+  if shOut("uname").trim != "Darwin" then return
+  val dir = keeperHost("bsd-mode")
+  val full = "        user:65534:rwxpdDaARWcCos:fd-----:allow"
+  for restricted in [false, true]
+    if restricted then put(dir, "restricted", "")
+    for c in [
+      ModeCase(0o600, "        user:65534:------a-R-c--s:fd-----:allow"),
+      ModeCase(0o644, "        user:65534:r-----a-R-c--s:fd-----:allow"),
+      ModeCase(0o620, "        user:65534:-w-p--a-R-c--s:fd-----:allow"),
+      ModeCase(0o750, "        user:65534:r-x---a-R-c--s:fd-----:allow"),
+      ModeCase(0o640, full),
+    ]
+      _ = keeperSh(
+        dir,
+        s"rm -f conf; echo old >conf; chmod 640 conf; setfacl -a 0 '$full\n$teamMayNot' conf",
+      )
+      val n = whole(dir, [("mode", ModeV(c.mode))])
+      val a = keeperApply(dir, n)
+      assertEq((c.mode, outcomesOf(a), failureOf(a)), (c.mode, "changed", ""))
+      assertEq((c.mode, modeOfFile(s"$dir/srv/conf")), (c.mode, octalOf(c.mode)))
+      assertEq(
+        (c.mode, keeperSh(dir, "getfacl -qn conf | head -n 2")),
+        (c.mode, s"${c.entry}\n$teamMayNot\n"),
+      )
+      assert(keeperSettled(dir, n), s"${octalOf(c.mode)} is not settled")
+  _ = fs.removeDirAll(dir)
+
+private modeOfFile(file: string) -> string = shOut(s"/usr/bin/stat -f %Lp ${sq(file)}").trim
+
+private octalOf(m: long) -> string = s"${m / 64}${m / 8 rem 8}${m rem 8}"
+
+@test("on FreeBSD a list whose entries stand in another order, and a file its login may not write, come back as they were")
+bsdListVerbatim()
+  if shOut("uname").trim != "Darwin" then return
+  val dir = keeperHost("bsd-verbatim")
+  put(dir, "uid", "501")
+  // The owner's entry comes first and says more than the mode, and one user is named twice.
+  _ = keeperSh(
+    dir,
+    s"echo old >conf; chmod 444 conf; setfacl -a 0 '            owner@:r----DaARWcCos:-------:allow\n$teamMayNot\n$nobodyMay\n        user:65534:--x-----------:-------:deny' -x 4 conf",
+  )
+  val was = keptOf(dir)
+  assertEq(was.lines.toVector(1), teamMayNot)
+  for n in [whole(dir), resourceOf("lineInFile", s"$dir/srv/conf", [("line", StrV("k"))])]
+    val a = keeperApply(dir, n)
+    assertEq((outcomesOf(a), failureOf(a), keptOf(dir)), ("changed", "", was))
+  _ = fs.removeDirAll(dir)
+
+@test("on FreeBSD the staged file takes nothing from its directory's list, and nobody that list names can reach it")
+bsdNothingInherited()
+  if shOut("uname").trim != "Darwin" then return
+  val dir = keeperHost("bsd-inherit")
+  _ = keeperSh(
+    dir,
+    "echo old >conf; chmod 640 conf; setfacl -a 0 '        user:65534:rwxp--a-R-c--s:fd-----:allow' .",
+  )
+  val seen = s"[ \"$$(getfacl -qn \"$$(dirname \"$$t\")\" | grep -c 65534)$$(/usr/bin/stat -f %Lp \"$$(dirname \"$$t\")\")\" = 0700 ]\n"
+  assertEq(keeperStaged(dir, seen), "")
+  assertEq((textAt(s"$dir/srv/conf"), entriesOf(s"$dir/srv")), ("new\n", "conf\n"))
+  assertEq(keeperSh(dir, "getfacl -qn conf | grep -c 65534").trim, "0")
+  assertEq(modeOfFile(s"$dir/srv/conf"), "640")
+  _ = fs.removeDirAll(dir)
+
+// What the staging of `srv/conf` prints, `middle` standing before its mode is set.
+private keeperStaged(dir: string, middle: string) -> string
+  val c = testContext()
+  c.facts = Some(keeperFacts)
+  keeperSh(
+    dir,
+    "(set -e\n"
+      + stagingOn(c)
+      + stageLines("t", s"${sq(dir)}/srv/conf")
+      + "echo new >\"$t\"\n"
+      + middle
+      + "chmod 0640 \"$t\"\n"
+      + placeLines("t", s"${sq(dir)}/srv/conf", true)
+      + ") || echo failed",
+  )
+
+@test(
+    "on FreeBSD an attribute's bytes and an odd name are copied, and one that cannot be fails the step",
+    timeout: 600,
+)
+bsdAttributes()
+  if shOut("uname").trim != "Darwin" then return
+  val dir = keeperHost("bsd-attributes")
+  val list = "for n in user system; do lsextattr -q $n conf; done; getextattr -qq user bin conf | od -An -tx1 | tr -d ' \\n'; getextattr -qq user empty conf | wc -c | tr -d ' '; getextattr -qq user '-a b\\c' conf"
+  val fill = [
+    "rm -f conf; echo old >conf; chmod 640 conf",
+    "printf 'a\\000\\377\\n\\n' | setextattr -i user bin conf",
+    "printf '' | setextattr -i user empty conf",
+    "printf 'x\\n' | setextattr -i user '-a b\\c' conf",
+    "printf 1 | setextattr -i system md5 conf",
+    // What UFS keeps a list in, which is copied as one.
+    "printf 1 | setextattr -i system posix1e.acl_access conf",
+  ].mkString("\n")
+  _ = keeperSh(dir, fill)
+  val was = keeperSh(dir, list)
+  assert(was.contains("6100ff0a0a0\n"), was)
+  assertEq(keeperStaged(dir, ""), "")
+  assertEq(keeperSh(dir, list), was.replace("\tposix1e.acl_access", ""))
+  // Neither a login that is not root nor root in a jail sees those of `system`.
+  for (key, value) in [("uid", "501"), ("jail", "")]
+    _ = keeperSh(dir, fill)
+    put(dir, key, value)
+    assertEq(keeperStaged(dir, ""), "")
+    put(dir, "uid", "0")
+    _ = shOut(s"rm -f ${sq(dir)}/jail")
+    assertEq(keeperSh(dir, "lsextattr -q system conf"), "")
+    assert(keeperSh(dir, "lsextattr -q user conf").contains("empty"), key)
+  // A name with a tab, alone and beside the two it reads as; and an attribute the system refuses.
+  val refused = (more: string, why: string) ->
+    _ = keeperSh(dir, fill + "\n" + more)
+    val said = keeperStaged(dir, "")
+    assert(said.contains(why) and said.endsWith("failed\n"), said)
+    assertEq((textAt(s"$dir/srv/conf"), entriesOf(s"$dir/srv")), ("old\n", "conf\n"))
+  val tab = "printf 1 | setextattr -i user \"$(printf 'p\\tq')\" conf"
+  refused(tab, "the extended attribute p (user) of ")
+  refused(
+    tab + "; for n in p q; do printf 1 | setextattr -i user $n conf; done",
+    "the names of the extended attributes (user) of ",
+  )
+  refused(s"touch ${sq(dir)}/full", "the extended attribute -a b\\c (user) of ")
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "on FreeBSD a file with a flag that guards it is refused before anything is fetched, and keeps the flag",
+    timeout: 600,
+)
+bsdGuardFlags()
+  if shOut("uname").trim != "Darwin" then return
+  val dir = keeperHost("bsd-guards")
+  val f = s"$dir/srv/conf"
+  for flag in ["schg", "uchg", "sappnd", "uappnd", "sunlnk", "uunlnk"]
+    _ = keeperSh(dir, s"rm -f conf; echo old >conf; chflags nodump,$flag conf")
+    val a = keeperApply(dir, download(f, s"file://$dir/nowhere", sha("x")))
+    assertEq(
+      failureOf(a).replace(dir, "/T"),
+      s"fettle: /T/srv/conf cannot be replaced, as it has the flag $flag: Operation not permitted",
+    )
+    assertEq(
+      (textAt(f), keeperSh(dir, "stat -f %Sf conf"), entriesOf(s"$dir/srv")),
+      ("old\n", s"nodump,$flag\n", "conf\n"),
+    )
+  // `arch` says of the old content that it was archived.
+  _ = keeperSh(dir, "rm -f conf; echo old >conf; chflags uarch,arch,rdonly conf")
+  assertEq(outcomesOf(keeperApply(dir, whole(dir))), "changed")
+  assertEq(keeperSh(dir, "stat -f %Sf conf"), "uarch,rdonly\n")
+  _ = fs.removeDirAll(dir)
+
+@test("on FreeBSD without lists nothing is said and nothing fails, and a POSIX.1e list keeps its entries under the mode's mask")
+bsdOtherLists()
+  if shOut("uname").trim != "Darwin" then return
+  val none = keeperHost("bsd-no-lists", "none")
+  for bare in [false, true]
+    _ = keeperSh(none, "echo old >conf; chmod 640 conf; chflags nodump conf")
+    if bare then put(none, "bare", "")
+    assertEq(keeperStaged(none, ""), "")
+    assertEq(keeperSh(none, "stat -f '%Lp' conf; stat -f %Sf conf; cat conf"), "640\nnodump\nnew\n")
+  _ = fs.removeDirAll(none)
+  val dir = keeperHost("bsd-posix", "posix")
+  val entries = "user::rw-\nuser:65534:rw-\ngroup::r--\nmask::rw-\nother::---"
+  for (mode, mask) in [((0o660: long), "rw-"), ((0o600: long), "---"), ((0o640: long), "r--")]
+    _ = keeperSh(
+      dir,
+      s"rm -f conf; echo old >conf; printf '%s\\n' '$entries' | setfacl -b -n -M - conf",
+    )
+    val n = whole(dir, [("mode", ModeV(mode))])
+    val a = keeperApply(dir, n)
+    assertEq((mode, outcomesOf(a), failureOf(a)), (mode, "changed", ""))
+    assertEq(
+      (mode, keeperSh(dir, "getfacl -qn conf")),
+      (mode, entries.replace("mask::rw-", s"mask::$mask") + "\n"),
+    )
+    assert(keeperSettled(dir, n), s"${octalOf(mode)} is not settled")
+  _ = fs.removeDirAll(dir)
+
+@test("on FreeBSD a list that cannot be set keeps the old file, and a host without lsextattr is told of")
+bsdNotCarried()
+  if shOut("uname").trim != "Darwin" then return
+  val dir = keeperHost("bsd-refused")
+  keepable(dir)
+  val was = keptOf(dir)
+  put(dir, "refuse", "")
+  val a = keeperApply(dir, whole(dir))
+  assertEq(outcomesOf(a), "failed")
+  assert(failureOf(a).contains("acl_set_file() failed"), failureOf(a))
+  assertEq((textAt(s"$dir/srv/conf"), keptOf(dir)), ("old\n", was))
+  assertEq(entriesOf(s"$dir/srv"), "conf\n")
+  _ = shOut(s"rm ${sq(dir)}/refuse ${sq(dir)}/bin/lsextattr")
+  assertEq(keeperApply(dir, whole(dir)).notes, [(0, bsdUnseenNote)])
+  // A link is replaced and passes nothing on; what it leads to stays as it is.
+  _ = keeperSh(dir, "mv conf far; ln -s far conf")
+  assertEq(outcomesOf(keeperApply(dir, whole(dir))), "changed")
+  assertEq(
+    keeperSh(dir, "getfacl -qn conf | grep -c 65534; getfacl -qn far | grep -c 65534"),
+    "0\n1\n",
+  )
+  _ = fs.removeDirAll(dir)
