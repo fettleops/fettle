@@ -6403,8 +6403,9 @@ stays out too, its `rescue` having run.
     the step also watches its time, the resource's or the host's where that is sooner (415), so it is
     ended where fettle was stopped or the network is gone as well. fettle then connects again and has the
     host say so before the failure is reported: `it ran longer than its timeout, 8s, so it was ended`; or
-    `…, and the host, which could not be reached, ends it by itself`. That is one more connection for
-    each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
+    `…, and the host, which could not be reached, ends it by itself`. Where another run took the lock
+    meanwhile, it says that the host ends the step by itself, and why this run goes no further (430).
+    That is one more connection for each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
     does not go on to its next command when the one it waits for is ended; then all are asked to end
     (SIGTERM), and what is there five seconds later is killed. So a step that ignores SIGTERM may still do
     something in those five seconds, and never after the report. (c) **A package manager is not ended**
@@ -6732,6 +6733,27 @@ stays out too, its `rescue` having run.
     dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
     in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
     `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
+
+444. **What fettle makes has the label the policy gives its path; what it replaces keeps its own**
+    (2026-12-24). Review with the user. On a host whose SELinux runs, a new file took the type of its
+    directory, which is wrong where the policy or a `sefcontext` has a rule for the path itself. (a) **A new
+    file** gets its type, by `matchpathcon` and `chcon`, while it is staged, so it is right from the moment
+    it is in its place; a new directory by `mkdir -Z`. Only the type is set, as `restorecon` does. A new link is
+    given it just after. (b) **A file or link that is there** keeps its whole label, also one no rule gives
+    it: fettle declares no labels, so it may be somebody's `chcon`. A label that an earlier fettle left wrong
+    is therefore kept, until `restorecon` is run. (c) **A new file in a tree labelled by `chcon` alone**
+    gets the policy's type and not the tree's: a `sefcontext` is how such a tree is declared. (d) **No
+    SELinux**, SELinux disabled, or no `selinuxenabled`: nothing more is run than that question, and nothing
+    is printed. A file system that keeps no labels fails no step. (e) The plan does not look at labels.
+
+445. **A tree another program writes is labelled as soon as it is written** (2026-12-24). Review with the
+    user. `tar`, `unzip` and `pip` replace files by new ones, which lose their label. (a) An `archive` and
+    a `venv` note the labels in their directory first; afterwards what is new gets the policy's and what
+    was there its own again, also where the step fails. For that moment a file has its directory's type.
+    Staging every file with its own label would take a program run for each. (b) A new `gitCheckout` is
+    labelled by its path before git writes in it, and once more by each rule when it is in its place; what
+    git writes later, and all that npm writes, has its directory's type. (c) Other file systems mounted below
+    the directory are left out.
 
 446. **A service waiting for its next try is not running** (found 2026-12-24: a crash loop planned as
     `no changes`). Review with the user. systemd calls it `activating`, as it does a slow start; its

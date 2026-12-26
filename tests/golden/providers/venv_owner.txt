@@ -1,8 +1,40 @@
 ## install into the virtual environment /srv/app/venv
 set -e
 d=/srv/app/venv
-mkdir "$d"
+fettle_mkdir() {
+  if selinuxenabled 2>/dev/null; then mkdir -Z "$@"; else mkdir "$@"; fi
+}
+fettle_mkdirs() {
+  if [ ! -d "$1" ]; then fettle_mkdir -p "$1"; fi
+}
+fettle_mkdir "$d"
 chown app "$d"
+fettle_labels() {
+  find "$fettle_tree" -xdev ! -path '*
+*' -printf '%Z %p\n' 2>/dev/null || :
+}
+fettle_before() {
+  fettle_was=
+  if selinuxenabled 2>/dev/null; then fettle_tree=$(cd "$1" && pwd -P); fettle_was=$(fettle_labels); fi
+}
+fettle_differ() {
+  printf '%s\n\n%s\n' "$fettle_was" "$fettle_now" | awk -v lost="$1" '
+    $0 == "" { now = 1; next }
+    { i = index($0, " "); c = substr($0, 1, i - 1); p = substr($0, i + 1) }
+    !now { was[p] = c; next }
+    !(p in was) { if (!lost) print p; next }
+    lost && was[p] != "" && was[p] != c { print was[p]; print p }'
+}
+fettle_after() {
+  if [ -n "$fettle_was" ]; then
+    fettle_now=$(fettle_labels)
+    fettle_differ 0 | xargs -r -d '\n' restorecon >/dev/null 2>&1 || :
+    fettle_differ 1 | xargs -r -d '\n' -n 2 chcon -h 2>/dev/null || :
+    fettle_was=
+  fi
+}
+fettle_before "$d"
+trap fettle_after EXIT
 fettle_as() {
   fettle_no= fettle_c=0 fettle_r=
   if ! command -v su >/dev/null 2>&1; then :
@@ -113,6 +145,8 @@ cd /srv/app
 cd /
 echo "done $h" >"$d/.fettle"
 '
+fettle_after
+trap - EXIT
 chgrp -hR web "$d"
 ## input
 ## end

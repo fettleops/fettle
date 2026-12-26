@@ -8,9 +8,9 @@ import avin.time
 import dev.avinlang.fettle.cli.{appliedWithin}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Boots, Context, Dnf, Engine, Failed, Failure, Others, Pending, Plan, Provider, Reboot,
-  RebootProvider, Turns, bootProbe, readBoots, readPending, readProbed, rebootNeedLines, rebootNote,
-  sameBoot
+  Applied, Boots, Clock, Context, Dnf, Engine, Failed, Failure, Others, Pending, Plan, Provider,
+  Reboot, RebootProvider, SystemClock, Turns, bootProbe, readBoots, readPending, readProbed,
+  rebootNeedLines, rebootNote, sameBoot
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -964,39 +964,59 @@ stillAsks()
   assertEq(planLines(dir, g).lines(0), needed)
   _ = fs.removeDirAll(dir)
 
-@test("--host-timeout ends the wait, and the ending names the limit, the reboot and the wait for the host")
+// The machine's clock, which knows whether the engine has begun to wait.
+private class Waiting(): Clock
+  private val system = SystemClock()
+  var begun = false
+
+  override now() -> long = system.now()
+
+  override pause(ms: long)
+    begun = true
+    system.pause(ms)
+
+@test(
+    "--host-timeout ends the wait, and the ending names the limit, the reboot and the wait for the host",
+    timeout: 300,
+)
 hostTimeoutEndsWait()
-  val dir = restartable("rb-host-timeout")
-  asksForReboot(dir)
-  val e = Engine(Restarting(dir, _ -> noAnswer()), rootContext(), pendingIn(dir), rebootKinds(dir))
-  val p = planOf(e, graphOf([reboot("if needed")]))
-  val ended = appliedWithin(e, p, Some(20000.millis))
+  val (dir, ended, seconds) = givenTime(seconds ->
+    val dir = restartable("rb-host-timeout")
+    asksForReboot(dir)
+    val clock = Waiting()
+    val e = neverBackEngine(dir, clock)
+    val p = planOf(e, graphOf([reboot("if needed")]))
+    val ended = appliedWithin(e, p, Some(seconds.seconds))
+    if clock.begun then Some((dir, ended, seconds)) else None)
   assertEq(
     showRunApplied([ended], 20),
     src([
       "web1  timed out",
       "web1: done in 20 s. 0 changed, 0 failed, 0 unreachable. 1 host timed out.",
       "",
-      "timed out: web1: it ran longer than --host-timeout, 20s, while applying reboot if needed (g.fettle:1:1), waiting for the host to come back",
+      s"timed out: web1: it ran longer than --host-timeout, ${seconds}s, while applying reboot if needed (g.fettle:1:1), waiting for the host to come back",
     ]),
   )
   assertEq(restarts(dir), 1)
   _ = fs.removeDirAll(dir)
 
-@test("--host-timeout in the wait of a reboot on change names its action")
+@test("--host-timeout in the wait of a reboot on change names its action", timeout: 300)
 hostTimeoutEndsTriggeredWait()
-  val dir = restartable("rb-host-timeout-change")
-  val e = Engine(Restarting(dir, _ -> noAnswer()), rootContext(), pendingIn(dir), rebootKinds(dir))
-  val ended = appliedWithin(e, planOf(e, grubGraph(dir)), Some(20000.millis))
+  val (dir, ended, seconds) = givenTime(seconds ->
+    val dir = restartable("rb-host-timeout-change")
+    val clock = Waiting()
+    val e = neverBackEngine(dir, clock)
+    val ended = appliedWithin(e, planOf(e, grubGraph(dir)), Some(seconds.seconds))
+    if clock.begun then Some((dir, ended, seconds)) else None)
   assertEq(
     ended.err.map(u -> u.why),
-    Some("it ran longer than --host-timeout, 20s, while applying reboot on change: restart (g.fettle:1:1), waiting for the host to come back"),
+    Some(s"it ran longer than --host-timeout, ${seconds}s, while applying reboot on change: restart (g.fettle:1:1), waiting for the host to come back"),
   )
   assertEq(restarts(dir), 1)
   _ = fs.removeDirAll(dir)
 
 // The targets of a host's blocks, each the stub host `dir`, which never answers after its restart.
-private class NeverBack(dir: string): Others
+private class NeverBack(dir: string, clock: Clock): Others
   val shared: Turns = Turns()
 
   override turns -> Turns = shared
@@ -1008,19 +1028,24 @@ private class NeverBack(dir: string): Others
       change: bool,
       faulted: Option[string],
       lent: Vector[Pending],
-  ) -> Result[Engine, TransportError] = Ok(neverBackEngine(dir))
+  ) -> Result[Engine, TransportError] = Ok(neverBackEngine(dir, clock))
 
 private neverBackFacts() -> Facts = facts("debian12")
 
-private neverBackEngine(dir: string, others: Option[Others] = None) -> Engine = Engine(
-  Restarting(dir, _ -> noAnswer()),
-  rootContext(),
-  pendingIn(dir),
-  rebootKinds(dir),
-  others = others,
-)
+private neverBackEngine(dir: string, clock: Clock, others: Option[Others] = None) -> Engine =
+  Engine(
+    Restarting(dir, _ -> noAnswer()),
+    rootContext(),
+    pendingIn(dir),
+    rebootKinds(dir),
+    clock = clock,
+    others = others,
+  )
 
-@test("--host-timeout in a reboot of a `try`, an `at` block, or both: the wait and where it is")
+@test(
+    "--host-timeout in a reboot of a `try`, an `at` block, or both: the wait and where it is",
+    timeout: 900,
+)
 hostTimeoutEndsNestedWait()
   for (body, where) in [
     (
@@ -1036,8 +1061,6 @@ hostTimeoutEndsNestedWait()
       "at lb1 (main.fettle:4:7)",
     ),
   ]
-    val dir = restartable("rb-host-timeout-nested")
-    asksForReboot(dir)
     val lines = ["role r()"]
       ++ body.map(l -> s"  $l")
       ++ [
@@ -1051,13 +1074,18 @@ hostTimeoutEndsNestedWait()
       ]
     val p = projectOf([("main.fettle", src(lines))])
     val g = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates).graph
-    val e = neverBackEngine(dir, Some(NeverBack(dir)))
-    val ended = appliedWithin(e, planOf(e, g), Some(4000.millis))
+    val (ended, seconds) = givenTime(seconds ->
+      val dir = restartable("rb-host-timeout-nested")
+      asksForReboot(dir)
+      val clock = Waiting()
+      val e = neverBackEngine(dir, clock, Some(NeverBack(dir, clock)))
+      val ended = appliedWithin(e, planOf(e, g), Some(seconds.seconds))
+      _ = fs.removeDirAll(dir)
+      if clock.begun then Some((ended, seconds)) else None)
     assertEq(
       ended.err.map(u -> u.why),
-      Some(s"it ran longer than --host-timeout, 4s, while applying reboot if needed $where, waiting for the host to come back"),
+      Some(s"it ran longer than --host-timeout, ${seconds}s, while applying reboot if needed $where, waiting for the host to come back"),
     )
-    _ = fs.removeDirAll(dir)
 
 // --- Several hosts ---------------------------------------------------------------------------------
 

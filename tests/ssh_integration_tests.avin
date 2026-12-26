@@ -1819,6 +1819,26 @@ localeOn(alias: string, musl: bool)
   val target = direct(alias, kh).get
   val args = boxArgs(dir, kh)
   val name = "fr_CA.UTF-8"
+  // The locale is not there at first: an earlier run that was cut off may have left it, and made it the
+  // default. The default is then as the target's image has it: in Ubuntu's file, and in no file on the others.
+  assertEq(
+    outOf(
+      root,
+      if musl then "rm -f /etc/profile.d/10-fettle-locale.sh"
+      else s"""
+        if grep -qs '^LANG=$name' /etc/default/locale; then
+          if [ -L /etc/default/locale ]; then echo LANG=C.UTF-8 >"$$(readlink -f /etc/default/locale)"
+          else rm -f /etc/default/locale; fi
+        fi
+        if grep -qs '^$name UTF-8' /etc/locale.gen; then
+          sed -i 's/^$name UTF-8/# &/' /etc/locale.gen
+          locale-gen >/dev/null
+        fi
+        locale -a | grep -x fr_CA.utf8 || true
+        """,
+    ),
+    "",
+  )
   val hadLocales = musl
     or outOf(root, "dpkg -s locales >/dev/null 2>&1 && echo yes || echo no").trim == "yes"
   val link = outOf(root, "test -L /etc/default/locale && readlink /etc/default/locale || true").trim

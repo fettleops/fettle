@@ -5,8 +5,49 @@ if ! command -v tar >/dev/null 2>&1; then
   exit 1
 fi
 i=/opt/app
+fettle_mkdir() {
+  if selinuxenabled 2>/dev/null; then mkdir -Z "$@"; else mkdir "$@"; fi
+}
+fettle_mkdirs() {
+  if [ ! -d "$1" ]; then fettle_mkdir -p "$1"; fi
+}
+fettle_labels() {
+  find "$fettle_tree" -xdev ! -path '*
+*' -printf '%Z %p\n' 2>/dev/null || :
+}
+fettle_before() {
+  fettle_was=
+  if selinuxenabled 2>/dev/null; then fettle_tree=$(cd "$1" && pwd -P); fettle_was=$(fettle_labels); fi
+}
+fettle_differ() {
+  printf '%s\n\n%s\n' "$fettle_was" "$fettle_now" | awk -v lost="$1" '
+    $0 == "" { now = 1; next }
+    { i = index($0, " "); c = substr($0, 1, i - 1); p = substr($0, i + 1) }
+    !now { was[p] = c; next }
+    !(p in was) { if (!lost) print p; next }
+    lost && was[p] != "" && was[p] != c { print was[p]; print p }'
+}
+fettle_after() {
+  if [ -n "$fettle_was" ]; then
+    fettle_now=$(fettle_labels)
+    fettle_differ 0 | xargs -r -d '\n' restorecon >/dev/null 2>&1 || :
+    fettle_differ 1 | xargs -r -d '\n' -n 2 chcon -h 2>/dev/null || :
+    fettle_was=
+  fi
+}
+fettle_label() {
+  if selinuxenabled 2>/dev/null; then
+    fettle_c=$(cd "${2%/*}/" && pwd -P)
+    fettle_c=$(matchpathcon -n -m "$3" "${fettle_c%/}/${2##*/}" 2>/dev/null) || fettle_c=
+    case $fettle_c in
+      *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t "${fettle_c%%:*}" "$1" 2>/dev/null || : ;;
+    esac
+  fi
+}
 d=$(mktemp -d /opt/.fettle.XXXXXX)
-trap 'rm -rf "$d"' EXIT
+trap 'rm -rf "$d"; fettle_after' EXIT
+fettle_was=
+fettle_label "$d" "$i" dir
 tar -xf /srv/app.tar -C "$d"
 chown -hR app "$d"
 got=
@@ -20,18 +61,22 @@ fettle_walk() {
     if [ -e "$fettle_e" ] || [ -L "$fettle_e" ]; then fettle_entry "$fettle_e" "$2"; fi
   done
 }
+fettle_into() {
+  if [ ! -d "$i" ]; then fettle_mkdir "$i"; fi
+  fettle_before "$i"
+}
 fettle_entry() {
   if [ "$2" -gt 0 ]; then
     if [ -d "$1" ] && [ ! -L "$1" ]; then fettle_walk "$1" $(($2 - 1)); fi
     return 0
   fi
-  if [ ! -d "$i" ]; then mkdir "$i"; fi
-  got=1
+  if [ -z "$got" ]; then fettle_into; got=1; fi
   n=${1##*/}
   if [ -e "$i/$n" ] || [ -L "$i/$n" ]; then cp -a "$1" "$i/"; else mv "$1" "$i/"; fi
 }
 fettle_walk "$d" 0
-if [ ! -d "$i" ]; then mkdir "$i"; fi
+if [ -z "$got" ]; then fettle_into; fi
+fettle_after
 chown app /srv/app.tar
 rm -rf "$d"
 trap - EXIT
