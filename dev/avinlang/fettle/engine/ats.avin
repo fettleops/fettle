@@ -27,7 +27,7 @@ private class HostTurn()
   var locked = false
   // Whether its apply lock was not had when a block last waited for it.
   var refused = false
-  // Whether it could not be connected to when a block last tried for as long as `connectPauses` say.
+  // Whether it could not be connected to when it was last tried for as long as `reconnectWait` says.
   var lost = false
 
 // The turns of one run's hosts, by their names. Who takes one is known by a number of its own, its
@@ -113,10 +113,11 @@ class Turns(): Sendable
   // Whether it did when a block last asked, so that the next does not wait as long again.
   refused(host: string) -> bool = hosts.with(t -> of(t, host).refused)
 
-  // Says whether `host` could not be connected to in all the time a block tries for.
+  // Says whether `host` could not be connected to in all the time it is tried for, by a block or by the
+  // host's own engine.
   setLost(host: string, lost: bool) = hosts.with(t -> of(t, host).lost = lost)
 
-  // Whether it could not when a block last tried, so that the next tries once.
+  // Whether it could not when it was last tried, so that whoever comes next tries once.
   lost(host: string) -> bool = hosts.with(t -> of(t, host).lost)
 
 // What a host's engine asks of the run for its `at` blocks.
@@ -138,6 +139,10 @@ trait Others
       faulted: Option[string],
       lent: Vector[Pending],
   ) -> Result[Engine, TransportError]
+
+  // Hears that `target`, where a block is to go, cannot be connected to, because of `why`, and is
+  // tried for `left` milliseconds more.
+  waiting(target: string, why: string, left: long) -> unit = ()
 
 // What applying the block at `node` of a host's graph did at `target`.
 data BlockRun(node: int, target: string, result: Applied)
