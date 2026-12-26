@@ -505,22 +505,25 @@ private askedPrograms(query: string) -> Vector[(string, Vector[(string, string)]
     timeout: 300,
 )
 realAptAsked()
-  for (system, bash, tree, ups) in [
-    ("debian12", "5.2.15-2+b13", "2.1.0-1", 11),
-    ("debian13", "5.2.37-2+b10", "2.2.1-1", 0),
-    ("ubuntu2204", "5.1-6ubuntu1.1", "2.0.2-1", 9),
-    ("ubuntu2404", "5.2.21-2ubuntu4", "2.1.1-2ubuntu3.24.04.2", 21),
-    ("ubuntu2604", "5.3-2ubuntu1", "2.3.1-1", 29),
-    ("cloud-debian12", "5.2.15-2+b13", "2.1.0-1", 60),
-    ("cloud-debian13", "5.2.37-2+b10", "2.2.1-1", 94),
-    ("cloud-ubuntu2204", "5.1-6ubuntu1.1", "2.0.2-1", 182),
-    ("cloud-ubuntu2404", "5.2.21-2ubuntu4", "2.1.1-2ubuntu3.24.04.2", 233),
-    ("cloud-ubuntu2604", "5.3-2ubuntu1", "2.3.1-1", 253),
+  for (system, bash, newest, tree, ups) in [
+    ("debian12", "5.2.15-2+b13", "5.2.15-2+b13", "2.1.0-1", 11),
+    ("debian13", "5.2.37-2+b10", "5.2.37-2+b10", "2.2.1-1", 0),
+    ("ubuntu2204", "5.1-6ubuntu1.1", "5.1-6ubuntu1.1", "2.0.2-1", 9),
+    ("ubuntu2404", "5.2.21-2ubuntu4", "5.2.21-2ubuntu4", "2.1.1-2ubuntu3.24.04.2", 21),
+    ("ubuntu2604", "5.3-2ubuntu1", "5.3-2ubuntu1", "2.3.1-1", 29),
+    ("cloud-debian12", "5.2.15-2+b13", "5.2.15-2+b13", "2.1.0-1", 60),
+    ("cloud-debian13", "5.2.37-2+b9", "5.2.37-2+b10", "2.2.1-1", 94),
+    ("cloud-ubuntu2204", "5.1-6ubuntu1.1", "5.1-6ubuntu1.1", "2.0.2-1", 182),
+    ("cloud-ubuntu2404", "5.2.21-2ubuntu4", "5.2.21-2ubuntu4", "2.1.1-2ubuntu3.24.04.2", 233),
+    ("cloud-ubuntu2604", "5.3-2ubuntu1", "5.3-2ubuntu1", "2.3.1-1", 253),
   ]
     val probe = aptProbe("bash tree nosuchpackage", "/T/root")
     val said = replayed(system, probe, askedPrograms("apt.query"))
     val p = readProbed(said)
-    assertEq((system, packageState(Apt, "bash", p)), (system, PackageState(Some(bash), Some(bash))))
+    assertEq(
+      (system, packageState(Apt, "bash", p)),
+      (system, PackageState(Some(bash), Some(newest))),
+    )
     assertEq((system, packageState(Apt, "tree", p)), (system, PackageState(None, Some(tree))))
     assertEq((system, packageState(Apt, "nosuchpackage", p)), (system, PackageState(None, None)))
     assertEq((system, heldOn(Apt, "bash", p), missed(said)), (system, false, []))
@@ -1047,6 +1050,7 @@ realServerSysctl()
   for system in servers
     val el8 = system.endsWith("8")
     val most = system match
+      "cloud-ubuntu2604" -> "14522016"
       "cloud-fedora43" -> "14601952"
       "cloud-fedora44" -> "14606400"
       _ -> "6291456"
