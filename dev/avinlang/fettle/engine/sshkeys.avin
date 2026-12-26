@@ -199,7 +199,7 @@ class AuthorizedKeyProvider(): Provider
     val name = node.id.title
     Ok([
       Step(
-        keyWrite(name, w.path, delta.current.value("sum"))?,
+        keyWrite(name, w.path, delta.current.value("sum"), ctx)?,
         swapped(text, swaps).utf8,
         s"write the authorized keys of $name",
       ),
@@ -209,7 +209,7 @@ class AuthorizedKeyProvider(): Provider
 // file still has the checksum `sum` (empty: while it is absent): `~/.ssh` made if missing and, as
 // that directory, owned by the user and its primary group, mode 0700; the file staged beside its
 // place, given that owner and mode 0600, then moved over it.
-private keyWrite(name: string, path: string, sum: string) -> Result[string, string]
+private keyWrite(name: string, path: string, sum: string, ctx: Context) -> Result[string, string]
   val out = StringWriter()
   out.write(s"n=${quote(accountName(name)?)?}\n")
   out.write(s"f=${quote(path)?}\n")
@@ -230,9 +230,9 @@ private keyWrite(name: string, path: string, sum: string) -> Result[string, stri
   out.write("if [ -L \"$f\" ]; then echo \"fettle: $f is a symlink\" >&2; exit 1; fi\n")
   out.write("if [ -f \"$f\" ]; then c=$(cksum <\"$f\"); else c=; fi\n")
   out.write("if [ \"$c\" != \"$s\" ]; then echo 'authorizedKey: the file changed after it was read' >&2; exit 1; fi\n")
-  out.write(stageFunctions + stageLines("t", "\"$f\""))
+  out.write(stagingOn(ctx) + stageLines("t", "\"$f\""))
   out.write(takeInput("t"))
   out.write("chown \"$n:$g\" \"$t\"\n")
   out.write("chmod 0600 \"$t\"\n")
-  out.write(placeLines("t", "\"$f\""))
+  out.write(placeLines("t", "\"$f\"", onFreeBsd(ctx)))
   Ok(script(out.text))
