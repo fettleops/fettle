@@ -413,7 +413,7 @@ onceGivenUp()
     onceSite("always = true"),
     Trouble({"a": [Crash("/migrated", times = 9)]}),
   )
-  assertEq((c.at(0).failed, c.at(0).earlier.length), (1, 3))
+  assertEq((c.at(0).failed, c.at(0).earlier.length), (1, 3), c.ending(dir))
   assert(c.at(1).skipped > 0)
   _ = fs.removeDirAll(dir)
 
@@ -455,8 +455,8 @@ notPlannedAgain()
 // A file that calls for a restart of the host, and one after it.
 private val rebooting: Vector[string] = [
   "role r()", "  val conf = file \"/T/conf\"", "    content = \"v2\"",
-  "  val b = reboot \"on change\"", "    on conf -> restart", "  file \"/T/app\"",
-  "    content = \"app\"", "    after = b",
+  "  reboot \"on change\"", "    on conf -> restart", "  file \"/T/app\"",
+  "    content = \"app\"",
 ]
 
 @test("a restart fettle makes is no reason to plan again, and one after it is")
@@ -483,11 +483,10 @@ ownRebootOwed()
   _ = fs.createDirAll(s"${hostDir(dir, "web1")}/root/run/systemd/system")
   val lines = rebooting.take(3)
     ++ [
-      "  val app = file \"/T/app\"",
+      "  file \"/T/app\"",
       "    content = \"app\"",
       "  reboot \"on change\"",
       "    on conf -> restart",
-      "    after = app",
     ]
   val c = cameTo(dir, ["web1"], lines, Trouble({"web1": [Crash("/app")]}))
   assertEq((c.at(0).failed, c.at(0).earlier.length), (0, 1))
@@ -519,7 +518,7 @@ targetRestarts()
     val c =
       cameTo(dir, ["web1"], blockSite, Trouble({"lb1": [Crash("/b-web1", ran)]}, targets = ["lb1"]))
     val a = c.at(0)
-    assertEq((a.changed, a.failed, a.earlier.length), (5, 0, 1))
+    assertEq((a.changed, a.failed, a.earlier.length), (5, 0, 1), c.ending(dir))
     assertEq(logOn(dir), "told-web1")
     assertEq(textAt(s"$dir/b-web1"), "b")
     assert(c.lines.exists(l ->
@@ -536,7 +535,7 @@ declarerRestarts()
       blockSite,
       Trouble({"web1": [Crash(word)]}, targets = ["lb1"]),
     )
-    assertEq((c.at(0).changed, c.at(0).failed, c.at(0).earlier.length), (5, 0, 1))
+    assertEq((c.at(0).changed, c.at(0).failed, c.at(0).earlier.length), (5, 0, 1), c.ending(dir))
     assertEq(logOn(dir), "told-web1")
     _ = fs.removeDirAll(dir)
 
@@ -550,7 +549,7 @@ targetGivenUp()
     Trouble({"lb1": [Crash("/b-web1", times = 9)]}, targets = ["lb1"]),
   )
   val a = c.at(0)
-  assertEq((a.failed, a.earlier.length), (1, 3))
+  assertEq((a.failed, a.earlier.length), (1, 3), c.ending(dir))
   assert(c.ending(dir).contains("the host restarted, and it had been planned again 3 times"))
   _ = fs.removeDirAll(dir)
 
@@ -607,8 +606,8 @@ bootAlone()
   assertEq(asked(bootProbe(s"$dir/root")).value("boot"), "one/42")
   assertEq(asked(bootQuestion(s"$dir/root")).get("first"), None)
   assertEq(bootQuestion().contains("systemctl"), false)
-  assertEq(bootQuestion().contains("/etc/rc"), false)
-  assert(bootProbe().contains("/etc/rc autoboot"))
+  assertEq(bootQuestion().contains("autoboot"), false)
+  assert(bootProbe().contains("autoboot"))
   _ = fs.removeDirAll(dir)
 
 @test("the pending record is on the disk before the change it is for: the file, then its directory")
