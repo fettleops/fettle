@@ -319,7 +319,7 @@ class ArchiveProvider(): Provider
       return Ok([
         Step(script(body.text), Array.empty[byte](), s"unpack $a into ${quote(spec.into)?}"),
       ])
-    val (input, shown) = fetchLines(spec, fetcher, path, body)?
+    val (input, shown) = fetchLines(spec, fetcher, path, body, ctx)?
     if delta.current.value("into") == "absent" then body.write("fettle_mkdir \"$d\"\n")
     body.write("fettle_before \"$d\"\ntrap 'fettle_drop; fettle_after' EXIT\n")
     body.write(unpackLines(spec.format, "\"$t\"", a))
@@ -353,7 +353,10 @@ private stagedSteps(
   body.write(toolLines(spec.format))
   body.write(s"i=$i\n$mkdirFunctions$treeFunctions" + (if fetch then "" else labelFunction))
   val (input, shown) =
-    if fetch then fetchLines(spec, fetcher, path, body)? else (Array.empty[byte](), s"unpack $a")
+    if fetch
+      fetchLines(spec, fetcher, path, body, ctx)?
+    else
+      (Array.empty[byte](), s"unpack $a")
   body.write(s"d=$$(mktemp -d ${quote(parentOf(spec.into) + "/.fettle.XXXXXX")?})\n")
   body.write(if fetch then "trap 'fettle_drop; rm -rf \"$d\"; fettle_after' EXIT\n"
     else "trap 'rm -rf \"$d\"; fettle_after' EXIT\n")
@@ -388,9 +391,10 @@ private fetchLines(
     fetcher: string,
     path: string,
     body: StringWriter,
+    ctx: Context,
 ) -> Result[(Array[byte], string), string]
   val a = quote(path)?
-  body.write(stageFunctions + stageLines("t", a))
+  body.write(stagingOn(ctx) + stageLines("t", a))
   val (input, origin, shown) = spec.origin match
     FromUrl(u) -> (Array.empty[byte](), quote(u)?, s"fetch ${quote(u)?} to $a")
     FromSource(file, bytes) -> (bytes, quote(file)?, s"upload ${quote(file)?} to $a")
@@ -413,7 +417,7 @@ private keepLines(node: Node, f: Found, a: string, ctx: Context) -> Result[strin
   val out = StringWriter()
   out.write(attributeLines(node, "\"$t\"", existing, 420, ctx.root)?)
   if f.kind == "link" then out.write(s"rm -f $a\n")
-  out.write(s"mv -f \"$$t\" $a\nfettle_drop\n")
+  out.write(finishLine(onFreeBsd(ctx)) + s"mv -f \"$$t\" $a\nfettle_drop\n")
   Ok(out.text)
 
 // The line that gives `target` the owner and group `node` declares, with `flags` (`-hR ` for a
