@@ -859,6 +859,139 @@ bsdHostModule()
     "FreeBSD's modules take no options when they are loaded",
   )
 
+// --- Services ------------------------------------------------------------------------------------
+
+// Three services of the tests' own: `fettleup` stays up, `fettledies` ends a second after it started,
+// and `fettlebare` only does things, noting each, so rc has no `status` for it. The first two leave
+// `daemon` the output they are given, which it holds open as long as it runs. They start before sshd,
+// so that a login after a restart finds them started.
+private rcScript(name: string, rest: string) -> string =
+  s"#!/bin/sh\n# PROVIDE: $name\n# REQUIRE: FILESYSTEMS\n# BEFORE: LOGIN\n. /etc/rc.subr\nname=$name\n"
+    + s"rcvar=${name}_enable\nload_rc_config $name\n: $${${name}_enable:=NO}\n"
+    + rest + "run_rc_command \"$1\"\n"
+
+private rcDaemon(name: string, seconds: int) -> string =
+  rcScript(
+    name,
+    s"pidfile=/var/run/$name.pid\nprocname=/bin/sleep\ncommand=/usr/sbin/daemon\n"
+      + s"command_args=\"-p /var/run/$name.pid /bin/sleep $seconds\"\n",
+  )
+
+private giveServices(h: BsdHost)
+  val notes = "/var/db/fettletest.bare"
+  val scripts = [
+    ("fettleup", rcDaemon("fettleup", 100001)),
+    ("fettledies", rcDaemon("fettledies", 1)),
+    (
+      "fettlebare",
+      rcScript(
+        "fettlebare",
+        s"start_cmd='echo start >>$notes'\nstop_cmd='echo stop >>$notes'\n",
+      ),
+    ),
+  ]
+  for (name, text) in scripts
+    val at = s"/usr/local/etc/rc.d/$name"
+    assertEq(
+      h.sh(s"mkdir -p /usr/local/etc/rc.d; cat >$at <<'EOF'\n${text}EOF\nchmod 555 $at && sh -n $at && echo made"),
+      "made\n",
+    )
+
+@test("ssh target: freebsd: a service enabled, started, restarted and stopped", timeout: 3600)
+bsdHostService()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  giveServices(h)
+  val up = "service \"fettleup\""
+  val pid = () -> h.sh("cat /var/run/fettleup.pid")
+  h.converges([up, "  running = true", "  enabled = true"], "service fettleup start, enable")
+  assertEq(
+    h.sh("service fettleup enabled && service fettleup onestatus >/dev/null && echo up"),
+    "up\n",
+  )
+  h.converges([up, "  running = false", "  enabled = false"], "service fettleup stop, disable")
+  assertEq(
+    h.sh("service fettleup enabled || service fettleup onestatus >/dev/null || echo off"),
+    "off\n",
+  )
+  // Not enabled: started and restarted all the same.
+  h.converges([up, "  running = true"])
+  val first = pid()
+  h.converges([
+    s"val f = file \"${h.base}/f\"",
+    "  content = \"a\\n\"",
+    up,
+    "  on f -> restart",
+  ])
+  assert(pid() != first, s"the service was not restarted: $first")
+  assertEq(h.sh("service fettleup onestatus >/dev/null && echo up"), "up\n")
+  // Turned off in two files, of which the second wins.
+  _ = h.sh("mkdir -p /etc/rc.conf.d; sysrc fettleup_enable=NO; echo 'fettleup_enable=\"NO\"' >/etc/rc.conf.d/fettleup")
+  h.converges([up, "  enabled = true"], "service fettleup enable")
+  assertEq(h.sh("service fettleup enabled && echo on"), "on\n")
+
+@test(
+    "ssh target: freebsd: a service started through sudo outlives the connection",
+    timeout: 3600,
+)
+bsdHostServiceOutlives()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  giveServices(h)
+  for (become, login) in [("Sudo", h.target), (withPassword, h.pw)]
+    _ = h.sh("service fettleup onestop")
+    h.body(["service \"fettleup\"", "  running = true"], become, login)
+    val began = now().epochMillis
+    val (applied, text) = h.apply()
+    assertEq(applied, 0, text)
+    assert(now().epochMillis - began < 60000, "the step was held by what it started")
+    assertEq(h.sh("sleep 2; service fettleup onestatus >/dev/null && echo up"), "up\n")
+    h.clean()
+
+@test("ssh target: freebsd: a service that does not stay up fails the apply", timeout: 3600)
+bsdHostServiceDies()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  giveServices(h)
+  h.fails(["service \"fettledies\"", "  running = true"], "fettledies does not stay up")
+  h.fails(["service \"nosuch\"", "  running = true"], "nosuch")
+
+@test("ssh target: freebsd: what rc cannot tell or do for a service is refused", timeout: 3600)
+bsdHostServiceRefused()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  giveServices(h)
+  for running in ["true", "false"]
+    h.refusesWith(
+      ["service \"fettlebare\"", s"  running = $running"],
+      "the script of `fettlebare` has no `status`, so whether it runs cannot be told",
+    )
+  // Its actions are the way to run it.
+  h.converges([
+    s"val f = file \"${h.base}/f\"",
+    "  content = \"a\\n\"",
+    "service \"fettlebare\"",
+    "  on f -> restart",
+  ])
+  assertEq(h.sh("cat /var/db/fettletest.bare"), "stop\nstart\n")
+  h.refusesWith(
+    ["service \"hostname\"", "  enabled = false"],
+    "`hostname` cannot be disabled: no variable of rc.conf turns its script off",
+  )
+  h.refusesWith(["service \"fettleup\"", "  masked = true"], "`masked` is systemd's")
+  h.refusesWith(
+    ["service \"fettleup\"", "  user = \"nobody\"", "  running = true"],
+    "`user` runs the service in the user's own systemd manager",
+  )
+
 // --- Mounts --------------------------------------------------------------------------------------
 
 // A mount at `at` of `src`, of the type `kind`, with the `options` given and what `more` says.
@@ -1045,12 +1178,6 @@ private refusedOn(lines: Vector[string], why: string)
     None -> return
   defer h.close()
   h.refuses(lines, why)
-
-@test("ssh target: freebsd: a service is refused", timeout: 3600)
-bsdHostService() = refusedOn(
-  ["service \"cron\"", "  running = true"],
-  "services under FreeBSD's rc are not supported yet (systemd and OpenRC are)",
-)
 
 private val noAccounts: string =
   "the host has neither the shadow utilities (`useradd`) nor busybox's `adduser`"
@@ -1652,7 +1779,7 @@ private restarted(h: BsdHost)
   assert(now != boot and now.contains("."), s"the host did not come back: $now")
 
 @test(
-    "ssh target: freebsd, last: a setting, a name and a module are there after a restart",
+    "ssh target: freebsd, last: a setting, a name, a module and a service are there after a restart",
     timeout: 3600,
 )
 bsdHostKeptSettings()
@@ -1665,12 +1792,16 @@ bsdHostKeptSettings()
     "  value = \"1\"",
     "hostname \"web1\"",
     "kernelModule \"if_bridge\"",
+    "service \"fettleup\"",
+    "  running = true",
+    "  enabled = true",
   ].toVector
+  giveServices(h)
   h.converges(lines)
   restarted(h)
   assertEq(
-    h.sh("sysctl -n net.inet.ip.forwarding; hostname; kldstat -qn if_bridge && echo loaded"),
-    "1\nweb1\nloaded\n",
+    h.sh("sysctl -n net.inet.ip.forwarding; hostname; kldstat -qn if_bridge && echo loaded; service fettleup onestatus >/dev/null && echo up"),
+    "1\nweb1\nloaded\nup\n",
   )
   h.clean()
 

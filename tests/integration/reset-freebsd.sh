@@ -69,7 +69,14 @@ if kldstat -qm zfs; then
   done
 fi
 
-# The running kernel and the services.
+# The services of the tests' own, stopped by their scripts while those are there.
+for s in fettleup fettledies fettlebare; do
+  if [ -e "/usr/local/etc/rc.d/$s" ]; then service "$s" onestop </dev/null >/dev/null 2>&1; fi
+done
+rm -f /usr/local/etc/rc.d/fettleup /usr/local/etc/rc.d/fettledies /usr/local/etc/rc.d/fettlebare
+rm -f /etc/rc.conf.d/fettleup /var/run/fettleup.pid /var/run/fettledies.pid
+
+# The running kernel, and what the tests noted.
 for m in if_bridge bridgestp procfs; do
   if kldstat -qn "$m"; then kldunload "$m"; fi
 done
