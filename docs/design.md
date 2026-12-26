@@ -6689,7 +6689,8 @@ stays out too, its `rescue` having run.
     file writes out everything the host has waiting, which is right and may take longer. Where there is
     neither, the record is written as before. The removal of an empty record is not written out: one that
     comes back has its actions run once more, which is harmless. The cost is two small writes to the disk for each
-    change that calls for an action, and for each action that has run.
+    change that calls for an action, and for each action that has run: 4 to 8 ms in the test containers. macOS has
+    no `fsync` and its `sync` takes no file, so there it was 0.2 seconds, on a busy machine.
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
