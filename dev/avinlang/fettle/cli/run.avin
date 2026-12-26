@@ -7,8 +7,8 @@ import avin.time.{Duration}
 import avin.threads.{Mutex, withTimeout}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Checksums, Context, Draft, Engine, OnceBoard, Plan, Turns, applyLockAt, locked, lockWait,
-  pendingRecordAt, providersWith, reveal, thisBoot, thisRun, waitingLine
+  Applied, Checksums, Context, Draft, Engine, OnceBoard, Opening, Plan, Turns, applyLockAt, locked,
+  lockWait, pendingRecordAt, providersWith, reveal, thisBoot, thisRun, waitingLine
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -550,7 +550,8 @@ appliedWithin(
 // sits beside the pending record, in the state directory of the account the scripts run as, root's
 // where `root` (`stateDirAt`). `run` names the run in it (`thisRun`), and the host with it, so that what
 // an earlier connection of this run to the host left is known (`lockScript`), and another host's of the
-// inventory that is the same machine is not taken for it. `turns` is told while it is held.
+// inventory that is the same machine is not taken for it. `turns` is told while it is held. `open` makes
+// the lock's own connection (`takeLock`).
 lockedFor(
     name: string,
     t: Transport,
@@ -558,14 +559,16 @@ lockedFor(
     hostTimeout: Option[Duration],
     run: string,
     turns: Turns,
+    open: Option[Opening] = None,
 ) -> Result[Transport, string] =
   locked(
     t,
     applyLockAt(t, root),
     holderFor(run, name),
     lockWait(hostTimeout),
-    holder -> eprintln(waitingLine(name, holder)),
+    b -> eprintln(waitingLine(name, b, lockWait(hostTimeout))),
     held -> turns.setLocked(name, held),
+    open,
   )
 
 // What the lock on the host `name` says while the run `run` holds it.
@@ -607,7 +610,7 @@ private hostWork(
       val lockFor: Option[(bool) -> Result[Transport, string]] = if not lock then None
       else
         Some(root ->
-          lockedFor(t.name, transport, root, a.hostTimeout, shared.run, turns).map(x ->
+          lockedFor(t.name, transport, root, a.hostTimeout, shared.run, turns, Some(() -> transportTo(t, config))).map(x ->
             opened = Some(x)
             x
           )

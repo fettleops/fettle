@@ -386,8 +386,9 @@ class BecomeTransport(
   // `input` from a scratch directory, removed once read; both are piped to sudo, which would drop a
   // line typed ahead of its reading the password from the terminal itself. The pipe stays open until
   // the terminal is hung up, or until sudo ends, when the shell hangs it up itself; what writes to it
-  // outlasts both signals, so the scratch directory is removed. It waits in `read`, as busybox's `cat`
-  // keeps the pipe locked while it waits for the terminal, and sudo could not read from it.
+  // outlasts both signals, so the scratch directory is removed. It passes on each line said to the script
+  // later (`Holding.say`) with `read`, as busybox's `cat` keeps the pipe locked while it waits for the
+  // terminal, and sudo could not read from it.
   private heldOnTerminal(
       h: (string, Array[byte]) -> Result[Holding, TransportError],
       wrapped: string,
@@ -401,7 +402,7 @@ class BecomeTransport(
       if input.length == 0 then "" else scratchOf(input).map(q -> s"cat $q/in; rm -rf $q; ")?
     val read = if feed == NoPassword then "" else readPassword
     h(
-      s"$read{ trap '' PIPE HUP; ${pipedAhead(marker, feed)}${rest}while read -r fettle_l; do :; done; } 2>/dev/null | { ${wrapped.stripPrefix("exec ")}\nkill -HUP $$$$; }",
+      s"$read{ trap '' PIPE HUP; ${pipedAhead(marker, feed)}${rest}while read -r fettle_l; do printf '%s\\n' \"$$fettle_l\"; done; } 2>/dev/null | { ${wrapped.stripPrefix("exec ")}\nkill -HUP $$$$; }",
       line,
     )
 

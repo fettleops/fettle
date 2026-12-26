@@ -2,7 +2,11 @@ module dev.avinlang.fettle.engine
 
 import avin.regex.{Match, MatchError, Regex}
 import dev.avinlang.fettle.check.{regexOf}
-import dev.avinlang.fettle.graph.{FunctionV, IntV, Node, StrV, Value, editsOnControl}
+
+import dev.avinlang.fettle.graph.{
+  BlockOfFile, FunctionV, IntV, LineOfFile, Node, SettingOfFile, StrV, TextOfFile, Value, partKind
+}
+
 import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The provider of `replaceInFile`, Ansible's `replace` (decision 239): every match of `pattern` in a
@@ -15,12 +19,13 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // leaves the file as it is, as a file where `pattern` matches nothing is.
 //
 // A `replaceInFile` follows the `lineInFile`s and `blockInFile`s of its path (the graph refuses one
-// of those declared after it, `E0331`), so the probe sends the file as their writing `awk` programs
-// leave it, and the `replaceInFile`s and `iniSetting`s (decision 242) of one path edit, here, in the
-// order declared; the probe, the plan and the step below are both kinds'. The
-// file is never created, a symlink is not edited through, and a file of more than `replaceLimit`
-// bytes, or whose bytes are not UTF-8 text, cannot be planned. The step writes the text only while
-// the file still has the checksum the probe read (`cksum`), so what it writes is what the plan showed.
+// of those declared after it, `E0331`) but the absent ones, which come after it (`lines.avin`), so
+// the probe sends the file as their writing `awk` programs leave it, and the `replaceInFile`s and
+// `iniSetting`s (decision 242) of one path edit, here, in the order declared; the probe, the plan
+// and the step below are both kinds'. The file is never created, a symlink is not edited through,
+// and a file of more than `replaceLimit` bytes, or whose bytes are not UTF-8 text, cannot be
+// planned. The step writes the text only while the file still has the checksum the probe read
+// (`cksum`), so what it writes is what the plan showed.
 //
 // The probe prints `type=` as a `lineInFile`'s does and, for a regular file, `sum=` (the file's
 // `cksum`), `size=` and, when the size is within the limit, `--` and the text.
@@ -115,23 +120,33 @@ private swapped(text: string, swaps: Vector[Swap]) -> string
   out.text
 
 // The swaps `node`, a `replaceInFile` or an `iniSetting`, makes in `text`.
-private controlSwaps(node: Node, text: string) -> Result[Vector[Swap], string] = node.id.kind match
-  "iniSetting" -> iniSwaps(node, text)
-  _ -> swapsOf(node, text)
+private controlSwaps(
+    node: Node,
+    text: string,
+) -> Result[Vector[Swap], string] = partKind(node.id.kind) match
+  Some(SettingOfFile) -> iniSwaps(node, text)
+  Some(TextOfFile) -> swapsOf(node, text)
+  Some(LineOfFile) | Some(BlockOfFile) | None ->
+    Err(s"the control machine makes no edit of ${kindArticle(node.id.kind)} `${node.id.kind}`")
 
-// The text the `replaceInFile`s and `iniSetting`s of `node`'s path before it, then `node`, make of
-// `text`, and the swaps `node` makes in the text they leave.
+// What `edits`, `replaceInFile`s and `iniSetting`s of one path before another edit of it, make of
+// `text`.
+private controlled(edits: Vector[Node], text: string) -> Result[string, string]
+  var t = text
+  for e in edits
+    controlSwaps(e, t) match
+      Ok(s) -> t = swapped(t, s)
+      Err(why) -> return Err(beforeError(e, why))
+  Ok(t)
+
+// The text the `replaceInFile`s and `iniSetting`s of `node`'s path before it make of `text`, and the
+// swaps `node` makes in it.
 private replacedText(
     node: Node,
     ctx: Context,
     text: string,
 ) -> Result[(string, Vector[Swap]), string]
-  var t = text
-  for e in earlierEdits(node, ctx)
-    if editsOnControl(e.id.kind)
-      controlSwaps(e, t) match
-        Ok(s) -> t = swapped(t, s)
-        Err(_) -> return Err(s"`${e.id.shown}`, before it on this path, cannot be planned")
+  val t = controlled(earlierRuns(node, ctx)?.control, text)?
   val swaps = controlSwaps(node, t)?
   Ok((t, swaps))
 
@@ -204,16 +219,25 @@ private lineAt(starts: Vector[int], at: int) -> int
     if starts(mid) <= at then lo = mid else hi = mid - 1
   lo
 
-// The command that prints the file at `"$p"` as the `lineInFile`s and `blockInFile`s of its path
-// before `node` leave it.
-private textCommand(node: Node, ctx: Context) -> Result[string, string]
-  val stages = Buffer[string]()
-  for e in earlierEdits(node, ctx)
-    if not editsOnControl(e.id.kind)
-      editCommand(e, true, if stages.isEmpty then "\"$p\"" else "") match
-        Ok(c) -> stages += c
-        Err(_) -> return Err(s"`${e.id.shown}`, before it on this path, cannot be planned")
-  Ok(if stages.isEmpty then "cat \"$p\"" else stages.mkString(" | "))
+// The lines of a probe that print, of the regular file at `"$p"`, its checksum, its size and, within
+// the limit, its text as `edits`, lines and blocks of its path, leave it.
+private textLines(edits: Vector[Node]) -> Result[string, string]
+  val stages = writers(edits, "\"$p\"")?
+  val read = if stages.isEmpty then "cat \"$p\"" else stages.mkString(" | ")
+  Ok("  echo \"sum=$(cksum <\"$p\")\"\n"
+    + "  s=$(wc -c <\"$p\")\n"
+    + "  echo size=$s\n"
+    + s"  if [ $$s -le $replaceLimit ]; then\n"
+    + "    echo --\n"
+    + s"    $read\n"
+    + "  fi\n")
+
+// The text of the regular file `probed` for `node`, a `replaceInFile` or an `iniSetting`: an error
+// where the file is over the limit, so that its text was not sent.
+private textFor(node: Node, probed: Probed) -> Result[string, string]
+  if probed.rest.isEmpty
+    return Err(s"the file is ${probed.value("size").trim} bytes, and ${kindArticle(node.id.kind)} `${node.id.kind}` reads at most $replaceLimit")
+  probedText(probed)
 
 // The text the probe sent: none unless the path is a regular file within the limit; an error where
 // its bytes are not UTF-8 text.
@@ -227,7 +251,7 @@ private probedText(probed: Probed) -> Result[string, string]
 // before `node` leave it.
 private controlProbe(node: Node, ctx: Context) -> Result[Vector[Command], string]
   val p = quote(node.id.title)?
-  val read = textCommand(node, ctx)?
+  val found = textLines(earlierRuns(node, ctx)?.first)?
   Ok([
     Shell(s"p=$p\n"
       + "if [ -L \"$p\" ]; then\n"
@@ -236,13 +260,7 @@ private controlProbe(node: Node, ctx: Context) -> Result[Vector[Command], string
       + "  echo type=dir\n"
       + "elif [ -f \"$p\" ]; then\n"
       + "  echo type=file\n"
-      + "  echo \"sum=$(cksum <\"$p\")\"\n"
-      + "  s=$(wc -c <\"$p\")\n"
-      + "  echo size=$s\n"
-      + s"  if [ $$s -le $replaceLimit ]; then\n"
-      + "    echo --\n"
-      + s"    $read\n"
-      + "  fi\n"
+      + found
       + "elif [ -e \"$p\" ]; then\n"
       + "  echo type=other\n"
       + "else\n"
@@ -268,9 +286,7 @@ private controlDelta(
   _ = validateLine(node)?
   probed.value("type") match
     "file" ->
-      if probed.rest.isEmpty
-        return Err(s"the file is ${probed.value("size").trim} bytes, and ${kindArticle(node.id.kind)} `${node.id.kind}` reads at most $replaceLimit")
-      val (text, swaps) = replacedText(node, ctx, probedText(probed)?)?
+      val (text, swaps) = replacedText(node, ctx, textFor(node, probed)?)?
       if swaps.isEmpty then return Ok(Delta(InSync, "", [], None, probed))
       val (hunks, changes) = swapHunks(text, swaps)
       Ok(Delta(
