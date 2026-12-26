@@ -368,16 +368,46 @@ lostInUpload()
     _ = fs.remove(s"$dir/a.conf")
   _ = fs.removeDirAll(dir)
 
-@test("a command whose input the lost connection may have cut short has not changed the host for its exit code")
+@test("a command whose input the lost connection cut short never began, and is run on all of it")
 lostInInput()
   val dir = pollHost("lost-input")
+  val g = fedCommand(dir)
+  val a = lossyApply(dir, g, Lossy(dir, "cat >>", true, keeps = 3), FakeClock(), Buffer[string]())
+  assertEq((outcomesOf(a), textAt(s"$dir/got")), ("changed", "all of it"))
+  // One that had all of it before the connection was lost is not run again.
+  val b = lossyApply(dir, g, Lossy(dir, "cat >>", true), FakeClock(), Buffer[string]())
+  assertEq((outcomesOf(b), textAt(s"$dir/got")), ("changed", "all of itall of it"))
+  _ = fs.removeDirAll(dir)
+
+// A command that is always run, on nine bytes of input, which it adds to `dir`/got.
+private fedCommand(dir: string) -> Graph
   val run = shc(s"cat >>${sq(dir)}/got") match
     CommandV(words, set, _, more) -> CommandV(words, set, Some(StrV("all of it")), more)
     other -> other
-  val g = graphOf([command("c", [("run", run), ("always", BoolV(true))])])
-  val a = lossyApply(dir, g, Lossy(dir, "cat >>", true, keeps = 3), FakeClock(), Buffer[string]())
-  assertEq((outcomesOf(a), textAt(s"$dir/got")), ("failed", "all"))
-  assertEq(failedAs(a, 0).reason.contains("how it ended is not known"), true)
+  graphOf([command("c", [("run", run), ("always", BoolV(true))])])
+
+// A host that gets three bytes of the input of the first `times` scripts holding `at`, over a connection
+// that is not lost, as one that slept while it was sent and was given up by the host.
+private class Shorting(dir: string, val at: string, val times: int): Transport
+  private val inner = StubTransport(dir)
+  var cuts = 0
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if cuts >= times or not script.contains(at) then return inner.run(script, input)
+    cuts += 1
+    asLocked(script)
+    inner.run(script, input.slice(0, 3))
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+@test("a step the host gave up for want of input is sent again over the same connection, three times in all")
+starvedIsSentAgain()
+  val dir = pollHost("starved")
+  for (times, how, got) in [(2, "changed", "all of it"), (3, "failed", "(missing)")]
+    _ = fs.remove(s"$dir/got")
+    val t = Shorting(dir, "cat >>", times)
+    val a = lossyApply(dir, fedCommand(dir), t, FakeClock(), Buffer[string]())
+    assertEq((outcomesOf(a), textAt(s"$dir/got"), t.cuts), (how, got, times))
   _ = fs.removeDirAll(dir)
 
 @test("a command nobody knows the end of is never run again by itself, and the rest of the host goes on")
