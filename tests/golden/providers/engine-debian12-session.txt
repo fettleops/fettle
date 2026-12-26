@@ -51,6 +51,22 @@ fi'
 ) >"$fettle_d/o" 2>"$fettle_d/e" </dev/null
 printf '%s %s %s %s %s\n' MARKER 2 "$?" $(wc -c <"$fettle_d/o") $(wc -c <"$fettle_d/e")
 cat "$fettle_d/o" "$fettle_d/e"
+(
+/bin/sh -c 'p=/proc
+b=$(cat "$p/sys/kernel/random/boot_id" 2>/dev/null)
+if [ -n "$b" ]; then echo "boot=$b/$(sed '\''s/.*) //'\'' "$p/1/stat" 2>/dev/null | cut -d '\'' '\'' -f 20)"
+elif b=$(sysctl -n kern.bootsessionuuid 2>/dev/null) && [ -n "$b" ]; then echo "boot=$b"
+elif b=$(sysctl -n kern.boottime 2>/dev/null | sed -n '\''s/^{ sec = \([0-9]*\),.*/\1/p'\'') && [ -n "$b" ]; then
+  d=
+  if mount -p 2>/dev/null | awk '\''$2 == "/dev" && $3 == "devfs" { f = 1 } END { exit !f }'\''; then
+    d=$(stat -f %Fc /dev 2>/dev/null)
+  fi
+  case $d in [1-9]*.*) echo "boot=dev:$d" ;; *) echo "boot=time:$b" ;; esac
+elif b=$(awk '\''$1 == "btime" { print $2 }'\'' "$p/stat" 2>/dev/null) && [ -n "$b" ]; then echo "boot=time:$b"; fi
+exit 0'
+) >"$fettle_d/o" 2>"$fettle_d/e" </dev/null
+printf '%s %s %s %s %s\n' MARKER 3 "$?" $(wc -c <"$fettle_d/o") $(wc -c <"$fettle_d/e")
+cat "$fettle_d/o" "$fettle_d/e"
 printf '%s end\n' MARKER
 
 ## input

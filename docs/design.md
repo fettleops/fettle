@@ -6648,6 +6648,50 @@ stays out too, its `rescue` having run.
     failure. (b) **A `command` with `stdin`** begins once all of its input is on the host, and is sent again in
     the same way where it was not (485).
 
+440. **A host that restarts in the middle of its apply is planned again** (2026-12-25; extends 255 and 351).
+    Review with the user. A host may restart without fettle's `reboot`: a power cut, a panic, an operator, a
+    package's script. What was planned for it no longer holds then: a mount, a `sysctl` or a process the plan
+    found is gone. (a) **How it is known**: every plan asks which boot the host runs (`bootQuestion`, 255 and
+    469). Whenever a connection was lost and made again, and no `reboot` of the run was the cause, the boot
+    is asked again before anything else. The same boot goes on as 351 says; another takes no further step of
+    the old plan. A host that does not tell its boot goes on as before. (b) **What follows**: the host is
+    planned afresh over that connection, under the lock taken again with it, with its facts gathered and the
+    program evaluated anew, and that plan is applied without a second question, as the operator has agreed to
+    what the program declares. Before it is planned its services may take up to two minutes to start. (c)
+    **Three times at most.** A fourth restart is a failure like any other, and the host's last: something in
+    the apply may be what restarts it. (d) **It is one apply.** The changes of every plan count and the
+    failures of the last. A resource whose step the restart cut off, and which is then found as declared,
+    counts as changed. `serial`, `--max-failures` and `--stop-on-failure` see one result, and a restart is no
+    failure to them. A host that a failure had stopped already is not planned again. `--host-timeout` is
+    one limit for all of it, the planning included. (e) **What was owed** is in the pending record, which
+    the next plan reads: actions called for run, a `reboot` asked for is done by the restart that came, and
+    a `try` that had begun runs its `always` once its work is done; its `rescue` does not run for a restart. (f)
+    **Hosts that wait for a `once` block** are told nothing of the plan that ended. They hear what the later
+    plan makes of it, what was changed before counted, and a command of the block that had ended well is not
+    run again; one outside such a block is, if its guards let it, as in any later apply. If after the
+    restart the program gives the host a resource of a `once` block that a host after it has taken, that
+    resource fails: to wait could be to wait for ever. (g) **`at` blocks**: when the target restarts, the host that
+    declares the block is planned again, as its program may have read the target's facts; the block's
+    remaining work is then done, and the count of three is the declaring host's. A target with a part of its
+    own still under way finds the restart by itself and is planned again as well. One whose own part had ended
+    is not taken up again: its apply was over, and a restart after an apply is not fettle's to undo. The
+    `reboot` of a block is known to the target's own part, which goes on. (h) A host that cannot be
+    planned again has failed, with why, and what it did before is counted. (i) **What is printed**:
+    `restart the host restarted while fettle was at work on package nginx; planning it again (1 of at most
+    3)`, then `plan` with the new plan's counts, and `planned again 1` in the ending. (j) **Not covered**: a
+    host away for longer than the ten minutes of 450 is given up, and the next apply does the rest.
+
+441. **The pending record is on the disk before the change it is for** (2026-12-25; extends 247). Review with
+    the user. It was written beside and moved into place, which leaves the old or the new text to a process
+    that is killed, but after a power cut a file moved so may be empty or missing, and with it the
+    restarts owed. Now the new file is written out before it takes the old one's place, and the directory after.
+    `fsync` does it on FreeBSD and BusyBox, `sync` with a file on coreutils since 8.24; a `sync` that takes no
+    file writes out everything the host has waiting, which is right and may take longer. Where there is
+    neither, the record is written as before. The removal of an empty record is not written out: one that
+    comes back has its actions run once more, which is harmless. The cost is two small writes to the disk for each
+    change that calls for an action, and for each action that has run: 4 to 8 ms in the test containers. macOS has
+    no `fsync` and its `sync` takes no file, so there it was 0.2 seconds, on a busy machine.
+
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
     declared kinds, `gitCheckout`, `venv` and `nodeModules` with an owner, and the skeleton of an
