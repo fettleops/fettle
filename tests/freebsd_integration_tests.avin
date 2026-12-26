@@ -92,6 +92,12 @@ private class BsdHost(
     assert(text.contains("cannot be planned: "), text)
     assert(text.contains(why), text)
 
+  // Installs sudo, which `sh` needs, by doas.
+  sudoBack() =
+    val t = connectSsh(target, emptyConfig()).ok.get
+    _ = outOf(BecomeTransport(t, Doas), "ASSUME_ALWAYS_YES=yes pkg install -y sudo")
+    _ = t.close()
+
   // Whether the host's root file system is ZFS; UFS otherwise.
   onZfs() -> bool = sh("mount | grep -c ' on / (zfs'").trim == "1"
 
@@ -133,7 +139,8 @@ private freebsdHost() -> Option[BsdHost]
   val login = (alias: string) -> direct(alias, kh).get with {acceptNew = true}
   val h =
     BsdHost(login(bsdHostAlias), login(pwAlias), s"/opt/${named("fettle-bsd")}", dir, kh, turn)
-  // A test that failed or was stopped left the host as it was then.
+  // A test that failed or was stopped left the host as it was then, perhaps without sudo.
+  if h.sh("id -un").contains("sudo is not installed") then h.sudoBack()
   val back = h.sh(hostReset())
   assert(back.endsWith("reset\n"), s"the host was not put back: $back")
   assertEq(h.sh(s"uname -s; mkdir -p ${h.base} && echo made"), "FreeBSD\nmade\n")
@@ -357,14 +364,17 @@ bsdHostListMode()
     Some(x) -> x
     None -> return
   defer h.close()
+  if not h.onZfs()
+    println("skipped: this host's root is not on ZFS, and UFS has no lists as the image mounts it")
+    return
   val a = s"${h.base}/a"
   // Two entries for `nobody`, the user's allowing more than any mode here gives.
   _ = h.sh(s"echo old >$a; chmod 640 $a; setfacl -a 0 u:nobody:full_set::allow,g:nobody:w::deny $a")
   _ = h.sh(s"printf 'a\\000\\377\\n\\n' | setextattr -i user bin $a; setextattr system fettle 1 $a")
   val was = h.sh(carriedOf(a))
-  assert(was.contains("user:65534:rwxpdDaARWcCos:"), was)
+  assert(was.contains("user:65534:rwxpDdaARWcCos:"), was)
   for (mode, allowed) in [
-    ("0640", "rwxpdDaARWcCos"),
+    ("0640", "rwxpDdaARWcCos"),
     ("0644", "r-----a-R-c--s"),
     ("0600", "------a-R-c--s"),
   ]
@@ -1834,11 +1844,7 @@ bsdHostSuGivesSudo()
   val (planned, planText) = h.plan()
   val (applied, text) = h.apply()
   val (again, rest) = h.plan()
-  // `h.sh` is by sudo, so where that is not there it is put back by doas first.
-  if applied != 0
-    val t = connectSsh(h.target, emptyConfig()).ok.get
-    _ = outOf(BecomeTransport(t, Doas), "ASSUME_ALWAYS_YES=yes pkg install -y sudo")
-    _ = t.close()
+  if applied != 0 then h.sudoBack()
   assertEq(planned, 2, planText)
   assertEq(applied, 0, text)
   assertEq(again, 0, rest)
