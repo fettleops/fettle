@@ -5881,8 +5881,8 @@ stays out too, its `rescue` having run.
     Each try prints `web1  retry   download /opt/app: the server answered 503; again in 2s`, and the
     ending counts them (`changed 3, retried 2`).
 
-351. **A lost connection is made again** (2026-12-22). Review with the user. (a) After 1, 2, 4, 8, 15
-    and 30 seconds; a refused host key or login ends it at once. One that cannot be made again fails
+351. **A lost connection is made again** (2026-12-22). Review with the user. (a) For ten minutes
+    (decision 450 says how often, and why so long); a refused host key or login ends it at once. One that cannot be made again fails
     the resource and skips the rest of the host. The first connection of a run is not tried again:
     a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
     again. A step may have finished, so its resource is probed: as declared, it has changed and fires
@@ -6481,6 +6481,28 @@ stays out too, its `rescue` having run.
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
 
+450. **A host that goes away in an apply is waited for for ten minutes, as one a `reboot` restarts is**
+    (2026-12-24; a VPS that was away for 95 seconds was given up after 60; amends 351a and 255d). Review
+    with the user. (a) **The bound** is the `reboot` kind's own default, by one constant: both wait for the
+    same machine to come up. A server with a slow firmware takes three to eight minutes, and Ansible's
+    `reboot` waits ten too. There is no option of its own: `--host-timeout` ends either wait sooner, and a
+    `reboot`'s `timeout` stays that resource's. (b) **How often**: 1, 3 and 7 seconds after the loss, then
+    every 5 seconds, and once more as the time ends. (c) **What waiting cannot cure** ends it at once: a
+    host key, a login or a lock that is refused. (d) **The wait is not the step's time**: a step whose
+    `timeout` runs out while the host is away has not timed out, but is one that a lost connection cut
+    off; nor does the wait count in a `waitFor`'s time or in that of a lock waited for. Where the host is
+    back before that `timeout`, what is left of the change has the time that is left. (e) **A host is waited
+    for in vain once in a run**: its own part and the `at` blocks for it tell each other, and whoever comes
+    next tries once. A host that was back and goes away again has ten minutes again. (f) **The last try
+    of a `reboot`** has fifteen seconds to connect, log in and ask, so the wait may end that much late;
+    it had one, and gave up a host that was back. One that goes away again while its services start is
+    connected to again.
+
+451. **A wait for a host says that it goes on, why, and for how long still** (2026-12-24). Review with the
+    user. `web1  away    ssh web1: connection refused; waiting up to 9m more for the host to come back`, at
+    the first try that fails and then every minute, for a lost connection, for an `at` block's target, and
+    after the first minute of a `reboot`. `--host-timeout` running out meanwhile names the wait too.
+
 436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
     new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
     and every install answered 404). (a) **What misled.** Tried on Debian 12 and 13 and Ubuntu 22.04,
@@ -6661,8 +6683,7 @@ stays out too, its `rescue` having run.
     planned again has failed, with why, and what it did before is counted. (i) **What is printed**:
     `restart the host restarted while fettle was at work on package nginx; planning it again (1 of at most
     3)`, then `plan` with the new plan's counts, and `planned again 1` in the ending. (j) **Not covered**: a
-    host away for longer than 351 waits, about a minute, is given up as before, and the next apply does the rest;
-    so is one whose resource ran out of its own `timeout` before the host was back.
+    host away for longer than the ten minutes of 450 is given up, and the next apply does the rest.
 
 441. **The pending record is on the disk before the change it is for** (2026-12-25; extends 247). Review with
     the user. It was written beside and moved into place, which leaves the old or the new text to a process
