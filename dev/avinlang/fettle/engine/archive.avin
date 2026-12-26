@@ -21,7 +21,7 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // path (as `file`'s does), then `into=` (`dir`, `empty`, `absent` or `other`), `creates=` when it is
 // declared, `strip=` (the `stripComponents` the marker beside the kept archive records, 0 without
 // one), `missing=` (the tools the format needs that the host lacks), and with a `url` which of
-// `curl` and `wget` the host fetches with.
+// `curl` and `wget` the host fetches with (or FreeBSD's `fetch`, `bsdfetch.avin`).
 //
 // An archive that strips leading path components or declares an owner or a group is unpacked
 // through a directory of its own beside `into` (`stagedSteps`), so the same script serves GNU tar,
@@ -196,7 +196,7 @@ class ArchiveProvider(): Provider
       toolsOf(spec.format),
     )?
     spec.origin match
-      FromUrl(_) -> out += Shell(fetcherProbe)
+      FromUrl(_) -> out += Shell(fetcherProbe(ctx))
       FromSource(_, _) -> ()
     Ok(out.toVector)
 
@@ -229,7 +229,9 @@ class ArchiveProvider(): Provider
     if into == "other" then return Err(s"`into` ${spec.into} is not a directory")
     if into.isEmpty then return Err("the probe printed nothing of `into`")
     val note = missing.map(t -> s" ($t is not installed yet)").mkString("")
-    val fetch = () -> if url then fetchable(fetcher).map(_ -> ()) else Ok(())
+    val fetch = () -> spec.origin match
+      FromUrl(u) -> fetchable(fetcher, u, ctx).map(_ -> ())
+      FromSource(_, _) -> Ok(())
     f.kind match
       "absent" ->
         fetch()?

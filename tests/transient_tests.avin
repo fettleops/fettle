@@ -7,7 +7,10 @@ import dev.avinlang.fettle.engine.{
   passingOf, repeatable, runningFunction, Running, stepScript, takeInput
 }
 
-import dev.avinlang.fettle.graph.{BoolV, Graph, IntV, Node, PathV, StrV}
+import dev.avinlang.fettle.graph.{
+  BoolV, CommandV, Graph, IntV, Node, PathV, SecretV, StrV, Value
+}
+
 import dev.avinlang.fettle.report.{reconnectedLine, retryLine, showApplied}
 
 import dev.avinlang.fettle.transport.{
@@ -18,13 +21,14 @@ import dev.avinlang.fettle.transport.{
 // itself, and what an interrupted step leaves.
 
 // A stub host whose connection is lost at the first script holding `at`: the script has run in full
-// where `ran`, else not at all. Each `renew` fails with the next of `refusals`, then succeeds.
+// where `ran`, else not at all, on the first `keeps` bytes of its input. Each `renew` fails with the next of `refusals`, then succeeds.
 class Lossy(
     dir: string,
     val at: string,
     val ran: bool,
     val refusals: Vector[TransportFailure] = [],
     val times: int = 1,
+    val keeps: int = 1000000,
 ): Transport
   private val inner = StubTransport(dir)
   private var down = false
@@ -37,7 +41,7 @@ class Lossy(
       cuts += 1
       down = true
       asLocked(script)
-      if ran then _ = inner.run(script, input)
+      if ran then _ = inner.run(script, input.slice(0, keeps.min(input.length)))
       return Err(TransportError("the session broke"))
     inner.run(script, input)
 
@@ -145,6 +149,31 @@ lostCommandEnded()
   val c = lossyApply(dir, at("true"), Lossy(dir, "echo try", false), FakeClock(), Buffer[string]())
   assertEq((outcomesOf(c), c.reconnected), ("changed ok", 1))
   assertEq(textAt(s"$dir/runs"), "try\ntry\ntry\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a file whose upload the lost connection cut short is sent again, a secret one too")
+lostInUpload()
+  val dir = pollHost("lost-upload")
+  val contents: Vector[Value] = [StrV("hello\n"), SecretV("literal", [StrV("hello\n")])]
+  for content in contents
+    val g = graphOf([resourceOf("file", s"$dir/a.conf", [("content", content)])])
+    val t = Lossy(dir, "mv -f \"$t\"", true, keeps = 3)
+    val a = lossyApply(dir, g, t, FakeClock(), Buffer[string]())
+    assertEq((outcomesOf(a), a.reconnected), ("changed", 1))
+    assertEq(textAt(s"$dir/a.conf"), "hello\n")
+    _ = fs.remove(s"$dir/a.conf")
+  _ = fs.removeDirAll(dir)
+
+@test("a command whose input the lost connection may have cut short has not changed the host for its exit code")
+lostInInput()
+  val dir = pollHost("lost-input")
+  val run = shc(s"cat >>${sq(dir)}/got") match
+    CommandV(words, set, _, more) -> CommandV(words, set, Some(StrV("all of it")), more)
+    other -> other
+  val g = graphOf([command("c", [("run", run), ("always", BoolV(true))])])
+  val a = lossyApply(dir, g, Lossy(dir, "cat >>", true, keeps = 3), FakeClock(), Buffer[string]())
+  assertEq((outcomesOf(a), textAt(s"$dir/got")), ("failed", "all"))
+  assertEq(failedAs(a, 0).reason.contains("how it ended is not known"), true)
   _ = fs.removeDirAll(dir)
 
 @test("a command nobody knows the end of is never run again by itself, and the rest of the host goes on")
@@ -379,6 +408,9 @@ downloadGivesUp()
 
 // --- what an interrupted step leaves ---------------------------------------------------------------
 
+// A step that goes on until the file `go` (a shell word) is there.
+untilThere(go: string) -> string = s"until [ -e $go ]; do sleep 0.1; done"
+
 @test("a step names its process and scratch files, and what a killed one left is removed once it ended")
 leftovers()
   val dir = pollHost("leftovers")
@@ -390,15 +422,21 @@ leftovers()
       + s"mktemp ${sq(dir)}/mine.XXXXXX\nmktemp >${sq(dir)}/plain\nkill -9 $$fettle_m $$$$\n",
   ))
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c '^.fettle'").trim, "2")
-  _ = shOut("n=5\n" + leftoverLines(f, "echo busy", "exit 4"))
+  _ = shOut("n=5\n" + leftoverLines(f, gateIn(dir), "echo busy", "exit 4"))
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c -e '^.fettle' -e '^step' -e plain").trim, "2")
   assertEq(shOut(s"ls -d $$(cat ${sq(dir)}/plain) 2>/dev/null"), "")
   assertEq(shOut(s"ls -A ${sq(dir)} | grep -c '^mine'").trim, "1")
   // One still at work is waited for, until the time is up.
-  _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", scratch = true), "sleep 3"))} ) >/dev/null 2>&1 &\nsleep 1")
-  assertEq(shOut("n=0\n" + leftoverLines(f, "echo busy", "echo held; exit 4")), "busy\nheld\n")
+  val go = sq(s"$dir/go")
+  leftAtWork(stepScript(Running(f, "a", scratch = true), untilThere(go)), f)
   assertEq(
-    shOut("n=9\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
+    shOut("n=0\n" + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")),
+    "busy\nheld\n",
+  )
+  assertEq(
+    shOut(s"( sleep 1; : >$go ) &\nn=60\n"
+      + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
+      + "\necho on"),
     "busy\non\n",
   )
   _ = fs.removeDirAll(dir)
@@ -409,12 +447,13 @@ stepAtWork()
   val f = sq(s"$dir/step")
   val asked = () -> shOut(s"$runningFunction\nif fettle_running $f; then echo yes; else echo no; fi").trim
   assertEq(asked(), "no")
-  _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", left = Some(60)), "sleep 3"))} ) >/dev/null 2>&1 &\nsleep 1")
+  val go = sq(s"$dir/go")
+  leftAtWork(stepScript(Running(f, "a", left = Some(600)), untilThere(go)), f)
   assertEq(asked(), "yes")
   _ = fs.writeText(s"$dir/step.code", "0\n")
   assertEq(asked(), "no")
   _ = fs.remove(s"$dir/step.code")
-  _ = shOut("sleep 3")
+  soon(s"[ -e $f.code ]", s": >$go")
   assertEq(asked(), "no")
   // A process of the same number that started at another time is another one.
   assertEq(
@@ -427,9 +466,10 @@ stepAtWork()
 stepAtWorkInAnotherZone()
   val dir = pollHost("step-zone")
   val f = sq(s"$dir/step")
+  val go = sq(s"$dir/go")
   val under = (zone: string, locale: string) -> s"TZ=$zone LC_ALL=$locale\nexport TZ LC_ALL\n"
-  val step = under("America/New_York", "fr_FR.UTF-8") + stepScript(Running(f, "a"), "sleep 9")
-  _ = shOut(s"( exec sh -c ${sq(step)} ) >/dev/null 2>&1 &\nsleep 1")
+  val step = under("America/New_York", "fr_FR.UTF-8") + stepScript(Running(f, "a"), untilThere(go))
+  leftAtWork(step, f)
   for (zone, locale) in [
     ("America/New_York", "fr_FR.UTF-8"),
     ("Asia/Tokyo", "fr_FR.UTF-8"),
@@ -448,8 +488,8 @@ stepAtWorkInAnotherZone()
   // So the next apply waits for it, and runs nothing beside it.
   assertEq(
     shOut(under("Asia/Tokyo", "C")
-      + "n=20\n"
-      + leftoverLines(f, "echo busy", "echo held; exit 4")
+      + s"( sleep 1; : >$go ) &\nn=60\n"
+      + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
       + "\necho on"),
     "busy\non\n",
   )
@@ -467,48 +507,91 @@ private val freeBsdPs: string = raw"""
       UTC0/C) echo 'Fri Dec 25 02:13:32 2026' ;;
     esac
   }
+  uname() { echo FreeBSD; }
+  sysctl() { echo '{ sec = 1798164811, usec = 617836 } Fri Dec 25 02:13:31 2026'; }
   """
+
+// BSD's `date -j -f <format> <text> +%s`, which GNU's does by `-d`.
+private val bsdDate: string =
+  "date -j +%s >/dev/null 2>&1 || date() { command date -d \"$4\" +%s; }"
+
+// A FreeBSD host that started at `boot` (seconds and microseconds) by the clock as it is now, whose
+// process prints `start` as its own time, in UTC.
+private freeBsdAt(boot: string, usec: int, start: string) -> string =
+  s"$bsdDate\nuname() { echo FreeBSD; }\nsysctl() { echo '{ sec = $boot, usec = $usec } Fri Dec 25 02:13:31 2026'; }\n"
+    + s"ps() { case \"$$*\" in *stat=*) echo Is ;; *) echo '$start' ;; esac; }\n"
+
+@test("a step at work on FreeBSD is known after its clock was set, and a number used again is another's")
+clockSetOnFreeBsd()
+  val dir = pollHost("step-clock")
+  val f = sq(s"$dir/step")
+  val at = (host: string, more: string) -> shOut(s"$host$runningFunction\n$more").trim
+  val began =
+    at(freeBsdAt("1798164811", 617836, "Fri Dec 25 02:13:32 2026"), "fettle_since 99999999")
+  _ = fs.writeText(s"$dir/step", s"99999999 $began\n")
+  val asked = (host: string) -> at(host, s"if fettle_running $f; then echo yes; else echo no; fi")
+  assertEq(asked(freeBsdAt("1798164811", 617836, "Fri Dec 25 02:13:32 2026")), "yes")
+  // An hour on, an hour back, and by half a second, which moves one of the two across a second's edge.
+  assertEq(asked(freeBsdAt("1798168411", 617836, "Fri Dec 25 03:13:32 2026")), "yes")
+  assertEq(asked(freeBsdAt("1798161211", 617836, "Fri Dec 25 01:13:32 2026")), "yes")
+  assertEq(asked(freeBsdAt("1798164812", 117836, "Fri Dec 25 02:13:32 2026")), "yes")
+  assertEq(asked(freeBsdAt("1798164811", 117836, "Fri Dec 25 02:13:31 2026")), "yes")
+  // Another process has the number: it started later, whatever the clock says.
+  assertEq(asked(freeBsdAt("1798164811", 617836, "Fri Dec 25 02:14:02 2026")), "no")
+  assertEq(asked(freeBsdAt("1798164781", 617836, "Fri Dec 25 02:13:32 2026")), "no")
+  // The boot's time cannot be had now: nobody knows, so the step is taken to be at work.
+  assertEq(asked(freeBsdAt("", 0, "Fri Dec 25 02:13:32 2026")), "yes")
+  assertEq(asked("uname() { echo FreeBSD; }\nps() { :; }\n"), "no")
+  _ = fs.removeDirAll(dir)
 
 @test("the start of a process on FreeBSD is one text in every time zone and locale")
 startOnFreeBsd()
   // No system has a process of this number, so `/proc` is not read on Linux either.
-  val since = (setting: string) -> shOut(s"unset TZ LC_ALL\n$setting\n$freeBsdPs\n$runningFunction\nfettle_since 99999999")
+  val since = (setting: string) -> shOut(s"unset TZ LC_ALL\n$setting\n$freeBsdPs\n$bsdDate\n$runningFunction\nfettle_since 99999999")
   for setting in ["", "TZ=Asia/Tokyo; export TZ", "LC_ALL=fr_FR.UTF-8; export LC_ALL"]
-    assertEq((setting, since(setting)), (setting, "Fri_Dec_25_02:13:32_2026"))
+    assertEq((setting, since(setting)), (setting, "up:1"))
 
 // The processes running `sleep <seconds>` that `dir` started, `seconds` being the test's own.
 private asleep(seconds: string) -> int =
   shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
 
-@test("a step past its time is ended with all it started, at once")
+@test("a step past its time is ended with all it started, at once", timeout: 240)
 leftoverPastItsTime()
   val dir = pollHost("leftover-late")
   val f = sq(s"$dir/step")
-  val begin = (
-      left: long,
-      seconds: string,
-  ) -> _ = shOut(s"( exec sh -c ${sq(stepScript(Running(f, "a", left = Some(left)), s"sleep $seconds & sh -c 'sleep $seconds; :'; wait"))} ) >/dev/null 2>&1 &\nsleep 1")
+  // The step says itself when it has started all it starts: its time may be up before anyone looks.
+  val begin = (left: long, seconds: string) ->
+    val up = sq(s"$dir/up$seconds")
+    leftAtWork(
+      stepScript(
+        Running(f, "a", left = Some(left)),
+        s"sleep $seconds &\nsh -c ': >\"$$1\"; sleep $seconds; :' sh $up\nwait",
+      ),
+      f,
+      s"[ -e $up ]",
+    )
   // This run's own, given up.
   begin(2, "4301")
-  assertEq(asleep("4301"), 2)
   assertEq(
-    shOut("sleep 2; n=60\nmine=1\n"
-      + leftoverLines(f, "echo busy", "echo held; exit 4")
+    shOut("sleep 3; n=60\nmine=1\n"
+      + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
       + "\necho on"),
     "on\n",
   )
   assertEq(asleep("4301"), 0)
   // Another run's too, and the host ends one by itself.
   begin(1, "4302")
-  _ = shOut("sleep 2")
+  soon(s"[ -e $f.code ]")
   assertEq(asleep("4302"), 0)
   // One within its time is never ended, whoever left it.
-  begin(60, "4303")
+  begin(600, "4303")
   assertEq(
-    shOut("n=0\nmine=1\n" + leftoverLines(f, "echo busy", "echo held; exit 4") + "\necho on"),
+    shOut("n=0\nmine=1\n"
+      + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
+      + "\necho on"),
     "busy\nheld\n",
   )
-  assertEq(asleep("4303"), 2)
+  soon("[ $(ps -A -o args= | grep -c '^sleep 4303$') = 2 ]")
   _ = shOut("pkill -f '^sleep 4303$'")
   _ = fs.removeDirAll(dir)
 

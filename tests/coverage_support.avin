@@ -90,7 +90,7 @@ val engineRows: Vector[Row] = [
   Row("a declared kind's action", ["a declared kind's action"]),
   Row("triggers", [whole]),
   Row("the package manager's own lock", ["a package waits for"]),
-  Row("the apply lock", ["the apply lock"]),
+  Row("the apply lock", ["the apply lock", "lock lease"]),
   Row("a killed apply finished", ["applies killed midway", "install killed midway"]),
   Row("a killed account finished", ["accounts whose making"]),
   Row("try, rescue, always", ["a deploy is rescued"]),
@@ -113,7 +113,8 @@ private integrationTests() -> Vector[Covering] =
     testsOf(fs.readText(s"tests/$n").getOrElse("")))
 
 // The tests of the source `text`. A test runs on the systems its title names; one whose title names
-// none runs on those its body connects to, or else on those the file makes containers from.
+// none runs on those its body connects to, or else on those the file makes containers from. FreeBSD
+// has no container, so it has no column.
 private testsOf(text: string) -> Vector[Covering] =
   val made =
     targetSystems.filter(s -> text.contains(s"restartableOf(\"${s.name}\"")).map(s -> s.name)
@@ -125,7 +126,12 @@ private testsOf(text: string) -> Vector[Covering] =
       val title = rest.slice(0, rest.indexOf("\n")).replace("\\\"", "\"")
       val named = targetSystems.filter(s -> names(title, s.name)).map(s -> s.name)
       val body = targetSystems.filter(s -> rest.contains(s"\"${s.alias}")).map(s -> s.name)
-      [Covering(title, if named.nonEmpty then named else if body.nonEmpty then body else made)])
+      val on =
+        if names(title, "freebsd") then ["freebsd"]
+        else if named.nonEmpty then named
+        else if body.nonEmpty then body
+        else made
+      [Covering(title, on)])
 
 // Whether `text` has the word `name`: `archive` does not name `arch`.
 private names(text: string, name: string) -> bool =
@@ -160,6 +166,8 @@ private val realHostOnly: string = """
 - **Cloud images**: their users, cloud-init, network, firewall and mirrors. The images here are the
   distributions' container images with systemd or OpenRC, OpenSSH and sudo installed.
 - **CPU**: the targets run on arm64 alone.
+- **FreeBSD**: no container holds it. The tests whose titles name it run on a real host, and are skipped
+  where the targets' configuration names none.
 """.trim
 
 coverageText() -> string =

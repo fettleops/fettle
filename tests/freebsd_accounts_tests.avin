@@ -148,12 +148,12 @@ private val bsdChownStub: string = """
 
 private val anaBsdHash: string = "$6$salt$abc"
 
-private data BsdHost(dir: string, uid: long, gid: long)
+private data PlayedBsd(dir: string, uid: long, gid: long)
 
 // A FreeBSD host with `users`, lines of `/etc/master.passwd`, and `groups`, lines of `/etc/group`,
 // besides its own. The ids `ME` and `GRP` in them are those of the account running the tests, which is
 // the only one that can own a file here.
-private playedBsd(users: List[string] = [], groups: List[string] = []) -> BsdHost
+private playedBsd(users: List[string] = [], groups: List[string] = []) -> PlayedBsd
   val dir = scratchDir("bsd-accounts")
   for d in ["bin", "etc", "skel", "mail", "home", "empty"]
     _ = fs.createDirAll(s"$dir/$d")
@@ -170,7 +170,7 @@ private playedBsd(users: List[string] = [], groups: List[string] = []) -> BsdHos
     ("pgrep", "#!/bin/sh\nexit 1\n"),
   ]
     _ = fs.writeText(s"$dir/bin/$n", body)
-  val h = BsdHost(
+  val h = PlayedBsd(
     dir,
     shOut("id -u").trim.toLongOption.getOrElse(0),
     shOut("id -g").trim.toLongOption.getOrElse(0),
@@ -196,7 +196,7 @@ private playedBsd(users: List[string] = [], groups: List[string] = []) -> BsdHos
 
 private val anaLine: string = "ana:$6$salt$abc:ME:GRP::0:0:User &:DIR/home/ana:/bin/sh"
 
-impl BsdHost
+impl PlayedBsd
   // `script` run on the host.
   run(script: string, input: Array[byte] = Array.empty[byte]()) -> Ran
     val here = script
@@ -250,7 +250,7 @@ impl BsdHost
   done() -> unit
     _ = fs.removeDirAll(dir)
 
-private anaOn(h: BsdHost, fields: List[(string, Value)] = []) -> Node =
+private anaOn(h: PlayedBsd, fields: List[(string, Value)] = []) -> Node =
   user("ana", ("home", PathV(s"${h.dir}/home/ana")) :: fields)
 
 @test("FreeBSD: a user is read from master.passwd and the groups that list it, its hash never printed")

@@ -14,7 +14,7 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // The providers of the host's base settings: `sysctl`, `hostname`, `timezone` and `mount` (decision
 // 236), and `locale` (decision 240). Each probe is POSIX `sh` with `awk`, `head`, `cmp`, `grep` and
 // `readlink`, as BusyBox has them, reads only, and takes no lock. FreeBSD's `sysctl` and `hostname` are
-// in bsdsystem.avin.
+// in bsdsystem.avin, its `mount` in bsdmounts.avin.
 
 // What the one probe of a resource printed, read; an error where it failed.
 private probedOnce(outputs: Vector[Output]) -> Result[Probed, string]
@@ -409,13 +409,19 @@ mountSpecOf(node: Node) -> Result[MountSpec, string]
 // others kept as they are, in their order. A mounted line whose `src` or `fstype` changes is
 // unmounted and mounted again, and one whose `options` change is remounted (`mount -o remount`). A
 // mount declared `mounted = false` keeps its line and is unmounted; one declared `present = false`
-// loses it and is unmounted.
-class MountProvider(val fstab: string = "/etc/fstab", val mounts: string = "/proc/mounts"): Provider
+// loses it and is unmounted. On FreeBSD `bsd` does it all.
+class MountProvider(
+    val fstab: string = "/etc/fstab",
+    val mounts: string = "/proc/mounts",
+    val bsd: BsdMountProvider = BsdMountProvider(),
+): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
+    if onFreeBsd(ctx) then return bsd.probes(node, ctx)
     val spec = mountSpecOf(node)?
     Ok([Shell(mountProbe(quote(spec.path)?, quote(fstab)?, quote(mounts)?))])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    if onFreeBsd(ctx) then return bsd.delta(node, outputs, ctx)
     val p = probedOnce(outputs)?
     val spec = mountSpecOf(node)?
     if p.value("table") != "yes" then return Err(s"this host has no $mounts to say what is mounted")
@@ -462,6 +468,7 @@ class MountProvider(val fstab: string = "/etc/fstab", val mounts: string = "/pro
     Ok(Delta(if lines > 0 then Modify else Create, words.mkString(", "), changes.toVector, None, p))
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
+    if onFreeBsd(ctx) then return bsd.steps(node, delta, ctx)
     val spec = mountSpecOf(node)?
     val change = (field: string) -> delta.changes.find(c -> c.field == field)
     val mountedChange = change("mounted")

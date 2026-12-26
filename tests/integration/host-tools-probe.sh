@@ -9,6 +9,7 @@
 #   sh host-tools-probe.sh --forms    only the commands of fettle's own scripts, word for word and with
 #                                     nothing cut, on packages held, a reboot asked for, units in each
 #                                     state and sudo's refusals: for a throwaway container only
+#   sh host-tools-probe.sh --units    only the units in each state, which --forms records too
 #
 # Any POSIX sh, as root. Everything goes to standard output:  … --change >host-outputs/debian12.txt
 # Host names, addresses, MACs and UUIDs are replaced by neutral ones. It works under /var/tmp and
@@ -17,7 +18,7 @@
 LC_ALL=C; export LC_ALL
 PATH=$PATH:/usr/sbin:/sbin:/usr/local/sbin; export PATH
 change=; forms=; MAX=40; CUT=400
-case ${1-} in --change) change=1 ;; --forms) change=1; forms=1; MAX=100000; CUT=100000 ;; esac
+case ${1-} in --change) change=1 ;; --forms) change=1; forms=1; MAX=100000; CUT=100000 ;; --units) change=1; forms=units ;; esac
 W=$(mktemp -d /var/tmp/fettle-probe.XXXXXX) || exit 1
 chmod 755 "$W"
 N=$$
@@ -362,7 +363,7 @@ fi
 }
 
 unit() { # <label> <unit>
-  printf '%s load=%s enabled=%s active=%s reload=%s id=%s\n' "$1" "$(systemctl show -p LoadState --value "$2" 2>/dev/null)" "$(systemctl is-enabled "$2" 2>/dev/null)" "$(systemctl is-active "$2" 2>/dev/null)" "$(systemctl show -p NeedDaemonReload --value "$2" 2>/dev/null)" "$(systemctl show -p Id --value "$2" 2>/dev/null)"
+  printf '%s load=%s enabled=%s active=%s sub=%s reload=%s id=%s\n' "$1" "$(systemctl show -p LoadState --value "$2" 2>/dev/null)" "$(systemctl is-enabled "$2" 2>/dev/null)" "$(systemctl is-active "$2" 2>/dev/null)" "$(systemctl show -p SubState --value "$2" 2>/dev/null)" "$(systemctl show -p NeedDaemonReload --value "$2" 2>/dev/null)" "$(systemctl show -p Id --value "$2" 2>/dev/null)"
 }
 units() {
   # Where packages put their units, as one in /etc cannot be masked.
@@ -378,12 +379,24 @@ units() {
   systemctl mask --runtime $U 2>/dev/null; unit masked-runtime $U; systemctl unmask --runtime $U 2>/dev/null
   systemctl mask $U 2>/dev/null; unit masked $U
   systemctl unmask $U.service 2>/dev/null; rm -f "$f"; systemctl daemon-reload; unit gone $U
+  # A slow start, a service that waits for its next try, and one systemd gave up on.
+  printf '[Service]\nExecStartPre=/bin/sleep 5\nExecStart=/bin/sleep 4110\n' >"$f"
+  systemctl daemon-reload; systemctl start --no-block $U; sleep 1; unit starting $U; systemctl stop $U
+  printf '[Service]\nExecStart=/bin/false\nRestart=on-failure\nRestartSec=60\n' >"$f"
+  systemctl daemon-reload; systemctl start $U; sleep 1; unit looping $U; systemctl stop $U
+  printf '[Service]\nExecStart=/bin/false\nRestart=on-failure\n' >"$f"
+  systemctl daemon-reload; systemctl start $U; sleep 4; unit given-up $U
+  rm -f "$f"; systemctl daemon-reload; systemctl reset-failed $U 2>/dev/null
+}
+
+forms_units() {
+if have systemctl; then printf '\n### systemctl.units\n$ unit <state> <unit>\n'; units >"$W/.o"; block stdout "$W/.o"; fi
 }
 
 forms_system() {
 section 'services, accounts and files, as fettle asks'
 LIM='timeout -k 2 20'
-if have systemctl; then printf '\n### systemctl.units\n$ unit <state> <unit>\n'; units >"$W/.o"; block stdout "$W/.o"; fi
+forms_units
 if have rc-service; then
   for s in crond sshd local nosuchunit; do
     rec openrc.exists.$s - "rc-service --exists $s"
@@ -672,12 +685,23 @@ hn=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || uname 
   echo 's/[0-9a-f][0-9a-f]\(:[0-9a-f][0-9a-f]\)\{5\}/02:00:00:00:00:01/g'
   echo 's/[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}/01234567-89ab-cdef-0123-456789abcdef/g'
   echo 's/[Oo][Vv][Hh][a-z]*/example/g'
-  # /proc/net/route's addresses are hexadecimal words.
-  echo '/^| [a-z][a-z0-9]*	[0-9A-F]\{8\}	/s/	[0-9A-F]\{8\}	\([0-9A-F]\{8\}\)	/	0071CB00	0171CB00	/'
+  # /proc/net/route's destination and gateway are hexadecimal words. A zero one stays zero: it says
+  # which route is the default one, and which has no gateway.
+  printf '%s\n' '/^| [a-z][a-z0-9._-]*	[0-9A-F]\{8\}	/{' \
+    's/^\([^	]*	\)00000000	/\1Z	/' \
+    's/^\([^	]*	[^	]*	\)00000000	/\1Z	/' \
+    's/^\([^	]*	\)[0-9A-F]\{8\}	/\10071CB00	/' \
+    's/^\([^	]*	[^	]*	\)[0-9A-F]\{8\}	/\10171CB00	/' \
+    's/	Z	/	00000000	/' \
+    's/	Z	/	00000000	/' \
+    '}'
+  # The routes' names end here.
+  echo "s/fettle-probe\\.[A-Za-z0-9]*/fettle-probe.XXXXXX/g"; } >"$W/neutral"
   echo "s/fettle-probe\\.[A-Za-z0-9]*/fettle-probe.XXXXXX/g"; } >"$W/neutral"
 (
   if [ -r /etc/os-release ]; then n=$(. /etc/os-release; echo "$PRETTY_NAME"); else n=$(uname -sr); fi
   echo "# $n, $(uname -m), kernel $(uname -r), uid $uid${change:+, changing forms too}"
+  if [ "$forms" = units ]; then forms_units; exit; fi
   if [ -n "$forms" ]; then forms_packages; forms_system; exit; fi
   general
   if [ "$uid" = 0 ]; then hard 2>/dev/null; else say skip hard-jobs 'not root'; fi

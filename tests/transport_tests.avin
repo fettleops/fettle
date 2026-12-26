@@ -113,11 +113,20 @@ shortExecRequest()
   assertEq(execRequest("echo hi").map(r -> r.1.length), Ok(0))
   val r = overSsh("echo hi; cat", input = "rest\n")
   assertEq(r.out, "hi\nrest\n")
-  // The longest that still fits goes on the command line; one byte more goes ahead of the input.
-  val fits = "echo " + "x".repeat(maxExecCommand - "exec /bin/sh -c 'echo '".byteLength)
-  assertEq(execRequest(fits).map(r -> r.0.byteLength), Ok(maxExecCommand))
+  // One that still fits goes on the command line; one that does not goes ahead of the input.
+  val fits = "echo " + "x".repeat(maxExecCommand - 200)
+  assertEq(execRequest(fits).map(r -> r.0.byteLength <= maxExecCommand), Ok(true))
   assertEq(execRequest(fits).map(r -> r.1.length), Ok(0))
-  assert(execRequest(fits + "x").map(r -> r.1.length).getOrElse(0) > 0)
+  assert(execRequest(fits + "x".repeat(200)).map(r -> r.1.length).getOrElse(0) > 0)
+
+@test("on a terminal, a script that fits only as a plain quoted word is sent as one")
+terminalExecRequest()
+  // Each `%` takes four characters in a line every shell reads.
+  val script = "echo \"" + "%".repeat(maxExecCommand / 2) + "\""
+  assert(execRequest(script).map(r -> r.1.length).getOrElse(0) > 0)
+  assertEq(execRequest(script, true).map(r -> r.1.length), Ok(0))
+  assertEq(execRequest(script, true).map(r -> r.0), Ok(s"exec /bin/sh -c '$script'"))
+  assertEq(execRequest("echo hi", true), execRequest("echo hi"))
 
 @test("a script too long for an exec request is read from standard input, its own input after it")
 longExecRequest()

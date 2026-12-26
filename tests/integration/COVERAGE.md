@@ -11,7 +11,7 @@ Gaps: 213.
 
 | Kind | debian12 | ubuntu2404 | ubuntu2604 | alpine3 | fedora44 | rocky9 | leap16 | arch | debian13 | ubuntu2204 | fedora43 | rocky10 | rocky8 | alma10 | alma9 | alma8 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| package | 9 | 8 | 7 | 5 | 10 | 11 | 8 | 6 | 7 | 8 | 9 | 9 | 9 | 3 | 3 | 3 |
+| package | 10 | 8 | 7 | 5 | 10 | 11 | 8 | 7 | 7 | 8 | 9 | 9 | 9 | 3 | 3 | 3 |
 | upgrade | **gap** | **gap** | **gap** | **gap** | 2 | 2 | 1 | 2 | **gap** | **gap** | 2 | 2 | 2 | 1 | 1 | 1 |
 | reboot | 1 | **gap** | **gap** | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
 | service | 3 | 2 | 2 | 1 | 3 | 3 | 1 | 1 | 2 | 2 | 3 | 3 | 3 | 2 | 2 | 2 |
@@ -27,7 +27,7 @@ Gaps: 213.
 | blockInFile | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | replaceInFile | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | iniSetting | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
-| command | 3 | 2 | 2 | 3 | 2 | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
+| command | 7 | 2 | 2 | 3 | 2 | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | download | 1 | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** | **gap** |
 | archive | 4 | 2 | 3 | 4 | 2 | 3 | 2 | 2 | 2 | 2 | 2 | 2 | 2 | **gap** | **gap** | **gap** |
 | aptRepository | 1 | **gap** | **gap** | n/a | n/a | n/a | n/a | n/a | **gap** | **gap** | n/a | n/a | n/a | n/a | n/a | n/a |
@@ -64,7 +64,7 @@ Gaps: 213.
 | a declared kind's action | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
 | triggers | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | the package manager's own lock | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
-| the apply lock | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| the apply lock | 2 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | a killed apply finished | 2 | 2 | 2 | 1 | 1 | 1 | 1 | **gap** | 2 | 2 | 2 | 2 | 2 | 1 | 1 | 1 |
 | a killed account finished | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
 | try, rescue, always | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | **gap** | **gap** | **gap** |
