@@ -21,8 +21,8 @@ import dev.avinlang.fettle.shell.{
 }
 
 import dev.avinlang.fettle.transport.{
-  BecomeRefused, Broken, ExitCode, HostKeyRefused, KilledBy, LockRefused, Ran, Transport,
-  TransportError, Unreachable
+  BecomeRefused, Broken, ExitCode, HostKeyRefused, KilledBy, LockRefused, LoginRefused, Ran,
+  Transport, TransportError, Unreachable
 }
 
 // The engine: a host's graph probed in one round trip and compared with what it declares (the
@@ -657,8 +657,11 @@ class Engine(
   // When the wait for a host that went away began, by the clock, while one is waited for; and how
   // long the waits before it took in all, in milliseconds.
   private var waitingSince: Option[long] = None
-  // When the person was last told of the wait under way.
+  // When the person was last told of the wait under way, and what kept the host away at its last try.
   private var toldAt: Option[long] = None
+  private var missed: Option[TransportError] = None
+  // When each host waited for, this one or a block's target, refused a login, by the clock.
+  private val refusals = Table[string, Vector[long]]()
   private var waited: long = 0
 
   // While a step runs, and after one was cut off: whether it is left to go on past its time.
@@ -1066,7 +1069,14 @@ class Engine(
     val first = connect()
     val waits = change and gone(first) and not o.turns.lost(target)
     val last =
-      if waits then awaited(reconnectWait, (why, left) -> o.waiting(target, why, left), connect)
+      if waits
+        awaited(
+          target,
+          first.err,
+          reconnectWait,
+          (why, left) -> o.waiting(target, why, left),
+          connect,
+        )
       else first
     if change then o.turns.setLost(target, gone(last))
     val e = last.mapErr(x -> x.reason)?
@@ -1593,15 +1603,53 @@ class Engine(
   private mayReconnect(e: TransportError) -> bool =
     not away and not severed and transport.renewable and notReached(e)
 
-  // Whether `e` is a host that was not reached or a connection that broke, which waiting may cure; a
-  // host key, a login or a lock that was refused is not.
-  private notReached(e: TransportError) -> bool = e.failure == Broken or e.failure == Unreachable
+  // Whether `e` is what waiting may cure in a host this run was logged in to: one that was not reached, a
+  // connection that broke, or a login refused, as every one but root's is while the host starts. A host
+  // key or a lock that was refused is not.
+  private notReached(e: TransportError) -> bool =
+    e.failure == Broken or e.failure == Unreachable or e.failure == LoginRefused
+
+  // Why the host was not connected to: that the login was refused, where it was, so that it is not taken
+  // for a host that is away.
+  private missedWhy(e: TransportError) -> string =
+    if e.failure == LoginRefused then s"the login was refused: ${loginWords(e)}" else e.message
+
+  // The same while it is still tried.
+  private missingWhy(e: TransportError) -> string =
+    if e.failure == LoginRefused then s"the login was refused and is tried again: ${loginWords(e)}"
+    else e.message
+
+  // The transport's own words for a refused login.
+  private loginWords(e: TransportError) -> string = e.message.stripPrefix("the login was refused: ")
+
+  // Keeps that `host` refused a login just now, where `e` says so.
+  private noteRefusal(host: string, e: TransportError)
+    if e.failure == LoginRefused
+      refusals(host) = refusals.get(host).getOrElse([]) ++ [clock.now()]
+
+  // The pause before `host`, which refused the last login, is tried again within `left` milliseconds.
+  private pauseRefused(host: string, left: long) -> long =
+    refusedPause(refusals.get(host).getOrElse([]), clock.now(), left)
+
+  // Pauses for `ms`, calling `say` each time `awayEvery` has gone by since `told`.
+  private rest(ms: long, told: () -> long, say: () -> unit)
+    val end = clock.now() + ms
+    while clock.now() < end
+      clock.pause((end - clock.now()).min((told() + awayEvery - clock.now()).max(1)))
+      if clock.now() < end and clock.now() - told() >= awayEvery then say()
 
   // Makes the lost connection again, for as long as `reconnectWait` says, or answers why it cannot be
-  // made. A host nobody could connect to for all that time is tried once.
-  private reconnect() -> Result[unit, string]
+  // made. A host nobody could connect to for all that time is tried once. `first` is why a try just made
+  // did not connect, where there was one.
+  private reconnect(first: Option[TransportError] = None) -> Result[unit, string]
     val limit = if others.exists(o -> o.turns.lost(thisHost)) then long(0) else reconnectWait
-    val got = awaited(limit, onAway, () -> inTurn(() -> transport.renew()).flatMap(_ -> sameHost()))
+    val got = awaited(
+      thisHost,
+      first,
+      limit,
+      onAway,
+      () -> inTurn(() -> transport.renew()).flatMap(_ -> sameHost()),
+    )
     others.foreach(o -> o.turns.setLost(thisHost, got.err.exists(e -> notReached(e))))
     got match
       Ok(same) ->
@@ -1609,37 +1657,52 @@ class Engine(
         onReconnect()
         if same then Ok(()) else Err(severedBy)
       Err(e) ->
-        sever(e.message)
-        Err(s"the connection could not be made again: ${e.message}")
+        sever(missedWhy(e))
+        Err(s"the connection could not be made again: ${missedWhy(e)}")
 
-  // What `connect` answers, tried again while the host is not reached, for at most `limit` milliseconds
+  // What `connect` answers, tried again while `host` is not reached, for at most `limit` milliseconds
   // and at least once; `tell` hears why it is not, and how long it is still tried, at the first try
-  // that fails and then every `awayEvery`. A wait that a step's own timeout cut off goes on from when
-  // it began (`cutWaiting`).
+  // that fails, at the first login refused, and then every `awayEvery`. A login refused is tried again
+  // less often (`refusedPause`), `first`, the try before the wait, included. A wait that a step's own
+  // timeout cut off goes on from when it began (`cutWaiting`).
   private awaited[T](
+      host: string,
+      first: Option[TransportError],
       limit: long,
       tell: (string, long) -> unit,
       connect: () -> Result[T, TransportError],
   ) -> Result[T, TransportError]
     val since = waitingSince.getOrElse(clock.now())
-    if waitingSince.isEmpty then toldAt = None
-    waitingSince = Some(since)
     val leftOf = () -> (limit - (clock.now() - since)).max(0)
+    val say = (e: TransportError) ->
+      toldAt = Some(clock.now())
+      tell(missingWhy(e), leftOf())
+    if waitingSince.isEmpty
+      toldAt = None
+      missed = first
+      first.foreach(e -> noteRefusal(host, e))
+      if limit > 0 then first.filter(e -> e.failure == LoginRefused).foreach(e -> say(e))
+    waitingSince = Some(since)
     var tries = 0
     var got: Result[T, TransportError] = Err(TransportError("it was not tried"))
     var going = true
     while going
-      val pause = connectPause(tries).min(leftOf())
-      if pause > 0 then clock.pause(pause)
+      missed match
+        Some(e) if e.failure == LoginRefused ->
+          rest(pauseRefused(host, leftOf()), () -> toldAt.getOrElse(since), () -> say(e))
+        _ ->
+          val pause = connectPause(tries).min(leftOf())
+          if pause > 0 then clock.pause(pause)
       got = connect()
       tries += 1
-      val left = leftOf()
       got match
-        Err(e) if notReached(e) and left > 0 ->
-          val at = clock.now()
-          if toldAt.forall(t -> at - t >= awayEvery)
-            toldAt = Some(at)
-            tell(e.message, left)
+        Err(e) if notReached(e) ->
+          noteRefusal(host, e)
+          val refusedNow =
+            e.failure == LoginRefused and not missed.exists(m -> m.failure == LoginRefused)
+          missed = Some(e)
+          if leftOf() <= 0 then going = false
+          else if refusedNow or toldAt.forall(t -> clock.now() - t >= awayEvery) then say(e)
         _ -> going = false
     waited += clock.now() - since
     waitingSince = None
@@ -1703,7 +1766,7 @@ class Engine(
   // as it was planned.
   private renewed() -> bool = inTurn(() -> transport.renew()).flatMap(_ -> sameHost()) match
     Ok(same) -> same
-    Err(e) if mayReconnect(e) -> reconnect().isOk
+    Err(e) if mayReconnect(e) -> reconnect(Some(e)).isOk
     Err(e) ->
       sever(e.message)
       false
@@ -2668,16 +2731,28 @@ class Engine(
     var found: Option[Delta] = None
     var starting = true
     var told = began
+    var refused: Option[TransportError] = None
+    val say = () ->
+      told = clock.now()
+      onAway(last, limit - (told - began))
     while starting
       val spent = clock.now() - began
       if spent >= limit then break
-      clock.pause(if limit - spent < delayOf(node) then limit - spent else delayOf(node))
+      // A login refused is tried again as in any other wait for a host (decision 488).
+      if refused.isDefined
+        rest(
+          pauseRefused(thisHost, limit - spent).max(delayOf(node)).min(limit - spent),
+          () -> told,
+          say,
+        )
+      else clock.pause(delayOf(node).min(limit - spent))
       val tried = withTimeout(
         longestTry(limit - (clock.now() - began)).millis,
         _ -> answer(provider, node, found.isEmpty),
       )
       tried match
         Some(Ok(d)) ->
+          refused = None
           if sameBoot(d.current.value("boot"), before)
             last = "it answers, and has not restarted"
           else
@@ -2696,24 +2771,28 @@ class Engine(
         Some(Err(e)) if lockGone -> return Err(Failure(e.message, "", "", [], false, true))
         // A host may restart once more, as one that labels its files does, so it is connected to again.
         Some(Err(e)) ->
-          last = e.message
+          noteRefusal(thisHost, e)
+          refused = Some(e).filter(x -> x.failure == LoginRefused)
+          last = missingWhy(e)
           found = None
         None ->
+          refused = None
           last = "it took the connection and gave no answer"
           found = None
-      val at = clock.now()
-      if starting and at - told >= awayEvery and at - began < limit
-        told = at
-        onAway(last, limit - (at - began))
+      if starting and clock.now() - told >= awayEvery and clock.now() - began < limit then say()
     others.foreach(o -> o.turns.setLost(thisHost, found.isEmpty))
     val after = found match
       Some(d) -> d
       None -> return Err(Failure(
-        s"${plan.host} did not come back from its reboot within ${durationText(limit)}: $last",
-        "",
-        "",
-        [],
-        true,
+          refused match
+            Some(e) ->
+              s"${plan.host} was told to restart, and after ${durationText(limit)} ${missedWhy(e)}"
+            None ->
+              s"${plan.host} did not come back from its reboot within ${durationText(limit)}: $last",
+          "",
+          "",
+          [],
+          true,
       ))
     away = false
     moves += (before, after.current.value("boot"))

@@ -187,6 +187,30 @@ val reconnectWait: long = defaultResourceTimeout
 connectPause(tries: int) -> long =
   if tries < 2 then long(1000 * (tries + 1)) else if tries == 2 then 4000 else 5000
 
+// How many logins a host may refuse in `refusalWindow` milliseconds before fettle leaves it alone: one
+// fewer than fail2ban bans an address for as it comes (`maxretry` 5 in a `findtime` of 10 minutes).
+private val refusalsMost: int = 4
+private val refusalWindow: long = 600000
+
+// The pause before the next try to log in to a host that refused logins at the times `refused`, the last
+// of them just now or before `now`, and is waited for `left` milliseconds more. A host that starts
+// refuses every login but root's until systemd removes `/run/nologin`: within seconds as a rule, so
+// the first pause is 20 seconds; later where a service it waits for hangs, which systemd gives up after
+// 90, so the next are 100. One of the logins `refusalsMost` allows is kept for the end of the wait. sshd's
+// own `PerSourcePenalties` never add up at this rate: 5 seconds for each refusal, and nothing is done
+// below 15.
+refusedPause(refused: Vector[long], now: long, left: long) -> long
+  val end = now + left
+  val last = refused.lastOption.getOrElse(now)
+  val lately = refused.filter(t -> t > last - refusalWindow).length
+  var at = last + (if lately <= 1 then long(20000) else long(100000))
+  if refused.length >= refusalsMost
+    at = at.max(refused(refused.length - refusalsMost) + refusalWindow)
+  val atEnd = refused.filter(t -> t > end - refusalWindow).length
+    + (if at > end - refusalWindow then 1 else 0)
+  if atEnd >= refusalsMost then at = end
+  at.min(end).max(now) - now
+
 // How often the person is told that a host is still waited for, in milliseconds.
 val awayEvery: long = 60000
 
