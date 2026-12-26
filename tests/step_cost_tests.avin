@@ -11,7 +11,8 @@ import dev.avinlang.fettle.engine.{
 // one more fails these tests, and is worth it or not. They are counted and not timed, as a count is the same
 // on a busy machine.
 
-// The programs a step may start, by a stand-in for each that notes its name. Nothing else is found.
+// The programs a step may start, by a stand-in for each that notes its name. Nothing else is found. What a
+// stand-in runs has the machine's own `PATH` again, as it may be a wrapper that looks for the real program.
 private val counted: string =
   "awk basename cat chgrp chmod chown cksum cp cut date dd dirname expr find flock fsync grep head id kill ln lockf ls mkdir mktemp mv perl ps readlink rm rmdir sed setsid sh sleep sort stat sync sysctl tail tee test timeout touch tr true uname wc xargs"
 
@@ -22,7 +23,7 @@ programsOf(dir: string, steps: Vector[string], input: string = ":") -> string
   val out = StringWriter()
   out.write(s"mkdir -p $d/bin; cd $d || exit 1\nprintf 'me\\n1\\n' >lock\n")
   out.write(s"for c in $counted; do\n  p=$$(command -v \"$$c\")\n")
-  out.write("  case $p in /*) printf '#!/bin/sh\\necho %s >>%s/ran\\nexec %s \"$@\"\\n' \"$c\" \"$PWD\" \"$p\" >\"bin/$c\"; chmod +x \"bin/$c\" ;; esac\ndone\n")
+  out.write("  case $p in /*) printf '#!/bin/sh\\necho %s >>%s/ran\\nPATH=\"%s\" exec %s \"$@\"\\n' \"$c\" \"$PWD\" \"$PATH\" \"$p\" >\"bin/$c\"; chmod +x \"bin/$c\" ;; esac\ndone\n")
   out.write(s"( exec 9>>lock\n$lockFunctions\nfettle_try 9 && : >held\n")
   out.write("i=0; until [ -e free ] || [ $i -gt 3000 ]; do sleep 0.1; i=$((i + 1)); done ) </dev/null >/dev/null 2>&1 &\n")
   out.write("i=0; until [ -e held ] || [ $i -gt 600 ]; do sleep 0.1; i=$((i + 1)); done\n")

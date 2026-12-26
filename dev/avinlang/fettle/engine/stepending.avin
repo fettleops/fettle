@@ -127,7 +127,8 @@ private val endingFunctions: string = raw"""
 // as either of the two has it. Elsewhere a shell does not know its own number, so `fettle_main` writes
 // it down, and the process waits for the gate and goes on only where the file names both (`fettle_mine`):
 // `fettle_main` may have been killed, and whoever takes the lock then removes the file, behind
-// the gate too. Nor does a step begin that was given up at its timeout meanwhile (`endStepScript`). Where the
+// the gate too. Where there is no gate to wait for, or the number could not be added to the file, it waits
+// for `fettle_main` a few seconds at most. Nor does a step begin that was given up at its timeout meanwhile (`endStepScript`). Where the
 // file cannot be written, on a full disk say, the gate stays shut until the step has ended
 // (`$fettle_held`), so whoever takes the lock waits there. The shells around `fettle_main` never have the gate,
 // which would be shut for as long as they run.
@@ -229,13 +230,15 @@ private val stepFunctions: string = raw"""
   }
   fettle_mine() {
     if [ -n "$$fettle_lock" ]; then fettle_shut "$$fettle_lock.gate" || return 1; fi
-    fettle_named || return 1
-    # Without a gate the number may not be there yet.
-    if [ -z "$$fettle_lock" ] || [ "$$fettle_locks" != 0 ]; then return 0; fi
-    while IFS= read -r fettle_x; do
-      case $$fettle_x in child:*) return 0 ;; esac
-    done <"$$fettle_step"
-    return 1
+    fettle_n=0
+    while [ "$$fettle_n" -lt 25 ]; do
+      fettle_named || return 1
+      while IFS= read -r fettle_x; do
+        case $$fettle_x in child:*) return 0 ;; esac
+      done <"$$fettle_step"
+      fettle_same "$(fettle_since "$$fettle_m")" "$$fettle_b" || return 1
+      fettle_nap; fettle_n=$((fettle_n + 1))
+    done
   }
   fettle_own() {
     if [ -n "$$fettle_held" ]; then $letGateGo; return; fi
@@ -293,7 +296,7 @@ private val stepFunctions: string = raw"""
     if [ -n "$$fettle_lock" ] && fettle_running "$$fettle_step"; then fettle_none $lostStatus; fi
     fettle_self
     fettle_clear
-    fettle_g=; if [ -n "$$fettle_p" ]; then fettle_g=$(fettle_group "$$fettle_m"); fi
+    fettle_g=; if [ -r /proc/self/cgroup ]; then fettle_g=$(fettle_group "$$fettle_m"); fi
     fettle_held=
     fettle_record "$$fettle_m" "$$fettle_b" "$$fettle_g" || { fettle_held=1; rm -f "$$fettle_step" "$$fettle_step.new" 2>/dev/null; }
     if [ -z "$$fettle_b" ]; then fettle_held=1; fi
