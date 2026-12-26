@@ -18,7 +18,7 @@ import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 
 import dev.avinlang.fettle.engine.{
   Blocker, Engine, Running, SilentApply, applyLock, builtinProvider, fenceOpens, lockLost, locked,
-  pendingRecord, stepScript, takeLock
+  pendingRecord, stepFileBeside, stepScript, takeLock
 }
 
 import dev.avinlang.fettle.facts.{Facts, gather}
@@ -1582,22 +1582,46 @@ bsdHostKilled()
   assertEq(h.sh(s"cat ${h.base}/count; ls ${h.base}"), "run\ncount\ncut\nslow\nthen\n")
   h.clean()
 
-@test(
-    "ssh target: freebsd: the step of a killed fettle is waited for in another time zone too",
-    timeout: 3600,
-)
-bsdHostKilledZone()
+// The step of a killed fettle is waited for, and not begun again, where `changes` ran on the host
+// meanwhile.
+private waitedForAfter(changes: string)
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
   dieInStep(h, 25)
-  _ = h.sh("ln -sf /usr/share/zoneinfo/Asia/Tokyo /etc/localtime")
+  assertEq(h.sh(s"$changes && test ! -e ${h.base}/slow && echo at work"), "at work\n")
   h.body(slowBody(h.base, 25))
   val (applied, text) = h.apply()
   assertEq(applied, 0, text)
-  assertEq(h.sh(s"cat ${h.base}/count"), "run\n")
+  assert(text.contains("waiting for"), text)
+  assertEq(h.sh(s"cat ${h.base}/count; ls ${h.base}"), "run\ncount\ncut\nslow\nthen\n")
   h.clean()
+
+@test(
+    "ssh target: freebsd: the step of a killed fettle is waited for in another time zone too",
+    timeout: 3600,
+)
+bsdHostKilledZone() = waitedForAfter("ln -sf /usr/share/zoneinfo/Asia/Tokyo /etc/localtime")
+
+@test(
+    "ssh target: freebsd: the step of a killed fettle is waited for once the clock was set on",
+    timeout: 3600,
+)
+bsdHostKilledClockOn() = waitedForAfter(clockSet(3600))
+
+@test(
+    "ssh target: freebsd: the step of a killed fettle is waited for once the clock was set back",
+    timeout: 3600,
+)
+bsdHostKilledClockBack() = waitedForAfter(clockSet(-3600))
+
+@test(
+    "ssh target: freebsd: the step of a killed fettle is waited for without its first process",
+    timeout: 3600,
+)
+bsdHostKilledFirst() =
+  waitedForAfter(s"read -r p x <${stepFileBeside(pendingRecord(true))} && kill -9 $$p")
 
 @test(
     "ssh target: freebsd: a restart in a command is said, and the next apply runs it",
@@ -1651,13 +1675,18 @@ bsdHostTimeout()
 // What tells one boot from another (decision 469).
 private val bootOf: string = "stat -f %Fc /dev"
 
+// Sets the clock `by` seconds on, the time daemon stopped, and notes it for the script that puts the
+// host back.
+private clockSet(by: int) -> string =
+  "n=; if service ntpd onestatus >/dev/null 2>&1; then service ntpd onestop >/dev/null 2>&1; n=ntpd; fi; "
+    + s"echo \"$by $$n\" >/var/db/fettletest.clock; date -f %s $$(($$(date +%s) + $by)) >/dev/null"
+
 @test("ssh target: freebsd: a clock that is set is not taken for a restart", timeout: 3600)
 bsdHostClock()
   val h = freebsdHost() match
     Some(x) -> x
     None -> return
   defer h.close()
-  val moved = (by: int) -> h.sh(s"date -f %s $$(($$(date +%s) + $by)) >/dev/null")
   val booted = () -> h.sh("sysctl -n kern.boottime | sed 's/^{ sec = //; s/,.*//'").trim
   val boot = h.sh(bootOf)
   assert(boot.contains("."), boot)
@@ -1671,15 +1700,13 @@ bsdHostClock()
   ].toVector
   h.converges(body("one"))
   val before = booted()
-  val timed = h.sh("service ntpd onestatus >/dev/null 2>&1 && service ntpd onestop >/dev/null && echo stopped")
-  _ = moved(3600)
+  _ = h.sh(clockSet(3600))
   val after = booted()
   val same = h.sh(bootOf)
   h.body(body("two"))
   val (applied, text) = h.apply()
   val (planned, planText) = h.plan()
-  _ = moved(-3600)
-  if timed == "stopped\n" then _ = h.sh("service ntpd onestart")
+  _ = h.sh(hostReset())
   assertEq((applied, planned), (0, 0), text + planText)
   assert(not text.contains("the connection was lost"), text)
   assert(before != after, s"kern.boottime did not move: $before")

@@ -69,6 +69,13 @@ if kldstat -qm zfs; then
   done
 fi
 
+# The clock, by what a test moved it, and the time daemon.
+if [ -e /var/db/fettletest.clock ]; then
+  read -r by daemon </var/db/fettletest.clock
+  date -f %s "$(($(date +%s) - by))" >/dev/null
+  if [ "$daemon" = ntpd ]; then service ntpd onestart </dev/null >/dev/null 2>&1; fi
+fi
+
 # The services of the tests' own, stopped by their scripts while those are there.
 for s in fettleup fettledies fettlebare; do
   if [ -e "/usr/local/etc/rc.d/$s" ]; then service "$s" onestop </dev/null >/dev/null 2>&1; fi
