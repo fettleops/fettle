@@ -1,0 +1,75 @@
+module tests
+
+// A container that is restarted in the middle of a step, as by a power cut or whoever runs it, and not by
+// fettle (decisions 440 and 441): over SSH, by `fettle apply` itself.
+import avin.fs
+import avin.process
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+import dev.avinlang.fettle.engine.{bootQuestion, readProbed}
+
+// `docker` for the targets' virtual machine, as `targets.zsh` runs it.
+private val dockerHere: string =
+  s"docker --context ${process.env("FETTLE_DOCKER_CONTEXT").getOrElse("colima-fettle")}"
+
+@test(
+    "ssh target: host restart: a host restarted in mid-step is planned again, and what it owed is done",
+    timeout: 900,
+)
+restartedInMidStep()
+  for image in ["debian12", "alpine3"]
+    val (dir, kh) = scratchKnownHosts()
+    val (target, name) = restartableOf(image, kh, "midstep") match
+      Some(x) -> x
+      None -> return
+    val b = Box(target, name)
+    defer b.done()
+    _ = b.out("mkdir -p /opt/hr")
+    val before = readProbed(b.out(bootQuestion())).value("boot")
+    _ = fs.writeText(s"$dir/main.fettle", [
+        "role r()",
+        "  val conf = file \"/opt/hr/conf\"",
+        "    content = \"v2\\n\"",
+        // The first time it is at work for a minute, in which the container is restarted.
+        "  command \"work\"",
+        "    run = sh\"echo work >>/opt/hr/log; [ -e /opt/hr/at-work ] || { touch /opt/hr/at-work; sleep 60; }; touch /opt/hr/worked\"",
+        "    creates = \"/opt/hr/worked\"",
+        "  command \"reload\"",
+        "    run = sh\"echo reload >>/opt/hr/log\"",
+        "    on conf -> run",
+        "",
+        "group web",
+        s"  host web1 at \"${target.host}\"",
+        s"    port = ${target.port.get}",
+        "    user = \"fettle\"",
+        s"    key = \"${target.keys(0)}\"",
+        "    become = Sudo",
+        "",
+        "apply web -> r()",
+        "",
+      ].mkString("\n"))
+    val words = [
+      "web1", "--dir", dir, "--ssh-config", "/dev/null", "--known-hosts", kh, "--accept-new"
+    ].toVector
+    val box = s"fettle-target-$name"
+    val atWork = s"$dockerHere exec $box test -e /opt/hr/at-work"
+    _ = shOut(s"( i=0; until $atWork || [ $$i -gt 600 ]; do i=$$((i + 1)); sleep 0.2; done; $dockerHere restart -t 1 $box ) >/dev/null 2>&1 &")
+    val (code, text) = printedBy(dir, () -> applyCommand(words ++ ["--yes"]))
+    println(text)
+    assertEq(code, 0, text)
+    assert(
+      text.contains("web1  restart the host restarted while fettle was at work on command work; planning it again (1 of at most 3)"),
+      text,
+    )
+    assert(text.contains("web1  [3/3]  changed 3, reconnected 1, planned again 1"), text)
+    val after = connectAgain(b)
+    assertEq(after.out("cat /opt/hr/log").lines.mkString(" "), "work work reload")
+    // The kernel is the same one, and process 1 is not.
+    val now = readProbed(after.out(bootQuestion())).value("boot")
+    assert(before.nonEmpty and now.nonEmpty and before != now, s"$before, $now")
+    assertEq(now.split('/')(0), before.split('/')(0))
+    val (again, clean) = printedBy(dir, () -> planCommand(words))
+    assertEq(again, 0, clean)
+
+// `b` over a new connection, the restart having ended the old one.
+private connectAgain(b: Box) -> Box = Box(b.target, b.container)
