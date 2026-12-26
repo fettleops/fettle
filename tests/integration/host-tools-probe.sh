@@ -9,6 +9,7 @@
 #   sh host-tools-probe.sh --forms    only the commands of fettle's own scripts, word for word and with
 #                                     nothing cut, on packages held, a reboot asked for, units in each
 #                                     state and sudo's refusals: for a throwaway container only
+#   sh host-tools-probe.sh --units    only the units in each state, which --forms records too
 #
 # Any POSIX sh, as root. Everything goes to standard output:  … --change >host-outputs/debian12.txt
 # Host names, addresses, MACs and UUIDs are replaced by neutral ones. It works under /var/tmp and
@@ -17,7 +18,7 @@
 LC_ALL=C; export LC_ALL
 PATH=$PATH:/usr/sbin:/sbin:/usr/local/sbin; export PATH
 change=; forms=; MAX=40; CUT=400
-case ${1-} in --change) change=1 ;; --forms) change=1; forms=1; MAX=100000; CUT=100000 ;; esac
+case ${1-} in --change) change=1 ;; --forms) change=1; forms=1; MAX=100000; CUT=100000 ;; --units) change=1; forms=units ;; esac
 W=$(mktemp -d /var/tmp/fettle-probe.XXXXXX) || exit 1
 chmod 755 "$W"
 N=$$
@@ -362,7 +363,7 @@ fi
 }
 
 unit() { # <label> <unit>
-  printf '%s load=%s enabled=%s active=%s reload=%s id=%s\n' "$1" "$(systemctl show -p LoadState --value "$2" 2>/dev/null)" "$(systemctl is-enabled "$2" 2>/dev/null)" "$(systemctl is-active "$2" 2>/dev/null)" "$(systemctl show -p NeedDaemonReload --value "$2" 2>/dev/null)" "$(systemctl show -p Id --value "$2" 2>/dev/null)"
+  printf '%s load=%s enabled=%s active=%s sub=%s reload=%s id=%s\n' "$1" "$(systemctl show -p LoadState --value "$2" 2>/dev/null)" "$(systemctl is-enabled "$2" 2>/dev/null)" "$(systemctl is-active "$2" 2>/dev/null)" "$(systemctl show -p SubState --value "$2" 2>/dev/null)" "$(systemctl show -p NeedDaemonReload --value "$2" 2>/dev/null)" "$(systemctl show -p Id --value "$2" 2>/dev/null)"
 }
 units() {
   # Where packages put their units, as one in /etc cannot be masked.
@@ -378,12 +379,24 @@ units() {
   systemctl mask --runtime $U 2>/dev/null; unit masked-runtime $U; systemctl unmask --runtime $U 2>/dev/null
   systemctl mask $U 2>/dev/null; unit masked $U
   systemctl unmask $U.service 2>/dev/null; rm -f "$f"; systemctl daemon-reload; unit gone $U
+  # A slow start, a service that waits for its next try, and one systemd gave up on.
+  printf '[Service]\nExecStartPre=/bin/sleep 5\nExecStart=/bin/sleep 4110\n' >"$f"
+  systemctl daemon-reload; systemctl start --no-block $U; sleep 1; unit starting $U; systemctl stop $U
+  printf '[Service]\nExecStart=/bin/false\nRestart=on-failure\nRestartSec=60\n' >"$f"
+  systemctl daemon-reload; systemctl start $U; sleep 1; unit looping $U; systemctl stop $U
+  printf '[Service]\nExecStart=/bin/false\nRestart=on-failure\n' >"$f"
+  systemctl daemon-reload; systemctl start $U; sleep 4; unit given-up $U
+  rm -f "$f"; systemctl daemon-reload; systemctl reset-failed $U 2>/dev/null
+}
+
+forms_units() {
+if have systemctl; then printf '\n### systemctl.units\n$ unit <state> <unit>\n'; units >"$W/.o"; block stdout "$W/.o"; fi
 }
 
 forms_system() {
 section 'services, accounts and files, as fettle asks'
 LIM='timeout -k 2 20'
-if have systemctl; then printf '\n### systemctl.units\n$ unit <state> <unit>\n'; units >"$W/.o"; block stdout "$W/.o"; fi
+forms_units
 if have rc-service; then
   for s in crond sshd local nosuchunit; do
     rec openrc.exists.$s - "rc-service --exists $s"
@@ -688,6 +701,7 @@ hn=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || uname 
 (
   if [ -r /etc/os-release ]; then n=$(. /etc/os-release; echo "$PRETTY_NAME"); else n=$(uname -sr); fi
   echo "# $n, $(uname -m), kernel $(uname -r), uid $uid${change:+, changing forms too}"
+  if [ "$forms" = units ]; then forms_units; exit; fi
   if [ -n "$forms" ]; then forms_packages; forms_system; exit; fi
   general
   if [ "$uid" = 0 ]; then hard 2>/dev/null; else say skip hard-jobs 'not root'; fi

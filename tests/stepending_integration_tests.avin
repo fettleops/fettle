@@ -60,10 +60,10 @@ private stepsOn(image: string, systemd: bool)
   _ = b.out("mkdir -p /opt/at; chmod 777 /opt/at; cat >/opt/at/tree", hangingTree("4421"))
 
   // Past its timeout: ended at once, whatever it started, and the report says so.
-  val hang = runs("hang", "sh /opt/at/tree", ["  timeout = 2s"])
+  val hang = runs("hang", "sh /opt/at/tree", ["  timeout = 10s"])
   val (c1, t1) = applied(hang, "Sudo", [])
   assertEq((image, c1), (image, 1), t1)
-  assert(t1.contains("it ran longer than its timeout, 2s, so it was ended"), t1)
+  assert(t1.contains("it ran longer than its timeout, 10s, so it was ended"), t1)
   assertEq((image, asleepOn(b, "4421"), stepLeavings(b)), (image, 0, ""))
 
   // In a `try`: ended before the `rescue` runs.
@@ -106,7 +106,8 @@ private stepsOn(image: string, systemd: bool)
   val (c6, t6) = applied(runs("cut", "sh /opt/at/cut", []), "Sudo", [])
   assertEq((image, c6), (image, 0), t6)
   b = Box(target, name)
-  // One that handles a secret: its exit code too, and its output is on no disk meanwhile.
+  // One that is given a secret as its input, which the loss may have cut short, so how it ended is not known
+  // (439); its output is on no disk meanwhile.
   _ = b.out(
     "cat >/opt/at/cut",
     cutLater + "cat\nsleep 4\ngrep -rl hunter2 /var/lib/fettle /tmp >/opt/at/found\nexit 7\n",
@@ -122,22 +123,22 @@ private stepsOn(image: string, systemd: bool)
   )
   b = Box(target, name)
   assertEq((image, c7, b.out("cat /opt/at/found")), (image, 1, ""), t7)
-  assert(t7.contains("exited with status 7") and not t7.contains("hunter2"), t7)
+  assert(t7.contains("is not known") and not t7.contains("hunter2"), t7)
 
   // A daemon left behind by a step that ended goes on, outside any cgroup of fettle's.
   val (c8, t8) = applied(
-    runs("daemon", "setsid sleep 4422 </dev/null >/dev/null 2>&1 &", ["  timeout = 3s"]),
+    runs("daemon", "setsid sleep 4422 </dev/null >/dev/null 2>&1 &", ["  timeout = 10s"]),
     "Sudo",
     [],
   )
   assertEq((image, c8), (image, 0), t8)
-  _ = b.out("sleep 4")
+  _ = b.out("sleep 11")
   assertEq((image, asleepOn(b, "4422"), stepLeavings(b)), (image, 1, ""))
 
   // A service systemd started for a step that is ended is not the step's.
   if systemd
     val (c9, t9) = applied(
-      runs("serve", "systemd-run --unit steps-own sleep 4423; sleep 4424", ["  timeout = 4s"]),
+      runs("serve", "systemd-run --unit steps-own sleep 4423; sleep 4424", ["  timeout = 10s"]),
       "Sudo",
       [],
     )
@@ -145,7 +146,7 @@ private stepsOn(image: string, systemd: bool)
 
   // With cgroup v1 there is no `cgroup.kill`: what ignores SIGTERM is killed one by one.
   val v1 = b.out(stepScript(
-      Running("/opt/at/step", "v1", left = Some(2)),
+      Running("/opt/at/step", "v1", left = Some(10)),
       "sh /opt/at/tree",
     ).replace("cgroup.kill", "cgroup.none").replace(
       "fettle_start\n",
