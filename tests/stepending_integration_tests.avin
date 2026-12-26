@@ -59,6 +59,18 @@ private stepsOn(image: string, systemd: bool)
     ++ more
   _ = b.out("mkdir -p /opt/at; chmod 777 /opt/at; cat >/opt/at/tree", hangingTree("4421"))
 
+  // The programs a step starts beside its own, its cgroup's among them (decision 489).
+  assertEq(
+    (
+      image,
+      b.out(programsOf(
+        "/opt/at/cost",
+        ["a", "b"].map(id -> costedStep("/opt/at/cost", id, ":")),
+      )).trim,
+    ),
+    (image, "flock flock mkdir mv mv mv rm rmdir sleep tee tee"),
+  )
+
   // Past its timeout: ended at once, whatever it started, and the report says so.
   val hang = runs("hang", "sh /opt/at/tree", ["  timeout = 10s"])
   val (c1, t1) = applied(hang, "Sudo", [])

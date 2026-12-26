@@ -20,6 +20,10 @@ import dev.avinlang.fettle.transport.{ExitCode, Ran}
 // five seconds later where they have not. It fails where one is still there twenty seconds after that.
 // `fettle_left` sets `r` to those there are now, never to 0, which `kill` takes for its own group; an ended process nobody has waited for is not one.
 //
+// `fettle_clock` sets `fettle_t` to the time in seconds and `fettle_u` to the clock it is by, as a step's end
+// is written in the step file: `up` for the one Linux counts from the boot, which a shell can read, and
+// nothing for the date. `fettle_due <end>` succeeds once that time has come.
+//
 // `fettle_ungroup <group>` moves what is left in the cgroup to the one above it, where it would be had there
 // been no cgroup, and removes the cgroup.
 private val endingFunctions: string = raw"""
@@ -55,6 +59,20 @@ private val endingFunctions: string = raw"""
   EOF
     done
   }
+  fettle_clock() {
+    fettle_t=; fettle_u=up
+    { IFS='. ' read -r fettle_t fettle_x </proc/uptime; } 2>/dev/null
+    case $$fettle_t in ''|*[!0-9]*) fettle_u=; fettle_t=$(date +%s) ;; esac
+  }
+  fettle_due() {
+    [ -n "$$1" ] || return 1
+    fettle_clock
+    case $$1 in
+      up*) [ -n "$$fettle_u" ] || return 1 ;;
+      *) if [ -n "$$fettle_u" ]; then fettle_t=$(date +%s); fi ;;
+    esac
+    [ "$$fettle_t" -ge "$${1#up}" ]
+  }
   fettle_nap() { sleep 0.2 2>/dev/null || sleep 1; }
   fettle_end() (
     g=$$1; k=$$3; w=" $$2 "; all=' '; more=1
@@ -87,7 +105,9 @@ private val endingFunctions: string = raw"""
   ) 2>/dev/null
   """
 
-// The shell functions that run a step, whose script is the function `fettle_body`.
+// The shell functions that run a step, whose script is the function `fettle_body`. Every apply runs them for
+// each of its steps, so they start a program only for what a shell cannot do itself (decision 489): the
+// tests count them.
 //
 // `fettle_start` runs it and exits as it did. Its output goes to the connection and, for a step that handles
 // no secret, to `<step>.out` and `<step>.err` (`fettle_copy`), which go on taking it where the connection is
@@ -97,23 +117,29 @@ private val endingFunctions: string = raw"""
 // v2, or in systemd's own hierarchy of v1, which any release may still boot with. Which it is, the host
 // says: v2 where /sys/fs/cgroup is one tree, else the line named `name=systemd`, whose number differs. It prints nothing where none can be made or entered.
 //
-// `fettle_record` writes the step file, whole or not at all. No process of the step is unknown at any moment
-// (decision 470). Under a fence (`fenceOpens`) `fettle_start` writes the file first, naming its own shell, and
-// only then lets the gate go: whoever takes the lock from then on finds a step there. `fettle_main` shuts the
-// gate again and names itself in its place, and `fettle_own`, in the step's own first process, does so once
-// more before the first line of the step runs. Each goes on only while the file still names the one before it
-// (`fettle_mine`): that one may have been killed, and whoever takes the lock then removes the file, behind
+// `fettle_record` writes the step's name to `<step>.id` and then the step file, each whole or not at all.
+// `fettle_read` gives the number and the start of the process a line of Linux's `stat` is of, as `$fettle_n`
+// and `$fettle_s`, the start as `fettle_since` tells it. No process of the step is unknown at any moment
+// (decision 470). Under a fence (`fenceOpens`) `fettle_main` shuts the gate, begins nothing where the lock is
+// lost, and writes the file, naming itself, before it starts the step's own first process: whoever takes the
+// lock from then on finds a step there. That process is in the file too before the gate is let go and the
+// first line of the step runs (`fettle_own`). On Linux it puts itself there, the gate being shut for as long
+// as either of the two has it. Elsewhere a shell does not know its own number, so `fettle_main` writes
+// it down, and the process waits for the gate and goes on only where the file names both (`fettle_mine`):
+// `fettle_main` may have been killed, and whoever takes the lock then removes the file, behind
 // the gate too. Nor does a step begin that was given up at its timeout meanwhile (`endStepScript`). Where the
 // file cannot be written, on a full disk say, the gate stays shut until the step has ended
-// (`$fettle_held`), so whoever takes the lock waits there.
+// (`$fettle_held`), so whoever takes the lock waits there. The shells around `fettle_main` never have the gate,
+// which would be shut for as long as they run.
 //
-// Under a fence `fettle_start` begins nothing beside a step that is at work, nor a step fettle was told had not
-// begun (`fettle_void`): its script may be late, and another is sent in its place.
+// Under a fence `fettle_main` begins nothing beside a step that is at work, nor a step fettle was told had not
+// begun (`fettle_void`): its script may be late, and another is sent in its place. Such a step changes no file,
+// which may be another's: `fettle_copy` waits for a first line, which says whether it is to keep the output.
 //
 // A step does nothing on the host before it has all of its input (decision 485). While it is taken,
 // `<step>.taking` is there and names the file it goes to (`fettle_taking`); `fettle_took` renames that to
 // `<step>.took`, and whoever ends the step for want of input renames it to `<step>.cut`. Only one of the
-// two can, so a step is never ended for that once it goes on. `fettle_starve` does so where that file has
+// two can, so a step is never ended for that once it goes on. `fettle_watch` does so where that file has
 // not grown for `$fettle_takes` seconds: whoever sent the input is gone, and the host need not have heard. Such
 // a step, or one whose input ended early, has `cut` for its exit code, and the scratch files it noted are
 // removed (`fettle_scraps`).
@@ -129,21 +155,51 @@ private val stepFunctions: string = raw"""
         *:name=systemd:/*) p=/sys/fs/cgroup/systemd$${l#*:name=systemd:} ;;
         *) continue ;;
       esac
-      p=$${p%/}/fettle-$$1
+      p=$${p%/}
+      [ -w "$$p" ] || exit 0
+      p=$$p/fettle-$$1
       mkdir "$$p" || exit 0
-      if ( echo 0 >"$$p/cgroup.procs" ); then printf %s "$$p"; else rmdir "$$p"; fi
+      if echo 0 >"$$p/cgroup.procs"; then printf %s "$$p"; else rmdir "$$p"; fi
       exit 0
     done </proc/self/cgroup
   ) 2>/dev/null
   fettle_copy() (
     umask 077; trap '' PIPE HUP
-    if [ -n "$$fettle_secret" ]; then exec tee /dev/null; fi
+    fettle_x=; IFS= read -r fettle_x
+    if [ "$$fettle_x" != keep ]; then exec tee /dev/null; fi
     exec tee "$$fettle_step.$$1"
-  ) 2>/dev/null 5>&- 8>&-
-  fettle_note() { ( umask 077; printf '%s\n' "$$2" >"$$fettle_step.$$1.new" && mv -f "$$fettle_step.$$1.new" "$$fettle_step.$$1" ) 2>/dev/null; }
+  ) 2>/dev/null 5>&-
+  fettle_note() { { printf '%s\n' "$$2" >"$$fettle_step.$$1.new" && mv -f "$$fettle_step.$$1.new" "$$fettle_step.$$1"; } 2>/dev/null; }
   fettle_watch() {
     trap 'kill -9 "$!"; exit' TERM; trap '' HUP
-    fettle_s=$(fettle_since "$$fettle_c")
+    if [ -n "$$fettle_time" ] && [ -z "$$fettle_s" ]; then fettle_s=$(fettle_since "$$fettle_c"); fi
+    fettle_t=0
+    if [ -n "$$fettle_takes" ]; then
+      fettle_n=0; fettle_z=
+      while [ ! -e "$$fettle_step.took" ]; do
+        fettle_i=$starvePause
+        if [ -n "$$fettle_time" ]; then
+          if [ "$$fettle_t" -ge "$$fettle_time" ]; then break; fi
+          if [ "$((fettle_time - fettle_t))" -lt "$$fettle_i" ]; then fettle_i=$((fettle_time - fettle_t)); fi
+        fi
+        sleep "$$fettle_i" &
+        wait "$!"
+        fettle_t=$((fettle_t + fettle_i))
+        if [ -e "$$fettle_step.took" ]; then break; fi
+        fettle_f=; { IFS= read -r fettle_f <"$$fettle_step.taking"; } 2>/dev/null
+        fettle_f=$(ls -ln "$$fettle_f" 2>/dev/null | { read -r a b c d e f; echo "$$e"; })
+        if [ -z "$$fettle_f" ]; then continue; fi
+        if [ "$$fettle_f" = "$$fettle_z" ]; then fettle_n=$((fettle_n + fettle_i)); else fettle_n=0; fi
+        fettle_z=$$fettle_f
+        if [ "$$fettle_n" -ge "$$fettle_takes" ]; then
+          trap '' TERM
+          mv -f "$$fettle_step.taking" "$$fettle_step.cut" && fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"
+          exit 0
+        fi
+      done
+    fi
+    if [ -z "$$fettle_time" ]; then exit 0; fi
+    fettle_time=$((fettle_time - fettle_t))
     sleep "$$fettle_time" &
     wait "$!"
     trap '' TERM
@@ -154,100 +210,127 @@ private val stepFunctions: string = raw"""
   }
   fettle_taking() { ( umask 077; printf '%s\n' "$$1" >"$$fettle_step.taking" ) 2>/dev/null || :; }
   fettle_took() { mv -f "$$fettle_step.taking" "$$fettle_step.took" 2>/dev/null || [ ! -e "$$fettle_step.cut" ]; }
-  fettle_starve() {
-    trap 'kill -9 "$!"; exit' TERM; trap '' HUP
-    fettle_n=0; fettle_z=
-    while [ "$$fettle_n" -lt "$$fettle_takes" ]; do
-      sleep $starvePause &
-      wait "$!"
-      if [ -e "$$fettle_step.took" ]; then exit 0; fi
-      fettle_f=; { IFS= read -r fettle_f <"$$fettle_step.taking"; } 2>/dev/null
-      fettle_f=$(ls -ln "$$fettle_f" 2>/dev/null | { read -r a b c d e f; echo "$$e"; })
-      if [ -z "$$fettle_f" ]; then continue; fi
-      if [ "$$fettle_f" = "$$fettle_z" ]; then fettle_n=$((fettle_n + $starvePause)); else fettle_n=0; fi
-      fettle_z=$$fettle_f
-    done
-    trap '' TERM
-    mv -f "$$fettle_step.taking" "$$fettle_step.cut" || exit 0
-    fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"
-  }
   fettle_scraps() {
     while IFS= read -r fettle_f; do
       case $${fettle_f##*/} in $scrapNames) rm -rf "$$fettle_f" ;; esac
     done <"$$fettle_step"
   } 2>/dev/null
-  fettle_record() { ( umask 077; { echo "$$1 $$2$${fettle_time:+ $(($(date +%s) + fettle_time))}" &&
+  fettle_record() { ( umask 077
+      { printf '%s\n' "$$fettle_id$$fettle_v" >"$$fettle_step.new" && mv -f "$$fettle_step.new" "$$fettle_step.id"; } || rm -f "$$fettle_step.id"
+      if [ -n "$$fettle_time" ]; then fettle_clock; fi
+      { echo "$$1 $$2$${fettle_time:+ $$fettle_u$((fettle_t + fettle_time))}" &&
       { [ -z "$$fettle_by" ] || printf 'by:%s\n' "$$fettle_by"; } &&
       { [ -z "$$3" ] || echo "group:$$3"; } &&
       { [ -z "$$fettle_keep" ] || echo keep; }; } >"$$fettle_step.new" && mv -f "$$fettle_step.new" "$$fettle_step" ) 2>/dev/null; }
+  fettle_named() {
+    fettle_x=
+    { IFS= read -r fettle_x <"$$fettle_step"; } 2>/dev/null
+    case "$$fettle_x " in "$$fettle_m $$fettle_b "*) ;; *) return 1 ;; esac
+  }
   fettle_mine() {
     if [ -n "$$fettle_lock" ]; then fettle_shut "$$fettle_lock.gate" || return 1; fi
-    fettle_x=; fettle_y=
-    { IFS=' ' read -r fettle_x fettle_y fettle_z <"$$fettle_step"; } 2>/dev/null
-    [ "$$fettle_x $$fettle_y" = "$$1" ]
+    fettle_named || return 1
+    # Without a gate the number may not be there yet.
+    if [ -z "$$fettle_lock" ] || [ "$$fettle_locks" != 0 ]; then return 0; fi
+    while IFS= read -r fettle_x; do
+      case $$fettle_x in child:*) return 0 ;; esac
+    done <"$$fettle_step"
+    return 1
   }
   fettle_own() {
-    if [ -z "$$fettle_held" ]; then
-      fettle_mine "$$fettle_m $$fettle_b" || exit $lostStatus
-      [ ! -e "$$fettle_step.over" ] || exit 124
+    if [ -n "$$fettle_held" ]; then $letGateGo; return; fi
+    if [ -n "$$fettle_p" ]; then
+      fettle_named || exit $lostStatus
+      { IFS= read -r fettle_x </proc/self/stat && fettle_read "$$fettle_x" && echo "child:$$fettle_n $$fettle_s" >>"$$fettle_step"; } 2>/dev/null
+    else
       $letGateGo
+      fettle_mine || exit $lostStatus
     fi
+    [ ! -e "$$fettle_step.over" ] || exit 124
+    $letGateGo
+  }
+  fettle_self() {
+    fettle_p=; fettle_x=; fettle_b=
+    { IFS= read -r fettle_x </proc/self/stat; } 2>/dev/null
+    if [ -n "$$fettle_x" ]; then fettle_p=1; fettle_read "$$fettle_x"; fettle_m=$$fettle_n; fettle_b=$$fettle_s
+    else
+      fettle_m=$(exec sh -c 'echo "$$PPID"' 2>/dev/null)
+      if [ -d /System/Library ]; then fettle_os=Darwin; else fettle_os=$(uname -s); fi
+      if [ -n "$$fettle_m" ]; then fettle_b=$(fettle_since "$$fettle_m"); fi
+    fi
+    fettle_k=; if [ -n "$$fettle_m" ]; then fettle_k=$$fettle_m-$$fettle_b; fi
+  }
+  fettle_read() { fettle_n=$${1%% *}; set -- $${1##*) }; shift 19; fettle_s=$$1; }
+  fettle_voided() {
+    fettle_v=; fettle_n=1
+    { while IFS= read -r fettle_x; do
+      case $$fettle_x in
+        "void $$fettle_id") fettle_n=0 ;;
+        'void '*) fettle_v="$$fettle_v
+  $$fettle_x" ;;
+      esac
+    done <"$$fettle_step.id"; } 2>/dev/null
+    return "$$fettle_n"
+  }
+  fettle_none() {
+    echo; echo >&2
+    fettle_closed "$$1"
+    echo "$$1" >&5
+    exit
+  }
+  fettle_clear() {
+    for fettle_x in code out err over taking cut took in; do
+      if [ -e "$$fettle_step.$$fettle_x" ]; then
+        rm -f "$$fettle_step.code" "$$fettle_step.out" "$$fettle_step.err" "$$fettle_step.over" "$$fettle_step.taking" "$$fettle_step.cut" "$$fettle_step.took" "$$fettle_step.in" 2>/dev/null
+        return
+      fi
+    done
   }
   fettle_main() {
     fettle_h=; trap 'fettle_h=1' HUP
-    fettle_m=
-    { read -r fettle_m fettle_h </proc/self/stat; } 2>/dev/null || fettle_m=$(exec sh -c 'echo "$$PPID"' 2>/dev/null)
-    fettle_g=; fettle_b=; fettle_k=
-    if [ -z "$$fettle_held" ] && ! fettle_mine "$$fettle_a"; then
-      echo '$lostMark' >&2
-      echo $lostStatus >&5
-      exit
-    fi
-    if [ -n "$$fettle_m" ]; then
-      fettle_b=$(fettle_since "$$fettle_m"); fettle_k=$$fettle_m-$$fettle_b
-      fettle_g=$(fettle_group "$$fettle_m")
-    fi
-    fettle_record "$$fettle_m" "$$fettle_b" "$$fettle_g" && [ -n "$$fettle_b" ] || fettle_held=1
-    ( fettle_own; fettle_body ) <&3 3<&- 5>&- 6>&- 7>&- 8>&- &
+    if [ -n "$$fettle_lock" ]; then fettle_opens || fettle_none "$?"; fi
+    if fettle_voided && [ -n "$$fettle_lock" ]; then fettle_none $lostStatus; fi
+    if [ -n "$$fettle_lock" ] && fettle_running "$$fettle_step"; then fettle_none $lostStatus; fi
+    fettle_self
+    fettle_clear
+    fettle_g=; if [ -n "$$fettle_p" ]; then fettle_g=$(fettle_group "$$fettle_m"); fi
+    fettle_held=
+    fettle_record "$$fettle_m" "$$fettle_b" "$$fettle_g" || { fettle_held=1; rm -f "$$fettle_step" "$$fettle_step.new" 2>/dev/null; }
+    if [ -z "$$fettle_b" ]; then fettle_held=1; fi
+    fettle_x=keep; if [ -n "$$fettle_secret" ]; then fettle_x=; fi
+    echo "$$fettle_x"; echo "$$fettle_x" >&2
+    ( fettle_own; fettle_body ) <&3 3<&- 5>&- 6>&- 7>&- &
     fettle_c=$!
-    { echo "child:$$fettle_c $(fettle_since "$$fettle_c")" >>"$$fettle_step"; } 2>/dev/null
+    umask 077
+    fettle_s=
+    if [ -z "$$fettle_p" ] || [ -n "$$fettle_held" ]; then
+      fettle_s=$(fettle_since "$$fettle_c")
+      { echo "child:$$fettle_c $$fettle_s" >>"$$fettle_step"; } 2>/dev/null
+    fi
     if [ -z "$$fettle_held" ]; then $letGateGo; fi
+    if [ -n "$$fettle_keep" ]; then fettle_time=; fi
     fettle_w=
-    if [ -n "$$fettle_time" ] && [ -z "$$fettle_keep" ]; then
+    if [ -n "$$fettle_time$$fettle_takes" ]; then
       ( fettle_watch ) </dev/null >/dev/null 2>&1 3<&- 5>&- 6>&- 7>&- 8>&- &
       fettle_w=$!
     fi
-    fettle_q=
-    if [ -n "$$fettle_takes" ]; then
-      ( fettle_starve ) </dev/null >/dev/null 2>&1 3<&- 5>&- 6>&- 7>&- 8>&- &
-      fettle_q=$!
-    fi
     while :; do fettle_h=; wait "$$fettle_c"; fettle_r=$?; [ -n "$$fettle_h" ] || break; done
-    for fettle_w in $$fettle_w $$fettle_q; do { kill "$$fettle_w"; wait "$$fettle_w"; } 2>/dev/null; done
+    if [ -n "$$fettle_w" ]; then { kill "$$fettle_w"; wait "$$fettle_w"; } 2>/dev/null; fi
     if [ -e "$$fettle_step.over" ]; then fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=over
     elif [ -e "$$fettle_step.cut" ]; then
       fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=cut; echo '$inputCutShort' >&2
     elif [ -e "$$fettle_step.taking" ]; then fettle_r=cut; fi
     if [ "$$fettle_r" = cut ]; then fettle_scraps; fi
-    rm -f "$$fettle_step.taking" "$$fettle_step.cut" "$$fettle_step.took" "$$fettle_step.in" 2>/dev/null
-    if [ -n "$$fettle_g" ]; then fettle_ungroup "$$fettle_g"; fi
+    if [ -e "$$fettle_step.taking" ] || [ -e "$$fettle_step.cut" ] || [ -e "$$fettle_step.in" ]; then
+      rm -f "$$fettle_step.taking" "$$fettle_step.cut" "$$fettle_step.in" 2>/dev/null
+    fi
+    if [ -n "$$fettle_g" ]; then rmdir "$$fettle_g" 2>/dev/null || fettle_ungroup "$$fettle_g"; fi
     fettle_note code "$$fettle_r $$fettle_id
   $$fettle_what"
     if [ "$$fettle_r" = cut ]; then fettle_r=$lostStatus; fi
     echo "$$fettle_r" >&5
   }
   fettle_start() {
-    if [ -n "$$fettle_lock" ] && { grep -qxF "void $$fettle_id" "$$fettle_step.id" 2>/dev/null || fettle_running "$$fettle_step"; }; then
-      echo '$lostMark' >&2; exit $lostStatus
-    fi
-    rm -f "$$fettle_step.code" "$$fettle_step.out" "$$fettle_step.err" "$$fettle_step.over" 2>/dev/null
-    rm -f "$$fettle_step.taking" "$$fettle_step.cut" "$$fettle_step.took" "$$fettle_step.in" 2>/dev/null
-    fettle_v=$(grep '^void ' "$$fettle_step.id" 2>/dev/null)
-    ( umask 077; { echo "$$fettle_id" && { [ -z "$$fettle_v" ] || printf '%s\n' "$$fettle_v"; }; } >"$$fettle_step.new" &&
-      mv -f "$$fettle_step.new" "$$fettle_step.id" ) 2>/dev/null || rm -f "$$fettle_step.id" 2>/dev/null
-    fettle_held=; fettle_b=$(fettle_since "$$$$"); fettle_a="$$$$ $$fettle_b"
-    if [ -n "$$fettle_b" ] && fettle_record "$$$$" "$$fettle_b" ''; then $letGateGo
-    else rm -f "$$fettle_step" "$$fettle_step.new" 2>/dev/null; fettle_held=1; fi
     exec 3<&0 6>&1 7>&2
     fettle_r=$({ { ( fettle_main ) 2>&1 >&4 4>&- | fettle_copy err >&7; } 4>&1 | fettle_copy out >&6; } 5>&1)
     case $$fettle_r in ''|*[!0-9]*) fettle_r=124 ;; esac
@@ -260,7 +343,7 @@ private val stepFunctions: string = raw"""
 // how many seconds it has before fettle gives it up; whether the scratch files it makes with `mktemp` are
 // noted, to be removed where it is cut off; whether it is left to go on past its time, as a package manager
 // is; whether it handles a secret, so that its output is written to no file; the step as a report
-// shows it, for a later run (`earlierScript`); the lines that let it begin only under the apply lock
+// shows it, for a later run (`earlierScript`); the functions that let it begin only under the apply lock
 // (`fenceOpens`) with the name its run has there, or both empty; and how long it waits for more input.
 data Running(
     file: string,
@@ -354,7 +437,6 @@ private val leftStepFunctions: string = raw"""
     fettle_names
     fettle_ended
   }
-  fettle_due() { [ -n "$$u" ] && [ "$(date +%s)" -ge "$$u" ]; }
   fettle_door() { fettle_shut "$${s%/*}/lock.gate" || :; }
   fettle_void() (
     i=; read -r i <"$$s.id"

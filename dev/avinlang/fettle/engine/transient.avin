@@ -208,7 +208,8 @@ stepFileBeside(beside: string) -> string = beside.slice(0, beside.lastIndexOf('/
 // the zone's time and the locale's words, so it is asked in one zone and one locale, and one process has
 // one answer whoever asks (decision 453). FreeBSD's kernel keeps a start as the time since the boot and
 // adds the boot's own time when asked, which setting the clock moves; so the boot's is taken off again, and
-// the answer is `up:` and the seconds from the boot to the start (decision 471).
+// the answer is `up:` and the seconds from the boot to the start (decision 471). `$fettle_os` is the
+// system's name where that is known already.
 //
 // `fettle_same` tells whether two of those answers are one process's. Both of FreeBSD's times are cut to
 // whole seconds, so what is left may differ by one. Where the boot's time was had for one alone, nobody
@@ -222,19 +223,24 @@ private val sinceFunction: string = [
   "    set -- - - ${l##*) }",
   "    [ \"$3\" = Z ] || { shift 21; printf %s \"$1\"; }",
   "  else",
-  "    case $(ps -o stat= -p \"$1\") in ''|Z*) exit 0 ;; esac",
   "    TZ=UTC0 LC_ALL=C; export TZ LC_ALL",
-  "    if [ \"$(uname -s)\" = FreeBSD ]; then",
+  "    b=",
+  "    if [ \"${fettle_os:-$(uname -s)}\" = FreeBSD ]; then",
   "      for i in 1 2 3 4 5; do",
   // The clock may be set between the two questions.
-  "        b=$(sysctl -n kern.boottime); l=$(ps -o lstart= -p \"$1\")",
+  "        b=$(sysctl -n kern.boottime); l=$(ps -o stat= -o lstart= -p \"$1\")",
   "        if [ \"$b\" = \"$(sysctl -n kern.boottime)\" ]; then break; fi",
   "      done",
   "      b=${b#*sec = }; b=${b%%,*}",
-  "      e=$(date -j -f '%a %b %e %T %Y' \"$l\" +%s)",
+  "    else l=$(ps -o stat= -o lstart= -p \"$1\"); fi",
+  "    set -- $l",
+  "    case ${1-} in ''|Z*) exit 0 ;; esac",
+  "    shift",
+  "    if [ -n \"$b\" ]; then",
+  "      e=$(date -j -f '%a %b %e %T %Y' \"$*\" +%s)",
   "      case $b/$e in /*|*/|*[!0-9/]*) ;; *) printf %s \"up:$((e - b))\"; exit 0 ;; esac",
   "    fi",
-  "    printf %s \"$(ps -o lstart= -p \"$1\" | tr -s ' ' _)\"",
+  "    IFS=_; printf %s \"$*\"",
   "  fi",
   ") 2>/dev/null",
   "fettle_same() {",
@@ -251,21 +257,21 @@ private val sinceFunction: string = [
 // apply lock must: `fettle_running <file>` succeeds while the step that `file` (`stepFileBeside`) names
 // runs. It fails once that step has ended, daemons it left behind or not, and where there is no such
 // file. The file's first line is the number of the process that waits for the step, when that process
-// started, and when the step's time is up; a line `child:` names the step's own first process in the same
+// started, and when the step's time is up (`fettle_clock`); a line `child:` names the step's own first process in the same
 // way, which may outlive the one that waits, where that is killed. `<file>.code` is there from the moment
 // the step ended. It writes nothing, and costs a few reads and one process.
 val runningFunction: string = sinceFunction
   + "\n"
   + [
-    "fettle_running() (",
-    "  [ -s \"$1\" ] && [ ! -e \"$1.code\" ] || exit 1",
-    "  { IFS=' ' read -r p b u || :",
-    "    if [ -n \"$b\" ] && fettle_same \"$(fettle_since \"$p\")\" \"$b\"; then exit 0; fi",
-    "    while IFS=' ' read -r p b; do",
-    "      case $p in child:*) fettle_same \"$(fettle_since \"${p#child:}\")\" \"$b\"; exit ;; esac",
-    "    done; } <\"$1\"",
-    "  exit 1",
-    ") 2>/dev/null",
+    "fettle_running() {",
+    "  if [ ! -s \"$1\" ] || [ -e \"$1.code\" ]; then return 1; fi",
+    "  ( { IFS=' ' read -r p b u || :",
+    "      if [ -n \"$b\" ] && fettle_same \"$(fettle_since \"$p\")\" \"$b\"; then exit 0; fi",
+    "      while IFS=' ' read -r p b; do",
+    "        case $p in child:*) fettle_same \"$(fettle_since \"${p#child:}\")\" \"$b\"; exit ;; esac",
+    "      done; } <\"$1\"",
+    "    exit 1 ) 2>/dev/null",
+    "}",
   ].mkString("\n")
 
 // The shell function that removes the lock file it is given where no process has it open, as a program
@@ -306,7 +312,7 @@ leftoverLines(file: string, gate: string, busy: string, held: string) -> string 
     "  if ! fettle_running \"$s\"; then break; fi",
     s"  $letGateGo",
     "  fettle_names",
-    "  if fettle_due && { [ -z \"$keep\" ] || [ \"$n\" -le 0 ]; }; then",
+    "  if fettle_due \"$u\" && { [ -z \"$keep\" ] || [ \"$n\" -le 0 ]; }; then",
     "    fettle_stop",
     s"    if fettle_running \"$$s\"; then $held; fi",
     "    continue",

@@ -192,15 +192,16 @@ val lockFunctions: string = [
 // The shell functions `fettle_shut <gate>`, which shuts the gate (`fenceOpens`) until `letGateGo`, waiting
 // for whoever has it shut, and fails with 1 where the file cannot be opened and with 2 where it cannot be
 // locked; and those it needs. On this machine neither `flock` nor `lockf` need be there: the gate then stands
-// open, and the lock's name alone counts.
+// open, and the lock's name alone counts. `$fettle_locks` is 0 where the gate is shut indeed.
 val gateFunctions: string = lockFunctions
   + "\n"
   + [
     "fettle_shut() {",
-    "  ( : >>\"$1\" ) 2>/dev/null || return 1",
+    "  { true >>\"$1\"; } 2>/dev/null || return 1",
     "  exec 8>>\"$1\"",
     "  fettle_gate 8",
-    "  case $? in 0|64|127) ;; *) exec 8>&-; return 2 ;; esac",
+    "  fettle_locks=$?",
+    "  case $fettle_locks in 0|64|127) ;; *) exec 8>&-; return 2 ;; esac",
     "}",
   ].mkString("\n")
 
@@ -224,36 +225,49 @@ shutLines(gate: string, busy: string, held: string) -> string =
     "done",
   ].mkString("\n")
 
-// The lines put before a step (`stepScript`), which let it begin only while the run
-// `holder` names holds the lock on `file`: the file names it, and some process has it locked. Else they
-// print `lostMark` and end with `lostStatus`, nothing done. They hold the file's gate, which a taker needs
-// to write its name, until `letGateGo`; so a taker either comes after the step is in the file `step`,
-// and waits for it, or before, and the step does not begin. A step that cannot be put in the file keeps the
-// gate instead. The lines leave `$fettle_lock`, the lock's file, and `gateFunctions`.
+// The shell functions by which a step (`stepScript`), or a script `behindGate`, begins only while the run
+// `holder` names holds the lock on `file`: the file names it, and some process has it locked.
+// `fettle_opens` succeeds then and holds the file's gate, which a taker needs to write its name, until
+// `letGateGo`; so a taker either comes after the step is in the file `step`, and waits for it, or before,
+// and the step does not begin. A step that cannot be put in the file keeps the gate instead. Else it fails
+// with the status the script is to end with, nothing done, which `fettle_closed` puts in words:
+// `lostStatus` and `lostMark` for a lock that is another's or nobody's. The functions come with
+// `$fettle_lock`, the lock's file, and `gateFunctions`.
 fenceOpens(file: string, holder: string) -> Result[string, string]
   val f = hostPath(file)?
   val h = quote(holder)?
   Ok([
     s"fettle_lock=$f",
     gateFunctions,
-    "fettle_shut \"$fettle_lock.gate\"",
-    "case $? in",
-    "  0) ;;",
-    "  1) echo \"fettle: $fettle_lock.gate cannot be written\" >&2; exit 1 ;;",
-    s"  *) echo '$lostMark' >&2; exit $lostStatus ;;",
-    "esac",
-    s"if [ \"$$(head -n 1 \"$$fettle_lock\")\" != $h ] || ! ( exec 9>>\"$$fettle_lock\"; fettle_taken 9 ); then",
-    s"  echo '$lostMark' >&2; exit $lostStatus",
-    "fi",
+    "fettle_opens() {",
+    "  fettle_shut \"$fettle_lock.gate\"",
+    s"  case $$? in 0) ;; 1) return 1 ;; *) return $lostStatus ;; esac",
+    "  fettle_x=; { IFS= read -r fettle_x <\"$fettle_lock\"; } 2>/dev/null",
+    s"  if [ \"$$fettle_x\" = $h ] && { fettle_taken 9; } 2>/dev/null 9>>\"$$fettle_lock\"; then return 0; fi",
+    s"  return $lostStatus",
+    "}",
+    "fettle_closed() {",
+    s"  case $$1 in 1) echo \"fettle: $$fettle_lock.gate cannot be written\" ;; *) echo '$lostMark' ;; esac >&2",
+    "}",
     "",
   ].mkString("\n"))
 
-// The line that lets go the gate `fenceOpens` holds.
+// The line that lets go the gate `fettle_opens` and `fettle_shut` hold.
 val letGateGo: string = "exec 8>&-"
 
-// `script`, which is no step and which nobody waits for, begun only as `fence` (`fenceOpens`) lets it.
+// `script`, which is no step, begun only as `fence` (`fenceOpens`, or empty) lets it, and run to its end
+// with the gate shut.
+behindGate(fence: string, script: string) -> string =
+  if fence.isEmpty then script
+  else
+    fence
+      + "fettle_opens || { fettle_r=$?; fettle_closed \"$fettle_r\"; exit \"$fettle_r\"; }\n"
+      + script
+
+// `script`, which is no step and which nobody waits for, begun as `behindGate` has it and not held to
+// its end.
 underGate(fence: string, script: string) -> string =
-  if fence.isEmpty then script else s"$fence$letGateGo\n$script"
+  if fence.isEmpty then script else behindGate(fence, s"$letGateGo\n$script")
 
 val lostMark: string = "fettle-lock: lost"
 val lostStatus: int = 75
@@ -619,7 +633,7 @@ class LockedTransport(
   // Whether another run has held the lock since this one took it first.
   lapsed -> bool = barred.isDefined
 
-  // The lines that let a step begin only under the lock (`fenceOpens`), and whose step it is; both empty
+  // The functions that let a step begin only under the lock (`fenceOpens`), and whose step it is; both empty
   // where the lock has no file. A lock of this process's own needs them too: fettle may be killed between
   // the step's shell being started and the step being written down.
   gate -> Result[(string, string), string]

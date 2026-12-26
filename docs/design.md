@@ -6690,7 +6690,7 @@ stays out too, its `rescue` having run.
     neither, the record is written as before. The removal of an empty record is not written out: one that
     comes back has its actions run once more, which is harmless. The cost is two small writes to the disk for each
     change that calls for an action, and for each action that has run: 4 to 8 ms in the test containers. macOS has
-    no `fsync` and its `sync` takes no file, so there it was 0.2 seconds, on a busy machine.
+    no `fsync` and its `sync` takes no file; its perl writes out the one file there (489e).
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
@@ -6946,11 +6946,11 @@ stays out too, its `rescue` having run.
     (2026-12-25; completes 352, 428 and 430). Review with the user. What may not happen is a step run a
     second time while the first is at work. So whatever is killed on the way, whoever takes the lock
     finds the step, or the step does not begin. (a) **The file `step` changes by a rename only**, and names
-    in turn the step's shell, the shell that waits for the step, and with that one the step's own first
-    process. (b) **Each of the three goes on only while the file names the one before it**, which it
-    looks at behind the lock's gate. Whoever takes the lock asks whether a step is at work, and removes
-    what one left, behind the same gate. A step whose shell was killed before the next had its name down
-    therefore either has it down in time or begins nothing. (c) **Where what waits for a step is killed and
+    the shell that waits for the step, and with that one the step's own first process, before the first
+    line of the step runs. (b) **The gate stays shut from the look at the lock until both are named** (489b).
+    Whoever takes the lock asks whether a step is at work, and removes
+    what one left, behind the same gate. A step whose shells were killed on the way therefore either is in
+    the file or begins nothing. (c) **Where what waits for a step is killed and
     the step is not, the step is still at work**: it is waited for, as any other, and ended at its time. It
     used to be ended at once, and on a host without `/proc` it was not found at all. How it ended is
     then not known (428c). (d) **On a full disk** the file cannot be written. The step runs all the same,
@@ -7124,3 +7124,29 @@ stays out too, its `rescue` having run.
     lists or attributes. (f) **Known limits**: root in a jail may not see the attributes of `system`, which
     are then lost without a word; and a mode that changes alone, the content staying, is the host's own
     `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
+
+489. **A step starts a program on its host only for what a shell cannot do itself** (2026-12-26; keeps what
+    426 to 441, 470 and 485 promise). Review with the user. Those decisions had put 21 programs and 44
+    processes around every step on Linux, and more than 40 programs on macOS, where a busy machine takes
+    longer to start them than the step takes to run. It is 11 and 21 on Linux now, and 14 programs on macOS. (a)
+    **What is left, and why**: two looks at locks, the gate and the apply lock (430); one removal of what
+    the last step left; three renames, for the step's name, the step and its end (428, 470); two `tee`, by
+    which its output goes on without the connection (428); one `sleep` for its time (426); and as root the
+    making and removing of its cgroup (427). A step with an input adds one rename, which decides whether it
+    began (485), beside the `cat` and `wc` that take it. (b) **The gate is shut once and not three times.** The
+    shell that waits for the step shuts it, looks at the lock, writes the step down, and starts the step's first
+    process with the gate still in hand; that process adds itself to the file, and the gate opens when both
+    have let it go. Before, the step's outer shell wrote itself down first, and each looked again behind a
+    gate shut anew. A script that is late and has nothing written down yet is dealt with as 470e has it: the
+    run asks for it by name, and it then never begins. Where there is no `/proc`, a shell does not know its own
+    number, so the step's first process still waits for the gate and goes on only once it is named. It did not
+    look for its own name before: with the waiting shell killed in just that moment it ran unknown to anyone.
+    (c) **One shell watches the time and the input**, and not two. While the input comes it counts in steps of
+    five seconds, so a step still being sent its input is ended a little after its time, by some
+    thousandths of a second for each step. (d) **When a step's time is up is written in seconds
+    since the boot on Linux** (`up…`), which a shell reads in `/proc/uptime`, and which setting the clock
+    does not move. Elsewhere it is the date. (e) **On macOS the record is written out by perl**: the file, the
+    rename, and the directory, with `F_FULLFSYNC`, which asks the drive too, as neither `sync` nor `fsync` does
+    there. Two `sync` wrote out everything any program had waiting, and took ten times as long. Without perl,
+    or where it fails, they do it still. (f) **It is counted, not timed**: `tests/step_cost_tests.avin` and
+    the container tests name every program a step starts, so one more fails them.

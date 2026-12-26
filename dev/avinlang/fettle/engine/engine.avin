@@ -568,15 +568,26 @@ private hostPath(file: string) -> Result[string, string] =
 // the script ends, as a power cut would else lose or empty it and with it the actions owed (decision
 // 441): the new file's bytes before it takes the old one's place, and then the directory. FreeBSD and
 // BusyBox have `fsync`, coreutils a `sync` that takes files; a `sync` that takes none writes all there is.
+//
+// macOS has only that last one, which takes as long as whatever every program there has written takes. Its
+// perl writes out the one file and the directory, and with `F_FULLFSYNC` (51) has the drive do so too, which
+// neither `sync` nor fsync(2) asks of it there. Where perl does not do it, `sync` does.
 recordScript(f: string) -> string =
   s"set -e\numask 077\nf=$f\n" + raw"""
+    d=$${f%/*}
+    t=$$f.new
+    [ -d "$$d" ] || mkdir -p "$$d"
+    """ + takeInput("t") + raw"""
     onDisk() { fsync "$$1" 2>/dev/null || sync "$$1" 2>/dev/null || sync 2>/dev/null || :; }
-    d=$(dirname "$$f")
-    mkdir -p "$$d"
-    cat >"$$f.new"
-    onDisk "$$f.new"
-    mv -f "$$f.new" "$$f"
-    onDisk "$$d"
+    if [ -d /System/Library ] && ! command -v fsync >/dev/null 2>&1 && perl -e '
+      ($$t, $$f, $$d) = @ARGV;
+      open($$h, "+<", $$t) && fcntl($$h, 51, 0) && rename($$t, $$f) or exit 1;
+      open($$e, "<", $$d) && fcntl($$e, 51, 0) or exit 1;
+    ' "$$t" "$$f" "$$d" 2>/dev/null; then :
+    else
+      if [ -e "$$t" ]; then onDisk "$$t"; mv -f "$$t" "$$f"; fi
+      onDisk "$$d"
+    fi
     """
 
 // The engine for one host, reached through `transport`. `ctx` reads local files and secrets,
@@ -829,7 +840,7 @@ class Engine(
     commands += Shell(s"f=$f\nif [ -f \"$$f\" ]; then cat \"$$f\"; fi")
     // Under the lock, what an apply that was cut off left at work has ended by now.
     val earlierAt = if onEarlier.isEmpty then None else stepWord.toOption.map(w ->
-      commands += Shell(gate.0 + earlierScript(w))
+      commands += Shell(behindGate(gate.0, earlierScript(w)))
       commands.length - 1
     )
     val slots = Buffer[Result[Vector[int], string]]()
@@ -1738,13 +1749,13 @@ class Engine(
     l: LockedTransport -> l.lapsed
     _ -> false
 
-  // The lines that let a step begin only while this run holds the host's lock, and the name it has there,
+  // The functions that let a step begin only while this run holds the host's lock, and the name it has there,
   // where it took one (decision 430); else both empty.
   private gate -> (string, string) = transport match
     l: LockedTransport -> l.gate.getOrElse(("", ""))
     _ -> ("", "")
 
-  // Runs `script`, which begins with the lines of `gate`: once more where it did not begin, the lock having run
+  // Runs `script`, which begins as `gate` lets it: once more where it did not begin, the lock having run
   // out, and could be had again. Where it could not, the host is given up.
   private runFenced(script: string, input: Array[byte]) -> Result[Ran, TransportError]
     var tries = 0
@@ -1966,7 +1977,7 @@ class Engine(
     if not stepped or severed or cutOff then return
     stepped = false
     stepWord.toOption.foreach(f ->
-      _ = transport.run(gate.0 + forgetStepScript(f), Array.empty[byte]()))
+      _ = transport.run(behindGate(gate.0, forgetStepScript(f)), Array.empty[byte]()))
 
   // How many seconds the step at work has left until fettle gives it up, rounded up: at the end of its
   // resource's or action's time, or of the host's (`cutOffAt`) where that is sooner.

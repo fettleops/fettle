@@ -4,8 +4,8 @@ import avin.fs
 import avin.time.{seconds}
 
 import dev.avinlang.fettle.engine.{
-  Running, earlierScript, endStepScript, fenceOpens, forgetStepScript, leftoverLines, locked,
-  lockFunctions, lockLost, resultScript, runningFunction, stepScript
+  Running, behindGate, earlierScript, endStepScript, fenceOpens, forgetStepScript, leftoverLines,
+  locked, lockFunctions, lockLost, resultScript, runningFunction, stepScript
 }
 
 import dev.avinlang.fettle.transport.{LocalTransport}
@@ -42,12 +42,12 @@ private stepIn(dir: string, id: string, body: string) -> string =
     body,
   )
 
-// `script` held up at the start of its shell function `name`, which makes the file `at` and goes on once
-// the file `go` is there.
+// `script` held up at the start of its shell function `name`, which writes the script's process to the file
+// `at` and goes on once the file `go` is there.
 private heldUpIn(dir: string, script: string, name: string) -> string
   val begins = s"$name() {\n"
   assertEq(script.split(begins).length, 2)
-  script.replace(begins, s"$begins: >${sq(dir)}/at\n${untilThere(sq(s"$dir/go"))}\n")
+  script.replace(begins, s"${begins}echo $$$$ >${sq(dir)}/at\n${untilThere(sq(s"$dir/go"))}\n")
 
 private inBackground(script: string) -> string =
   s"( exec sh -c ${sq(script)} ) </dev/null >/dev/null 2>&1 &"
@@ -61,32 +61,30 @@ private takes(dir: string, wait: int) -> string = shOut(s"n=$wait\nmine=1\n"
 private val killNamed: string = "read -r p x <step && kill -9 $p"
 
 @test(
-    "a step whose shell is killed before what waits for it is written down does not begin once the lock was taken",
+    "a step whose shell is killed before it is written down does not begin once the lock is another's, nor once it was asked for",
     timeout: 240,
 )
-killedBetweenRecords()
-  val dir = lockedDir("record-shell")
-  val d = sq(dir)
-  soon(
-    s"[ -e $d/at ]",
-    inBackground(heldUpIn(dir, stepIn(dir, "a", s"echo ran >>$d/log"), "fettle_main")),
-  )
-  _ = shOut(s"cd $d && $killNamed")
-  assertEq(takes(dir, 60).endsWith("on\n"), true)
-  _ = shOut(s": >$d/go\nsleep 2")
-  assertEq((textAt(s"$dir/log"), fs.exists(s"$dir/step")), ("(missing)", false))
-  // Nobody took the lock: the step goes on, and is written down.
-  val dir2 = lockedDir("record-shell-on")
-  val d2 = sq(dir2)
-  soon(
-    s"[ -e $d2/at ]",
-    inBackground(heldUpIn(dir2, stepIn(dir2, "a", s"echo ran >>$d2/log"), "fettle_main")),
-  )
-  _ = shOut(s"cd $d2 && $killNamed")
-  soon(s"[ -e $d2/step.code ]", s": >$d2/go")
-  assertEq(textAt(s"$dir2/log"), "ran\n")
-  letLockGo(dir)
-  letLockGo(dir2)
+killedBeforeRecord()
+  for (k, meanwhile) in [(1, "echo other >lock"), (2, "echo z >step.id"), (3, "")]
+    val dir = lockedDir("record-shell")
+    val d = sq(dir)
+    soon(
+      s"[ -s $d/at ]",
+      inBackground(heldUpIn(dir, stepIn(dir, "a", s"echo ran >>$d/log"), "fettle_main")),
+    )
+    // Nothing of it is on the host yet.
+    assertEq((k, fs.exists(s"$dir/step"), fs.exists(s"$dir/step.id")), (k, false, false))
+    _ = shOut(s"cd $d && kill -9 $$(cat at)\n$meanwhile")
+    assertEq((k, takes(dir, 60).endsWith("on\n")), (k, true))
+    if k == 2 then assertEq(shOut(resultScript(sq(s"$dir/step"), "a")), "not begun\n")
+    if k == 3
+      // Nobody else took the lock or asked: the step goes on, and is written down.
+      soon(s"[ -e $d/step.code ]", s": >$d/go")
+      assertEq(textAt(s"$dir/log"), "ran\n")
+    else
+      _ = shOut(s": >$d/go\nsleep 2")
+      assertEq((k, textAt(s"$dir/log"), fs.exists(s"$dir/step")), (k, "(missing)", false))
+    letLockGo(dir)
 
 @test(
     "a step goes on being at work, and is waited for, where what waits for it is killed",
@@ -132,17 +130,15 @@ heldBeforeBody()
 notWrittenDown()
   val dir = lockedDir("record-full")
   val d = sq(dir)
-  // What a full disk does to the step file, at first and once the step's shell is written down.
-  for (k, fails) in [(1, "return 1;"), (2, s"if [ -e $d/one ]; then return 1; fi; : >$d/one;")]
-    _ = shOut(s"rm -f $d/log $d/at $d/go $d/step")
-    val script = stepIn(dir, s"a$k", s": >$d/at\n${untilThere(s"$d/go")}\necho ran >>$d/log")
-      .replace("fettle_record() {", s"fettle_record() { $fails")
-    soon(s"[ -e $d/at ]", inBackground(script))
-    assertEq((k, takes(dir, 0)), (k, "busy\nheld\n"))
-    assertEq((k, textAt(s"$dir/log")), (k, "(missing)"))
-    _ = shOut(s": >$d/go")
-    assertEq((k, takes(dir, 60).endsWith("on\n")), (k, true))
-    assertEq((k, textAt(s"$dir/log")), (k, "ran\n"))
+  // What a full disk does to the step file.
+  val script = stepIn(dir, "a", s": >$d/at\n${untilThere(s"$d/go")}\necho ran >>$d/log")
+    .replace("fettle_record() {", "fettle_record() { return 1;")
+  soon(s"[ -e $d/at ]", inBackground(script))
+  assertEq(takes(dir, 0), "busy\nheld\n")
+  assertEq(textAt(s"$dir/log"), "(missing)")
+  _ = shOut(s": >$d/go")
+  assertEq(takes(dir, 60).endsWith("on\n"), true)
+  assertEq(textAt(s"$dir/log"), "ran\n")
   letLockGo(dir)
 
 @test(
@@ -216,14 +212,14 @@ theirsLeftAlone()
   // Nor where the mark that keeps a late step from beginning cannot be written.
   assertEq(shOut(endStepScript(f, "m").replace("fettle_void() (", "fettle_void() ( exit 1")), "")
   assertEq(shOut(resultScript(f, "m")), "not begun\n")
-  assertEq(lockLost(local(mine + forgetStepScript(f))), true)
+  assertEq(lockLost(local(behindGate(mine, forgetStepScript(f)))), true)
   assertEq(shOut(s"$runningFunction\nfettle_running $f && echo yes"), "yes\n")
   assertEq((textAt(s"$dir/step"), fs.exists(s"$dir/step.over")), (named, false))
   soon(s"[ -e $d/step.code ]", s": >$d/go")
   // Ended by now, and still theirs to read.
   val left = entriesOf(dir)
-  assertEq(lockLost(local(mine + forgetStepScript(f))), true)
-  assertEq(shOut(mine + earlierScript(f)), "")
+  assertEq(lockLost(local(behindGate(mine, forgetStepScript(f)))), true)
+  assertEq(shOut(behindGate(mine, earlierScript(f))), "")
   assertEq((entriesOf(dir), textAt(s"$dir/log")), (left, "ran\n"))
   assertEq(shOut(resultScript(f, "t")), "ended 0\n")
   letLockGo(dir)
@@ -252,7 +248,7 @@ givenUpWhileStarting()
   val d = sq(dir)
   soon(
     s"[ -e $d/at ]",
-    inBackground(heldUpIn(dir, stepIn(dir, "a", s"echo ran >>$d/log"), "fettle_main")),
+    inBackground(heldUpIn(dir, stepIn(dir, "a", s"echo ran >>$d/log"), "fettle_body")),
   )
   _ = shOut(endStepScript(sq(s"$dir/step"), "a"))
   soon(s"[ -e $d/step.code ]", s": >$d/go")
@@ -261,6 +257,18 @@ givenUpWhileStarting()
     ("(missing)", true),
   )
   letLockGo(dir)
+  // One given up before it was written down is told by its name.
+  val dir2 = lockedDir("record-given-up-late")
+  val d2 = sq(dir2)
+  _ = local(stepIn(dir2, "z", "exit 0"))
+  soon(
+    s"[ -e $d2/at ]",
+    inBackground(heldUpIn(dir2, stepIn(dir2, "a", s"echo ran >>$d2/log"), "fettle_main")),
+  )
+  assertEq(shOut(endStepScript(sq(s"$dir2/step"), "a")), "")
+  _ = shOut(s": >$d2/go\nsleep 2")
+  assertEq((textAt(s"$dir2/log"), textAt(s"$dir2/step.id")), ("(missing)", "z\nvoid a\n"))
+  letLockGo(dir2)
 
 @test(
     "a step on this machine begins only while fettle holds the lock, so none begins once fettle was killed",
