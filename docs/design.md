@@ -5881,8 +5881,8 @@ stays out too, its `rescue` having run.
     Each try prints `web1  retry   download /opt/app: the server answered 503; again in 2s`, and the
     ending counts them (`changed 3, retried 2`).
 
-351. **A lost connection is made again** (2026-12-22). Review with the user. (a) After 1, 2, 4, 8, 15
-    and 30 seconds; a refused host key or login ends it at once. One that cannot be made again fails
+351. **A lost connection is made again** (2026-12-22). Review with the user. (a) For ten minutes
+    (decision 450 says how often, and why so long); a refused host key or login ends it at once. One that cannot be made again fails
     the resource and skips the rest of the host. The first connection of a run is not tried again:
     a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
     again. A step may have finished, so its resource is probed: as declared, it has changed and fires
@@ -6389,8 +6389,9 @@ stays out too, its `rescue` having run.
     the step also watches its time, the resource's or the host's where that is sooner (415), so it is
     ended where fettle was stopped or the network is gone as well. fettle then connects again and has the
     host say so before the failure is reported: `it ran longer than its timeout, 8s, so it was ended`; or
-    `…, and the host, which could not be reached, ends it by itself`. That is one more connection for
-    each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
+    `…, and the host, which could not be reached, ends it by itself`. Where another run took the lock
+    meanwhile, it says that the host ends the step by itself, and why this run goes no further (430).
+    That is one more connection for each timeout. (b) **All of it, in order**: every process is stopped first (SIGSTOP), so that a shell
     does not go on to its next command when the one it waits for is ended; then all are asked to end
     (SIGTERM), and what is there five seconds later is killed. So a step that ignores SIGTERM may still do
     something in those five seconds, and never after the report. (c) **A package manager is not ended**
@@ -6479,6 +6480,28 @@ stays out too, its `rescue` having run.
     something nearly no file there has. The note comes with each apply that replaces a file; a host with the
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
+
+450. **A host that goes away in an apply is waited for for ten minutes, as one a `reboot` restarts is**
+    (2026-12-24; a VPS that was away for 95 seconds was given up after 60; amends 351a and 255d). Review
+    with the user. (a) **The bound** is the `reboot` kind's own default, by one constant: both wait for the
+    same machine to come up. A server with a slow firmware takes three to eight minutes, and Ansible's
+    `reboot` waits ten too. There is no option of its own: `--host-timeout` ends either wait sooner, and a
+    `reboot`'s `timeout` stays that resource's. (b) **How often**: 1, 3 and 7 seconds after the loss, then
+    every 5 seconds, and once more as the time ends. (c) **What waiting cannot cure** ends it at once: a
+    host key, a login or a lock that is refused. (d) **The wait is not the step's time**: a step whose
+    `timeout` runs out while the host is away has not timed out, but is one that a lost connection cut
+    off; nor does the wait count in a `waitFor`'s time or in that of a lock waited for. Where the host is
+    back before that `timeout`, what is left of the change has the time that is left. (e) **A host is waited
+    for in vain once in a run**: its own part and the `at` blocks for it tell each other, and whoever comes
+    next tries once. A host that was back and goes away again has ten minutes again. (f) **The last try
+    of a `reboot`** has fifteen seconds to connect, log in and ask, so the wait may end that much late;
+    it had one, and gave up a host that was back. One that goes away again while its services start is
+    connected to again.
+
+451. **A wait for a host says that it goes on, why, and for how long still** (2026-12-24). Review with the
+    user. `web1  away    ssh web1: connection refused; waiting up to 9m more for the host to come back`, at
+    the first try that fails and then every minute, for a lost connection, for an `at` block's target, and
+    after the first minute of a `reboot`. `--host-timeout` running out meanwhile names the wait too.
 
 436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
     new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
@@ -6622,12 +6645,8 @@ stays out too, its `rescue` having run.
     428). Review with the user. A lost connection ends a step's input as its last byte does. (a) A kind
     that writes a file counts what came, refuses less than all of it and has changed nothing: it is run
     again by itself, as a built-in kind is (351), where 428 reported `the input was cut short` as its
-    failure. Where the step handles a secret its words are not kept, so any failure of it is taken
-    for this one. (b) **A `command` with `stdin`** cannot be asked what it read, and one that got half its input
-    may exit with 0. So how it ended stays unknown (351): a guard or its `retries` decide, and it is not run again
-    by itself. That is so too where all of the input had arrived before the connection was lost, as
-    fettle cannot tell. Counting the bytes on the host as they pass would tell, at the price of a copying
-    process between sshd and every such command.
+    failure. (b) **A `command` with `stdin`** begins once all of its input is on the host, and is sent again in
+    the same way where it was not (485).
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
@@ -7001,6 +7020,52 @@ stays out too, its `rescue` having run.
     kinds that edit part of a file are one closed type (`PartKind`), matched whole wherever they are
     told apart, so the compiler names each place a new one is missing from. Review with the user.
 
+444. **What fettle makes has the label the policy gives its path; what it replaces keeps its own**
+    (2026-12-24). Review with the user. On a host whose SELinux runs, a new file took the type of its
+    directory, which is wrong where the policy or a `sefcontext` has a rule for the path itself. (a) **A new
+    file** gets its type, by `matchpathcon` and `chcon`, while it is staged, so it is right from the moment
+    it is in its place; a new directory by `mkdir -Z`. Only the type is set, as `restorecon` does. A new link is
+    given it just after. (b) **A file or link that is there** keeps its whole label, also one no rule gives
+    it: fettle declares no labels, so it may be somebody's `chcon`. A label that an earlier fettle left wrong
+    is therefore kept, until `restorecon` is run. (c) **A new file in a tree labelled by `chcon` alone**
+    gets the policy's type and not the tree's: a `sefcontext` is how such a tree is declared. (d) **No
+    SELinux**, SELinux disabled, or no `selinuxenabled`: nothing more is run than that question, and nothing
+    is printed. A file system that keeps no labels fails no step. (e) The plan does not look at labels.
+
+445. **A tree another program writes is labelled as soon as it is written** (2026-12-24). Review with the
+    user. `tar`, `unzip` and `pip` replace files by new ones, which lose their label. (a) An `archive` and
+    a `venv` note the labels in their directory first; afterwards what is new gets the policy's and what
+    was there its own again, also where the step fails. For that moment a file has its directory's type.
+    Staging every file with its own label would take a program run for each. (b) A new `gitCheckout` is
+    labelled by its path before git writes in it, and once more by each rule when it is in its place; what
+    git writes later, and all that npm writes, has its directory's type. (c) Other file systems mounted below
+    the directory are left out.
+
+485. **A step that still waits for its input has done nothing, and may be ended for that** (2026-12-25;
+    completes 352, 428 and 439). Review with the user. Where the network went while a file was sent, the
+    host went on waiting for the rest of it, and the reconnected run waited for its own dead step, up to the
+    ten minutes of the lock. (a) **Nothing before the last byte.** The kinds that write a file took their
+    input first already; what some do before that, making `~/.ssh` say, may be done twice. Any other step
+    with an input, a `command` with `stdin` above all, now begins once all of it is in the file `step.in`
+    beside the pending record, which is readable by the login alone (0600) and removed before the command begins.
+    A program never sees half its input, at the price of its bytes being on the host's disk for that
+    moment, those of a secret too, as a `file`'s are; on a full disk such a command fails before
+    it begins. A step that is sent nothing reads nothing, and waits for no connection to end. (b) **One rename
+    decides.** While the input comes `step.taking` is there. The step renames it once it has
+    everything, and whoever ends the step for want of input renames it too; one of them fails. So no step is
+    ended that has begun, nor goes on once it was given up. Its end is then `cut`, its scratch files are
+    removed, and the run sends it again, three times at most over one connection's loss. (c) **The run that owns the step** ends
+    it as soon as it is back, as it takes its lock again or asks for the step by its name; it has closed
+    the old connection by then. No other run ends it (476). (d) **A run that never comes back**: the host
+    itself ends a step whose input has not grown for three minutes, as long as fettle may take to notice,
+    while it sends, that a host is silent (438). It looks every five seconds, and only at the size,
+    so an upload may take hours as long as something comes. Until then such a step counts as at work and
+    keeps the lock (429), as the run may only have lost the lock's connection. An `sshd` that notices sooner
+    ends the input, which has the same end at once. (e) **A run that slept** longer, or whose `ServerAliveInterval` lets it wait
+    longer, finds the step ended over a connection that still works, and sends it again. (f) **Another run**
+    is told what it waits for: `a step on web1 whose input stopped coming from a fettle apply that no
+    longer answers`, which the host ends 3m after the last of it came.
+
 486. **When a step's time is up is told by how long the host has been up, not by its clock**
     (2026-12-25; amends 426). Review with the user. The step file said it in seconds of `date`. On a
     FreeBSD host whose clock was set an hour on while a killed fettle's step was at work, the next apply
@@ -7010,4 +7075,3 @@ stays out too, its `rescue` having run.
     neither, the clock as before. A restart begins the count again, and leaves no step at work whose
     time could be asked about. What the host itself ends a step by (426a) is a `sleep`, which no clock
     moves.
-

@@ -3,18 +3,20 @@ module tests
 import avin.fs
 
 import dev.avinlang.fettle.engine.{
-  Applied, Engine, Failed, Failure, Passing, automaticPause, builtinProvider, leftoverLines,
-  passingOf, repeatable, runningFunction, Running, stepAskFunctions, stepScript, takeInput
+  Applied, Clock, Engine, Failed, Failure, Passing, SystemClock, automaticPause, builtinProvider,
+  leftoverLines, passingOf, repeatable, runningFunction, Running, stepAskFunctions, stepScript,
+  takeInput
 }
 
 import dev.avinlang.fettle.graph.{
-  BoolV, CommandV, Graph, IntV, Node, PathV, SecretV, StrV, Value
+  BoolV, CommandV, DurationV, Graph, IntV, Node, PathV, SecretV, StrV, Value
 }
 
-import dev.avinlang.fettle.report.{reconnectedLine, retryLine, showApplied}
+import dev.avinlang.fettle.report.{awayLine, reconnectedLine, retryLine, showApplied}
 
 import dev.avinlang.fettle.transport.{
-  Broken, HostKeyRefused, LockRefused, Ran, Transport, TransportError, TransportFailure, Unreachable
+  Broken, HostKeyRefused, LockRefused, LoginRefused, Ran, Transport, TransportError,
+  TransportFailure, Unreachable
 }
 
 // Failures that pass (decisions 350 to 353): the connection lost and made again, tries fettle makes by
@@ -61,7 +63,7 @@ private lossyApply(
     dir: string,
     g: Graph,
     t: Transport,
-    clock: FakeClock,
+    clock: Clock,
     heard: Buffer[string],
 ) -> Applied
   val e = Engine(
@@ -72,6 +74,7 @@ private lossyApply(
     onRetry = r -> heard += retryLine("web1", r).replace(dir, "/T"),
     clock = clock,
     onReconnect = () -> heard += reconnectedLine("web1"),
+    onAway = (why, left) -> heard += awayLine("web1", why, left),
   )
   e.apply(stubPlan(e, g, "debian12"))
 
@@ -130,6 +133,150 @@ lostForGood()
   assertEq(t.renewed, 1)
   _ = fs.removeDirAll(dir)
 
+// --- a host that is away for a while (decisions 450 and 451) ----------------------------------------
+
+// `n` tries that do not reach the host. The tries come 1, 3 and 7 seconds after the loss and then every
+// 5 seconds.
+private unreachedFor(n: int) -> Vector[TransportFailure] = Vector.tabulate(n, _ -> Unreachable)
+
+@test("a host that takes a minute and a half to come back is waited for, and says so every minute")
+awayLong()
+  val dir = pollHost("away-long")
+  val clock = FakeClock()
+  val heard = Buffer[string]()
+  val g = graphOf([confAt(dir), resourceOf("file", s"$dir/b", [("content", StrV("b"))])])
+  val t = Lossy(dir, "mv -f \"$t\"", false, unreachedFor(20))
+  val a = lossyApply(dir, g, t, clock, heard)
+  assertEq(outcomesOf(a), "changed changed")
+  assertEq((a.reconnected, a.severed, clock.at), (1, false, 97000))
+  // A host that is back is noticed within five seconds, however long it was away.
+  assertEq(clock.pauses.max, 5000)
+  assertEq(
+    heard.toVector.take(3).mkString(""),
+    "web1  away    refused; waiting up to 10m more for the host to come back\n"
+      + "web1  away    refused; waiting up to 9m more for the host to come back\n"
+      + "web1  retry   the connection was lost; connected again\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a host that stays away is given up after ten minutes, the last try made as they end")
+awayForGood()
+  val dir = pollHost("away-good")
+  val clock = FakeClock()
+  val heard = Buffer[string]()
+  val g = graphOf([confAt(dir), resourceOf("file", s"$dir/b", [("content", StrV("b"))])])
+  val a = lossyApply(dir, g, Lossy(dir, "mv -f \"$t\"", false, unreachedFor(999)), clock, heard)
+  assertEq((outcomesOf(a), a.severed), ("failed skipped", true))
+  assertEq((clock.at, clock.pauses.length), (600000, 122))
+  assert(
+    failedAs(a, 0).reason.endsWith("could not be made again: refused (tried for 10m)"),
+    failedAs(a, 0).reason,
+  )
+  assertEq(heard.length, 10)
+  _ = fs.removeDirAll(dir)
+  // One that answers that last try is not given up.
+  val back = pollHost("away-last")
+  val late = FakeClock()
+  val b = lossyApply(
+    back,
+    graphOf([confAt(back)]),
+    Lossy(back, "mv -f \"$t\"", false, unreachedFor(121)),
+    late,
+    Buffer[string](),
+  )
+  assertEq((outcomesOf(b), late.at), ("changed", 600000))
+  _ = fs.removeDirAll(back)
+
+@test("a host key, a login or a lock refused by a host that was away ends the wait at once")
+awayThenRefused()
+  for f in [HostKeyRefused, LoginRefused, LockRefused]
+    val dir = pollHost("away-refused")
+    val t = Lossy(dir, "mv -f \"$t\"", false, unreachedFor(20) ++ [f])
+    val clock = FakeClock()
+    val a = lossyApply(dir, graphOf([confAt(dir)]), t, clock, Buffer[string]())
+    assertEq((outcomesOf(a), t.renewed, clock.at), ("failed", 21, 97000))
+    assert(not failedAs(a, 0).reason.contains("tried for"), failedAs(a, 0).reason)
+    _ = fs.removeDirAll(dir)
+
+// A stub host that goes away `times` times, at each script holding `at` once `from` milliseconds have
+// passed, for `away` milliseconds each.
+private class Restless(
+    dir: string,
+    clock: FakeClock,
+    val at: string,
+    val times: int,
+    val away: long,
+    val from: long = 0,
+): Transport
+  private val inner = StubTransport(dir)
+  private var cuts = 0
+  private var back: Option[long] = None
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if back.isDefined then return Err(TransportError("not connected"))
+    if cuts < times and clock.at >= from and script.contains(at)
+      cuts += 1
+      back = Some(clock.at + away)
+      return Err(TransportError("the session broke"))
+    inner.run(script, input)
+
+  override renewable -> bool = true
+
+  override renew() -> Result[unit, TransportError]
+    if back.exists(b -> clock.at < b) then return Err(TransportError("refused", Unreachable))
+    back = None
+    Ok(())
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+@test("a host that goes away again once it was back is waited for from the start again")
+awayTwice()
+  val dir = pollHost("away-twice")
+  val clock = FakeClock()
+  val t = Restless(dir, clock, "mv -f \"$t\"", 2, 400000)
+  val a = lossyApply(dir, graphOf([confAt(dir)]), t, clock, Buffer[string]())
+  assertEq((outcomesOf(a), a.reconnected, a.severed), ("changed", 2, false))
+  assert(clock.at > 800000, clock.at.toString)
+  _ = fs.removeDirAll(dir)
+
+@test("a wait for the host is not the step's own time: one longer than its timeout goes on")
+awayPastTimeout()
+  val dir = pollHost("away-timeout")
+  // Back seventeen seconds later by the machine's own clock, as that ends a step at its timeout.
+  val short =
+    resourceOf(
+      "file",
+      s"$dir/a.conf",
+      [("content", StrV("hello\n")), ("timeout", DurationV(12000))],
+    )
+  val t = Lossy(dir, "mv -f \"$t\"", false, unreachedFor(4))
+  val heard = Buffer[string]()
+  val a = lossyApply(dir, graphOf([short]), t, SystemClock(), heard)
+  assertEq((outcomesOf(a), a.reconnected), ("changed", 1))
+  // It is one wait, which is told of once.
+  assertEq(heard.count(l -> l.startsWith("web1  away")), 1)
+  assertEq(textAt(s"$dir/a.conf"), "hello\n")
+  _ = fs.removeDirAll(dir)
+
+@test("a `waitFor` whose host goes away for longer than its timeout has all of its time left after")
+awayInWaitFor()
+  val dir = pollHost("away-waitfor")
+  // Two pauses, 21 while the host is away for 97 seconds, and the path is there after three more.
+  val clock = FakeClock(n -> onNth(n, 26, s"touch ${sq(dir)}/ready"))
+  val wait = resourceOf("waitFor", s"$dir/ready", [("timeout", DurationV(20000))])
+  val t = Restless(dir, clock, "/ready", 1, 97000, from = 2000)
+  val a = lossyApply(dir, graphOf([wait]), t, clock, Buffer[string]())
+  assertEq((outcomesOf(a), a.reconnected), ("waited", 1))
+  _ = fs.removeDirAll(dir)
+
+@test("the line of a wait gives the time left, rounded up to a minute, or a second in the last")
+awayLines()
+  val end = (left: long) -> awayLine("web1", "gone", left)
+  assertEq(end(599000), "web1  away    gone; waiting up to 10m more for the host to come back\n")
+  assertEq(end(60001), "web1  away    gone; waiting up to 2m more for the host to come back\n")
+  assertEq(end(60000), "web1  away    gone; waiting up to 1m more for the host to come back\n")
+  assertEq(end(2100), "web1  away    gone; waiting up to 3s more for the host to come back\n")
+
 @test("a command cut off is not run again: its exit code is read once connected again")
 lostCommandEnded()
   val dir = pollHost("lost-ended")
@@ -164,16 +311,46 @@ lostInUpload()
     _ = fs.remove(s"$dir/a.conf")
   _ = fs.removeDirAll(dir)
 
-@test("a command whose input the lost connection may have cut short has not changed the host for its exit code")
+@test("a command whose input the lost connection cut short never began, and is run on all of it")
 lostInInput()
   val dir = pollHost("lost-input")
+  val g = fedCommand(dir)
+  val a = lossyApply(dir, g, Lossy(dir, "cat >>", true, keeps = 3), FakeClock(), Buffer[string]())
+  assertEq((outcomesOf(a), textAt(s"$dir/got")), ("changed", "all of it"))
+  // One that had all of it before the connection was lost is not run again.
+  val b = lossyApply(dir, g, Lossy(dir, "cat >>", true), FakeClock(), Buffer[string]())
+  assertEq((outcomesOf(b), textAt(s"$dir/got")), ("changed", "all of itall of it"))
+  _ = fs.removeDirAll(dir)
+
+// A command that is always run, on nine bytes of input, which it adds to `dir`/got.
+private fedCommand(dir: string) -> Graph
   val run = shc(s"cat >>${sq(dir)}/got") match
     CommandV(words, set, _, more) -> CommandV(words, set, Some(StrV("all of it")), more)
     other -> other
-  val g = graphOf([command("c", [("run", run), ("always", BoolV(true))])])
-  val a = lossyApply(dir, g, Lossy(dir, "cat >>", true, keeps = 3), FakeClock(), Buffer[string]())
-  assertEq((outcomesOf(a), textAt(s"$dir/got")), ("failed", "all"))
-  assertEq(failedAs(a, 0).reason.contains("how it ended is not known"), true)
+  graphOf([command("c", [("run", run), ("always", BoolV(true))])])
+
+// A host that gets three bytes of the input of the first `times` scripts holding `at`, over a connection
+// that is not lost, as one that slept while it was sent and was given up by the host.
+private class Shorting(dir: string, val at: string, val times: int): Transport
+  private val inner = StubTransport(dir)
+  var cuts = 0
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if cuts >= times or not script.contains(at) then return inner.run(script, input)
+    cuts += 1
+    asLocked(script)
+    inner.run(script, input.slice(0, 3))
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+@test("a step the host gave up for want of input is sent again over the same connection, three times in all")
+starvedIsSentAgain()
+  val dir = pollHost("starved")
+  for (times, how, got) in [(2, "changed", "all of it"), (3, "failed", "(missing)")]
+    _ = fs.remove(s"$dir/got")
+    val t = Shorting(dir, "cat >>", times)
+    val a = lossyApply(dir, fedCommand(dir), t, FakeClock(), Buffer[string]())
+    assertEq((outcomesOf(a), textAt(s"$dir/got"), t.cuts), (how, got, times))
   _ = fs.removeDirAll(dir)
 
 @test("a command nobody knows the end of is never run again by itself, and the rest of the host goes on")
@@ -571,48 +748,48 @@ startOnFreeBsd()
   for setting in ["", "TZ=Asia/Tokyo; export TZ", "LC_ALL=fr_FR.UTF-8; export LC_ALL"]
     assertEq((setting, since(setting)), (setting, "up:1"))
 
-// The processes running `sleep <seconds>` that `dir` started, `seconds` being the test's own.
-private asleep(seconds: string) -> int =
-  shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
-
 @test("a step past its time is ended with all it started, at once", timeout: 240)
 leftoverPastItsTime()
   val dir = pollHost("leftover-late")
   val f = sq(s"$dir/step")
-  // The step says itself when it has started all it starts: its time may be up before anyone looks.
+  val (mine, late, early) = (ownSleep(1), ownSleep(2), ownSleep(3))
+  // The step says itself when it has started all it starts, and its time begins then.
   val begin = (left: long, seconds: string) ->
     val up = sq(s"$dir/up$seconds")
     leftAtWork(
-      stepScript(
-        Running(f, "a", left = Some(left)),
-        s"sleep $seconds &\nsh -c ': >\"$$1\"; sleep $seconds; :' sh $up\nwait",
+      timedFrom(
+        s"[ -e $up ]",
+        stepScript(
+          Running(f, "a", left = Some(left)),
+          s"sleep $seconds &\nsh -c ': >\"$$1\"; sleep $seconds; :' sh $up\nwait",
+        ),
       ),
       f,
       s"[ -e $up ]",
     )
   // This run's own, given up.
-  begin(2, "4301")
+  begin(2, mine)
   assertEq(
     shOut("sleep 3; n=60\nmine=1\n"
       + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
       + "\necho on"),
     "on\n",
   )
-  assertEq(asleep("4301"), 0)
+  assertEq(asleep(mine), 0)
   // Another run's too, and the host ends one by itself.
-  begin(1, "4302")
+  begin(1, late)
   soon(s"[ -e $f.code ]")
-  assertEq(asleep("4302"), 0)
+  assertEq(asleep(late), 0)
   // One within its time is never ended, whoever left it.
-  begin(600, "4303")
+  begin(600, early)
   assertEq(
     shOut("n=0\nmine=1\n"
       + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
       + "\necho on"),
     "busy\nheld\n",
   )
-  soon("[ $(ps -A -o args= | grep -c '^sleep 4303$') = 2 ]")
-  _ = shOut("pkill -f '^sleep 4303$'")
+  soon(s"[ $$(ps -A -o args= | grep -c '^sleep $early$$') = 2 ]")
+  _ = shOut(s"pkill -f '^sleep $early$$'")
   _ = fs.removeDirAll(dir)
 
 @test("a connection made again without the lock is given up at once: the lock was waited for already")

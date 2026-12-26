@@ -2,14 +2,14 @@ module tests
 
 import avin.fs
 import avin.threads.{Mutex, sleep}
-import avin.time.{millis, seconds}
+import avin.time.{Duration, millis, seconds}
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 
 import dev.avinlang.fettle.engine.{
-  Blocker, LeftStep, Opening, OtherApply, Running, SilentApply, applyLock, applyLockAt, holderText,
-  localPath, localState, lockHeldText, lockScript, lockWait, fenceOpens, lockLost, lockLostText,
-  locked, pendingRecord, pendingRecordAt, stateDir, stateDirAt, stepScript, takeLock, underGate,
-  underLock, waitingLine
+  Blocker, LeftStep, Opening, OtherApply, Running, SilentApply, StarvedStep, applyLock, applyLockAt,
+  holderText, localPath, localState, lockHeldText, lockScript, lockWait, fenceOpens, lockLost,
+  lockLostText, locked, pendingRecord, pendingRecordAt, stateDir, stateDirAt, stepScript, takeInput,
+  takeLock, underGate, underLock, waitingLine
 }
 
 import dev.avinlang.fettle.transport.{
@@ -68,6 +68,14 @@ lockTexts()
   assertEq(
     waitingLine("web1", LeftStep("ctl1"), 600.seconds),
     "fettle: waiting for a step that an earlier fettle apply left at work on web1 (ctl1), at most 10m…",
+  )
+  assertEq(
+    waitingLine("web1", StarvedStep("ctl1"), 600.seconds),
+    "fettle: waiting for a step on web1 whose input stopped coming from a fettle apply that no longer answers (ctl1), which the host ends 3m after the last of it came, at most 10m…",
+  )
+  assertEq(
+    lockHeldText(StarvedStep("ctl1"), 2.seconds),
+    "a step on it was still waiting after 2s for input from a fettle apply that no longer answers (ctl1)",
   )
   assertEq(
     lockHeldText(LeftStep("ctl1"), 2.seconds),
@@ -446,7 +454,8 @@ private class Heard(val inner: Printing, val heard: Mutex[(int, int)]): Holding
 heldBeats()
   val heard = Mutex((0, 0))
   val lines: Vector[string] = [
-    "fettle-lock: silent ctl1", "fettle-lock: step ctl1", "fettle-lock: taken "
+    "fettle-lock: silent ctl1", "fettle-lock: step ctl1", "fettle-lock: input ctl1",
+    "fettle-lock: taken ",
   ]
   val waits = Buffer[Blocker]()
   val l = takeLock(
@@ -459,7 +468,7 @@ heldBeats()
     lease = 2.seconds,
     beat = 20.millis,
   ).ok.get
-  assertEq(waits.toVector, [SilentApply("ctl1"), LeftStep("ctl1")])
+  assertEq(waits.toVector, [SilentApply("ctl1"), LeftStep("ctl1"), StarvedStep("ctl1")])
   sleep(500.millis)
   assertEq((heard.get().0 >= 3, heard.get().1), (true, 0))
   l.release()
@@ -483,7 +492,7 @@ private lockTools(name: string, extra: Vector[(string, string)]) -> string
   val dir = scratchDir(name)
   _ = fs.createDirAll(s"$dir/bin")
   val tools =
-    "cat chmod date dirname find grep head mkdir mkfifo mv ps rm rmdir sed sh sleep tail tee tr uname wc"
+    "cat chmod date dirname find grep head ls mkdir mkfifo mv ps rm rmdir sed sh sleep tail tee tr uname wc"
   assertEq(
     shell(
       dir,
@@ -544,6 +553,97 @@ private startTaker(name: string) -> string = [
   s"exec 3>$name.in",
   s"i=0; until grep -q taken $name.out; do i=$$((i + 1)); [ $$i -lt 30 ] || exit 9; sleep 1; done",
 ].mkString("\n")
+
+// The lines that start the step of `one` in one.step, wait until it takes its input, and give it three
+// bytes of the six it is owed over a connection that stays open.
+private val startOwed: string = [
+  "rm -f feed; mkfifo feed",
+  "sh one.step <feed >/dev/null 2>&1 3>&- &",
+  "exec 4>feed; printf abc >&4",
+  "i=0; until [ -s step.taking ]; do i=$((i + 1)); [ $i -lt 30 ] || exit 9; sleep 1; done",
+].mkString("\n")
+
+// Writes in `dir` the step one.step, which writes the six bytes it is owed to `file`, and is given up
+// `starves` after the last of them came.
+private owedStep(dir: string, starves: Duration)
+  val body = s"set -e\nt=$$(mktemp $dir/.fettle.XXXXXX)\n${takeInput("t")}mv -f \"$$t\" $dir/file"
+  val r = Running(
+    s"$dir/step",
+    "of-one",
+    input = 6,
+    scratch = true,
+    fence = fenceOpens(s"$dir/lock", "one").ok.get,
+    by = "one",
+    starves = starves,
+  )
+  _ = fs.writeText(s"$dir/one.step", stepScript(r, body))
+
+@test(
+    "a step whose input stopped coming keeps the lock until the host ends it, and a taker is told what it waits for",
+    timeout: 240,
+)
+starvedKeepsTheLock()
+  for locker in ["flock", "lockf"]
+    val dir = lockTools("lock-starved", [("timeout", timeoutStandIn)])
+    _ = shell(dir, s"ln -s \"$$(command -v mktemp)\" $dir/bin/mktemp")
+    addLocker(dir, locker)
+    lockTaker(dir, "one", 5, 4)
+    lockTaker(dir, "two", 60)
+    owedStep(dir, 10.seconds)
+    val ran = onlyIn(
+      dir,
+      [
+        startTaker("one"),
+        startOwed,
+        "sh two.sh </dev/null 3>&- 4>&-; echo \"two: $?\"",
+        "cat step.code",
+      ].mkString("\n"),
+    )
+    val lines = ran.out.lines.filter(l -> not l.startsWith("fettle-lock: busy")).toVector
+    assertEq(
+      (locker, lines.filter(l -> l != "fettle-lock: silent one" and l.nonEmpty)),
+      (locker, ["fettle-lock: input one", "fettle-lock: taken one", "two: 0", "cut of-one"]),
+    )
+    assertEq((locker, fs.exists(s"$dir/file")), (locker, false))
+    _ = fs.removeDirAll(dir)
+
+@test(
+    "a run that takes its lock again ends its own step that waits for input, and no other run does",
+    timeout: 240,
+)
+ownStarvedEnded()
+  for locker in ["flock", "lockf"]
+    val dir = lockTools("lock-own", [("timeout", timeoutStandIn)])
+    _ = shell(dir, s"ln -s \"$$(command -v mktemp)\" $dir/bin/mktemp")
+    addLocker(dir, locker)
+    lockTaker(dir, "one", 5, 60)
+    lockTaker(dir, "two", 1)
+    owedStep(dir, 180.seconds)
+    val ran = onlyIn(
+      dir,
+      [
+        startTaker("one"),
+        startOwed,
+        // The lock's connection ends and the step's does not.
+        "exec 3>&-; sleep 2",
+        "sh two.sh </dev/null 4>&-; echo \"two: $?\"",
+        "[ -e step.taking ] && echo waiting",
+        "sh one.sh </dev/null 4>&-; echo \"one: $?\"",
+        "cat step.code",
+      ].mkString("\n"),
+    )
+    assertEq(
+      (locker, ran.out.lines.filter(l -> l.nonEmpty).toVector),
+      (
+        locker,
+        [
+          "fettle-lock: input one", "fettle-lock: held input one", "two: 4", "waiting",
+          "fettle-lock: taken two", "fettle-lock: free", "one: 0", "cut of-one",
+        ],
+      ),
+    )
+    assertEq((locker, entriesOf(dir).contains(".fettle.")), (locker, false))
+    _ = fs.removeDirAll(dir)
 
 // The step of the run `who` in `dir`, whose script is `body`.
 private stepOf(dir: string, who: string, body: string, left: Option[long] = None) -> string =

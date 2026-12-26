@@ -1,6 +1,7 @@
 module tests
 
 import avin.fs
+import avin.process
 
 import dev.avinlang.fettle.engine.{
   Applied, Context, Delta, Engine, InSync, Outcome, Plan, Probed, Provider, Step, builtinProvider,
@@ -92,6 +93,33 @@ leftAtWork(script: string, file: string, ready: string = "true") -> unit =
     s"{ grep -q '^child:[0-9]* .' $file 2>/dev/null && $ready; }",
     s"rm -f $file\n( exec sh -c ${sq(script)} ) </dev/null >/dev/null 2>&1 &",
   )
+
+// The step `script` (`stepScript`), whose time begins only once the shell command `ready` succeeds, so that
+// what it does first is done before its time is up, however busy the machine is.
+timedFrom(ready: string, script: string) -> string
+  val wait = "sleep \"$fettle_time\" &"
+  assert(script.contains(wait), "a step's time is no longer waited for by `sleep`")
+  script.replace(wait, s"( until $ready; do sleep 0.1; done; exec sleep \"$$fettle_time\" ) &")
+
+// What `attempt` answers, given 4 seconds, and twice as many each time it has no answer. It is for what
+// happens when a time runs out that is counted for real: `attempt` answers `None` where the machine was too
+// busy to get as far as the test looks at within it.
+givenTime[T](attempt: (int) -> Option[T]) -> T
+  var seconds = 4
+  while seconds <= 128
+    attempt(seconds) match
+      Some(x) -> return x
+      None -> ()
+    seconds *= 2
+  fail("it did not get as far as the test looks at in 128 seconds")
+
+// The seconds a step of a test sleeps where the test counts the processes that do: a number of this run's
+// own, as several runs may test on one machine at a time. `n`, from 0 to 99, is the test's own.
+ownSleep(n: int) -> string = s"${process.pid() * 100 + long(n)}"
+
+// How many processes on this machine run `sleep <seconds>`.
+asleep(seconds: string) -> int =
+  shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
 
 // The permission bits of `file`, in octal as `stat` prints them (`640`).
 modeOf(file: string) -> string =

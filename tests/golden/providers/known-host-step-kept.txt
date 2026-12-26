@@ -12,13 +12,19 @@ if [ -n "$n" ]; then
   d="$h/.ssh"; f="$d/known_hosts"
 else d=/etc/ssh; f=/etc/ssh/ssh_known_hosts; fi
 if [ -L "$d" ]; then echo "fettle: $d is a symlink" >&2; exit 1; fi
+fettle_mkdir() {
+  if selinuxenabled 2>/dev/null; then mkdir -Z "$@"; else mkdir "$@"; fi
+}
+fettle_mkdirs() {
+  if [ ! -d "$1" ]; then fettle_mkdir -p "$1"; fi
+}
 if [ -n "$n" ]; then
   if [ ! -d "$h" ]; then echo "fettle: the home directory of $n does not exist" >&2; exit 1; fi
   g=$(id -gn "$n")
-  if [ ! -d "$d" ]; then mkdir "$d"; fi
+  if [ ! -d "$d" ]; then fettle_mkdir "$d"; fi
   chown -h "$n:$g" "$d"
   chmod 0700 "$d"
-elif [ ! -d "$d" ]; then mkdir -m 0755 "$d"; fi
+elif [ ! -d "$d" ]; then fettle_mkdir -m 0755 "$d"; fi
 if [ -L "$f" ]; then echo "fettle: $f is a symlink" >&2; exit 1; fi
 if [ -f "$f" ]; then c=$(cksum <"$f"); else c=; fi
 if [ "$c" != "$s" ]; then echo 'knownHost: the file changed after it was read' >&2; exit 1; fi
@@ -55,7 +61,10 @@ fettle_stage() {
       if [ -r /proc/self/stat ]; then fettle_carry "$1"; fi
     else case $(ls -ld "$fettle_in") in ??????????+*) fettle_list "$1" ;; esac; fi
     if [ ! -w "$fettle_new" ]; then chmod u+w "$fettle_new"; fi
-  else fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX"); fi
+  else
+    fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
+    fettle_label "$fettle_new" "$1" file
+  fi
 }
 fettle_beside() {
   if [ -n "$fettle_in" ]; then
@@ -65,10 +74,21 @@ fettle_beside() {
     fettle_in=
   fi
 }
+fettle_label() {
+  if selinuxenabled 2>/dev/null; then
+    fettle_c=$(cd "${2%/*}/" && pwd -P)
+    fettle_c=$(matchpathcon -n -m "$3" "${fettle_c%/}/${2##*/}" 2>/dev/null) || fettle_c=
+    case $fettle_c in
+      *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t "${fettle_c%%:*}" "$1" 2>/dev/null || : ;;
+    esac
+  fi
+}
 fettle_stage "$f"
 t=$fettle_new
-cat >"$t"
+${fettle_step:+fettle_taking "$t"}
+cat >"$t" || { ${fettle_step:+fettle_took}; exit 1; }
 if [ $(wc -c <"$t") -ne "${fettle_input:-$(wc -c <"$t")}" ]; then echo 'fettle: the input was cut short' >&2; exit 1; fi
+${fettle_step:+fettle_took} || exit 1
 chown root:ssh "$t"
 chmod 0640 "$t"
 mv -f "$t" "$f"

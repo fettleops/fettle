@@ -2,11 +2,12 @@ module tests
 
 import avin.fs
 import avin.time
+import avin.time.{Duration, seconds}
 
 import dev.avinlang.fettle.engine.{
-  LostEnded, LostNotBegun, LostOver, LostStep, LostUnknown, Running, earlierScript, earlierText,
-  endStepScript, forgetStepScript, goesOnPastItsTime, leftoverLines, readLost, resultScript,
-  runningFunction, stepScript
+  LostEnded, LostNotBegun, LostOver, LostStep, LostUnfed, LostUnknown, Running, earlierScript,
+  earlierText, endStepScript, forgetStepScript, goesOnPastItsTime, leftoverLines, readLost,
+  resultScript, runningFunction, stepScript, takeInput
 }
 
 import dev.avinlang.fettle.transport.{ExitCode}
@@ -14,10 +15,6 @@ import dev.avinlang.fettle.transport.{ExitCode}
 // How a step runs and ends on a host (decisions 426 to 428), its scripts run here under `/bin/sh`. This
 // machine has no cgroups and need not show a process's environment, so a step's processes are found by
 // who started them; the container tests cover the rest.
-
-// How many processes run `sleep <seconds>`, `seconds` being the test's own.
-private sleeping(seconds: string) -> int =
-  shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
 
 // The gate of the lock in `dir`, a shell word.
 gateIn(dir: string) -> string = sq(s"$dir/lock.gate")
@@ -28,7 +25,119 @@ private said(l: LostStep) -> string = l match
   LostEnded(r) -> s"${r.endingText}: ${r.out.trim} / ${r.err.trim}"
   LostOver -> "over"
   LostNotBegun -> "not begun"
+  LostUnfed -> "unfed"
   LostUnknown -> "unknown"
+
+// A step that writes its input to `dir`/file, as the kinds that write files do.
+private writing(dir: string) -> string =
+  s"set -e\nt=$$(mktemp ${sq(dir)}/.fettle.XXXXXX)\n${takeInput("t")}mv -f \"$$t\" ${sq(dir)}/file\n"
+
+// A command that reads its input, and says that it began.
+private reading(dir: string) -> string = s"touch ${sq(dir)}/began\ncat >${sq(dir)}/file\n"
+
+// The step `a` of the run `one` in `dir`, whose script is `body`, that is owed six bytes.
+private owedSix(dir: string, body: string, starves: Duration = 180.seconds) -> string =
+  stepScript(
+    Running(sq(s"$dir/step"), "a", input = 6, scratch = true, by = "one", starves = starves),
+    body,
+  )
+
+// Leaves that step waiting in `dir`, three bytes having come over a connection that stays open.
+private leftWaiting(dir: string, body: string, starves: Duration = 180.seconds) -> unit =
+  soon(
+    s"grep -q . ${sq(dir)}/step.taking 2>/dev/null",
+    s"{ printf abc; sleep 100; } 2>/dev/null | sh -c ${sq(owedSix(dir, body, starves))} >/dev/null 2>&1 &",
+  )
+
+@test("a step still waiting for its input is ended by the run that asks for it by name, nothing changed")
+unfedIsEnded()
+  for (body, kind) in [writing, reading].zip(["writes", "reads"])
+    val dir = scratchDir("step-unfed")
+    leftWaiting(dir, body(dir))
+    // The step of another name is not touched.
+    assertEq((kind, said(asked(sq(s"$dir/step"), "b"))), (kind, "not begun"))
+    assertEq((kind, fs.exists(s"$dir/step.taking")), (kind, true))
+    assertEq((kind, said(asked(sq(s"$dir/step"), "a"))), (kind, "unfed"))
+    assertEq(
+      (kind, entriesOf(dir).lines.filter(l -> not l.startsWith("step") and l != "lock.gate")),
+      (kind, []),
+    )
+    assertEq((kind, fs.exists(s"$dir/step.in")), (kind, false))
+    _ = fs.removeDirAll(dir)
+
+@test("whoever takes the lock ends a step waiting for input only where it is the run's own")
+unfedAtTheLock()
+  val dir = scratchDir("step-unfed-lock")
+  val f = sq(s"$dir/step")
+  leftWaiting(dir, writing(dir))
+  val taken = (who: string) -> shOut(s"n=1\nme=$who\n"
+    + leftoverLines(f, gateIn(dir), "echo busy $w", "echo held $w; exit 4")
+    + "\necho on")
+  assertEq(taken("two"), "busy input\nheld input\n")
+  assertEq(fs.exists(s"$dir/step.taking"), true)
+  assertEq(taken("one"), "on\n")
+  assertEq((said(asked(f, "a")), entriesOf(dir).contains(".fettle.")), ("unfed", false))
+  _ = fs.removeDirAll(dir)
+
+@test("a step that has all of its input is at work, and is waited for by its own run too")
+fedIsNotEnded()
+  val dir = scratchDir("step-fed")
+  val f = sq(s"$dir/step")
+  soon(
+    s"[ -e ${sq(dir)}/file ]",
+    s"printf abcdef | sh -c ${sq(owedSix(dir, writing(dir) + s"sleep 3\ntouch ${sq(dir)}/done"))} >/dev/null 2>&1 &",
+  )
+  assertEq(
+    shOut("n=30\nme=one\n" + leftoverLines(f, gateIn(dir), "echo busy $w", "exit 4") + "\necho on"),
+    "busy step\non\n",
+  )
+  assertEq((said(asked(f, "a")), textAt(s"$dir/done")), ("exited with status 0:  / ", ""))
+  _ = fs.removeDirAll(dir)
+
+@test("the host ends a step whose input stopped coming by itself", timeout: 120)
+starvedEndsItself()
+  for (body, kind) in [writing, reading].zip(["writes", "reads"])
+    val dir = scratchDir("step-starved")
+    leftWaiting(dir, body(dir), 5.seconds)
+    soon(s"[ -s ${sq(dir)}/step.code ]")
+    assertEq((kind, textAt(s"$dir/step.code")), (kind, "cut a\n\n"))
+    assertEq((kind, entriesOf(dir)), (kind, "step\nstep.code\nstep.err\nstep.id\nstep.out\n"))
+    _ = fs.removeDirAll(dir)
+
+@test("input that comes slowly is waited for however long it all takes", timeout: 120)
+slowIsNotStarved()
+  val dir = scratchDir("step-slow")
+  val r = local(s"for i in 1 2 3 4 5 6; do printf x; sleep 3; done | sh -c ${sq(owedSix(dir, writing(dir), 5.seconds))}")
+  assertEq((r.ending, r.err, textAt(s"$dir/file")), (ExitCode(0), "", "xxxxxx"))
+  _ = fs.removeDirAll(dir)
+
+@test("input that ended early is told from a failure to write it")
+endedEarly()
+  val dir = scratchDir("step-early")
+  val f = sq(s"$dir/step")
+  for body in [writing(dir), reading(dir)]
+    val r = local(s"printf abc | sh -c ${sq(owedSix(dir, body))}")
+    assertEq((r.ending, r.err), (ExitCode(75), "fettle: the input was cut short\n"))
+    assertEq(
+      (said(asked(f, "a")), textAt(s"$dir/file"), fs.exists(s"$dir/began")),
+      ("unfed", "(missing)", false),
+    )
+  val r =
+    local(s"printf abcdef | sh -c ${sq(owedSix(dir, s"t=${sq(dir)}/none/x\n${takeInput("t")}"))}")
+  assertEq((r.ending, r.err.contains("cut short")), (ExitCode(1), false))
+  assertEq(said(asked(f, "a")).startsWith("exited with status 1"), true)
+  // All of it came: a command has it as it was sent, and one that is sent nothing reads nothing.
+  val whole = local(s"printf abcdef | sh -c ${sq(owedSix(dir, reading(dir)))}")
+  assertEq(
+    (whole.ending, textAt(s"$dir/file"), fs.exists(s"$dir/step.in")),
+    (ExitCode(0), "abcdef", false),
+  )
+  // The connection of the second stays open, and nothing comes over it.
+  soon(
+    s"grep -q read ${sq(dir)}/file 2>/dev/null",
+    s"sleep 100 | sh -c ${sq(stepScript(Running(f, "b"), s"cat\necho read >${sq(dir)}/file"))} >/dev/null 2>&1 &",
+  )
+  _ = fs.removeDirAll(dir)
 
 @test("a step has its input, output, exit code and scratch files as without fettle's wait for it")
 stepAsBefore()
@@ -48,10 +157,12 @@ stepAsBefore()
 endedByTheHost()
   val dir = scratchDir("step-over")
   val f = sq(s"$dir/step")
-  val body = s"sleep 4411 &\nsh -c 'trap \"\" TERM; sleep 4411; sleep 4411; :' &\nsleep 4411\ntouch ${sq(dir)}/mark"
-  val r = local(stepScript(Running(f, "a", left = Some(1)), body))
+  val up = sq(s"$dir/up")
+  val nap = ownSleep(11)
+  val body = s"sleep $nap &\nsh -c 'trap \"\" TERM; : >\"$$1\"; sleep $nap; sleep $nap; :' sh $up &\nsleep $nap\ntouch ${sq(dir)}/mark"
+  val r = local(timedFrom(s"[ -e $up ]", stepScript(Running(f, "a", left = Some(1)), body)))
   assertEq(r.ending, ExitCode(124))
-  assertEq((sleeping("4411"), textAt(s"$dir/mark")), (0, "(missing)"))
+  assertEq((asleep(nap), textAt(s"$dir/mark")), (0, "(missing)"))
   assertEq(said(asked(f, "a")), "over")
   assertEq(shOut(endStepScript(f, "a")), "ended\n")
   _ = fs.removeDirAll(dir)
@@ -60,14 +171,15 @@ endedByTheHost()
 endedWhenAsked()
   val dir = scratchDir("step-asked")
   val f = sq(s"$dir/step")
+  val nap = ownSleep(12)
   leftAtWork(
-    stepScript(Running(f, "a", left = Some(600)), s"sleep 4412\ntouch ${sq(dir)}/mark"),
+    stepScript(Running(f, "a", left = Some(600)), s"sleep $nap\ntouch ${sq(dir)}/mark"),
     f,
-    "ps -A -o args= | grep -q '^sleep 4412$'",
+    s"ps -A -o args= | grep -q '^sleep $nap$$'",
   )
-  assertEq(sleeping("4412"), 1)
+  assertEq(asleep(nap), 1)
   assertEq(shOut(endStepScript(f, "a")), "ended\n")
-  assertEq((sleeping("4412"), textAt(s"$dir/mark")), (0, "(missing)"))
+  assertEq((asleep(nap), textAt(s"$dir/mark")), (0, "(missing)"))
   _ = local(stepScript(Running(f, "b"), "exit 3"))
   assertEq(shOut(endStepScript(f, "b")), "")
   assertEq(shOut(endStepScript(sq(s"$dir/none"), "a")), "")
@@ -81,20 +193,21 @@ packageGoesOn()
   )
   val dir = scratchDir("step-keep")
   val f = sq(s"$dir/step")
+  val nap = ownSleep(13)
   leftAtWork(
-    stepScript(Running(f, "a", left = Some(1), keep = true), "sleep 4413"),
+    stepScript(Running(f, "a", left = Some(1), keep = true), s"sleep $nap"),
     f,
-    "ps -A -o args= | grep -q '^sleep 4413$'",
+    s"ps -A -o args= | grep -q '^sleep $nap$$'",
   )
   _ = shOut("sleep 2")
-  assertEq(sleeping("4413"), 1)
+  assertEq(asleep(nap), 1)
   assertEq(
     shOut("n=2\nmine=1\n"
       + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
       + "\necho on"),
     "busy\non\n",
   )
-  assertEq((sleeping("4413"), said(asked(f, "a"))), (0, "over"))
+  assertEq((asleep(nap), said(asked(f, "a"))), (0, "over"))
   _ = fs.removeDirAll(dir)
 
 @test("a step cut off from its connection goes on, and its exit code and output are read after it")
@@ -186,17 +299,22 @@ secretNotKept()
 daemonStays()
   val dir = scratchDir("step-daemon")
   val f = sq(s"$dir/step")
-  val r = local(stepScript(
-    Running(f, "a", left = Some(3)),
-    "sleep 4414 </dev/null >/dev/null 2>&1 &\nexit 0",
+  val up = sq(s"$dir/up")
+  val nap = ownSleep(14)
+  val r = local(timedFrom(
+    s"[ -e $up ]",
+    stepScript(
+      Running(f, "a", left = Some(3)),
+      s"sleep $nap </dev/null >/dev/null 2>&1 &\n: >$up\nexit 0",
+    ),
   ))
   assertEq(r.ending, ExitCode(0))
   assertEq(shOut(s"$runningFunction\nfettle_running $f && echo yes"), "")
   assertEq(shOut("n=0\n" + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")), "")
   // Nor does its time, once the step is over, end it.
   _ = shOut("sleep 4")
-  assertEq(sleeping("4414"), 1)
-  _ = shOut("pkill -f '^sleep 4414$'")
+  assertEq(asleep(nap), 1)
+  _ = shOut(s"pkill -f '^sleep $nap$$'")
   _ = fs.removeDirAll(dir)
 
 @test("a later apply is told how a step that was cut off ended, once, and nothing of one fettle heard the end of")
@@ -215,6 +333,10 @@ toldLater()
   assertEq(
     earlierText("0\nx\n"),
     Some("an earlier apply was cut off while it ran `x`; it went on to its end, and ended well"),
+  )
+  assertEq(
+    earlierText("cut\nx\n"),
+    Some("an earlier apply was cut off while it ran `x`; its input never came whole, and it did nothing"),
   )
   assertEq(
     earlierText("over\nx\n"),

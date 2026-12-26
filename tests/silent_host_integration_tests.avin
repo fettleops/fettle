@@ -6,7 +6,7 @@ module tests
 // second and gives a host up after two, so the bound is two to three seconds, a few more while input is
 // sent, in place of the 90 to 120 of a run that sets nothing.
 import avin.fs
-import avin.threads.{scope, sleep, withTimeout}
+import avin.threads.{Atomic, scope, sleep, withTimeout}
 import avin.time
 import avin.time.{Duration, millis, seconds}
 
@@ -188,17 +188,25 @@ silentJumpHost()
     )
     _ = t.close())
 
+// How many connections a run makes whose host went silent once while it was at work: its own and the one
+// that holds its lock, and each of them again.
+private val EachAgain: int = 4
+
 // --- Whole runs ------------------------------------------------------------------------------------
 
 // Runs `body` while `r` goes silent as soon as the file `mark` is on `host`, which is asked over a
 // connection of its own.
-private silentAt[T](r: Relay, host: SshTarget, mark: string, body: () -> T) -> T
+private silentAt[T](r: Relay, host: SshTarget, mark: string, body: () -> T) -> T =
+  onceThere(host, mark, () -> r.silence(), body)
+
+// Runs `body`, and `act` as soon as the file `mark` is on `host`.
+private onceThere[T](host: SshTarget, mark: string, act: @sendable () -> unit, body: () -> T) -> T
   var out: Option[T] = None
   scope(sc ->
     _ = sc.spawn(() ->
       val t = BecomeTransport(connectSsh(host, emptyConfig()).ok.get, Sudo)
       while outOf(t, s"[ -e $mark ] && echo there || echo absent") != "there\n" do sleep(100.millis)
-      r.silence()
+      act()
       _ = t.close())
     out = Some(body())
     sc.cancel())
@@ -265,24 +273,96 @@ silentHostCommand()
       s"  creates = \"$d/done\"",
     ])
     val (code, took) = a.applied()
-    assertEq((code, a.r.taken.load(), a.out(s"cat $d/ran")), (0, 2, "ran\n"))
+    assertEq((code, a.r.taken.load(), a.out(s"cat $d/ran")), (0, EachAgain, "ran\n"))
     assert(took < Most, s"it took $took"))
 
-// The host lets the first upload go, as one that restarted has: one that waits for the rest of it, which
-// only a network that went away leaves, would have the step that reads it waited for (decision 352).
-@test("ssh target: a file cut off by a silent host in its upload arrives whole", timeout: 300)
-silentHostUpload()
+// A file whose upload is cut off by a host going silent, which sees the connection end where `ends`.
+private cutUpload(alias: string, ends: bool)
   val d = named("/opt/fettle-silent-up")
-  awayFrom("fettle-debian12", d, a ->
+  awayFrom(alias, d, a ->
     val text = "0123456789abcde\n".repeat(1000000)
     _ = fs.writeText(s"${a.dir}/big", text)
     a.role([s"file \"$d/big\"", "  source = \"big\""])
-    a.r.endsAtHost.store(true)
+    a.r.endsAtHost.store(ends)
     a.r.upLeft.store(4000000)
-    val (code, took) = a.applied()
-    assertEq((code, a.r.taken.load(), a.out(s"wc -c <$d/big").trim), (0, 2, s"${text.byteLength}"))
+    val began = time.monotonic()
+    val got = withTimeout(150.seconds, _ -> applyCommand(a.args ++ ["--yes"]))
+    val took = time.monotonic() - began
+    println(s"cut upload on $alias, end seen $ends: $got after $took, ${a.r.taken.load()} connections")
+    assertEq(
+      (alias, got, a.r.taken.load(), a.out(s"wc -c <$d/big").trim),
+      (alias, Some(0), EachAgain, s"${text.byteLength}"),
+    )
     assertEq(a.out(s"ls -A $d"), "big\n")
     assert(took < Most, s"it took $took"))
+
+@test(
+    "ssh target: a file cut off in its upload by a host that restarted arrives whole",
+    timeout: 300,
+)
+restartedHostUpload() = cutUpload("fettle-debian12", true)
+
+// The host waits for the rest of the file, as nothing tells it that none will come.
+@test("ssh target: a file cut off in its upload by the network arrives whole", timeout: 300)
+silentHostUpload() = cutUpload("fettle-debian12", false)
+
+@test(
+    "ssh target: a file cut off in its upload by the network arrives whole on busybox",
+    timeout: 300,
+)
+silentBusyboxUpload() = cutUpload("fettle-alpine3", false)
+
+// A run of two commands, the first `secs` seconds long, whose connection numbered `n` alone goes silent
+// while that one is at work: each command has run once, and the run ended well. The run's own
+// connection is the first it makes, and the lock's the second. The host sees that one end where `seen`.
+// `connections` is how many the run makes in all.
+private oneSilent(n: int, secs: int, seen: bool, connections: int)
+  val d = named("/opt/fettle-silent-one")
+  awayFrom("fettle-debian12", d, a ->
+    a.role([
+      "command \"long\"",
+      s"  run = sh\"echo long >>$d/ran; touch $d/began; sleep $secs; touch $d/done\"",
+      s"  creates = \"$d/done\"",
+      "command \"next\"",
+      s"  run = sh\"echo next >>$d/ran; touch $d/next\"",
+      s"  creates = \"$d/next\"",
+    ])
+    val r = a.r
+    r.endsAtHost.store(seen)
+    val before = Atomic[int](0)
+    val began = time.monotonic()
+    val code = onceThere(a.host, a.mark, () ->
+      before.store(r.taken.load())
+      r.silenceOnly(n), () -> applyCommand(a.args ++ ["--yes"]))
+    val took = time.monotonic() - began
+    println(s"connection $n silent: $code after $took, ${before.load()} and then ${r.taken.load()} connections")
+    assertEq(
+      (code, before.load(), r.taken.load(), a.out(s"cat $d/ran")),
+      (0, 2, connections, "long\nnext\n"),
+    )
+    assert(took < secs.seconds + Bound + 10.seconds, s"it took $took"))
+
+// The step outlasts the lease, and the host keeps the lock as long as it is at work. The next begins at once,
+// so the lock need not be taken again.
+@test(
+    "ssh target: the lock's own connection going silent stops no step, however long it is",
+    timeout: 300,
+)
+silentLockLink() = oneSilent(1, 75, false, 2)
+
+// The host lets the lock go as it sees its connection end; the next step does not begin without it, and the
+// lock is taken again over a connection more.
+@test(
+    "ssh target: a lock let go with its silent connection is taken again before the next step",
+    timeout: 300,
+)
+silentLockGone() = oneSilent(1, 25, true, 3)
+
+@test(
+    "ssh target: the run's connection going silent while the lock's stands is made again, and the step waited for",
+    timeout: 300,
+)
+silentStepLink() = oneSilent(0, 10, false, EachAgain)
 
 @test("ssh target: a guard whose host goes silent under a plan is asked again", timeout: 180)
 silentHostProbe()
@@ -336,8 +416,9 @@ silentHostChanged()
         val began = time.monotonic()
         assertEq(applyCommand(a.args ++ ["--yes"]), 1)
         time.monotonic() - began))
-    // Not tried for the minute an unreachable host is.
-    assertEq(a.r.taken.load(), 2)
+    // The run's, its lock's, and the run's again, which was refused and not tried for the minute an
+    // unreachable host is; the lock is not asked for without it.
+    assertEq(a.r.taken.load(), 3)
     assert(moved < 30.seconds, s"it took $moved"))
 
 @test("ssh target: a package whose host goes silent under its install is installed", timeout: 300)
@@ -355,7 +436,7 @@ silentHostPackage()
     val took = time.monotonic() - began
     assertEq(
       (code, a.r.taken.load(), a.out("pacman -Q fettle-slow")),
-      (0, 2, "fettle-slow 1.0-1\n"),
+      (0, EachAgain, "fettle-slow 1.0-1\n"),
     )
     assert(took < Most, s"it took $took"))
 

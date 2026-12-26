@@ -105,19 +105,19 @@ saysWhatBecameOfIt()
         ],
       ),
   ])
-  val left = (seconds: string) -> shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim
-  val a = applyWith(engineIn(dir), slow("command", "4441"))
+  val (ended, goesOn) = (ownSleep(41), ownSleep(42))
+  val a = applyWith(engineIn(dir), slow("command", ended))
   assertEq(failureOf(a.outcomes(0)).0, "it ran longer than its timeout, 5s, so it was ended")
-  assertEq((left("4441"), textAt(s"$dir/mark")), ("0", "(missing)"))
+  assertEq((asleep(ended), textAt(s"$dir/mark")), (0, "(missing)"))
   // A command in the place of a package manager.
   val b =
-    applyWith(engineIn(dir, providers = _ -> builtinProvider("command")), slow("package", "4442"))
+    applyWith(engineIn(dir, providers = _ -> builtinProvider("command")), slow("package", goesOn))
   assertEq(
     failureOf(b.outcomes(0)).0,
     "it ran longer than its timeout, 5s; its package manager is left to finish on the host, as one ended half way leaves packages half installed, and the next apply waits for it",
   )
-  assertEq((timedOutAt(b, 0), left("4442")), (true, "1"))
-  _ = shOut("pkill -f '^sleep 4442$'")
+  assertEq((timedOutAt(b, 0), asleep(goesOn)), (true, 1))
+  _ = shOut(s"pkill -f '^sleep $goesOn$$'")
   _ = fs.removeDirAll(dir)
 
 @test("a command that ends within its timeout changes as before, and one with no timeout has ten minutes")
