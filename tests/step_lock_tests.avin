@@ -7,7 +7,7 @@ import dev.avinlang.fettle.engine.{
 }
 
 import dev.avinlang.fettle.graph.{DurationV, GraphBuilder, Node, PathV, TryBlock}
-import dev.avinlang.fettle.transport.{Ran, Transport, TransportError}
+import dev.avinlang.fettle.transport.{Ran, Transport, TransportError, Unreachable}
 
 // A step under the apply lock on a host fettle logs in to: how it ends (decisions 426 to 428) and whose
 // it may be (429 to 431) hold together. The host is this machine, its `flock` a stand-in that finds the
@@ -42,8 +42,13 @@ heldOver(dir: string, t: Transport, before: string = "me") -> LockedTransport =
     holder = "me",
   )
 
-private appliedLocked(dir: string, t: LockedTransport, nodes: Vector[Node]) -> Applied
-  val e = Engine(t, testContext(), pendingIn(dir), k -> builtinProvider(k), clock = FakeClock())
+private appliedLocked(
+    dir: string,
+    t: LockedTransport,
+    nodes: Vector[Node],
+    clock: FakeClock = FakeClock(),
+) -> Applied
+  val e = Engine(t, testContext(), pendingIn(dir), k -> builtinProvider(k), clock = clock)
   e.apply(stubPlan(e, graphOf(nodes), "debian12"))
 
 private reasonOf(a: Applied, i: int) -> string = a.outcomes(i) match
@@ -125,6 +130,26 @@ readUnderTheLock()
     appliedLocked(dir, heldOver(dir, t), [titleNoted(dir, "first"), titleNoted(dir, "second")])
   assertEq((outcomesOf(a), logOf(dir), t.renewed), ("changed changed", "first\nsecond\n", 1))
   _ = fs.removeDirAll(dir)
+
+@test("a host back after its lock ran out: the run goes on, or stops at once where another run had it")
+awayPastTheLease()
+  // Twenty tries do not reach the host, which is back after a minute and a half.
+  for (before, ended, reason) in [
+    ("me", "changed changed", ""),
+    ("ctl2, pid 5", "failed skipped", lockLostText("ctl2, pid 5")),
+  ]
+    val dir = lockedHost("lock-away")
+    val t = Lossy(dir, "echo first", true, Vector.tabulate(20, _ -> Unreachable))
+    val clock = FakeClock()
+    val a = appliedLocked(
+      dir,
+      heldOver(dir, t, before),
+      [titleNoted(dir, "first"), titleNoted(dir, "second")],
+      clock,
+    )
+    assertEq((before, outcomesOf(a), clock.at), (before, ended, 97000))
+    assert(reasonOf(a, 0).contains(reason), reasonOf(a, 0))
+    _ = fs.removeDirAll(dir)
 
 @test("a step sent again after a lost connection begins only under the lock, as the first time")
 sentAgainUnderTheLock()
