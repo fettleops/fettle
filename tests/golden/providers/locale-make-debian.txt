@@ -39,7 +39,10 @@ fettle_stage() {
       if [ -r /proc/self/stat ]; then fettle_carry "$1"; fi
     else case $(ls -ld "$fettle_in") in ??????????+*) fettle_list "$1" ;; esac; fi
     if [ ! -w "$fettle_new" ]; then chmod u+w "$fettle_new"; fi
-  else fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX"); fi
+  else
+    fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
+    fettle_label "$fettle_new" "$1" file
+  fi
 }
 fettle_beside() {
   if [ -n "$fettle_in" ]; then
@@ -47,6 +50,15 @@ fettle_beside() {
     mv -f "$fettle_in/new" "$fettle_new"
     rmdir "$fettle_in"
     fettle_in=
+  fi
+}
+fettle_label() {
+  if selinuxenabled 2>/dev/null; then
+    fettle_c=$(cd "${2%/*}/" && pwd -P)
+    fettle_c=$(matchpathcon -n -m "$3" "${fettle_c%/}/${2##*/}" 2>/dev/null) || fettle_c=
+    case $fettle_c in
+      *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t "${fettle_c%%:*}" "$1" 2>/dev/null || : ;;
+    esac
   fi
 }
 [ -f "$s" ] || { echo 'there is no /usr/share/i18n/SUPPORTED: install the package locales' >&2; exit 1; }
@@ -72,7 +84,13 @@ export LINE
 h=''
 t=$(readlink -f "$d" 2>/dev/null) || t=
 [ -n "$t" ] || t=$d
-mkdir -p "${t%/*}"
+fettle_mkdir() {
+  if selinuxenabled 2>/dev/null; then mkdir -Z "$@"; else mkdir "$@"; fi
+}
+fettle_mkdirs() {
+  if [ ! -d "$1" ]; then fettle_mkdir -p "$1"; fi
+}
+fettle_mkdirs "${t%/*}"
 fettle_stage "$t"
 w=$fettle_new
 if [ -f "$t" ]; then cat "$t"; else printf '%s' "$h"; fi | awk '/^[[:space:]]*(export[[:space:]]+)?LANG=/ { if (!d) print ENVIRON["LINE"]; d = 1; next } { print } END { if (!d) print ENVIRON["LINE"] }' >"$w"

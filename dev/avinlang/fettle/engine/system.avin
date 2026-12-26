@@ -155,7 +155,7 @@ class SysctlProvider(
       shown += s"set $key = $value"
     var input = Array.empty[byte]()
     if delta.changes.exists(c -> c.field == "file")
-      script.write(s"mkdir -p ${quote(dir)?}\n" + writeWhole(f))
+      script.write(mkdirFunctions + s"fettle_mkdirs ${quote(dir)?}\n" + writeWhole(f))
       input = sysctlFileText(key, value).utf8
       shown += s"write $file"
     Ok([Step(script.text, input, shown.mkString("; "))])
@@ -471,7 +471,7 @@ class MountProvider(
         + placeLines("s", "\"$f\""))
       shown += if spec.present then s"write ${spec.path}'s line in $fstab" else s"remove ${spec.path}'s line from $fstab"
     if mount
-      script.write("mkdir -p \"$P\"\nmount \"$P\"\n")
+      script.write(mkdirFunctions + "fettle_mkdirs \"$P\"\nmount \"$P\"\n")
       shown += s"mount ${spec.path}"
     if change("options").isDefined
       script.write("mount -o remount \"$P\"\n")
@@ -741,7 +741,8 @@ class LocaleProvider(
       script.write(s"d=${quote(file)?}\nLINE=${quote(line)?}\nexport LINE\nh=${quote(header)?}\n"
         + "t=$(readlink -f \"$d\" 2>/dev/null) || t=\n"
         + "[ -n \"$t\" ] || t=$d\n"
-        + "mkdir -p \"${t%/*}\"\n"
+        + mkdirFunctions
+        + "fettle_mkdirs \"${t%/*}\"\n"
         + stageLines("w", "\"$t\"")
         + "if [ -f \"$t\" ]; then cat \"$t\"; else printf '%s' \"$h\"; fi | awk '/^[[:space:]]*(export[[:space:]]+)?LANG=/ { if (!d) print ENVIRON[\"LINE\"]; d = 1; next } { print } END { if (!d) print ENVIRON[\"LINE\"] }' >\"$w\"\n"
         + newModeLine("w", "0644")

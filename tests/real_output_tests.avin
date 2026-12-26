@@ -3,17 +3,18 @@ module tests
 import avin.fs
 
 import dev.avinlang.fettle.engine.{
-  Apk, Apt, Dnf, Full, Generated, GroupEntry, KernelModuleProvider, Langpack, LocaleProvider,
-  MountProvider, PackageState, Pacman, PasswdEntry, Safe, ServiceState, SysctlProvider,
-  TimezoneProvider, Zypper, apkProbe, apkUpgradeProbe, aptProbe, aptUpgradeProbe, dnfLocks,
-  dnfProbe, dnfUpgradeProbe, groupEntry, heldOn, localeListed, localeLoose, localeProbe,
-  moduleProbe, mountProbe, openrcProbe, packageState, pacmanProbe, pacmanUpgradeProbe, passwdEntry,
-  readProbed, rebootNeedLines, seboolProbe, sefcontextProbe, serviceState, sysctlProbe,
-  systemdProbe, timezoneProbe, zypperProbe, zypperUpgradeProbe
+  Apk, Apt, CronJob, Dnf, Full, Generated, GroupEntry, KernelModuleProvider, Langpack,
+  LocaleProvider, MountProvider, PackageState, Pacman, PasswdEntry, Safe, SebooleanProvider,
+  ServiceState, SysctlProvider, TimezoneProvider, Zypper, apkProbe, apkUpgradeProbe, aptProbe,
+  aptUpgradeProbe, cronFound, cronProbe, dnfLocks, dnfProbe, dnfUpgradeProbe, groupEntry, heldOn,
+  localeListed, localeLoose, localeProbe, moduleProbe, mountProbe, openrcProbe, packageState,
+  pacmanProbe, pacmanUpgradeProbe, passwdEntry, readProbed, rebootNeedLines, seboolProbe,
+  sefcontextProbe, serviceState, sysctlProbe, systemdProbe, timezoneProbe, zypperProbe,
+  zypperUpgradeProbe
 }
 
 import dev.avinlang.fettle.facts.{Facts, factsScript, parseFacts}
-import dev.avinlang.fettle.graph.{BoolV, StrV}
+import dev.avinlang.fettle.graph.{BoolV, IntV, StrV}
 
 import dev.avinlang.fettle.transport.{
   ExitCode, LocalTransport, NeedsPassword, NeedsTerminal, NotPermitted, OtherRefusal, Ran,
@@ -138,11 +139,11 @@ realAptUpgrades()
     ("ubuntu2204", 9, "upgrade:dpkg=1.21.1ubuntu2.6 1.21.1ubuntu2.7"),
     ("ubuntu2404", 21, "upgrade:tar=1.35+dfsg-3ubuntu0.4 1.35+dfsg-3ubuntu0.5"),
     ("ubuntu2604", 29, "upgrade:libc-gconv-modules-extra=2.43-2ubuntu2.7 2.43-2ubuntu2.9"),
-    ("cloud-debian12", 11, "upgrade:bsdutils=1:2.38.1-5+deb12u3 1:2.38.1-5+deb12u4"),
-    ("cloud-debian13", 10, "upgrade:libc6=2.41-12+deb13u3 2.41-12+deb13u6"),
-    ("cloud-ubuntu2204", 1, "upgrade:bsdutils=1:2.37.2-4ubuntu3.5 1:2.37.2-4ubuntu3.6"),
-    ("cloud-ubuntu2404", 0, ""),
-    ("cloud-ubuntu2604", 0, ""),
+    ("cloud-debian12", 57, "upgrade:bsdutils=1:2.38.1-5+deb12u3 1:2.38.1-5+deb12u4"),
+    ("cloud-debian13", 90, "upgrade:libc6=2.41-12+deb13u3 2.41-12+deb13u6"),
+    ("cloud-ubuntu2204", 174, "upgrade:bsdutils=1:2.37.2-4ubuntu3.5 1:2.37.2-4ubuntu3.6"),
+    ("cloud-ubuntu2404", 223, "upgrade:motd-news-config=13ubuntu10.4 13ubuntu10.5"),
+    ("cloud-ubuntu2604", 241, "upgrade:motd-news-config=14ubuntu6.1 14ubuntu6.3"),
   ]
     val said = replayed(system, aptUpgradeProbe(Safe, "/T/root"), aptPrograms)
     val ups = linesWith(said, "upgrade:")
@@ -176,6 +177,8 @@ realDnf()
     ("rocky8", "acl= 2.4.0-1.el8_10", "", "versionlock=missing"),
     ("rocky9", "curl-minimal= 7.76.1-44.el9_9.1", "", "versionlock=missing"),
     ("rocky10", "curl= 8.12.1-9.el10_3", "", "versionlock=missing"),
+    ("cloud-rocky8", "NetworkManager= 1:1.40.16-22.el8_10", "", "versionlock=missing"),
+    ("cloud-alma8", "NetworkManager= 1:1.40.16-22.el8_10", "", "versionlock=missing"),
     ("cloud-rocky9", "NetworkManager= 1:1.54.4-3.el9", "", "versionlock=missing"),
     ("cloud-rocky10", "NetworkManager= 1:1.58.0-4.el10_3", "", "versionlock=missing"),
     ("cloud-alma9", "NetworkManager= 1:1.54.4-3.el9", "", "versionlock=missing"),
@@ -284,6 +287,42 @@ realDnfAsked()
       "1.26.3-16.el10_3.3.alma.1",
       1,
     ),
+    ("cloud-fedora43", "5.3.0-2.fc43", "5.3.0-2.fc43", "2.2.1-2.fc43", "1.30.6-2.fc43", 1),
+    ("cloud-fedora44", "5.3.9-3.fc44", "5.3.9-3.fc44", "2.2.1-4.fc44", "1.30.9-2.fc44", 2),
+    (
+      "cloud-rocky8",
+      "4.4.20-6.el8_10",
+      "4.4.20-6.el8_10",
+      "1.7.0-15.el8",
+      "1.14.1-9.module+el8.4.0+542+81547229",
+      4,
+    ),
+    (
+      "cloud-rocky9",
+      "5.1.8-9.el9",
+      "5.1.8-9.el9",
+      "1.8.0-10.el9",
+      "1.20.1-32.el9_9.2.rocky.0.1",
+      1,
+    ),
+    ("cloud-rocky10", "5.2.26-6.el10", "5.2.26-6.el10", "2.1.0-8.el10", "1.26.3-16.el10_3.3", 1),
+    (
+      "cloud-alma8",
+      "4.4.20-6.el8_10",
+      "4.4.20-6.el8_10",
+      "1.7.0-15.el8",
+      "1.14.1-9.module_el8.10.0+4171+d7eec01b.alma.1",
+      4,
+    ),
+    ("cloud-alma9", "5.1.8-9.el9", "5.1.8-9.el9", "1.8.0-10.el9", "1.20.1-32.el9_9.2.alma.2", 1),
+    (
+      "cloud-alma10", "5.2.26-6.el10", "5.2.26-6.el10", "2.1.0-8.el10", "1.26.3-16.el10_3.3.alma.1",
+      1,
+    ),
+    (
+      "cloud-cloudlinux9", "5.1.8-9.el9", "5.1.8-9.el9", "1.8.0-10.el9", "1.20.1-24.el9_7.3.alma.1",
+      2,
+    ),
   ]
     val probe = dnfProbe(
       [
@@ -324,6 +363,15 @@ realDnfUpgrades()
     ("alma8", 27),
     ("alma9", 33),
     ("alma10", 31),
+    ("cloud-fedora43", 114),
+    ("cloud-fedora44", 194),
+    ("cloud-rocky8", 141),
+    ("cloud-rocky9", 220),
+    ("cloud-rocky10", 247),
+    ("cloud-alma8", 135),
+    ("cloud-alma9", 187),
+    ("cloud-alma10", 206),
+    ("cloud-cloudlinux9", 0),
   ]
     for mode in [Safe, Full]
       val said = replayed(system, dnfUpgradeProbe(mode), dnfPrograms)
@@ -423,12 +471,13 @@ realDnfReboot()
   ]
     val said = replayed(system, rebootNeedLines(Dnf, "/T/root"), programs)
     assertEq((system, said.trim), (system, reboot))
-  // CloudLinux's recording of `check-update` was cut by its time limit, so it has no upgrade row.
   assertEq(replayed("cloud-cloudlinux9", dnfLocks, dnfPrograms).trim, "versionlock=missing")
 
 @test("semanage: a rule of the host's own, from each EL and Fedora that lists it", timeout: 120)
 realSemanage()
-  for system in ["fedora43", "fedora44", "rocky9", "rocky10", "alma9", "alma10"]
+  for system in ["fedora43", "fedora44", "rocky9", "rocky10", "alma9", "alma10"] ++ rpmServers
+    // CloudLinux's image has SELinux off, and keeps its rules for the day it is on.
+    val mode = if system == "cloud-cloudlinux9" then "disabled" else "enforcing"
     val said = replayed(
       system,
       sefcontextProbe("/T/root", "/srv/fettleprobe(/.*)?").getOrElse("exit 1"),
@@ -440,7 +489,7 @@ realSemanage()
     )
     val p = readProbed(said)
     assertEq((system, p.value("rule")), (system, "httpd_sys_content_t"))
-    assertEq((system, p.value("mode"), p.value("policy")), (system, "enforcing", "targeted"))
+    assertEq((system, p.value("mode"), p.value("policy")), (system, mode, "targeted"))
 
 // The commands `said` tells were run and never recorded.
 private missed(said: string) -> Vector[string] = linesWith(said, "not recorded")
@@ -456,17 +505,25 @@ private askedPrograms(query: string) -> Vector[(string, Vector[(string, string)]
     timeout: 300,
 )
 realAptAsked()
-  for (system, bash, tree, ups) in [
-    ("debian12", "5.2.15-2+b13", "2.1.0-1", 11),
-    ("debian13", "5.2.37-2+b10", "2.2.1-1", 0),
-    ("ubuntu2204", "5.1-6ubuntu1.1", "2.0.2-1", 9),
-    ("ubuntu2404", "5.2.21-2ubuntu4", "2.1.1-2ubuntu3.24.04.2", 21),
-    ("ubuntu2604", "5.3-2ubuntu1", "2.3.1-1", 29),
+  for (system, bash, newest, tree, ups) in [
+    ("debian12", "5.2.15-2+b13", "5.2.15-2+b13", "2.1.0-1", 11),
+    ("debian13", "5.2.37-2+b10", "5.2.37-2+b10", "2.2.1-1", 0),
+    ("ubuntu2204", "5.1-6ubuntu1.1", "5.1-6ubuntu1.1", "2.0.2-1", 9),
+    ("ubuntu2404", "5.2.21-2ubuntu4", "5.2.21-2ubuntu4", "2.1.1-2ubuntu3.24.04.2", 21),
+    ("ubuntu2604", "5.3-2ubuntu1", "5.3-2ubuntu1", "2.3.1-1", 29),
+    ("cloud-debian12", "5.2.15-2+b13", "5.2.15-2+b13", "2.1.0-1", 60),
+    ("cloud-debian13", "5.2.37-2+b9", "5.2.37-2+b10", "2.2.1-1", 94),
+    ("cloud-ubuntu2204", "5.1-6ubuntu1.1", "5.1-6ubuntu1.1", "2.0.2-1", 182),
+    ("cloud-ubuntu2404", "5.2.21-2ubuntu4", "5.2.21-2ubuntu4", "2.1.1-2ubuntu3.24.04.2", 233),
+    ("cloud-ubuntu2604", "5.3-2ubuntu1", "5.3-2ubuntu1", "2.3.1-1", 253),
   ]
     val probe = aptProbe("bash tree nosuchpackage", "/T/root")
     val said = replayed(system, probe, askedPrograms("apt.query"))
     val p = readProbed(said)
-    assertEq((system, packageState(Apt, "bash", p)), (system, PackageState(Some(bash), Some(bash))))
+    assertEq(
+      (system, packageState(Apt, "bash", p)),
+      (system, PackageState(Some(bash), Some(newest))),
+    )
     assertEq((system, packageState(Apt, "tree", p)), (system, PackageState(None, Some(tree))))
     assertEq((system, packageState(Apt, "nosuchpackage", p)), (system, PackageState(None, None)))
     assertEq((system, heldOn(Apt, "bash", p), missed(said)), (system, false, []))
@@ -547,9 +604,21 @@ private val systemdSystems: Vector[string] = [
   "rocky8", "rocky9", "rocky10", "alma8", "alma9", "alma10", "leap16", "arch"
 ]
 
+// The servers whose recordings hold fettle's own commands.
+private val rpmServers: Vector[string] = [
+  "cloud-rocky8", "cloud-rocky9", "cloud-rocky10", "cloud-alma8", "cloud-alma9", "cloud-alma10",
+  "cloud-fedora43", "cloud-fedora44", "cloud-cloudlinux9"
+]
+
+private val aptServers: Vector[string] = [
+  "cloud-debian12", "cloud-debian13", "cloud-ubuntu2204", "cloud-ubuntu2404", "cloud-ubuntu2604"
+]
+
+private val servers: Vector[string] = aptServers ++ rpmServers
+
 @test("systemd: a unit in each state, from the real answers of each system", timeout: 600)
 realUnits()
-  for system in systemdSystems
+  for system in systemdSystems ++ servers
     for (service, wanted) in [
       ("static", ServiceState(true, false, false, None, true, false)),
       ("disabled", ServiceState(true, false, false, Some(false), false, false)),
@@ -564,12 +633,10 @@ realUnits()
       val said = replayed(system, systemdProbe(service, "/T/root"), systemctlOf("systemctl.units"))
       assertEq((system, service, serviceState(readProbed(said))), (system, service, wanted))
       assertEq((system, missed(said)), (system, []))
-    // A slow start, a service waiting for its next try, and one systemd gave up on.
-    for (service, runs, loops) in [
-      ("starting", true, false),
-      ("looping", false, true),
-      ("given-up", false, false),
-    ]
+    // A slow start, a service waiting for its next try, and one systemd gave up on: the servers were
+    // recorded without them.
+    for (service, runs, loops) in (if servers.contains(system) then []
+        else [("starting", true, false), ("looping", false, true), ("given-up", false, false)])
       val said = replayed(system, systemdProbe(service, "/T/root"), systemctlOf("systemctl.units"))
       val s = serviceState(readProbed(said))
       assertEq((system, service, s.running, s.looping), (system, service, runs, loops))
@@ -620,7 +687,7 @@ realOpenrc()
 realAccounts()
   val noUser = PasswdEntry("", 0, 0, "", "", "")
   val noGroup = GroupEntry("", 0, [])
-  for system in systemdSystems ++ ["alpine320", "alpine322"]
+  for system in systemdSystems ++ ["alpine320", "alpine322"] ++ servers
     val user = passwdEntry(recorded(system, "account.passwd")(0)).getOrElse(noUser)
     assertEq((system, user.name, user.gecos), (system, "fettleprobe", ""))
     assertEq((system, user.home, user.shell), (system, "/home/fettleprobe", "/bin/sh"))
@@ -631,9 +698,9 @@ realAccounts()
 
 @test("sudo: why it refused, in the words of each system's sudo")
 realSudo()
-  for system in systemdSystems ++ ["alpine320"]
+  for system in systemdSystems ++ ["alpine320"] ++ servers
     // sudo-rs says at once that the user may do nothing, and has no `requiretty`.
-    val rs = system == "ubuntu2604"
+    val rs = system.endsWith("ubuntu2604")
     // openSUSE's sudo asks for root's password (`Defaults targetpw`), so the user's is a wrong one.
     val rootsPassword = system == "leap16"
     for (section, wanted) in [
@@ -650,8 +717,8 @@ realSudo()
       assertEq((system, section, why), (system, section, wanted))
 
 // `factsScript` on `system`, its answers read by `parseFacts`. Every file it reads is under
-// `/T/root`, made of the recording, and every program it asks answers from the recording. Its
-// memory, user and processors are stand-ins no table asserts. `detects` is whether the system has
+// `/T/root`, made of the recording, and every program it asks answers from the recording. Its user,
+// and a container's memory and processors, are stand-ins no table asserts. `detects` is whether the system has
 // `systemd-detect-virt`; where it has none, the script reads the firmware's names.
 private factsOn(system: string, detects: bool) -> Result[Facts, string]
   val script = factsScript
@@ -665,8 +732,11 @@ private factsOn(system: string, detects: bool) -> Result[Facts, string]
     .replace("systemd-detect-virt", if detects then "systemd-detect-virt" else "no-detect-virt")
   // The recordings made before the probe kept a zero destination have the default route's replaced
   // like any other. A route whose mask is zero has no other destination, so it is put back.
+  val server = system.startsWith("cloud-")
   val made = "awk 'BEGIN { FS = OFS = \"\\t\" } $8 == \"00000000\" { $2 = \"00000000\" } { print }' /T/root/proc/net/recorded >/T/root/proc/net/route\n"
     + "mkdir -p /T/root/proc/self /T/root/sys/class/dmi/id\n: >/T/root/proc/self/mounts\n"
+    + (if server then "mkdir -p /T/root/run/systemd/system\nsaid facts.links | while read -r n m; do mkdir -p /T/root/sys/class/net/$n; echo $m >/T/root/sys/class/net/$n/address; done\n"
+      else "")
     + (if detects then ""
       else
         "said facts.virt-dmi | sed -n 1p >/T/root/sys/class/dmi/id/sys_vendor\n"
@@ -674,7 +744,7 @@ private factsOn(system: string, detects: bool) -> Result[Facts, string]
   val programs = [
     ("uname", [("'-s -n -r -m'", "!said system.uname | awk '{ print $1, \"web1\", $2, $3 }'")]),
     ("id", [("-un", "!echo root"), ("-u", "!echo 0")]),
-    ("getconf", [("_NPROCESSORS_ONLN", "!echo 1")]),
+    ("getconf", [("_NPROCESSORS_ONLN", if server then "facts.cpus" else "!echo 1")]),
     ("sysctl", [("*", "!echo 1073741824")]),
     ("ip", [("'-o -4 addr show'", "!said facts.addresses | grep ' inet '")]),
   ]
@@ -688,7 +758,13 @@ private factsOn(system: string, detects: bool) -> Result[Facts, string]
     system,
     made + script,
     if detects then programs ++ virt else programs,
-    [("etc/os-release", "system.os-release"), ("proc/net/recorded", "facts.route")],
+    [("etc/os-release", "system.os-release"), ("proc/net/recorded", "facts.route")]
+      ++ (if server then [
+          ("proc/meminfo", "facts.meminfo"),
+          ("proc/net/if_inet6", "facts.if-inet6"),
+          ("proc/net/ipv6_route", "facts.route6"),
+        ]
+        else []),
   ))
 
 // The addresses of each interface of `f`, as `<name> <address>/<prefix>`.
@@ -760,6 +836,35 @@ realFacts()
           (system, Some(hypervisor), container),
         )
 
+@test("facts: init, processors, memory, swap, MAC and IPv6, from each server", timeout: 600)
+realServerFacts()
+  // The memory and the swap in kB, as /proc/meminfo has them. Fedora swaps to a zram device.
+  for (system, memory, swap) in [
+    ("cloud-debian12", 1977872, 0),
+    ("cloud-debian13", 1972396, 0),
+    ("cloud-ubuntu2204", 1961544, 0),
+    ("cloud-ubuntu2404", 1965712, 0),
+    ("cloud-ubuntu2604", 1960428, 0),
+    ("cloud-rocky8", 1771956, 0),
+    ("cloud-rocky9", 1699064, 0),
+    ("cloud-rocky10", 1696660, 0),
+    ("cloud-alma8", 1968560, 0),
+    ("cloud-alma9", 1699072, 0),
+    ("cloud-alma10", 1958808, 0),
+    ("cloud-fedora43", 1950880, 1950716),
+    ("cloud-fedora44", 1951732, 1950716),
+    ("cloud-cloudlinux9", 1698892, 0),
+  ]
+    factsOn(system, true) match
+      Err(e) -> fail(s"$system: $e")
+      Ok(f) ->
+        assertEq((system, f.init, f.cpus), (system, "Systemd", (2: long)))
+        assertEq((system, f.memory / 1024, f.swap / 1024), (system, long(memory), long(swap)))
+        assertEq((system, f.ipv6), (system, Some("2001:db8::10")))
+        val macs = f.interfaces.toVector.filter(i -> Some(i.name) == f.defaultInterface).map(i ->
+          i.mac).toVector
+        assertEq((system, macs), (system, [Some("02:00:00:00:00:01")]))
+
 // The systems whose recordings have the files of a host.
 private val hostSystems: Vector[string] = systemdSystems ++ ["alpine320", "alpine322"]
 
@@ -807,11 +912,136 @@ realAlpineFstab()
       (system, "="),
     )
 
+@test(
+    "mount: each server's own fstab lines, declared as they are written, are in sync",
+    timeout: 600,
+)
+realServerMounts()
+  val uuid = "UUID=01234567-89ab-cdef-0123-456789abcdef"
+  val part = "PART" + uuid
+  val efi = "UUID=ABCD-1234"
+  val el = "defaults,uid=0,gid=0,umask=077,shortname=winnt"
+  val short = "defaults,umask=0077,shortname=winnt"
+  for (system, point, src, fstype, options, passno, device) in [
+    ("cloud-debian12", "/", part, "ext4", "rw,discard,errors=remount-ro,x-systemd.growfs", 1, "sda1"),
+    ("cloud-debian12", "/boot/efi", part, "vfat", "defaults", 0, "sda15"),
+    ("cloud-debian13", "/", part, "ext4", "rw,discard,errors=remount-ro,x-systemd.growfs", 1, "sda1"),
+    ("cloud-debian13", "/boot/efi", part, "vfat", "defaults,umask=077", 2, "sda15"),
+    // Ubuntu puts a tab and a blank before the type.
+    ("cloud-ubuntu2204", "/", "LABEL=cloudimg-rootfs", "ext4", "discard,errors=remount-ro", 1, "sda1"),
+    ("cloud-ubuntu2204", "/boot/efi", "LABEL=UEFI", "vfat", "umask=0077", 1, "sda15"),
+    (
+      "cloud-ubuntu2404",
+      "/",
+      "LABEL=cloudimg-rootfs",
+      "ext4",
+      "discard,commit=30,errors=remount-ro",
+      1,
+      "sda1",
+    ),
+    ("cloud-ubuntu2404", "/boot/efi", "LABEL=UEFI", "vfat", "umask=0077", 1, "sda15"),
+    (
+      "cloud-ubuntu2604",
+      "/",
+      "LABEL=cloudimg-rootfs",
+      "ext4",
+      "discard,commit=30,errors=remount-ro",
+      1,
+      "sda1",
+    ),
+    ("cloud-ubuntu2604", "/boot/efi", "LABEL=UEFI", "vfat", "umask=0077", 1, "sda15"),
+    ("cloud-rocky8", "/", uuid, "xfs", "defaults", 0, "sda5"),
+    ("cloud-rocky8", "/boot/efi", efi, "vfat", el, 2, "sda1"),
+    ("cloud-rocky9", "/", uuid, "xfs", "defaults", 1, "sda4"),
+    ("cloud-rocky9", "/boot/efi", efi, "vfat", short, 0, "sda2"),
+    ("cloud-rocky10", "/", uuid, "xfs", "defaults", 1, "sda4"),
+    ("cloud-rocky10", "/boot/efi", efi, "vfat", short, 0, "sda2"),
+    ("cloud-alma8", "/", uuid, "xfs", "defaults", 0, "sda4"),
+    ("cloud-alma8", "/boot/efi", efi, "vfat", el, 2, "sda2"),
+    ("cloud-alma9", "/", uuid, "xfs", "defaults", 0, "sda4"),
+    ("cloud-alma9", "/boot/efi", efi, "vfat", el, 2, "sda2"),
+    ("cloud-alma10", "/", uuid, "xfs", "defaults", 0, "sda4"),
+    ("cloud-alma10", "/boot/efi", efi, "vfat", el, 2, "sda2"),
+    ("cloud-fedora43", "/", uuid, "btrfs", "compress=zstd:1,defaults,subvol=root", 1, "sda4"),
+    ("cloud-fedora43", "/boot/efi", efi, "vfat", short, 0, "sda2"),
+    ("cloud-fedora44", "/", uuid, "btrfs", "compress=zstd:1,defaults,subvol=root", 1, "sda3"),
+    ("cloud-fedora44", "/boot/efi", efi, "vfat", short, 0, "sda2"),
+  ]
+    val said = mountSaid(system, point, "files.mounts", "files.fstab")
+    assertEq((system, point, linesWith(said, "lines=")), (system, point, ["lines=1"]))
+    assertEq(
+      (system, point, linesWith(said, "source="), linesWith(said, "type=")),
+      (system, point, [s"source=/dev/$device"], [s"type=$fstype"]),
+    )
+    val node = resourceOf(
+      "mount",
+      point,
+      [
+        ("src", StrV(src)),
+        ("fstype", StrV(fstype)),
+        ("options", StrV(options)),
+        ("passno", IntV(long(passno))),
+      ],
+    )
+    assertEq(
+      (system, point, planned(deltaOf(MountProvider(), node, [printed(said)]))),
+      (system, point, "="),
+    )
+
+@test(
+    "mount: a line added to each server's fstab, mounted, not mounted and commented out",
+    timeout: 900,
+)
+realAddedMounts()
+  val tmpfs = (at: string, options: string) ->
+    resourceOf(
+      "mount",
+      at,
+      [("src", StrV("tmpfs")), ("fstype", StrV("tmpfs")), ("options", StrV(options))],
+    )
+  for system in servers
+    // Four words between tabs; the numbers left out are 0.
+    val one = tmpfs("/srv/fettleprobe", "size=1m,noexec")
+    val before = mountSaid(system, "/srv/fettleprobe", "files.mounts", "files.fstab")
+    assertEq((system, linesWith(before, "lines=")), (system, ["lines=0"]))
+    assertEq(
+      (system, planned(deltaOf(MountProvider(), one, [printed(before)]))),
+      (system, "+ tmpfs (tmpfs), mount"),
+    )
+    val after = mountSaid(system, "/srv/fettleprobe", "files.mounts-added", "files.fstab-added")
+    assertEq((system, planned(deltaOf(MountProvider(), one, [printed(after)]))), (system, "="))
+    // The line commented out does not count.
+    val two = mountSaid(system, "/srv/fettleprobe2", "files.mounts-added", "files.fstab-added")
+    assertEq((system, linesWith(two, "lines=")), (system, ["lines=1"]))
+    assertEq((system, linesWith(two, "mounted=")), (system, ["mounted=no"]))
+    val asked = tmpfs("/srv/fettleprobe2", "noauto,size=2m")
+    assertEq(
+      (system, planned(deltaOf(MountProvider(), asked, [printed(two)]))),
+      (system, "~ mount"),
+    )
+    // An automount and, over it, what it mounted: the last of a path is what is there.
+    val misc = mountSaid(system, "/proc/sys/fs/binfmt_misc", "files.mounts", "files.fstab")
+    assertEq((system, linesWith(misc, "mounted=")), (system, ["mounted=yes"]))
+    val over = recorded(system, "files.mounts").exists(l -> l.startsWith("binfmt_misc "))
+    assertEq(
+      (system, linesWith(misc, "type=")),
+      (system, [if over then "type=binfmt_misc" else "type=autofs"]),
+    )
+
+// What `mountProbe` prints of `point` with the sections `mounts` and `fstab` of `system`.
+private mountSaid(system: string, point: string, mounts: string, fstab: string) -> string =
+  replayed(
+    system,
+    mountProbe(point, "/T/root/etc/fstab", "/T/root/proc/mounts"),
+    [],
+    [("proc/mounts", mounts), ("etc/fstab", fstab)],
+  )
+
 @test("sysctl: a running value the kernel writes with a tab, from each system", timeout: 300)
 realSysctl()
   val key = "net.ipv4.ip_local_port_range"
   val node = resourceOf("sysctl", key, [("value", StrV("32768 60999"))])
-  for system in hostSystems
+  for system in hostSystems ++ servers
     val probe = sysctlProbe(
       "/T/root/proc/sys",
       "/T/root/proc/sys/net/ipv4/ip_local_port_range",
@@ -824,6 +1054,34 @@ realSysctl()
     val changes = deltaOf(SysctlProvider(), node, [printed(said)]).map(d ->
       d.changes.map(c -> c.field).toVector)
     assertEq((system, changes), (system, Ok(["file"])))
+
+@test("sysctl: values of several words and of one, from each server", timeout: 900)
+realServerSysctl()
+  for system in servers
+    val el8 = system.endsWith("8")
+    val most = system match
+      "cloud-ubuntu2604" -> "14522016"
+      "cloud-fedora43" -> "14601952"
+      "cloud-fedora44" -> "14606400"
+      _ -> "6291456"
+    for (key, section, value) in [
+      ("net/ipv4/tcp_rmem", "files.tcp-rmem", s"4096 ${if el8 then "87380" else "131072"} $most"),
+      ("vm/swappiness", "files.swappiness", recorded(system, "files.swappiness")(0)),
+      ("vm/swappiness", "sysctl.at-boot", "61"),
+    ]
+      val name = key.replace("/", ".")
+      val probe =
+        sysctlProbe(
+          "/T/root/proc/sys",
+          s"/T/root/proc/sys/$key",
+          s"/T/root/etc/sysctl.d/99-fettle-$name.conf",
+        )
+      val said = replayed(system, probe, [], [(s"proc/sys/$key", section)])
+      assertEq((system, linesWith(said, "running=")), (system, [s"running=$value "]))
+      val node = resourceOf("sysctl", name, [("value", StrV(value))])
+      val changes = deltaOf(SysctlProvider(), node, [printed(said)]).map(d ->
+        d.changes.map(c -> c.field).toVector)
+      assertEq((system, key, changes), (system, key, Ok(["file"])))
 
 @test(
     "timezone: the zone `/etc/localtime` links to, from each system that has a link",
@@ -857,6 +1115,60 @@ realTimezones()
       (system, planned(deltaOf(TimezoneProvider(), node, [printed(said)]))),
       (system, "="),
     )
+
+@test("timezone: as each server came, and after `timedatectl` set another", timeout: 600)
+realServerTimezones()
+  // `saved` is what /etc/timezone held, empty where there is none; `kept` what it held once
+  // `timedatectl` had made the link: Ubuntu 22.04's writes the file, Debian 12's and 24.04's do not.
+  for (system, zone, saved, kept) in [
+    ("cloud-debian12", "Etc/UTC", "Etc/UTC", "Etc/UTC"),
+    ("cloud-debian13", "Etc/UTC", "", ""),
+    ("cloud-ubuntu2204", "Etc/UTC", "Etc/UTC", "America/Toronto"),
+    ("cloud-ubuntu2404", "Etc/UTC", "Etc/UTC", "Etc/UTC"),
+    ("cloud-ubuntu2604", "Etc/UTC", "", ""),
+    ("cloud-rocky8", "UTC", "", ""),
+    ("cloud-rocky9", "UTC", "", ""),
+    ("cloud-rocky10", "UTC", "", ""),
+    ("cloud-alma8", "UTC", "", ""),
+    ("cloud-alma9", "UTC", "", ""),
+    ("cloud-alma10", "UTC", "", ""),
+    ("cloud-fedora43", "UTC", "", ""),
+    ("cloud-fedora44", "UTC", "", ""),
+    ("cloud-cloudlinux9", "America/New_York", "", ""),
+  ]
+    for (want, link, file, holds, plan) in [
+      (zone, "files.localtime", "files.timezone", saved, "="),
+      (
+        "America/Toronto",
+        "files.localtime",
+        "files.timezone",
+        saved,
+        s"~ $zone -> America/Toronto",
+      ),
+      (
+        "America/Toronto",
+        "files.localtime-set",
+        "files.timezone-set",
+        kept,
+        if kept.isEmpty or kept == "America/Toronto" then "=" else s"~ $kept -> America/Toronto",
+      ),
+    ]
+      val made = s"mkdir -p /T/root/etc $$(dirname /T/root/zoneinfo/$want)\n: >/T/root/zoneinfo/$want\n"
+        + s"ln -s \"$$(said $link)\" /T/root/etc/localtime\n"
+      val probe =
+        timezoneProbe(want, "/T/root/zoneinfo", "/T/root/etc/localtime", "/T/root/etc/timezone")
+      val files = if holds.isEmpty then [] else [("etc/timezone", file)]
+      val said = replayed(system, made + probe, [], files)
+      val hasFile = if holds.isEmpty then [] else [s"saved=$holds"]
+      assertEq((system, link, linesWith(said, "saved=")), (system, link, hasFile))
+      assertEq(
+        (
+          system,
+          link,
+          planned(deltaOf(TimezoneProvider(), resourceOf("timezone", want), [printed(said)])),
+        ),
+        (system, link, plan),
+      )
 
 @test("locale: what `locale -a` lists and the default `LANG`, from each system", timeout: 600)
 realLocales()
@@ -903,6 +1215,74 @@ realLocales()
         val changes = delta.map(d -> d.changes.map(c -> s"${c.field} ${c.before}").toVector)
         assertEq((system, changes), (system, Ok(if lang.isEmpty then ["LANG none"] else [])))
 
+// What `localeProbe` of `name` prints on a server, with the list of `locale -a` and the
+// /etc/locale.gen of the sections `list` and `gen`.
+private localeSaid(system: string, name: string, list: string, gen: string) -> string
+  val apt = aptServers.contains(system)
+  val file = if apt then "etc/default/locale" else "etc/locale.conf"
+  val data =
+    if apt then [("etc/locale.gen", gen), ("usr/share/i18n/SUPPORTED", "files.supported")] else []
+  replayed(
+    system,
+    localeProbe(
+      if apt then Generated else Langpack,
+      name,
+      localeListed(name),
+      localeLoose(name),
+      "/T/root/etc/locale.gen",
+      "/T/root/usr/share/i18n/SUPPORTED",
+      s"/T/root/$file",
+    ),
+    [("locale", [("-a", list)])],
+    [(file, "files.locale")] ++ data,
+  )
+
+@test("locale: as each server came, and after two more were made", timeout: 1800)
+realServerLocales()
+  for system in servers
+    val apt = aptServers.contains(system)
+    val ubuntu = system.startsWith("cloud-ubuntu")
+    val fixture = if apt then "debian12" else "rocky93"
+    val plan = (name: string, preferred: bool, list: string, gen: string) ->
+      val node = resourceOf("locale", name, [("default", BoolV(preferred))])
+      val said = localeSaid(system, name, list, gen)
+      assertEq((system, name, missed(said)), (system, name, []))
+      deltaOf(LocaleProvider(), node, [printed(said)], contextOn(fixture, graphOf([node]))) match
+        Ok(d) -> d.changes.map(c -> s"${c.field} ${c.before}").toVector.mkString(", ")
+        Err(e) -> s"error: $e"
+    val asCame = (name: string, preferred: bool) ->
+      plan(name, preferred, "locale.a", "files.locale-gen")
+    val made = (name: string) -> plan(name, false, "locale.a-made", "files.locale-gen-made")
+    val lack = (language: string, name: string) ->
+      s"error: there is no locale `$name` on this host: install the package `glibc-langpack-$language` before it"
+    // CloudLinux writes the default between quotes.
+    val lang = if apt then "C.UTF-8" else "en_US.UTF-8"
+    assertEq((system, asCame(lang, true)), (system, ""))
+    val american = if apt and not ubuntu then "generated no" else ""
+    assertEq((system, asCame("en_US.UTF-8", false)), (system, american))
+    // rocky8 came with every locale there is.
+    val german = if apt then "generated no"
+      else if system == "cloud-rocky8" then ""
+      else lack("de", "de_DE")
+    assertEq((system, asCame("de_DE", false)), (system, german))
+    assertEq((system, made("de_DE")), (system, ""))
+    assertEq((system, made("en_CA.UTF-8")), (system, ""))
+    if apt
+      // The character sets of glibc's own list, and a name only like one of them.
+      for (name, wanted) in [
+        ("de_DE", ["charset=ISO-8859-1"]),
+        ("de_DE@euro", ["charset=ISO-8859-15"]),
+        ("en_CA.UTF-8", ["charset=UTF-8"]),
+        ("en_CA.utf8", ["alike=en_CA.UTF-8"]),
+        ("xx_XX.UTF-8", []),
+      ]
+        val said = localeSaid(system, name, "locale.a", "files.locale-gen")
+        assertEq((system, name, linesWith(said, "data=")), (system, name, ["data=yes"]))
+        val found = linesWith(said, "charset=") ++ linesWith(said, "alike=")
+        assertEq((system, name, found), (system, name, wanted))
+        // Every other line of /etc/locale.gen is a comment.
+        assertEq((system, name, linesWith(said, "listed=")), (system, name, []))
+
 @test(
     "kernelModule: a loaded module in the first lines of /proc/modules, from each system",
     timeout: 600,
@@ -933,6 +1313,142 @@ realModules()
           (system, name, planned(deltaOf(KernelModuleProvider("/T/root"), node, outputs))),
           (system, name, "="),
         )
+
+@test("kernelModule: loaded, not loaded and built in, from each server", timeout: 1800)
+realServerModules()
+  for system in servers
+    val kernel = recorded(system, "files.kernel")(0)
+    for (name, section, loaded, builtin, changes) in [
+      ("dummy", "files.modules", "no", "no", ["loaded"]),
+      ("dummy", "files.modules-loaded", "yes", "no", []),
+      ("nf_conntrack", "files.modules-loaded", "yes", "no", []),
+      ("nf-conntrack", "files.modules-loaded", "yes", "no", []),
+      // `encrypted-keys.ko` in modules.builtin, and never in /proc/modules.
+      ("encrypted-keys", "files.modules", "no", "yes", []),
+      ("encrypted_keys", "files.modules", "no", "yes", []),
+      ("tcp_cubic", "files.modules", "no", "yes", []),
+      ("nosuchmodule", "files.modules-loaded", "no", "no", ["loaded"]),
+    ]
+      val said = replayed(
+        system,
+        moduleProbe("/T/root", name, []).getOrElse("exit 1"),
+        [("uname", [("-r", "!said files.kernel | sed -n 1p")]), ("modprobe", [])],
+        [
+          ("proc/modules", section),
+          (s"lib/modules/$kernel/modules.builtin", "files.modules-builtin"),
+        ],
+      )
+      assertEq(
+        (system, name, linesWith(said, "loaded="), linesWith(said, "builtin=")),
+        (system, name, [s"loaded=$loaded"], [s"builtin=$builtin"]),
+      )
+      assertEq(
+        (system, linesWith(said, "kernel="), linesWith(said, "tree=")),
+        (system, [s"kernel=$kernel"], ["tree=yes"]),
+      )
+      val node = resourceOf("kernelModule", name, [("persistent", BoolV(false))])
+      val delta =
+        deltaOf(KernelModuleProvider("/T/root"), node, [printed(said), printed("options=no\n")])
+      assertEq(
+        (system, name, delta.map(d -> d.changes.map(c -> c.field).toVector)),
+        (system, name, Ok(changes)),
+      )
+
+@test(
+    "cron: whether there is a daemon, and a job file a package brought, from each server",
+    timeout: 600,
+)
+realCron()
+  val hourly = "01 * * * * root run-parts /etc/cron.hourly"
+  val scrub =
+    "10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r"
+  // Debian's image and Fedora's have no cron.
+  for (system, daemon, name, line) in [
+    ("cloud-debian12", "no", "e2scrub_all", scrub),
+    ("cloud-debian13", "no", "e2scrub_all", scrub),
+    ("cloud-ubuntu2204", "yes", "e2scrub_all", scrub),
+    ("cloud-ubuntu2404", "yes", "e2scrub_all", scrub),
+    ("cloud-ubuntu2604", "yes", "e2scrub_all", scrub),
+    ("cloud-rocky8", "yes", "0hourly", hourly),
+    ("cloud-rocky9", "yes", "0hourly", hourly),
+    ("cloud-rocky10", "yes", "0hourly", hourly),
+    ("cloud-alma8", "yes", "0hourly", hourly),
+    ("cloud-alma9", "yes", "0hourly", hourly),
+    ("cloud-alma10", "yes", "0hourly", hourly),
+    ("cloud-cloudlinux9", "yes", "0hourly", hourly),
+    ("cloud-fedora43", "no", "", ""),
+    ("cloud-fedora44", "no", "", ""),
+  ]
+    // The daemon is the one recorded, not one of the machine running the test.
+    val looks = "command -v crond 2>/dev/null || command -v cron 2>/dev/null"
+    val probe =
+      cronProbe("/T/root/etc/cron.d", "/T/root/tabs", if name.isEmpty then "none" else name, "root")
+    assertEq(probe.contains(looks), true)
+    val asked = probe.replace(looks, "said cron.daemon | grep .")
+    val files = if name.isEmpty then [] else [(s"etc/cron.d/$name", s"cron.job.$name")]
+    val said = replayed(system, asked, [], files)
+    assertEq((system, linesWith(said, "daemon=")), (system, [s"daemon=$daemon"]))
+    val dir = if name.isEmpty then "dir=no" else "dir=yes"
+    assertEq((system, linesWith(said, "dir=")), (system, [dir]))
+    val found = cronFound(readProbed(said), CronJob(name, "@hourly", "root", "true"))
+    assertEq((system, found.found, found.line, found.exact), (system, name.nonEmpty, line, false))
+
+@test(
+    "seboolean: switched until the next boot, saved, and saved off, from each server",
+    timeout: 1200,
+)
+realSavedBooleans()
+  val name = "httpd_can_network_connect"
+  for system in rpmServers.filter(s -> s != "cloud-cloudlinux9")
+    // Fedora's policy comes with booleans of its own saved, so the file is there from the start.
+    val fedora = system.startsWith("cloud-fedora")
+    for (when, value, saved) in [
+      ("as-installed", "off", ""),
+      ("switched", "on", ""),
+      ("kept", "on", "1"),
+      ("kept-off", "off", "0"),
+    ]
+      val store = if saved.isEmpty and not fedora then []
+        else [("var/lib/selinux/targeted/active/booleans.local", s"selinux.saved-$when")]
+      val said = replayed(
+        system,
+        seboolProbe("/T/root", name).getOrElse("exit 1"),
+        [
+          ("getenforce", [("''", "selinux.mode")]),
+          ("getsebool", [(name, s"selinux.$when")]),
+        ],
+        [("etc/selinux/config", "files.selinux-config")] ++ store,
+      )
+      val p = readProbed(said)
+      assertEq((system, when, missed(said)), (system, when, []))
+      assertEq(
+        (system, p.value("mode"), p.value("policy"), p.value("running")),
+        (system, "enforcing", "targeted", "Enforcing"),
+      )
+      assertEq((system, when, p.value("bool"), p.value("saved")), (system, when, value, saved))
+      val node = resourceOf("seboolean", name)
+      val fields = deltaOf(SebooleanProvider(), node, [printed(said)]).map(d ->
+        d.changes.map(c -> c.field).toVector)
+      if when == "kept" then assertEq((system, when, fields), (system, when, Ok([])))
+      else assertEq((system, when, fields.map(f -> f.isEmpty)), (system, when, Ok(false)))
+  // CloudLinux has SELinux off, and `getsebool` says so on its error output.
+  val said = replayed(
+    "cloud-cloudlinux9",
+    seboolProbe("/T/root", name).getOrElse("exit 1"),
+    [("getenforce", [("''", "selinux.mode")]), ("getsebool", [(name, "selinux.as-installed")])],
+    [("etc/selinux/config", "files.selinux-config")],
+  )
+  val p = readProbed(said)
+  assertEq((p.value("mode"), p.value("running"), p.value("bool")), ("disabled", "Disabled", ""))
+  assertEq(linesWith(said, "bool-error="), ["bool-error=getsebool:  SELinux is disabled"])
+  assertEq(
+    planned(deltaOf(
+      SebooleanProvider(),
+      resourceOf("seboolean", name),
+      [printed(said)],
+    )).startsWith("error: SELinux is disabled on this host"),
+    true,
+  )
 
 @test("seboolean: the value `getsebool` prints, from each server with SELinux on", timeout: 300)
 realBooleans()
@@ -1042,7 +1558,7 @@ routesNeutralised()
   val probe = fs.readText("tests/integration/host-tools-probe.sh").getOrElse("")
   val lines = probe.lines.toVector
   val from = lines.indexWhere(l -> l.contains("# /proc/net/route's destination and gateway"))
-  val to = lines.indexWhere(l -> l.contains("# The routes' names end here."))
+  val to = lines.indexWhere(l -> l.contains("# The neutral names end here."))
   assertEq((from >= 0, to > from), (true, true))
   val program = lines.slice(from, to).mkString("\n")
   val row = (dest: string, gateway: string, mask: string) ->
@@ -1065,3 +1581,47 @@ routesNeutralised()
       row("00000000", "00000000", "00000000"),
     ],
   )
+
+@test(
+    "the probe of a recording is a script, and replaces what holds an address, a MAC or an id",
+    timeout: 120,
+)
+addressesNeutralised()
+  val probe = "tests/integration/host-tools-probe.sh"
+  val script = fs.absolute(probe).getOrElse("")
+  assertEq(replayed("arch", s"sh -n ${sq(script)} 2>&1 && echo parses", []).trim, "parses")
+  val lines = fs.readText(probe).getOrElse("").lines.toVector
+  val from = lines.indexWhere(l -> l.contains("# The addresses of /proc/net/if_inet6"))
+  val to = lines.indexWhere(l -> l.contains("# The neutral names end here."))
+  assertEq((from >= 0, to > from), (true, true))
+  val zeros = "00000000000000000000000000000000"
+  val rows = [
+    (
+      "| 20010db81234567800000000000000ab 02 80 00 80 ens3",
+      "| 20010db8000000000000000000000010 02 80 00 80 ens3",
+    ),
+    (
+      "| fe80000000000000f8163efffe123456 02 40 20 80 ens3",
+      "| fe80000000000000000000fffe000001 02 40 20 80 ens3",
+    ),
+    (
+      s"| fe800000000000000000000000000000 40 $zeros 00",
+      s"| fe800000000000000000000000000000 40 $zeros 00",
+    ),
+    ("| ff0200000000000000000001ff123456 80", "| ff0200000000000000000001ff000001 80"),
+    ("| ff020000000000000000000000000001 80", "| ff020000000000000000000000000001 80"),
+    (s"| $zeros 00 lo", s"| $zeros 00 lo"),
+    ("| altname enxf8163e123456", "| altname enx020000000001"),
+    ("| UUID=7B77-95E7 /boot/efi", "| UUID=ABCD-1234 /boot/efi"),
+    ("| /dev/disk/by-uuid/7B77-95E7", "| /dev/disk/by-uuid/ABCD-1234"),
+  ]
+  val said = replayed(
+    "arch",
+    "{\n"
+      + lines.slice(from, to).mkString("\n")
+      + "\n} >/T/program\nsed -f /T/program <<'END'\n"
+      + rows.map((given, _) -> given).mkString("\n")
+      + "\nEND",
+    [],
+  )
+  assertEq(said.lines.toVector, rows.map((_, wanted) -> wanted).toVector)
