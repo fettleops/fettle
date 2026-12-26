@@ -122,6 +122,9 @@ data Blocker
   SilentApply(holder: string)
   // A step whose apply has gone.
   LeftStep(holder: string)
+  // A step whose apply has gone, or sends nothing, that has not had all of its input; the host ends it
+  // `starveTime` after the last of it came.
+  StarvedStep(holder: string)
 
 // The line saying an apply waits, `wait` at most, for `b` on `host`.
 waitingLine(host: string, b: Blocker, wait: Duration) -> string
@@ -133,6 +136,9 @@ waitingLine(host: string, b: Blocker, wait: Duration) -> string
     LeftStep(h) ->
       s"fettle: waiting for a step that an earlier fettle apply left at work on $host${heldBy(h)}, $most…"
 
+    StarvedStep(h) ->
+      s"fettle: waiting for a step on $host whose input stopped coming from a fettle apply that no longer answers${heldBy(h)}, which the host ends ${durationText(starveTime.toMillis)} after the last of it came, $most…"
+
 // Why an apply that waited `wait` for the lock was not run, `b` keeping it still.
 lockHeldText(b: Blocker, wait: Duration) -> string
   val time = durationText(wait.toMillis)
@@ -143,6 +149,8 @@ lockHeldText(b: Blocker, wait: Duration) -> string
       s"a fettle apply that no longer answers holds its lock${heldBy(h)}: the step it left at work on it did not end in $time"
     LeftStep(h) ->
       s"a step an earlier apply left at work on it${heldBy(h)} was still running after $time"
+    StarvedStep(h) ->
+      s"a step on it was still waiting after $time for input from a fettle apply that no longer answers${heldBy(h)}"
 
 // Why a run goes no further on a host whose lock `holder` had while the run did not.
 lockLostText(holder: string) -> string =
@@ -204,11 +212,12 @@ shutLines(gate: string, busy: string, held: string) -> string =
   [
     s"exec 8>>$gate || exit 1",
     "i=0",
+    "w=step",
     "until r=0; fettle_try 8 || r=$?; [ \"$r\" = 0 ] || [ \"$r\" = 64 ] || [ \"$r\" = 127 ]; do",
     "  if [ \"$r\" != \"${fettle_busy:-$r}\" ]; then exit 1; fi",
     "  i=$((i + 1))",
     "  if [ \"$i\" -le 10 ]; then sleep 0.2 2>/dev/null || sleep 1; continue; fi",
-    s"  if [ -z \"$$told\" ]; then told=1; $busy; fi",
+    s"  if [ -z \"$$told\" ]; then told=$$w; $busy; fi",
     s"  if [ \"$$n\" -le 0 ]; then $held; fi",
     "  sleep 1",
     "  n=$((n - 1))",
@@ -254,7 +263,7 @@ lockLost(r: Ran) -> bool = r.ending == ExitCode(lostStatus) and r.err.contains(l
 
 // The script that takes the lock on `file` on a host, `holder` (`holderText`) written in it once taken,
 // waiting at most `waitSeconds` for another holder to let it go; then it holds the lock until its input
-// ends. It prints one line for each thing the taker is told: `fettle-lock: busy`, `silent` or `step` and
+// ends. It prints one line for each thing the taker is told: `fettle-lock: busy`, `silent`, `step` or `input` and
 // the holder for each `Blocker` it waits for, `fettle-lock: held` and those where the wait ran out,
 // `fettle-lock: taken` and who had it before, or `fettle-lock: no flock`. With the lock taken, a step
 // an earlier run left at work on the host is waited for in the same way, and what it left is removed
@@ -274,8 +283,8 @@ lockScript(
   val f = hostPath(file)?
   val h = quote(holder)?
   val by = "\"$(sed -n 's/^by://p' \"$s\" | head -n 1)\""
-  val leftBusy = s"printf 'fettle-lock: step %s\\n' $by"
-  val leftHeld = s"printf 'fettle-lock: held step %s\\n' $by; exit 4"
+  val leftBusy = s"printf 'fettle-lock: %s %s\\n' \"$$w\" $by"
+  val leftHeld = s"printf 'fettle-lock: held %s %s\\n' \"$$w\" $by; exit 4"
   val name = s"printf '%s\\n%s\\n' $h $$$$"
   val quiet = (leaseSeconds / 2).max(1)
   val holds =
@@ -313,6 +322,7 @@ lockScript(
       "exec 9>>\"$f\" || exit 1",
       s"n=$waitSeconds",
       "who() { head -n 1 \"$f\"; }",
+      s"me=$h",
       s"mine=; if [ \"$$(who)\" = $h ]; then mine=1; fi",
       "r=0; fettle_try 9 || r=$?",
       // An older `lockf` takes the number for a file's name, and wants a command.
@@ -324,6 +334,7 @@ lockScript(
       "  told=",
       "  until fettle_try 9; do",
       "    w=busy; if [ -n \"$(sed -n 3p \"$f\")\" ]; then w=silent; fi",
+      "    if [ \"$w\" = silent ] && [ -e \"${f%/*}/step.taking\" ]; then w=input; fi",
       "    if [ \"$w\" != \"$told\" ]; then told=$w; printf 'fettle-lock: %s %s\\n' \"$w\" \"$(who)\"; fi",
       "    if [ \"$n\" -le 0 ]; then printf 'fettle-lock: held %s %s\\n' \"$w\" \"$(who)\"; exit 4; fi",
       "    sleep 1",
@@ -457,6 +468,7 @@ private newsOf(h: Holding, wait: Duration) -> News
 private blocker(said: string) -> Option[Blocker] =
   if said.startsWith("busy") then Some(OtherApply(said.stripPrefix("busy").trim))
   else if said.startsWith("silent") then Some(SilentApply(said.stripPrefix("silent").trim))
+  else if said.startsWith("input") then Some(StarvedStep(said.stripPrefix("input").trim))
   else if said.startsWith("step") then Some(LeftStep(said.stripPrefix("step").trim))
   else None
 
