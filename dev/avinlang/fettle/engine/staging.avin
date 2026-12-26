@@ -80,8 +80,12 @@ val stageFunctions: string = [
 ].map(l -> l + "\n").mkString("")
   + labelFunction
 
+// The staging functions for the host whose facts `ctx` holds: FreeBSD's own there, `stageFunctions` on
+// every other. A kind that FreeBSD has takes them from here and tells `placeLines` which it has.
+stagingOn(ctx: Context) -> string = if onFreeBsd(ctx) then bsdStageFunctions else stageFunctions
+
 // The lines that stage the file to replace `target`, a shell word, and put its path in the shell
-// variable `name`; the content is then written to it. The script has `stageFunctions` before them.
+// variable `name`; the content is then written to it. The script has `stageFunctions`, or those of `stagingOn`, before them.
 stageLines(name: string, target: string) -> string = s"fettle_stage $target\n$name=$$fettle_new\n"
 
 // The line that gives the staged file in `name` the mode `mode` where it replaces none; one that does
@@ -97,6 +101,10 @@ ownLines(name: string) -> string =
 // The lines that let `check`, a command reading the staged file `"$t"`, read it beside its place.
 besideLines(check: string) -> string = s"fettle_beside\nt=$$fettle_new\n$check\n"
 
-// The lines that rename the staged file in `name` over `target`, a shell word.
-placeLines(name: string, target: string) -> string =
-  s"mv -f \"$$$name\" $target\nfettle_drop\ntrap - EXIT\n"
+// The lines that rename the staged file in `name` over `target`, a shell word; with `bsd`, a script
+// with `bsdStageFunctions`, it gets its list and its flags first.
+placeLines(name: string, target: string, bsd: bool = false) -> string =
+  finishLine(bsd) + s"mv -f \"$$$name\" $target\nfettle_drop\ntrap - EXIT\n"
+
+// The line that gives a file staged on FreeBSD, its owner and mode set, what a `chmod` would take away.
+finishLine(bsd: bool) -> string = if bsd then "fettle_finish\n" else ""

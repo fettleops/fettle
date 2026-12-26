@@ -319,11 +319,9 @@ bsdHostGuarded()
   assertEq(h.sh(s"cat ${h.base}/a; ls -A ${h.base}"), "old\na\n")
 
 // ZFS has NFSv4 lists and UFS, mounted as the image has it, none; attributes and flags are on both.
-// TODO: un-ignore when B17 (an edit drops a file's list, attributes and flags) is fixed.
 @test(
     "ssh target: freebsd: a file replaced keeps its access list, attributes and flags",
     timeout: 3600,
-    ignore: "B17: an edit drops a file's access list, attributes and flags",
 )
 bsdHostCarried()
   val h = freebsdHost() match
@@ -340,6 +338,96 @@ bsdHostCarried()
   assertEq(kept(), was)
   h.converges([s"lineInFile \"$a\"", "  line = \"more\""])
   assertEq((h.sh(s"cat $a"), kept()), ("new\nmore\n", was))
+
+// The shell lines that show the named entries of `a`'s list, its mode, its flags but ZFS's own `uarch`,
+// and its attributes, `bin` in hexadecimal.
+private carriedOf(a: string) -> string = [
+  s"getfacl -qn $a | grep -E '^ *(user|group):[0-9]'",
+  s"stat -f '%Lp %Sf' $a | sed 's/uarch,//; s/ uarch$$/ -/'",
+  s"for n in user system; do lsextattr -q $$n $a | tr '\\t' '\\n' | grep -v acl | sort; done",
+  s"getextattr -qq user bin $a | od -An -tx1 | tr -s ' '",
+].mkString("\n") + "\n"
+
+@test(
+    "ssh target: freebsd: a declared mode wins over a list, and a binary attribute is copied",
+    timeout: 3600,
+)
+bsdHostListMode()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val a = s"${h.base}/a"
+  // Two entries for `nobody`, the user's allowing more than any mode here gives.
+  _ = h.sh(s"echo old >$a; chmod 640 $a; setfacl -a 0 u:nobody:full_set::allow,g:nobody:w::deny $a")
+  _ = h.sh(s"printf 'a\\000\\377\\n\\n' | setextattr -i user bin $a; setextattr system fettle 1 $a")
+  val was = h.sh(carriedOf(a))
+  assert(was.contains("user:65534:rwxpdDaARWcCos:"), was)
+  for (mode, allowed) in [
+    ("0640", "rwxpdDaARWcCos"),
+    ("0644", "r-----a-R-c--s"),
+    ("0600", "------a-R-c--s"),
+  ]
+    h.converges([s"file \"$a\"", s"  content = \"for $mode\\n\"", s"  mode = $mode"])
+    val shown = h.sh(carriedOf(a))
+    assert(shown.contains(s"user:65534:$allowed:-------:allow\n"), shown)
+    assert(shown.contains("group:65534:-w------------:-------:deny\n"), shown)
+    assert(shown.contains(s"\n${mode.slice(1, 4)} -\nbin\nfettle\n 61 00 ff 0a 0a"), shown)
+  // What new files of a directory inherit is not given to one that is replaced.
+  val d = s"${h.base}/d"
+  _ = h.sh(s"mkdir $d; echo old >$d/a; chmod 640 $d/a; setfacl -m u:nobody:rwx:fd:allow $d")
+  h.converges([s"file \"$d/a\"", "  content = \"new\\n\""])
+  assertEq(h.sh(s"getfacl -qn $d/a | grep -c 65534; stat -f %Lp $d/a"), "0\n640\n")
+
+@test(
+    "ssh target: freebsd: a file with a flag that guards it is refused by name and keeps it",
+    timeout: 3600,
+)
+bsdHostFlagNamed()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  // ZFS has no `uchg`, and does not itself refuse to replace a file with `sappnd`.
+  for flag in ["uchg", "sappnd"]
+    val a = s"${h.base}/$flag"
+    if h.sh(s"echo old >$a; chflags $flag $a 2>/dev/null && echo set") == "set\n"
+      h.fails([s"file \"$a\"", "  content = \"new\\n\""], s"as it has the flag $flag")
+      assertEq(h.sh(s"cat $a; ls -A ${h.base} | grep -c fettle"), "old\n0\n")
+      assert(h.sh(s"stat -f %Sf $a").contains(flag), flag)
+
+@test(
+    "ssh target: freebsd: a file on UFS keeps what UFS has, with either kind of list or none",
+    timeout: 3600,
+)
+bsdHostUfsLists()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  for (options, entry, list) in [
+    ("rw", "", ""),
+    ("nfsv4acls", "u:nobody:rw::allow", "user:65534:rw------------:-------:allow"),
+    ("acls", "u:nobody:rw", "user:65534:rw-"),
+  ]
+    ufsKeeps(h, options, entry, list)
+
+// A file replaced on a UFS in memory, mounted with `options`, whose list has the entry `entry`, which is
+// shown as `list`.
+private ufsKeeps(h: BsdHost, options: string, entry: string, list: string)
+  val m = s"${h.base}/ufs-$options"
+  val a = s"$m/a"
+  val disk = h.sh(s"mkdir $m; d=$$(mdconfig -a -t swap -s 32m) && newfs /dev/$$d >/dev/null && echo $$d").trim
+  assert(disk.startsWith("md"), disk)
+  defer h.sh(s"umount -f $m; mdconfig -d -u $disk")
+  assertEq(h.sh(s"mount -o $options /dev/$disk $m && echo mounted"), "mounted\n")
+  _ = h.sh(s"echo old >$a; chmod 640 $a; setextattr user bin x $a; chflags nodump $a")
+  if entry.nonEmpty then _ = h.sh(s"setfacl -m $entry $a")
+  val shown = () -> h.sh(carriedOf(a) + s"getfacl -qn $a")
+  val was = shown()
+  assert(was.contains(list) and was.contains("nodump") and was.contains("bin"), was)
+  h.converges([s"file \"$a\"", "  content = \"new\\n\""])
+  assertEq((options, shown()), (options, was))
 
 // --- Packages ------------------------------------------------------------------------------------
 
