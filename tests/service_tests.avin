@@ -64,6 +64,7 @@ serviceProbes()
       + "printf 'enabled=%s\\n' \"$e\"\n"
       + "if [ \"$e\" = masked ] && [ -e /var/lib/systemd/deb-systemd-helper-masked/\"$(systemctl show -p Id --value \"$u\")\" ]; then echo masker=package; fi\n"
       + "printf 'active=%s\\n' \"$(systemctl is-active \"$u\" 2>/dev/null)\"\n"
+      + "printf 'sub=%s\\n' \"$(systemctl show -p SubState --value \"$u\" 2>/dev/null)\"\n"
       + "printf 'reload=%s\\n' \"$(systemctl show -p NeedDaemonReload --value \"$u\" 2>/dev/null)\"",
   )
   assertEq(
@@ -71,7 +72,7 @@ serviceProbes()
     "export LC_ALL=C\nu=chronyd\n"
       + "if rc-service --exists \"$u\" 2>/dev/null; then echo load=loaded; else echo load=not-found; fi\n"
       + "if rc-update show default 2>/dev/null | awk -v u=\"$u\" '$1 == u { found = 1 } END { exit !found }'; then echo enabled=enabled; else echo enabled=disabled; fi\n"
-      + "if rc-service \"$u\" status >/dev/null 2>&1; then echo active=active; else echo active=inactive; fi",
+      + "if rc-service \"$u\" status >/dev/null 2>&1; then echo active=active; elif [ $? -eq 32 ]; then echo active=crashed; else echo active=inactive; fi",
   )
   val n = svc("caddy", 1, upAndOn)
   val g = graphOf([n])
@@ -102,12 +103,7 @@ noInit()
   c.facts = Some(withInit(facts("debian12"), "Launchd"))
   assertEq(
     ServiceProvider().probes(n, c),
-    Err("services under Launchd are not supported yet (systemd and OpenRC are)"),
-  )
-  c.facts = Some(withInit(facts("debian12"), "BsdRc"))
-  assertEq(
-    ServiceProvider().probes(n, c),
-    Err("services under FreeBSD's rc are not supported yet (systemd and OpenRC are)"),
+    Err("services under Launchd are not supported yet (systemd, OpenRC and FreeBSD's rc are)"),
   )
 
 @test("service names and the units and unit files they stand for")

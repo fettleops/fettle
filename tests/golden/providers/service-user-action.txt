@@ -3,6 +3,45 @@ set -e
 who=ana
 if ! uid=$(id -u "$who" 2>/dev/null); then echo "there is no user $who on this host" >&2; exit 1; fi
 sc() { if [ "$(id -u)" = "$uid" ]; then XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user "$@"; else runuser -u "$who" -- env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user "$@"; fi; }
-sc restart sync
+since=$(date +%s)
+of() { sc show -p "$1" --value sync 2>/dev/null || :; }
+down() {
+  id=$(of Id)
+  said=$(journalctl -q --no-pager -o cat -n 15 --since "@$since" _UID="$uid" _SYSTEMD_USER_UNIT="$id" + _UID="$uid" USER_UNIT="$id" 2>/dev/null) || said=
+  [ -z "$said" ] || printf 'the last lines of its journal:\n%s\n' "$said" >&2
+  exit "$1"
+}
+look() {
+  case $at in
+    auto-restart*) why='systemd is waiting to start it again' ;;
+    failed) why='it failed' ;;
+    *) return 0 ;;
+  esac
+  echo "$(of Id) does not stay up: $why ($(of Result))" >&2
+  down 1
+}
+up() {
+  n=$(of NRestarts); at=$(of SubState)
+  case $at in
+    auto-restart*) ;;
+    *)
+      look
+      case $(of Restart) in ''|no) return 0 ;; esac
+      case $(of Type) in simple|exec|idle) ;; *) return 0 ;; esac ;;
+  esac
+  for k in 1 2 3; do
+    sleep 2
+    at=$(of SubState)
+    look
+    m=$(of NRestarts)
+    [ "$m" != "$n" ] || return 0
+    n=$m
+  done
+  echo "$(of Id) does not stay up: systemd keeps starting it again" >&2
+  down 1
+}
+sc reset-failed sync 2>/dev/null || :
+sc restart sync || down $?
+up
 ## input
 ## end

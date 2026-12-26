@@ -1,8 +1,12 @@
 module dev.avinlang.fettle.engine
 
-import dev.avinlang.fettle.graph.{Node, editsLines, removal}
+import dev.avinlang.fettle.graph.{
+  BlockOfFile, LineOfFile, Node, SettingOfFile, TextOfFile, editsLines, editsOnControl, partKind,
+  removal
+}
+
 import dev.avinlang.fettle.kinds.{portablePattern}
-import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
+import dev.avinlang.fettle.shell.{Command, Fed, Output, Shell, quote}
 
 // The provider of `lineInFile`: one line of a file whose other lines are not the program's. The
 // host compares the lines, so a file of any size is never sent either way: one `awk` program reads
@@ -19,8 +23,11 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // expression the host's `awk` matches against whole lines, a line matching it counts as the
 // declared one too: present, the first such line becomes the declared one and the rest are removed;
 // absent, all of them are removed. The file itself is never created or removed, and a symlink is
-// not edited through. Several `lineInFile`s of one path apply in the order declared, and the probe of
-// each reads the file as those before it leave it.
+// not edited through. Several `lineInFile`s of one path apply in the order declared, those declared
+// absent after everything else in the reverse of it (decision 135), and the probe of each reads the
+// file as the edits before it leave it. So an absent line or block may follow an edit made on the
+// control machine (a `replaceInFile`, an `iniSetting`): its probe then sends the file's text, as a
+// `replaceInFile`'s does, and a second probe runs the `awk` program on the text those edits make.
 //
 // The probe prints `type=` as a file's does and, for a regular file, `--` and one record per line
 // it would change: `-<number>:<text>` for a line removed, `~<number>:<text>` for a line replaced by
@@ -97,9 +104,9 @@ private lineCommand(node: Node, write: bool, input: string) -> Result[string, st
   val from = if input.isEmpty then "" else s" $input"
   Ok(s"L=$l R=$r A=$a F=$f S=$s P=$p W=$w LC_ALL=C awk '$lineProgram'$from")
 
-// The `lineInFile`s and `blockInFile`s of `node`'s path that the graph `ctx` holds before it, in the
-// order they apply: what each writes is what the next one reads. One the run leaves as it is writes
-// nothing.
+// The edits of `node`'s path that the graph `ctx` holds before it, of every kind that edits part of a
+// file, in the order they apply: what each writes is what the next one reads. One the run leaves as it
+// is writes nothing.
 private earlierEdits(node: Node, ctx: Context) -> Vector[Node] = ctx.graph match
   Some(g) ->
     val at = g.nodes.indexWhere(n -> n.id == node.id)
@@ -111,17 +118,48 @@ private earlierEdits(node: Node, ctx: Context) -> Vector[Node] = ctx.graph match
           and not ctx.left.contains(n.id)).toVector
   None -> []
 
-// The `awk` command that edits the file as `node`, a `lineInFile` or a `blockInFile`, declares.
-// A `replaceInFile` has none: its replacement is made on the control machine, and the graph orders
-// it after the lines and blocks of its path (`E0331`).
+// The edits of a path before one of it, in the order they apply, as the three runs of them there are:
+// those the host's `awk` makes, those the control machine makes of what these leave, and those the
+// host's `awk` makes after that. The last are declared absent: the graph refuses any other line or
+// block after an edit made on the control machine (`E0331`), and the absent ones follow in the
+// reverse of the order declared.
+private data EditRuns(first: Vector[Node], control: Vector[Node], last: Vector[Node])
+
+private earlierRuns(node: Node, ctx: Context) -> Result[EditRuns, string]
+  val (first, rest) = earlierEdits(node, ctx).span(n -> not editsOnControl(n.id.kind))
+  val (control, last) = rest.span(n -> editsOnControl(n.id.kind))
+  val late = if editsOnControl(node.id.kind) and last.nonEmpty then Some(node)
+    else last.find(n -> editsOnControl(n.id.kind))
+  late match
+    Some(n) ->
+      Err(s"`${n.id.shown}` is applied after `${last(0).id.shown}`, and what that one leaves is not known on the control machine")
+    None -> Ok(EditRuns(first, control, last))
+
+// Why nothing after `e` on its path can be planned: `why` `e` itself cannot be.
+private beforeError(e: Node, why: string) -> string =
+  s"`${e.id.shown}`, before it on this path, cannot be planned: $why"
+
+// The writing `awk` commands of `edits`, each reading what the one before it writes and the first
+// `input` (`"$p"`, or empty for its standard input).
+private writers(edits: Vector[Node], input: string) -> Result[Vector[string], string]
+  val stages = Buffer[string]()
+  for e in edits
+    editCommand(e, true, if stages.isEmpty then input else "") match
+      Ok(c) -> stages += c
+      Err(why) -> return Err(beforeError(e, why))
+  Ok(stages.toVector)
+
+// The `awk` command that edits the file as `node`, a `lineInFile` or a `blockInFile`, declares. The
+// kinds that edit on the control machine have none.
 private editCommand(
     node: Node,
     write: bool,
     input: string,
-) -> Result[string, string] = node.id.kind match
-  "blockInFile" -> blockCommand(node, write, input)
-  "lineInFile" -> lineCommand(node, write, input)
-  k -> Err(s"a `$k` is not edited by the host's `awk`")
+) -> Result[string, string] = partKind(node.id.kind) match
+  Some(BlockOfFile) -> blockCommand(node, write, input)
+  Some(LineOfFile) -> lineCommand(node, write, input)
+  Some(TextOfFile) | Some(SettingOfFile) | None ->
+    Err(s"the host's `awk` makes no edit of ${kindArticle(node.id.kind)} `${node.id.kind}`")
 
 // Why a `lineInFile` or `blockInFile` (`kind`) of `path` cannot go on: there is no file there to
 // edit (decisions 148 and 161).
@@ -159,20 +197,17 @@ putsFile(n: Node, path: string) -> bool =
       "directory" -> n.field("source").isDefined and path.startsWith(n.id.title + "/")
       _ -> false
 
-// The command that reports `node`'s changes to `"$p"`: the file as the `lineInFile`s and
-// `blockInFile`s of its path before `node` leave it, each writing what the next reads, so that a plan
+// The command that reports `node`'s changes to `input` (`"$p"`, or empty for its standard input) as
+// `edits`, lines and blocks before `node`, leave it, each writing what the next reads, so that a plan
 // shows each one's changes to the file the one before it makes.
-private reportCommand(node: Node, ctx: Context) -> Result[string, string]
-  val stages = Buffer[string]()
-  for e in earlierEdits(node, ctx)
-    editCommand(e, true, if stages.isEmpty then "\"$p\"" else "") match
-      Ok(c) -> stages += c
-      Err(_) -> return Err(s"`${e.id.shown}`, before it on this path, cannot be planned")
-  stages += editCommand(node, false, if stages.isEmpty then "\"$p\"" else "")?
-  Ok(stages.mkString(" | "))
+private reportCommand(node: Node, edits: Vector[Node], input: string) -> Result[string, string]
+  val stages = writers(edits, input)?
+  val report = editCommand(node, false, if stages.isEmpty then input else "")?
+  Ok((stages ++ [report]).mkString(" | "))
 
 // The probe of `node`, a `lineInFile` or a `blockInFile`: the type of its path and, for a regular
-// file, the records of `reportCommand`; each of `patterns`, a pattern and the field it is, is first
+// file, the records of `reportCommand`, or, where an edit made on the control machine comes before
+// it, the file's text for `editFurther`; each of `patterns`, a pattern and the field it is, is first
 // compiled by the host's `awk`, and one it refuses is reported, with its field, before the file is
 // looked at.
 private editProbe(
@@ -181,7 +216,10 @@ private editProbe(
     patterns: Vector[(string, string)],
 ) -> Result[Vector[Command], string]
   val p = quote(node.id.title)?
-  val report = reportCommand(node, ctx)?
+  val runs = earlierRuns(node, ctx)?
+  val found =
+    if runs.control.isEmpty then s"  echo --\n  ${reportCommand(node, runs.first, "\"$p\"")?}\n"
+    else textLines(runs.first)?
   val compiled = StringWriter()
   for (pattern, field) in patterns
     compiled.write(s"if ! e=$$(R=${quote(pattern)?} LC_ALL=C awk '$patternProgram' 2>&1 </dev/null); then\n"
@@ -199,14 +237,38 @@ private editProbe(
       + "  echo type=dir\n"
       + "elif [ -f \"$p\" ]; then\n"
       + "  echo type=file\n"
-      + "  echo --\n"
-      + s"  $report\n"
+      + found
       + "elif [ -e \"$p\" ]; then\n"
       + "  echo type=other\n"
       + "else\n"
       + "  echo type=absent\n"
       + "fi"),
   ])
+
+// The second probe of `node`, a `lineInFile` or a `blockInFile`: where edits made on the control
+// machine come before it, the records of `reportCommand` on the text they make of what the first probe
+// sent.
+private editFurther(
+    node: Node,
+    outputs: Vector[Output],
+    ctx: Context,
+) -> Result[Vector[Command], string]
+  val runs = earlierRuns(node, ctx)?
+  if runs.control.isEmpty or outputs.length != 1 or not outputs(0).succeeded then return Ok([])
+  val probed = readProbed(outputs(0).stdout)
+  if probed.value("type") != "file" then return Ok([])
+  val text = textFor(runs.control(0), probed).mapErr(why -> beforeError(runs.control(0), why))?
+  Ok([Fed(reportCommand(node, runs.last, "")?, controlled(runs.control, text)?)])
+
+// What the probes of a `lineInFile` or a `blockInFile` found: the type of its path and, for a regular
+// file, the records, which the second probe printed if there was one.
+private editFound(outputs: Vector[Output]) -> Result[Probed, string]
+  if outputs.isEmpty then return Err("the probe gave no output")
+  for o in outputs
+    if not o.succeeded
+      return Err(s"the file cannot be read (status ${o.code}): ${o.stderr.trim}")
+  val probed = readProbed(outputs(0).stdout)
+  Ok(if outputs.length == 1 then probed else probed with {rest = Some(outputs(1).stdout)})
 
 // What a probe of `node` that found no regular file to edit means: the path absent, as declared
 // when `node` is absent, a change when something applied before it may make the file (described by
@@ -363,12 +425,14 @@ class LineInFileProvider(): Provider
     if placed.nonEmpty then patterns += (placed, field)
     editProbe(node, ctx, patterns.toVector)
 
+  override further(
+      node: Node,
+      outputs: Vector[Output],
+      ctx: Context,
+  ) -> Result[Vector[Command], string] = editFurther(node, outputs, ctx)
+
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
-    if outputs.length != 1 then return Err("the probe gave no output")
-    val o = outputs(0)
-    if not o.succeeded
-      return Err(s"the file cannot be read (status ${o.code}): ${o.stderr.trim}")
-    val probed = readProbed(o.stdout)
+    val probed = editFound(outputs)?
     val line = lineOf(node)?
     _ = patternOf(node)?
     _ = placementOf(node)?

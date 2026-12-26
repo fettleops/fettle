@@ -1,0 +1,199 @@
+module dev.avinlang.fettle.engine
+
+// Fetching with `fetch`, which FreeBSD has in its base system, on a FreeBSD host that has neither
+// `curl` nor `wget` (decision 481). It answers every failure with the status 1 and a line of its own,
+// so what it says is put here in the words the other two use: an HTTP status by its number, a
+// connection that was not made or did not last as a network failure. What it cannot do as they do is
+// refused when the host is planned.
+
+// The statuses `fetch` has a name for, as its library writes them (`http.errors` of libfetch), but for
+// 200, which it says nothing of. Any other is `Unknown HTTP error` to it.
+private val fetchStatuses: Vector[(long, string)] = [
+  (201, "Created"),
+  (202, "Accepted"),
+  (203, "Non-Authoritative Information"),
+  (204, "No Content"),
+  (205, "Reset Content"),
+  (300, "Multiple Choices"),
+  (301, "Moved Permanently"),
+  (302, "Moved Temporarily"),
+  (303, "See Other"),
+  (304, "Not Modified"),
+  (305, "Use Proxy"),
+  (307, "Temporary Redirect"),
+  (308, "Permanent Redirect"),
+  (400, "Bad Request"),
+  (401, "Unauthorized"),
+  (402, "Payment Required"),
+  (403, "Forbidden"),
+  (404, "Not Found"),
+  (405, "Method Not Allowed"),
+  (406, "Not Acceptable"),
+  (407, "Proxy Authentication Required"),
+  (408, "Request Time-out"),
+  (409, "Conflict"),
+  (410, "Gone"),
+  (411, "Length Required"),
+  (412, "Precondition Failed"),
+  (413, "Request Entity Too Large"),
+  (414, "Request-URI Too Large"),
+  (415, "Unsupported Media Type"),
+  (416, "Requested Range Not Satisfiable"),
+  (417, "Expectation Failed"),
+  (500, "Internal Server Error"),
+  (501, "Not Implemented"),
+  (502, "Bad Gateway"),
+  (503, "Service Unavailable"),
+  (504, "Gateway Time-out"),
+  (505, "HTTP Version not supported"),
+]
+
+// What `fetch` says of a connection that was not made or did not last: its library's words for a name
+// that does not resolve and for FTP, and the system's for the rest. `No error: 0` is a server that
+// closed the connection without an answer, `Protocol error` one that broke off within a chunk.
+private val fetchNetworkWords: Vector[string] = [
+  "Address family for host not supported",
+  "No address for host",
+  "Transient resolver failure",
+  "Non-recoverable resolver failure",
+  "Host does not resolve",
+  "Unknown resolver error",
+  "Can't open data connection",
+  "Connection closed; transfer aborted",
+  "Operation timed out",
+  "Connection refused",
+  "Connection reset by peer",
+  "Software caused connection abort",
+  "Broken pipe",
+  "Network is down",
+  "Network is unreachable",
+  "Host is down",
+  "No route to host",
+  "Protocol error",
+]
+
+// The shell function `fettle_fetch URL FILE COMMAND…`, which fetches URL into FILE with COMMAND, `fetch`
+// and its options, and returns its status. It leaves the HTTP status in `fettle_code`, empty when there
+// was no answer, and what went wrong in `fettle_said`. The file is `fetch`'s standard output: given its
+// name, `fetch` writes another beside it, which it leaves there when the transfer is cut short. `fetch`
+// reads no `https_proxy`, only `HTTP_PROXY`, which it uses for both.
+private val fetchFunction: string = [
+  "fettle_fetch() {",
+  "  fettle_u=$1; fettle_to=$2; shift 2",
+  "  fettle_code=; fettle_said=; fettle_r=0; fettle_p=",
+  "  if [ \"${fettle_u#https://}\" != \"$fettle_u\" ]; then fettle_p=${https_proxy:-${HTTPS_PROXY:-}}; fi",
+  "  fettle_e=$(",
+  "    if [ -n \"$fettle_p\" ]; then HTTP_PROXY=$fettle_p; export HTTP_PROXY; fi",
+  "    LC_ALL=C; export LC_ALL",
+  "    \"$@\" -o - \"$fettle_u\" 2>&1 >\"$fettle_to\" </dev/null",
+  "  ) || fettle_r=$?",
+  "  if [ \"$fettle_r\" = 0 ]; then fettle_code=200; return 0; fi",
+  "  fettle_m=$(printf '%s\\n' \"$fettle_e\" | tail -n 1)",
+  "  fettle_m=${fettle_m#fetch: }",
+  "  fettle_m=${fettle_m#\"$fettle_u: \"}",
+  "  fettle_m=${fettle_m#-: }",
+  "  if [ \"$fettle_r\" = 124 ]; then fettle_e='transfer timed out'; fi",
+  "  case $fettle_e in",
+  "    '') fettle_said=\"it ended with status $fettle_r\" ;;",
+  "    *'transfer timed out'*) fettle_said='network failure: transfer timed out' ;;",
+  "    *'Certificate verification failed for '*)",
+  "      fettle_said=\"the server's certificate is not one this host trusts: $(printf '%s\\n' \"$fettle_e\" | sed -n 's/.*Certificate verification failed for //p' | head -n 1)\"",
+  "      if ! [ -s /etc/ssl/cert.pem ] && [ -z \"$(ls /etc/ssl/certs 2>/dev/null)\" ]; then",
+  "        fettle_said='the host has no root certificates in /etc/ssl to check the server with (`certctl rehash` puts them there)'",
+  "      fi ;;",
+  "    *'SSL certificate subject do'*) fettle_said=\"the server's certificate is for another host\" ;;",
+  "    *) case $fettle_m in",
+].map(l -> l + "\n").mkString("")
+  + fetchStatuses.map((code, name) -> s"      '$name') fettle_code=$code ;;\n").mkString("")
+  + "      'Unknown HTTP error')\n"
+  + "        fettle_code='(one that fetch has no name for)'\n"
+  + "        fettle_said='the server answered with a status that it has no name for' ;;\n"
+  + "      " + fetchNetworkWords.map(w -> "\"" + w + "\"").mkString("|") + ")\n"
+  + [
+    "        fettle_said=\"network failure: $fettle_m\" ;;",
+    "      'No error: 0') fettle_said='network failure: the server closed the connection' ;;",
+    "      '- appears to be truncated: '*) fettle_said=\"network failure: the file was cut short, ${fettle_m#- appears to be truncated: }\" ;;",
+    "      'Authentication error') fettle_said=\"network failure: no TLS connection was made: $(printf '%s\\n' \"$fettle_e\" | head -n 1)\" ;;",
+    "      '') fettle_said='it cannot read the address the server sends it on to' ;;",
+    "      *) fettle_said=$fettle_m ;;",
+    "    esac ;;",
+    "  esac",
+    "  if [ -z \"$fettle_said\" ]; then fettle_said=\"The requested URL returned error: $fettle_code $fettle_m\"; fi",
+    "  return \"$fettle_r\"",
+    "}",
+  ].map(l -> l + "\n").mkString("")
+
+// The lines that fetch `url`, a shell word, into the file in the shell variable `into` with `fetch`. Its
+// one time limit is for the whole of connecting, asking and being answered, and then for each pause.
+bsdFetchLine(url: string, into: string) -> string =
+  fetchFunction
+    + s"fettle_fetch $url \"$$$into\" fetch -q -T 60 || { printf 'fetch: %s\\n' \"$$fettle_said\" >&2; exit \"$$fettle_r\"; }"
+
+// The lines of a `waitFor`'s probe that ask for the URL in `$u` with `fetch`, for at most ten seconds,
+// leaving the body in the file `$b`, the status in `code` and what went wrong in `why`.
+bsdWaitLines(insecure: bool) -> string
+  val unchecked = if insecure then " --no-verify-peer --no-verify-hostname" else ""
+  fetchFunction
+    + "t=; if command -v timeout >/dev/null 2>&1; then t='timeout 10'; fi\n"
+    + s"fettle_fetch \"$$u\" \"$$b\" $$t fetch -q -T 10$unchecked || why=\": fetch: $$fettle_said\"\n"
+    + "code=$fettle_code\n"
+
+// Whether `c` may stand in the name of a host as `fetch` reads one.
+private inHostName(c: char) -> bool =
+  'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '.' or c == '-' or c == '_'
+
+// Whether `place`, a URL's host and port, is one `fetch` can read: a name in ASCII or an address, one of
+// IPv6 in brackets and without a zone.
+private readablePlace(place: string) -> bool
+  val close = if place.startsWith("[") then place.indexOf("]") else -1
+  val colon = place.indexOf(":", if close >= 0 then close else 0)
+  val host = if colon >= 0 then place.slice(0, colon) else place
+  val port = if colon >= 0 then place.slice(colon + 1, place.byteLength) else ""
+  val named =
+    if close >= 0
+      close == host.byteLength - 1
+        and host.slice(1, close).forall(c ->
+          c == ':' or c == '.' or '0' <= c <= '9' or 'a' <= c <= 'f' or 'A' <= c <= 'F')
+    else
+      host.forall(c -> inHostName(c))
+  named and port.forall(c -> '0' <= c <= '9')
+
+// Why FreeBSD's `fetch` is not given `url`, if it is not: it would show a password, or not read the URL
+// as `curl` and `wget` do.
+fetchRefusal(url: string) -> Option[string]
+  val rest = url.slice(url.indexOf("://") + 3, url.byteLength)
+  val ends = ["/", "?", "#"].map(m -> rest.indexOf(m)).filter(i -> i >= 0)
+  val end = ends.foldLeft(rest.byteLength, (a, b) -> if b < a then b else a)
+  val place = rest.slice(0, end)
+  val web = url.startsWith("http://") or url.startsWith("https://")
+  if place.contains("@")
+    Some("a URL with a user name or a password in it is not given to FreeBSD's `fetch`, which would show them in the process list and in its messages")
+  else if not web and (rest.contains("%") or rest.contains("#"))
+    Some("FreeBSD's `fetch` takes a `%` or a `#` in an ftp or file URL as a part of the file's name")
+  else if not readablePlace(place)
+    Some(s"FreeBSD's `fetch` cannot read the host `$place` of the URL")
+  else if web and end < rest.byteLength and rest.slice(end, end + 1) != "/"
+    Some("FreeBSD's `fetch` needs a `/` after the host of the URL")
+  else
+    None
+
+// Why FreeBSD's `fetch` cannot tell whether `url` answers with one of `statuses` and `contains`, if it
+// cannot.
+fetchWaitRefusal(
+    url: string,
+    statuses: Vector[long],
+    contains: Option[string],
+) -> Option[string]
+  val refused = fetchRefusal(url)
+  if refused.isDefined then return refused
+  statuses.find(s -> s != 200 and not fetchStatuses.exists((code, _) -> code == s)) match
+    Some(s) -> return Some(s"FreeBSD's `fetch` does not tell the status $s from others")
+    None -> ()
+  if contains.isDefined
+    statuses.find(s -> s != 200).map(s ->
+      s"FreeBSD's `fetch` keeps the body of an answer with the status 200 alone, so `contains` cannot be told with the status $s")
+  else
+    None
+
+// `reason`, for which FreeBSD's `fetch` is not used, as the plan says it.
+onlyFetch(reason: string) -> string = s"the host has neither `curl` nor `wget`, and $reason"

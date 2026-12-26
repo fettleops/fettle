@@ -23,7 +23,8 @@ import dev.avinlang.fettle.shell.{Command, Output, quote}
 // `insertBefore`, at the start of the file with `atStart`, and otherwise (or when no line matches)
 // at its end. A block already there is never moved. Absent: every block of the markers is removed
 // with its markers. The file itself is never created or removed, and a symlink is not edited
-// through. The `lineInFile`s and `blockInFile`s of one path apply in the order declared.
+// through. The `lineInFile`s and `blockInFile`s of one path apply in the order declared, those declared
+// absent after everything else in the reverse of it.
 //
 // The probe prints `type=` as a `lineInFile`'s does and, for a regular file, `--` and its records:
 // `=<added> <changed> <removed>` first when anything changes (whether the block is added, whether
@@ -244,12 +245,14 @@ class BlockInFileProvider(): Provider
     val (pattern, field) = placementPattern(node)?
     editProbe(node, ctx, if pattern.isEmpty then [] else [(pattern, field)])
 
+  override further(
+      node: Node,
+      outputs: Vector[Output],
+      ctx: Context,
+  ) -> Result[Vector[Command], string] = editFurther(node, outputs, ctx)
+
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
-    if outputs.length != 1 then return Err("the probe gave no output")
-    val o = outputs(0)
-    if not o.succeeded
-      return Err(s"the file cannot be read (status ${o.code}): ${o.stderr.trim}")
-    val probed = readProbed(o.stdout)
+    val probed = editFound(outputs)?
     val markers = markersOf(node)?
     val lines = blockOf(node, markers)?
     _ = placementPattern(node)?

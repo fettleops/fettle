@@ -93,27 +93,28 @@ saysWhatBecameOfIt()
   val dir = scratchDir("timeout-said")
   _ = fs.createDirAll(s"$dir/state")
   val slow = (kind: string, seconds: string) -> graphOf([
-    node(
-      kind,
-      "slow",
-      1,
-      [
-        ("run", shc(s"sleep $seconds; touch ${sq(dir)}/mark")),
-        ("always", BoolV(true)),
-        ("timeout", DurationV(300)),
-      ],
-    ),
+      node(
+        kind,
+        "slow",
+        1,
+        [
+          ("run", shc(s"sleep $seconds; touch ${sq(dir)}/mark")),
+          ("always", BoolV(true)),
+          // Long enough for the step to have begun on a machine with much to do.
+          ("timeout", DurationV(5000)),
+        ],
+      ),
   ])
   val left = (seconds: string) -> shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim
   val a = applyWith(engineIn(dir), slow("command", "4441"))
-  assertEq(failureOf(a.outcomes(0)).0, "it ran longer than its timeout, 300ms, so it was ended")
+  assertEq(failureOf(a.outcomes(0)).0, "it ran longer than its timeout, 5s, so it was ended")
   assertEq((left("4441"), textAt(s"$dir/mark")), ("0", "(missing)"))
   // A command in the place of a package manager.
   val b =
     applyWith(engineIn(dir, providers = _ -> builtinProvider("command")), slow("package", "4442"))
   assertEq(
     failureOf(b.outcomes(0)).0,
-    "it ran longer than its timeout, 300ms; its package manager is left to finish on the host, as one ended half way leaves packages half installed, and the next apply waits for it",
+    "it ran longer than its timeout, 5s; its package manager is left to finish on the host, as one ended half way leaves packages half installed, and the next apply waits for it",
   )
   assertEq((timedOutAt(b, 0), left("4442")), (true, "1"))
   _ = shOut("pkill -f '^sleep 4442$'")

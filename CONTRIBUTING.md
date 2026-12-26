@@ -47,6 +47,13 @@ a target does not answer:
 tests/integration/run.zsh
 ```
 
+FreeBSD has no container; its tests run on a real host that may be thrown away, named in a
+configuration of your own ("On a real host" in `tests/integration/README.md`):
+
+```
+FETTLE_SSH_TARGETS=<dir> tests/integration/run.zsh
+```
+
 `tests/grammar_tests.avin` holds the TextMate grammars in `grammars/` to the language: their
 keyword, resource-kind and directive lists equal to the lexer's, parser's and checker's, and their
 comments (`//`, and `/* … */` nesting) equal to the lexer's. The documentation site copies the

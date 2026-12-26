@@ -26,7 +26,8 @@ hangingTree(seconds: string) -> string =
 
 // What steps left on `b`: cgroups of theirs, scratch files, and anything of the last one's beside the
 // apply lock but its name.
-stepLeavings(b: Box) -> string = b.out("find /sys/fs/cgroup -name 'fettle-*' 2>/dev/null; ls -A /tmp | grep -e fettle -e '^tmp[.]'; "
+stepLeavings(b: Box) -> string = b.out("own=$(sed -n 's,^0::\\(/docker/[^/]*\\).*,\\1,p' /proc/1/cgroup); "
+  + "find \"/sys/fs/cgroup$own\" -name 'fettle-[0-9]*' 2>/dev/null; ls -A /tmp | grep -e fettle -e '^tmp[.]'; "
   + "ls /var/lib/fettle/step* /var/lib/fettle/*/step* 2>/dev/null | grep -v 'step[.]id$'; true")
 
 // How many processes run `sleep <seconds>` on `b`.
@@ -105,7 +106,8 @@ private stepsOn(image: string, systemd: bool)
   val (c6, t6) = applied(runs("cut", "sh /opt/at/cut", []), "Sudo", [])
   assertEq((image, c6), (image, 0), t6)
   b = Box(target, name)
-  // One that handles a secret: its exit code too, and its output is on no disk meanwhile.
+  // One that is given a secret as its input, which the loss may have cut short, so how it ended is not known
+  // (439); its output is on no disk meanwhile.
   _ = b.out(
     "cat >/opt/at/cut",
     cutLater + "cat\nsleep 4\ngrep -rl hunter2 /var/lib/fettle /tmp >/opt/at/found\nexit 7\n",
@@ -121,7 +123,7 @@ private stepsOn(image: string, systemd: bool)
   )
   b = Box(target, name)
   assertEq((image, c7, b.out("cat /opt/at/found")), (image, 1, ""), t7)
-  assert(t7.contains("exited with status 7") and not t7.contains("hunter2"), t7)
+  assert(t7.contains("is not known") and not t7.contains("hunter2"), t7)
 
   // A daemon left behind by a step that ended goes on, outside any cgroup of fettle's.
   val (c8, t8) = applied(

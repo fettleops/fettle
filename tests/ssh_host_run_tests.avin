@@ -1,0 +1,86 @@
+module tests
+
+// `tests/integration/run.zsh` on real hosts (`FETTLE_SSH_TARGETS`, decision 460), with stubs for `ssh`,
+// `avin` and what brings the containers up: which hosts it reaches, what it removes there, and what the
+// tests are told. And which hosts an SSH configuration names.
+import avin.fs
+
+// `run.zsh` with `args`, the configuration `config` in its hosts' directory (none for `None`): what it
+// printed with how it ended, and what the stubs were called with, a line a call. `tests` is what the
+// stub of `avin` does.
+private runWith(
+    config: Option[string],
+    args: string = "",
+    tests: string = "exit 0",
+) -> (string, string)
+  val dir = scratchDir("run-hosts")
+  defer _ = fs.removeDirAll(dir)
+  _ = fs.createDirAll(s"$dir/bin")
+  _ = fs.createDirAll(s"$dir/hosts")
+  config.foreach(c -> _ = fs.writeText(s"$dir/hosts/ssh_config", c))
+  val called = s"$dir/called"
+  val told = "$FETTLE_INTEGRATION ${FETTLE_INTEGRATION_STATE##*/} $FETTLE_TEST_STATE"
+  val stubs = [
+    ("ssh", "exit 0"),
+    ("docker", "exit 1"),
+    ("colima", "exit 1"),
+    ("avin", s"echo \"$told\" >>$called\n$tests"),
+  ]
+  for (name, then_) in stubs
+    _ = fs.writeText(s"$dir/bin/$name", s"#!/bin/sh\necho \"$name $$*\" >>$called\n$then_\n")
+  val out = shOut(s"chmod 755 $dir/bin/*; PATH=$dir/bin:$$PATH FETTLE_SSH_TARGETS=$dir/hosts "
+    + s"tests/integration/run.zsh $args 2>&1; echo \"exit $$?\"")
+  // The script names its directory with every link resolved, as macOS's temporary one is behind one.
+  val actual = shOut(s"cd ${sq(dir)} && pwd -P").trim
+  val plain = (text: string) -> text.replace(actual, "DIR").replace(dir, "DIR")
+  (plain(out), plain(fs.readText(called).getOrElse("")))
+
+private val twoHosts: string = "Host fettle-freebsd15\n  HostName 203.0.113.10\n"
+  + "host fettle-freebsd15-pw\n  HostName 203.0.113.10\n"
+  + "Host *\n  ServerAliveInterval 5\nHost web1 fettle-*\n  User root\n"
+
+// What it removes on a host is the directory of this very run and nothing beside it, and it goes to
+// the hosts named as targets alone.
+@test("run.zsh on real hosts: no container is brought up, and only the run's own state is removed")
+runOnHosts()
+  val (out, called) = runWith(Some(twoHosts))
+  assertEq(out, "exit 0\n")
+  val lines = called.lines
+  assertEq(lines(0), "avin test . ssh target")
+  val told = lines(1).split(' ')
+  assertEq((told(0), told(1)), ("required", "hosts"))
+  val state = told(2)
+  assert(state.startsWith("run-") and state.byteLength > 8, state)
+  val cleaned = lines.drop(2).toVector
+  assertEq(cleaned.length, 2)
+  for (line, host) in cleaned.zip(["fettle-freebsd15", "fettle-freebsd15-pw"])
+    assert(
+      line.startsWith(s"ssh -F DIR/hosts/ssh_config -o BatchMode=yes -o ConnectTimeout=5 $host "),
+      line,
+    )
+    val removed = line.split(' ').filter(w -> w.contains("/fettle/")).map(w -> w.stripSuffix(";"))
+    assertEq(removed.mkString(" "), s"/var/lib/fettle/$state ~/.local/state/fettle/$state")
+
+@test("run.zsh on real hosts: a filter is passed on, and a failure is the run's, the state removed")
+runOnHostsFails()
+  val (out, called) = runWith(Some(twoHosts), "freebsd", "exit 3")
+  assertEq(out, "exit 3\n")
+  assertEq(called.lines(0), "avin test . freebsd")
+  assertEq(called.lines.filter(l -> l.startsWith("ssh ")).length, 2)
+
+@test("run.zsh on real hosts: a directory with no configuration, or none of a target, runs nothing")
+runOnNoHosts()
+  assertEq(runWith(None), ("run: there is no DIR/hosts/ssh_config\nexit 2\n", ""))
+  assertEq(
+    runWith(Some("Host *\n  User root\nHost web1\n")),
+    ("run: DIR/hosts/ssh_config names no host fettle-…\nexit 2\n", ""),
+  )
+
+@test("the hosts a configuration names: by any word of a `Host` line, never by a pattern")
+hostsNamed()
+  for alias in ["fettle-freebsd15", "fettle-freebsd15-pw", "web1"]
+    assertEq((alias, namesHost(twoHosts, alias)), (alias, true))
+  for alias in ["fettle-debian12", "fettle-freebsd1", "203.0.113.10", ""]
+    assertEq((alias, namesHost(twoHosts, alias)), (alias, false))
+  assertEq(namesHost("\tHost\tfettle-a  fettle-b\n", "fettle-b"), true)
+  assertEq(namesHost("# Host fettle-a\nHostName fettle-a\n", "fettle-a"), false)
