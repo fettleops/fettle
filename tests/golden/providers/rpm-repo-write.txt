@@ -37,7 +37,10 @@ fettle_stage() {
       if [ -r /proc/self/stat ]; then fettle_carry "$1"; fi
     else case $(ls -ld "$fettle_in") in ??????????+*) fettle_list "$1" ;; esac; fi
     if [ ! -w "$fettle_new" ]; then chmod u+w "$fettle_new"; fi
-  else fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX"); fi
+  else
+    fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
+    fettle_label "$fettle_new" "$1" file
+  fi
 }
 fettle_beside() {
   if [ -n "$fettle_in" ]; then
@@ -47,8 +50,23 @@ fettle_beside() {
     fettle_in=
   fi
 }
-mkdir -p "$r"
-mkdir -p "$k"
+fettle_label() {
+  if selinuxenabled 2>/dev/null; then
+    fettle_c=$(cd "${2%/*}/" && pwd -P)
+    fettle_c=$(matchpathcon -n -m "$3" "${fettle_c%/}/${2##*/}" 2>/dev/null) || fettle_c=
+    case $fettle_c in
+      *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t "${fettle_c%%:*}" "$1" 2>/dev/null || : ;;
+    esac
+  fi
+}
+fettle_mkdir() {
+  if selinuxenabled 2>/dev/null; then mkdir -Z "$@"; else mkdir "$@"; fi
+}
+fettle_mkdirs() {
+  if [ ! -d "$1" ]; then fettle_mkdir -p "$1"; fi
+}
+fettle_mkdirs "$r"
+fettle_mkdirs "$k"
 fettle_stage "$k/RPM-GPG-KEY-$n"
 t=$fettle_new
 ${fettle_step:+fettle_taking "$t"}

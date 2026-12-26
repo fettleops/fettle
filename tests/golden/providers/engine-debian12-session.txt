@@ -903,7 +903,13 @@ h=$(printf '%s\n' "$e" | cut -d: -f6)
 g=$(id -gn "$n")
 if [ -z "$h" ] || [ ! -d "$h" ]; then echo "fettle: the home directory of $n does not exist" >&2; exit 1; fi
 if [ -L "$h/.ssh" ]; then echo "fettle: $h/.ssh is a symlink" >&2; exit 1; fi
-if [ ! -d "$h/.ssh" ]; then mkdir "$h/.ssh"; fi
+fettle_mkdir() {
+  if selinuxenabled 2>/dev/null; then mkdir -Z "$@"; else mkdir "$@"; fi
+}
+fettle_mkdirs() {
+  if [ ! -d "$1" ]; then fettle_mkdir -p "$1"; fi
+}
+if [ ! -d "$h/.ssh" ]; then fettle_mkdir "$h/.ssh"; fi
 chown -h "$n:$g" "$h/.ssh"
 chmod 0700 "$h/.ssh"
 fettle_drop() {
@@ -939,7 +945,10 @@ fettle_stage() {
       if [ -r /proc/self/stat ]; then fettle_carry "$1"; fi
     else case $(ls -ld "$fettle_in") in ??????????+*) fettle_list "$1" ;; esac; fi
     if [ ! -w "$fettle_new" ]; then chmod u+w "$fettle_new"; fi
-  else fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX"); fi
+  else
+    fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
+    fettle_label "$fettle_new" "$1" file
+  fi
 }
 fettle_beside() {
   if [ -n "$fettle_in" ]; then
@@ -947,6 +956,15 @@ fettle_beside() {
     mv -f "$fettle_in/new" "$fettle_new"
     rmdir "$fettle_in"
     fettle_in=
+  fi
+}
+fettle_label() {
+  if selinuxenabled 2>/dev/null; then
+    fettle_c=$(cd "${2%/*}/" && pwd -P)
+    fettle_c=$(matchpathcon -n -m "$3" "${fettle_c%/}/${2##*/}" 2>/dev/null) || fettle_c=
+    case $fettle_c in
+      *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t "${fettle_c%%:*}" "$1" 2>/dev/null || : ;;
+    esac
   fi
 }
 fettle_stage "$h/.ssh/authorized_keys"

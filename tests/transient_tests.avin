@@ -580,48 +580,48 @@ startOnFreeBsd()
   for setting in ["", "TZ=Asia/Tokyo; export TZ", "LC_ALL=fr_FR.UTF-8; export LC_ALL"]
     assertEq((setting, since(setting)), (setting, "up:1"))
 
-// The processes running `sleep <seconds>` that `dir` started, `seconds` being the test's own.
-private asleep(seconds: string) -> int =
-  shOut(s"ps -A -o args= | grep -c '^sleep $seconds$$'").trim.toInt
-
 @test("a step past its time is ended with all it started, at once", timeout: 240)
 leftoverPastItsTime()
   val dir = pollHost("leftover-late")
   val f = sq(s"$dir/step")
-  // The step says itself when it has started all it starts: its time may be up before anyone looks.
+  val (mine, late, early) = (ownSleep(1), ownSleep(2), ownSleep(3))
+  // The step says itself when it has started all it starts, and its time begins then.
   val begin = (left: long, seconds: string) ->
     val up = sq(s"$dir/up$seconds")
     leftAtWork(
-      stepScript(
-        Running(f, "a", left = Some(left)),
-        s"sleep $seconds &\nsh -c ': >\"$$1\"; sleep $seconds; :' sh $up\nwait",
+      timedFrom(
+        s"[ -e $up ]",
+        stepScript(
+          Running(f, "a", left = Some(left)),
+          s"sleep $seconds &\nsh -c ': >\"$$1\"; sleep $seconds; :' sh $up\nwait",
+        ),
       ),
       f,
       s"[ -e $up ]",
     )
   // This run's own, given up.
-  begin(2, "4301")
+  begin(2, mine)
   assertEq(
     shOut("sleep 3; n=60\nmine=1\n"
       + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
       + "\necho on"),
     "on\n",
   )
-  assertEq(asleep("4301"), 0)
+  assertEq(asleep(mine), 0)
   // Another run's too, and the host ends one by itself.
-  begin(1, "4302")
+  begin(1, late)
   soon(s"[ -e $f.code ]")
-  assertEq(asleep("4302"), 0)
+  assertEq(asleep(late), 0)
   // One within its time is never ended, whoever left it.
-  begin(600, "4303")
+  begin(600, early)
   assertEq(
     shOut("n=0\nmine=1\n"
       + leftoverLines(f, gateIn(dir), "echo busy", "echo held; exit 4")
       + "\necho on"),
     "busy\nheld\n",
   )
-  soon("[ $(ps -A -o args= | grep -c '^sleep 4303$') = 2 ]")
-  _ = shOut("pkill -f '^sleep 4303$'")
+  soon(s"[ $$(ps -A -o args= | grep -c '^sleep $early$$') = 2 ]")
+  _ = shOut(s"pkill -f '^sleep $early$$'")
   _ = fs.removeDirAll(dir)
 
 @test("a connection made again without the lock is given up at once: the lock was waited for already")
