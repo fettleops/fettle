@@ -22,7 +22,7 @@ import dev.avinlang.fettle.report.{
 
 import dev.avinlang.fettle.runner.{Out}
 import dev.avinlang.fettle.terminal.{eprintln}
-import dev.avinlang.fettle.transport.{LockRefused, LoginRefused, Transport, TransportError}
+import dev.avinlang.fettle.transport.{LockRefused, Transport, TransportError, Unusable}
 import dev.avinlang.fettle.vault.{Vaults}
 
 // What the hosts of a run share for their `at` blocks: the turns, and each target's facts, or why it
@@ -97,9 +97,9 @@ class Reached(
     ))
 
   // A connection to the host `name`, or why there is none. What is wrong with its settings is no failure
-  // that passes, so it is said as a refusal is.
+  // that passes, so it is not tried again (`Unusable`).
   private open(name: string) -> Result[Transport, TransportError]
-    val at = target(name).mapErr(why -> TransportError(why, LoginRefused))?
+    val at = target(name).mapErr(why -> TransportError(why, Unusable))?
     val t = transportTo(at, r.config).mapErr(e -> TransportError(reachWhy(e), e.failure))?
     opened = Some(t)
     Ok(t)
@@ -109,7 +109,7 @@ class Reached(
 
   // What makes the connection the lock on the host `name` is kept over (`takeLock`).
   private lockLinkTo(name: string) -> Result[Opening, TransportError]
-    val at = target(name).mapErr(why -> TransportError(why, LoginRefused))?
+    val at = target(name).mapErr(why -> TransportError(why, Unusable))?
     val config = r.config
     Ok(() -> transportTo(at, config))
 
@@ -154,7 +154,7 @@ class Reached(
       faulted: Option[string],
       lent: Vector[Pending],
   ) -> Result[Engine, TransportError]
-    val f = facts(target).mapErr(why -> TransportError(why, LoginRefused))?
+    val f = facts(target).mapErr(why -> TransportError(why, Unusable))?
     val t = open(target)?
     val lockLink = lockLinkTo(target)?
     val lockFile = applyLockAt(t, f.root)

@@ -13,7 +13,7 @@ import dev.avinlang.fettle.graph.{showGraph}
 import dev.avinlang.fettle.project.{Project, checkProject, load}
 import dev.avinlang.fettle.report.{showPlan, showRunApplied, showRunPlan}
 import dev.avinlang.fettle.runner.{HostWork, fanOut}
-import dev.avinlang.fettle.transport.{HostKeyRefused, LocalTransport, TransportError}
+import dev.avinlang.fettle.transport.{HostKeyRefused, LocalTransport, TransportError, Unusable}
 import dev.avinlang.fettle.vault.{Sources, Vaults}
 
 // `at` blocks (decisions 340 to 349) together with recovery blocks (360 to 365), named blocks (400 and
@@ -602,6 +602,31 @@ private siteApplied(dir: string) -> Applied
     )
     (applyWith(engine, siteEvaluated(p).graph), (_, _) -> ())
   fanOut(1, [work], (made: Vector[Applied]) -> made.map(_ -> false)).0(0)
+
+@test("at: a target whose settings or facts cannot be had is not waited for, as one that refuses a login is")
+unusableTarget()
+  val dir = withPackage("at-unusable", puttingAt, ["role r()"])
+  _ = fs.writeText(
+    s"$dir/site/main.fettle",
+    src(["role r()", "  at lb1", "    command \"x\"", "      run = \"true\""].toVector ++ balanced),
+  )
+  val p = siteIn(dir)
+  val vaults = Vaults(p.root, Sources(None, None, None, _ -> Err("no terminal here")), false)
+  // `--local` reaches no other host, so there is neither a connection to lb1 nor its facts.
+  val args = RunArgs(false, "me", true, p.root)
+  val work: HostWork[bool, unit] = out ->
+    val others = Reached(Reaching(p, vaults, None, args, Checksums(), Shared()), "web1", 0, out)
+    (others.engine("lb1", true, None, []).err.exists(e -> e.failure == Unusable), (_, _) -> ())
+  assertEq(fanOut(1, [work], (made: Vector[bool]) -> made.map(_ -> false)).0(0), true)
+  _ = fs.removeDirAll(dir)
+  val own = scratchDir("at-unusable-run")
+  val r = aloneRun(
+    own,
+    ["at lb1", "  command \"x\"", "    run = \"true\""],
+    (_, _) -> Err(TransportError("its facts could not be gathered", Unusable)),
+  )
+  assertEq((r.pauses, r.applied.failed), (0, 1))
+  _ = fs.removeDirAll(own)
 
 @test("a relative `source` in an at block is the project's, and in a package's role called in it the package's")
 sourceInBlock()
