@@ -558,7 +558,7 @@ class UserProvider(): Provider
     w.keys match
       Some(ks) if changed("authorizedKeys") and (delta.op != Create or not ks.isEmpty) ->
         out += Step(
-          keysScript(n),
+          keysScript(n, ctx),
           ks.map(k -> k + "\n").mkString("").utf8,
           s"write the authorized keys of $name",
         )
@@ -690,7 +690,7 @@ private busyboxGroups(n: string, w: WantedUser, found: Option[FoundUser]) -> Res
 // The script writing standard input as the `authorized_keys` of the user `n`: `~/.ssh` made if
 // missing, owned by the user and its primary group, mode 0700, and the file staged beside its place,
 // mode 0600, then moved over it. A `~/.ssh` that is a symlink is refused rather than written through.
-private keysScript(n: string) -> string = script(s"n=$n\n"
+private keysScript(n: string, ctx: Context) -> string = script(s"n=$n\n"
   + entryLines("passwd")
   + "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)\n"
   + "g=$(id -gn \"$n\")\n"
@@ -700,9 +700,9 @@ private keysScript(n: string) -> string = script(s"n=$n\n"
   + "if [ ! -d \"$h/.ssh\" ]; then fettle_mkdir \"$h/.ssh\"; fi\n"
   + "chown -h \"$n:$g\" \"$h/.ssh\"\n"
   + "chmod 0700 \"$h/.ssh\"\n"
-  + stageFunctions
+  + stagingOn(ctx)
   + stageLines("t", "\"$h/.ssh/authorized_keys\"")
   + takeInput("t")
   + "chown \"$n:$g\" \"$t\"\n"
   + "chmod 0600 \"$t\"\n"
-  + placeLines("t", "\"$h/.ssh/authorized_keys\""))
+  + placeLines("t", "\"$h/.ssh/authorized_keys\"", onFreeBsd(ctx)))

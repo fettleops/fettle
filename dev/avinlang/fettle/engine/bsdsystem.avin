@@ -123,10 +123,10 @@ private val bsdSetLine: string = bsdKeyFunction
   + "{ print } END { if (!n) print ENVIRON[\"L\"] }"
 
 // The script lines that replace the file `$f` by what `awk`, given `words`, prints. The script has
-// `stageFunctions` before them.
+// `bsdStageFunctions` before them.
 private rewritten(awk: string, words: string) -> string =
   stageLines("s", "\"$f\"") + s"awk '$awk' $words >\"$$s\"\n" + newModeLine("s", "0644") + placeLines(
-    "s", "\"$f\"",
+    "s", "\"$f\"", true,
   )
 
 // The provider of `sysctl` on FreeBSD. The running value is read and set by `sysctl`. The one of the
@@ -231,7 +231,7 @@ class BsdSysctlProvider(
     val script = StringWriter()
     val shown = Buffer[string]()
     script.write(s"set -e\numask 022\nexport LC_ALL=C\nK=${quote(key)?}\nexport K\n"
-      + stageFunctions)
+      + bsdStageFunctions)
     if delta.op == Remove
       for (file, _) in files
         script.write(s"f=${quote(file)?}\n"
@@ -353,7 +353,7 @@ class BsdHostnameProvider(val etc: string = "/etc"): Provider
       val at = delta.current.value("at")
       val file = if at.isEmpty then s"$etc/rc.conf" else at
       script.write(s"f=${quote(file)?}\nH=${quote(name)?}\nL=${quote(s"hostname=\"$name\"")?}\nexport L\n"
-        + stageFunctions
+        + bsdStageFunctions
         + bsdRcFunction(quote(etc)?)
         + "if [ -f \"$f\" ]; then o=$f; else o=/dev/null; fi\n"
         + rewritten(bsdNameLine, "\"$o\" \"$o\"")

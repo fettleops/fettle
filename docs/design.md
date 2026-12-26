@@ -6659,12 +6659,8 @@ stays out too, its `rescue` having run.
     428). Review with the user. A lost connection ends a step's input as its last byte does. (a) A kind
     that writes a file counts what came, refuses less than all of it and has changed nothing: it is run
     again by itself, as a built-in kind is (351), where 428 reported `the input was cut short` as its
-    failure. Where the step handles a secret its words are not kept, so any failure of it is taken
-    for this one. (b) **A `command` with `stdin`** cannot be asked what it read, and one that got half its input
-    may exit with 0. So how it ended stays unknown (351): a guard or its `retries` decide, and it is not run again
-    by itself. That is so too where all of the input had arrived before the connection was lost, as
-    fettle cannot tell. Counting the bytes on the host as they pass would tell, at the price of a copying
-    process between sshd and every such command.
+    failure. (b) **A `command` with `stdin`** begins once all of its input is on the host, and is sent again in
+    the same way where it was not (485).
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
@@ -7118,3 +7114,48 @@ stays out too, its `rescue` having run.
     An edit that cannot be planned because one before it on its path cannot says which and why. The
     kinds that edit part of a file are one closed type (`PartKind`), matched whole wherever they are
     told apart, so the compiler names each place a new one is missing from. Review with the user.
+
+485. **A step that still waits for its input has done nothing, and may be ended for that** (2026-12-25;
+    completes 352, 428 and 439). Review with the user. Where the network went while a file was sent, the
+    host went on waiting for the rest of it, and the reconnected run waited for its own dead step, up to the
+    ten minutes of the lock. (a) **Nothing before the last byte.** The kinds that write a file took their
+    input first already; what some do before that, making `~/.ssh` say, may be done twice. Any other step
+    with an input, a `command` with `stdin` above all, now begins once all of it is in the file `step.in`
+    beside the pending record, which is readable by the login alone (0600) and removed before the command begins.
+    A program never sees half its input, at the price of its bytes being on the host's disk for that
+    moment, those of a secret too, as a `file`'s are; on a full disk such a command fails before
+    it begins. A step that is sent nothing reads nothing, and waits for no connection to end. (b) **One rename
+    decides.** While the input comes `step.taking` is there. The step renames it once it has
+    everything, and whoever ends the step for want of input renames it too; one of them fails. So no step is
+    ended that has begun, nor goes on once it was given up. Its end is then `cut`, its scratch files are
+    removed, and the run sends it again, three times at most over one connection's loss. (c) **The run that owns the step** ends
+    it as soon as it is back, as it takes its lock again or asks for the step by its name; it has closed
+    the old connection by then. No other run ends it (476). (d) **A run that never comes back**: the host
+    itself ends a step whose input has not grown for three minutes, as long as fettle may take to notice,
+    while it sends, that a host is silent (438). It looks every five seconds, and only at the size,
+    so an upload may take hours as long as something comes. Until then such a step counts as at work and
+    keeps the lock (429), as the run may only have lost the lock's connection. An `sshd` that notices sooner
+    ends the input, which has the same end at once. (e) **A run that slept** longer, or whose `ServerAliveInterval` lets it wait
+    longer, finds the step ended over a connection that still works, and sends it again. (f) **Another run**
+    is told what it waits for: `a step on web1 whose input stopped coming from a fettle apply that no
+    longer answers`, which the host ends 3m after the last of it came.
+
+487. **On FreeBSD a file replaced keeps its list, attributes and flags too** (2026-12-25; extends 432 and
+    433). Review with the user. FreeBSD's `cp -p` copies the access control list and the flags; fettle then
+    cleared the flags, copied no extended attribute, and lost the list at its next `chmod`, as ZFS drops
+    it there by default. (a) **Order**: the attributes come first, then content, owner and mode, and the
+    list and the flags last, just before the rename. Mode and list are then read again, so a list that did
+    not take fails the step and the old file stays. (b) **A declared mode and an NFSv4 list** (ZFS, UFS with
+    `nfsv4acls`): where the permission bits stay what they were, the list comes back entry for entry. Where
+    they change, they decide for owner, group and everyone; the entries for named users and groups stay, and
+    one that allows keeps no more than the group now has. So `0600` shuts out whom the list let in, as on
+    Linux, and the next plan finds nothing to do, whatever ZFS's `aclmode` is. A right taken so does not
+    come back with a wider mode. A POSIX.1e list (UFS with `acls`) has a mask, which `chmod` sets.
+    (c) **Extended attributes**: those of `user`, and as root those of `system`, byte for byte. `lsextattr`
+    parts names by a tab, so a name with a tab or a line break in it fails the step. (d) **Flags**: all but
+    `arch`, which says the old content was archived. A file with `schg`, `uchg`, `sappnd`, `uappnd`,
+    `sunlnk` or `uunlnk` is refused by the flag's name before anything is fetched or staged: ZFS, by its
+    source, would let one with `sappnd` be replaced. (e) **Nothing is said** on a file system without
+    lists or attributes. (f) **Known limits**: root in a jail may not see the attributes of `system`, which
+    are then lost without a word; and a mode that changes alone, the content staying, is the host's own
+    `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
