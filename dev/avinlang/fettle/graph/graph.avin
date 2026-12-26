@@ -871,11 +871,11 @@ class GraphBuilder
           Some(i) -> order(i, k, Parent, node.span)
           None -> ()
         sameFile(k)
-        val (what, theWhat) = kind match
-          "lineInFile" -> ("a line", "the line")
-          "blockInFile" -> ("a block", "the block")
-          "iniSetting" -> ("a setting", "the setting")
-          _ -> ("the text", "the replaced text")
+        val (what, theWhat) = partKind(kind) match
+          Some(LineOfFile) -> ("a line", "the line")
+          Some(BlockOfFile) -> ("a block", "the block")
+          Some(SettingOfFile) -> ("a setting", "the setting")
+          Some(TextOfFile) | None -> ("the text", "the replaced text")
         for owner in ["file", "download", "symlink", "directory", "archive"]
           find(ResourceId(owner, node.id.title)) match
             Some(i) -> if owner == "file" and attributesOnly(nodes(i)) then order(
@@ -1302,13 +1302,30 @@ private upOf(path: string) -> string
   val slash = path.lastIndexOf("/")
   if slash <= 0 then "" else path.slice(0, slash)
 
+// The kinds that edit part of a file whose other lines are not the program's, by what each edits. What
+// treats them apart matches on this, so the compiler names every place a new one must be added to.
+data PartKind
+  LineOfFile
+  BlockOfFile
+  TextOfFile
+  SettingOfFile
+
+// Which of the kinds that edit part of a file `kind` is, if it is one.
+partKind(kind: string) -> Option[PartKind] = kind match
+  "lineInFile" -> Some(LineOfFile)
+  "blockInFile" -> Some(BlockOfFile)
+  "replaceInFile" -> Some(TextOfFile)
+  "iniSetting" -> Some(SettingOfFile)
+  _ -> None
+
 // Whether `kind` edits some lines of a file whose other lines are not the program's.
-editsLines(kind: string) -> bool =
-  kind == "lineInFile" or kind == "blockInFile" or editsOnControl(kind)
+editsLines(kind: string) -> bool = partKind(kind).isDefined
 
 // Whether `kind` edits a file's text on the control machine, from the text the probe sends, rather
 // than with the host's `awk`: a `replaceInFile` (decision 239) or an `iniSetting` (decision 242).
-editsOnControl(kind: string) -> bool = kind == "replaceInFile" or kind == "iniSetting"
+editsOnControl(kind: string) -> bool = partKind(kind) match
+  Some(TextOfFile) | Some(SettingOfFile) -> true
+  Some(LineOfFile) | Some(BlockOfFile) | None -> false
 
 // How the `lineInFile` `a` undoes `b`, a present `lineInFile` or `blockInFile` of its path, and what
 // to do about it, if it does: its `replaces`, as written, is `b`'s line, or a line of `b`'s block or

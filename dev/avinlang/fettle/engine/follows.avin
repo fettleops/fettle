@@ -1,6 +1,9 @@
 module dev.avinlang.fettle.engine
 
-import dev.avinlang.fettle.graph.{Graph, Node, ResourceId, TryBlock, below, pathField, removal}
+import dev.avinlang.fettle.graph.{
+  Graph, Node, ResourceId, TryBlock, below, editsLines, pathField, removal
+}
+
 import dev.avinlang.fettle.kinds.{rebootOnChange}
 import dev.avinlang.fettle.select.{SetAside}
 
@@ -68,10 +71,6 @@ data Follow(source: ResourceId, why: string)
 // The fields whose change alters no content: who owns a path and its mode.
 private val contentless: Vector[string] = ["owner", "group", "mode", "fileMode"]
 
-// Whether the kind edits part of a file, every change of it rewriting the file.
-private edits(kind: string) -> bool =
-  kind == "lineInFile" or kind == "blockInFile" or kind == "replaceInFile" or kind == "iniSetting"
-
 // The paths `node` writes when it is changed: its own path, and an archive's `into`; a
 // `nodeModules`'s `node_modules`. A kind whose writes are not known (a `command`, a `package`) writes
 // none here.
@@ -81,7 +80,7 @@ writesOf(node: Node) -> Vector[string]
     "file" | "symlink" | "download" | "directory" | "purge" | "gitCheckout" | "venv" -> [t]
     "archive" -> [t] ++ pathField(node, "into").toVector
     "nodeModules" -> [s"$t/node_modules"]
-    k if edits(k) -> [t]
+    k if editsLines(k) -> [t]
     _ -> []
 
 // What the change the plan found for `e` does to the paths it writes, if the run takes a step for it that
@@ -94,7 +93,7 @@ private effectOf(e: Entry) -> Option[Effect]
   val d = e.delta match
     Ok(x) -> x
     Err(_) -> return None
-  if edits(e.node.id.kind) then return Some(Rewritten)
+  if editsLines(e.node.id.kind) then return Some(Rewritten)
   d.op match
     Create -> Some(Appears)
     Remove -> Some(Vanishes)
@@ -134,7 +133,7 @@ private readsOf(node: Node, found: Probed) -> Vector[Read]
       out.toVector
     "archive" -> pathField(node, "creates").map(p -> Read(p, Exists)).toVector
     "recurse" -> [Read(t, Tree)]
-    k if edits(k) -> [Read(t, Compared)]
+    k if editsLines(k) -> [Read(t, Compared)]
     _ -> []
 
 // Whether `node`, a `command`, has only the one guard that reads a path.
@@ -148,7 +147,9 @@ private soleGuard(node: Node) -> bool =
 // planned against the file as the edits of it before it leave it, so those are no cause.
 private bears(reader: Node, r: Read, writer: Node, w: string, effect: Effect) -> Option[bool]
   if r.how == Tree and writer.id.kind != "archive" then return None
-  if edits(reader.id.kind) and edits(writer.id.kind) and writer.id.title == reader.id.title
+  if (editsLines(reader.id.kind)
+      and editsLines(writer.id.kind)
+      and writer.id.title == reader.id.title)
     return None
   val same = r.path == w
   val under = r.how == Tree or r.how == Looked(true)
