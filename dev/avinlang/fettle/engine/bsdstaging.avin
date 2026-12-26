@@ -1,0 +1,161 @@
+module dev.avinlang.fettle.engine
+
+// Replacing a file on FreeBSD (decision 487). Its `cp -p` copies the access control list and the flags
+// and no extended attribute, and a `chmod` may take the list away again, as ZFS does by default. So the
+// attributes are copied one by one, and the list and the flags are put on the staged file last.
+
+// What the user is told where a file was replaced on a FreeBSD host without `lsextattr`.
+val bsdUnseenNote: string =
+  "replaced files without knowing whether they had extended attributes, which are then lost: this host lacks `lsextattr`, which is in FreeBSD's base system"
+
+// `stageFunctions` for a FreeBSD host: the same functions to the caller, with one more, `fettle_finish`,
+// which `placeLines` calls when the staged file has its owner and mode.
+//
+// `fettle_flags FILE` puts the flags of FILE that its replacement is to have in `fettle_f`, and fails
+// where one of them forbids replacing FILE. The kernel would refuse most of these too, but only once
+// the content is there, and ZFS not `sappnd`. `arch` says that the content was archived, and is left out.
+//
+// `fettle_attributes FILE NAMESPACE` copies the extended attributes. A file system without them has
+// none to copy, and root in a jail may not see those of `system`. `lsextattr` puts a tab between two
+// names, so a name with a tab or a line break in it reads as others: these are not there, or not all the
+// staged file has in the end, and either fails the step. The lists UFS keeps as attributes are left out.
+//
+// `fettle_stage` leaves the staged file without a list, so that `chmod` works whatever ZFS's `aclmode`
+// is, and notes the old one in `fettle_l`. The directory it is made in loses the list its own gives it:
+// nobody it names can enter, and the staged file inherits nothing.
+//
+// `fettle_finish` puts the list back as it was where the mode's permission bits are the old file's.
+// Where they are not, the mode decides for owner, group and everyone, and the entries for named users
+// and groups are kept before those; one that allows is left no more than the group has, as Linux's mask
+// and ZFS's `aclmode=groupmask` do. A POSIX.1e list needs no such thing, as `chmod` sets its mask.
+// `setfacl -a` and `-x` with a position keep the order of an NFSv4 list, which `-m` would not.
+val bsdStageFunctions: string = """
+  fettle_drop() {
+    if [ -n "$fettle_in" ]; then rm -rf "$fettle_in"; fi
+    if [ -n "$fettle_new" ] && [ -e "$fettle_new" ]; then rm -f "$fettle_new"; fi
+  }
+  fettle_flags() {
+    fettle_f=
+    for fettle_a in $(stat -f %Sf "$1" | tr , ' '); do
+      case $fettle_a in
+        schg|uchg|sappnd|uappnd|sunlnk|uunlnk)
+          printf 'fettle: %s cannot be replaced, as it has the flag %s: Operation not permitted\\n' "$1" "$fettle_a" >&2
+          exit 1 ;;
+        -|arch|snapshot) ;;
+        *) fettle_f=$fettle_f,$fettle_a ;;
+      esac
+    done
+    fettle_f=${fettle_f#,}
+  }
+  fettle_names() {
+    lsextattr -q "$2" "$1" | LC_ALL=C tr '\\t' '\\n' | LC_ALL=C sort | LC_ALL=C awk -v s="$2" '
+      s != "system" || ($0 != "nfs4.acl" && $0 != "posix1e.acl_access" && $0 != "posix1e.acl_default")'
+  }
+  fettle_attributes() {
+    if ! fettle_a=$(LC_ALL=C lsextattr "$2" "$1" 2>&1); then
+      case $2:$fettle_a in
+        *": Operation not supported"|system:*": Operation not permitted") return 0 ;;
+      esac
+      printf '%s\\n' "$fettle_a" >&2
+      exit 1
+    fi
+    fettle_names "$1" "$2" >"$fettle_in/names"
+    while IFS= read -r fettle_a; do
+      if ! getextattr -qq "$2" "$fettle_a" "$1" >"$fettle_in/value" ||
+        ! setextattr -i "$2" "$fettle_a" "$fettle_new" <"$fettle_in/value" ||
+        ! getextattr -qq "$2" "$fettle_a" "$fettle_new" | cmp -s "$fettle_in/value" -; then
+        printf 'fettle: the extended attribute %s (%s) of %s cannot be copied to the file that replaces it\\n' "$fettle_a" "$2" "$1" >&2
+        exit 1
+      fi
+    done <"$fettle_in/names"
+    if ! fettle_names "$fettle_new" "$2" | cmp -s "$fettle_in/names" -; then
+      printf 'fettle: the names of the extended attributes (%s) of %s cannot be told apart, so they cannot be copied to the file that replaces it\\n' "$2" "$1" >&2
+      exit 1
+    fi
+    rm -f "$fettle_in/names" "$fettle_in/value"
+  }
+  fettle_stage() {
+    fettle_in=; fettle_new=; fettle_f=; fettle_at=${1%/*}
+    trap fettle_drop EXIT
+    if [ -e "$1" ] && [ ! -L "$1" ]; then fettle_flags "$1"; fi
+    if [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ]; then
+      fettle_in=$(mktemp -d "$fettle_at/.fettle.XXXXXX")
+      fettle_new=$fettle_in/new
+      fettle_b=
+      if [ "$(getconf ACL_NFS4 "$1" 2>/dev/null)" = 1 ]; then
+        fettle_b=nfs4
+        setfacl -b "$fettle_in"
+      elif [ "$(getconf ACL_EXTENDED "$1" 2>/dev/null)" = 1 ]; then
+        fettle_b=posix
+        setfacl -b -k "$fettle_in"
+      fi
+      if [ -n "$fettle_b" ]; then
+        chmod 0700 "$fettle_in"
+        fettle_l=$(getfacl -qn "$1")
+      fi
+      fettle_m=$(stat -f %Lp "$1")
+      cp -p "$1" "$fettle_new"
+      chflags 0 "$fettle_new"
+      if [ "$fettle_b" = nfs4 ]; then
+        fettle_a=$(stat -f %Mp%03Lp "$fettle_new")
+        setfacl -b "$fettle_new"
+        chmod "$fettle_a" "$fettle_new"
+      fi
+      if [ ! -w "$fettle_new" ]; then chmod u+w "$fettle_new"; fi
+      if command -v lsextattr >/dev/null 2>&1; then
+        fettle_attributes "$1" user
+        if [ "$(id -u)" = 0 ]; then fettle_attributes "$1" system; fi
+      else echo 'UNSEEN'; fi
+    else
+      fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
+    fi
+  }
+  fettle_finish() {
+    if [ -z "$fettle_in" ]; then return 0; fi
+    if [ -n "$fettle_b" ]; then
+      fettle_n=$(getfacl -qn "$fettle_new")
+      fettle_a=$(stat -f %Lp "$fettle_new")
+      fettle_w=$fettle_n
+      if [ "$fettle_a" = "$fettle_m" ]; then
+        fettle_w=$fettle_l
+        if [ "$fettle_n" = "$fettle_l" ]; then :
+        elif [ "$fettle_b" = nfs4 ]; then
+          fettle_x=$(printf '%s\\n' "$fettle_n" | awk -v n="$(printf '%s\\n' "$fettle_l" | awk 'END { print NR }')" '{ print "-x " n }')
+          setfacl -a 0 "$fettle_l" $fettle_x "$fettle_new"
+        else printf '%s\\n' "$fettle_l" | setfacl -b -n -M - "$fettle_new"; fi
+      elif [ "$fettle_b" = nfs4 ]; then
+        fettle_x=$(printf '%s\\n' "$fettle_l" | awk -F: -v OFS=: -v m="$fettle_a" '
+          $1 !~ /^ *(user|group)$/ { next }
+          $5 == "allow" {
+            g = int(m / 10) % 10; p = ""
+            for (i = 1; i <= length($3); i++) {
+              c = substr($3, i, 1)
+              if ((c == "r" && g < 4) || (c ~ /[wp]/ && int(g / 2) % 2 == 0) || (c == "x" && g % 2 == 0) || c ~ /[dDAWCo]/) c = "-"
+              p = p c
+            }
+            $3 = p
+          }
+          { print }')
+        if [ -n "$fettle_x" ]; then
+          setfacl -a 0 "$fettle_x" "$fettle_new"
+          fettle_w=$(printf '%s\\n%s' "$fettle_x" "$fettle_n")
+        fi
+      fi
+      if [ "$(getfacl -qn "$fettle_new")" != "$fettle_w" ] || [ "$(stat -f %Lp "$fettle_new")" != "$fettle_a" ]; then
+        echo "fettle: the access control list of the file cannot be kept with the mode $fettle_a, so the file was not replaced" >&2
+        exit 1
+      fi
+    fi
+    if [ -n "$fettle_f" ]; then chflags "$fettle_f" "$fettle_new"; fi
+  }
+  fettle_beside() {
+    if [ -n "$fettle_in" ]; then
+      fettle_finish
+      fettle_new=$(mktemp "$fettle_at/.fettle.XXXXXX")
+      mv -f "$fettle_in/new" "$fettle_new"
+      rmdir "$fettle_in"
+      fettle_in=
+    fi
+  }
+  """.replace("UNSEEN", unseenMark)
+  + labelFunction
