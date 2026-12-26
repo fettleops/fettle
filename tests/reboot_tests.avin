@@ -840,6 +840,18 @@ refusedWhileStarting()
     )
     )
   assertEq(outcomesOf(login.apply(planOf(login, g))), "changed")
+  // Refused to the end: after 5, 25 and 125 seconds, and as the time runs out; the failure says so.
+  asksForReboot(dir)
+  val never = Restarting(dir, _ -> Err(TransportError("ssh web1: booting up", LoginRefused)))
+  val (clock, heard) = (FakeClock(), Buffer[string]())
+  val shut = rebootEngine(never, clock, heard)
+  val b = shut.apply(planOf(shut, g))
+  assertEq((outcomesOf(b), never.tries, clock.at), ("timed out", 4, 600000))
+  assertEq(
+    failureAt(b, 0).reason,
+    "web1 was told to restart, and after 10m the login was refused: ssh web1: booting up",
+  )
+  assertEq(heard.count(l -> l.contains("the login was refused and is tried again")), 9)
   asksForReboot(dir)
   val t = Restarting(dir, _ -> Err(TransportError("ssh web1: the key changed", HostKeyRefused)))
   val key = rebootEngine(t)

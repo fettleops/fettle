@@ -48,3 +48,41 @@ awayInStep()
   assert(text.contains("reconnected 1"), text)
   assertEq(asRoot(target, "cat /root/runs /etc/fettle-after"), "run\nrun\nafter\n")
   assertEq(planCommand(args), 0)
+
+@test(
+    "ssh target: a login that pam_nologin refuses while the host starts is tried again",
+    timeout: 600,
+)
+nologinAfterStart()
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val (target, name) = restartableOf("debian12", kh, "nologin") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val docker =
+    s"docker --context ${process.env("FETTLE_DOCKER_CONTEXT").getOrElse("colima-fettle")}"
+  val box = s"fettle-target-$name"
+  // `/run` is empty after a start, so the file is where pam_nologin looks too: it is there before sshd is.
+  val cut =
+    s"(sleep 4; $docker exec $box touch /etc/nologin; $docker stop -t 1 $box; $docker start $box; sleep 15; $docker exec $box rm /etc/nologin) >/dev/null 2>&1 &"
+  writeProject(
+    dir,
+    target,
+    "Sudo",
+    [
+      "at localhost",
+      "  command \"cut\"",
+      s"    run = sh\"touch $dir/cut-done; $cut\"",
+      s"    creates = \"$dir/cut-done\"",
+      "command \"long\"",
+      "  run = sh\"sleep 12; touch /root/long\"",
+      "  creates = \"/root/long\"",
+      "  retries = 1",
+    ],
+  )
+  val (code, text) = printedBy(dir, () -> applyCommand(boxArgs(dir, kh) ++ ["--yes"]))
+  println(text)
+  assertEq(code, 0, text)
+  assert(text.contains("box  away    the login was refused and is tried again: ssh "), text)
+  assert(text.contains("box  retry   the connection was lost; connected again"), text)
