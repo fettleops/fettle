@@ -1924,6 +1924,9 @@ class Engine(
       )
       underway = Some(keep)
       stepped = true
+      transport match
+        l: LockedTransport -> l.keepsLast()
+        _ -> ()
       runFenced(stepScript(how, step.script), step.input) match
         // The host gave it up, or it had not all of its input, over a connection that still works.
         Ok(r) if sent < 3 and r.ending == ExitCode(lostStatus) and r.err.contains(inputCutShort) ->
@@ -2085,7 +2088,15 @@ class Engine(
     if not stepped or severed or cutOff then return
     stepped = false
     stepWord.toOption.foreach(f ->
-      _ = transport.run(behindGate(gate.0, forgetStepScript(f)), Array.empty[byte]()))
+      val script = behindGate(gate.0, forgetStepScript(f))
+      val left = transport match
+        l: LockedTransport -> stepBesideLock(l, f) and l.forgetsLast(script)
+        _ -> false
+      if not left then _ = transport.run(script, Array.empty[byte]()))
+
+  // Whether `f` is the step file whoever holds the lock `l` looks at.
+  private stepBesideLock(l: LockedTransport, f: string) -> bool =
+    l.file.nonEmpty and hostPath(stepFileBeside(l.file)) == Ok(f)
 
   // How many seconds the step at work has left until fettle gives it up, rounded up: at the end of its
   // resource's or action's time, or of the host's (`cutOffAt`) where that is sooner.

@@ -103,7 +103,7 @@ starvedEndsItself()
     leftWaiting(dir, body(dir), 5.seconds)
     soon(s"[ -s ${sq(dir)}/step.code ]")
     assertEq((kind, textAt(s"$dir/step.code")), (kind, "cut a\n\n"))
-    assertEq((kind, entriesOf(dir)), (kind, "step\nstep.code\nstep.err\nstep.id\nstep.out\n"))
+    assertEq((kind, entriesOf(dir)), (kind, "step\nstep.code\nstep.err\nstep.id\n"))
     _ = fs.removeDirAll(dir)
 
 @test("input that comes slowly is waited for however long it all takes", timeout: 120)
@@ -250,6 +250,28 @@ private groupOn(lines: Vector[string], dirs: Vector[string], unified: bool) -> s
   _ = fs.removeDirAll(dir)
   out.replace(s"$dir/sys", "").replace("fettle-", "").split('/').filter(w ->
     w.toIntOption.isEmpty).mkString("/")
+
+@test(
+  "a step that cannot enter its cgroup is known by its mark, and ended at its time all the same",
+  timeout: 120,
+)
+noWayIn()
+  val dir = scratchDir("step-no-way-in")
+  _ = fs.createDirAll(s"$dir/sys/a")
+  _ = fs.writeText(s"$dir/sys/cgroup.procs", "")
+  _ = fs.writeText(s"$dir/self", "0::/a\n")
+  val nap = ownSleep(300)
+  val body = s"echo \"$${fettle_g:--} $${FETTLE_STEP:+marked}\"\nsleep $nap"
+  val script = stepScript(Running(sq(s"$dir/step"), "a", left = Some(3)), body)
+    .replace("/proc/self/cgroup", s"$dir/self")
+    .replace("/sys/fs/cgroup", s"$dir/sys")
+    .replace("echo 0 >\"$fettle_g/cgroup.procs\"", "false")
+  val r = local(script)
+  assertEq((r.ending, r.out, asleep(nap)), (ExitCode(124), "- marked\n", 0))
+  // The step file names the cgroup, which is not there any more.
+  assertEq(textAt(s"$dir/step").contains(s"group:$dir/sys/a/fettle-"), true)
+  assertEq(fs.listDir(s"$dir/sys/a").map(xs -> xs.length), Ok(0))
+  _ = fs.removeDirAll(dir)
 
 @test(
   "a step's cgroup is found on v2 and on v1, whichever release boots it and whatever the numbers"

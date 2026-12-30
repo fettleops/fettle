@@ -6431,7 +6431,7 @@ stays out too, its `rescue` having run.
 
 428. **How a step ended is read after a lost connection** (2026-12-24; replaces most of 351b's "not
     known"). Review with the user. (a) The shell that waits for a step writes its exit code to `step.code`
-    beside the pending record, by a rename, and the output goes both to the connection and to `step.out`
+    beside the pending record, with its name and in one write, and the output goes both to the connection and to `step.out`
     and `step.err`. Once connected again fettle waits for the step, reads them, and goes on as if nothing
     had happened: a `command` that ended with 7 fails with `exited with status 7` and its last lines, and
     one that ended well has changed the host. It is not run again. (b) **Each step has a name**, so an
@@ -7142,20 +7142,26 @@ stays out too, its `rescue` having run.
     `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
 
 489. **A step starts a program on its host only for what a shell cannot do itself** (2026-12-26; keeps what
-    426 to 441, 470 and 485 promise). Review with the user. Those decisions had put 21 programs and 44
-    processes around every step on Linux, and more than 40 programs on macOS, where a busy machine takes
-    longer to start them than the step takes to run. It is 11 and 21 on Linux now, and 14 programs on macOS. (a)
-    **What is left, and why**: two looks at locks, the gate and the apply lock (430); one removal of what
-    the last step left; three renames, for the step's name, the step and its end (428, 470); two `tee`, by
-    which its output goes on without the connection (428); one `sleep` for its time (426); and as root the
-    making and removing of its cgroup (427). A step with an input adds one rename, which decides whether it
-    began (485), beside the `cat` and `wc` that take it. (b) **The gate is shut once and not three times.** The
+    426 to 441, 470 and 485 promise). Review with the user. Those decisions had put 23 programs around
+    every step on Linux, and more than 40 on macOS, where a busy machine takes longer to start them than the
+    step takes to run. It is 6 on Linux now, and 9 on macOS. (a) **What is left, and why**: two looks at
+    locks, the gate and the apply lock (430); one rename, of the step file (470a); one `sleep` for its time
+    (426); and as root the making and removing of its cgroup (427). Where there is no `/proc`, the gate is
+    asked for once more, by the step's own process, and `ps`, `sh` and `date` tell who the two are and what
+    time it is (470). A step with an input adds one rename, which decides whether it began (485), beside the
+    `cat` and `wc` that take it; one that prints something adds a `tee` for each stream it prints on, by which
+    its output goes on without the connection (428). A shell can take a first line itself, so one that prints
+    nothing, as most do, starts none. **Files are emptied, not removed, and written in place**, where that says
+    the same: an empty `step.code` is no end, and one half written, on a full disk, does not name the step, so how
+    it ended is not known, as before. `step.id` is replaced by a rename only where it holds names that may not
+    begin (470e), which must not be lost. (b) **The gate is shut once and not three times.** The
     shell that waits for the step shuts it, looks at the lock, writes the step down, and starts the step's first
     process with the gate still in hand; that process adds itself to the file, and the gate opens when both
     have let it go. Before, the step's outer shell wrote itself down first, and each looked again behind a
     gate shut anew. A script that is late and has nothing written down yet is dealt with as 470e has it: the
     run asks for it by name, and it then never begins. Where there is no `/proc`, a shell does not know its own
-    number, so the step's first process still waits for the gate and goes on only once it is named. It did not
+    number, so the step's first process still waits for the gate and goes on only once it is named, for which it
+    waits a few seconds at most while the waiting shell lives, and not at all once that is gone. It did not
     look for its own name before: with the waiting shell killed in just that moment it ran unknown to anyone.
     (c) **One shell watches the time and the input**, and not two. While the input comes it counts in steps of
     five seconds, so a step still being sent its input is ended a little after its time, by some
@@ -7171,4 +7177,15 @@ stays out too, its `rescue` having run.
     The check now asks for the resources up to the next change too, so a run of changes costs two each, on a
     distant host a third less time. A resource is checked by itself where one of its actions runs next, where the
     plan did not foresee its change, and where less than about a minute of its timeout is left, as a probe that hangs ahead
-    may take five seconds.
+    may take five seconds. (h) **A script takes four programs to reach root and not six**: the shell that puts
+    a script together again for whatever login shell the host has becomes `sudo` itself, and the shell `sudo`
+    starts runs the script itself. (i) **A probe starts no program for output there is none of.** (j) **The host
+    forgets the last step as it lets the lock go** (amends 428f), told so over the lock's own connection, behind
+    the gate and with the lock still held. That took a round trip of its own. Where that connection is gone
+    by then, or the lock is this machine's, it is still asked by itself. (k) **The lock's connection runs the lock's
+    script at once**, not an empty script first. Where the script says nothing at all, the empty one is run to
+    find out why, and what becoming root takes there, and the lock's script once more. (l) **A step's cgroup is
+    entered once** (427), by the step's own first process and before the gate opens. It was entered once before
+    to try whether that works, and the kernel may take ten milliseconds or more for each entry. Where it does
+    not work, that process removes the cgroup and takes the mark of 427f, which whoever ends the step goes by
+    where the cgroup is not there.

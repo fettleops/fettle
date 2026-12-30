@@ -27,14 +27,14 @@ data Feed
 
 // The script that runs `script` as `user` by `how`, or the reason it cannot be written. The script
 // becomes the user, prints `marker` and a line end on standard error, so that what printed before it
-// is known to be sudo's or doas's own, then replaces itself with `/bin/sh -c` and the script, passed
-// as an argument so it is quoted once. For `Su` and `SuPassword` it is `suScript`'s. `NoBecome` answers
+// is known to be sudo's or doas's own, and goes on as the script in the same shell. For `Su` and `SuPassword` it is `suScript`'s. `NoBecome` answers
 // the script as it is.
 //
 // With `PasswordAhead` the shell sudo starts first reads its standard input up to and including the
 // line `marker`, so the password line is dropped where sudo has not read it, and what follows the
 // marker is the script's, untouched: `read` takes a pipe one byte at a time. Where the marker never
-// comes the script does not run. The line read is in a variable that is not exported, and is compared
+// comes the script does not run. The shell then replaces itself with `/bin/sh -c` and the script, passed
+// as an argument, so that the script finds a shell with nothing in it. The line read is in a variable that is not exported, and is compared
 // by `case`, which starts no process, so it is in no arguments and no environment.
 becomeScript(
     how: Become,
@@ -47,20 +47,23 @@ becomeScript(
     Su -> return suScript(user, script, marker, false, false)
     SuPassword(_) -> return suScript(user, script, marker, true, false)
     _ -> ()
-  val start = s"printf '%s\\n' $marker >&2\nexec /bin/sh -c \"$$1\""
-  val inner = feed match
-    PasswordAhead -> [
-      "unset fettle_l",
-      "while IFS= read -r fettle_l; do",
-      "  case $fettle_l in",
-      s"    $marker) $start ;;",
-      "  esac",
-      "done",
-      "echo 'the marker line ahead of the input did not arrive' >&2",
-      "exit 125",
-    ].mkString("\n")
-    _ -> start
-  val tail = s"-u ${quote(user)?} -- /bin/sh -c ${quote(inner)?} fettle ${quote(script)?}"
+  val begun = s"printf '%s\\n' $marker >&2"
+  val (inner, rest) = feed match
+    PasswordAhead -> (
+      [
+        "unset fettle_l",
+        "while IFS= read -r fettle_l; do",
+        "  case $fettle_l in",
+        s"    $marker) $begun\nexec /bin/sh -c \"$$1\" ;;",
+        "  esac",
+        "done",
+        "echo 'the marker line ahead of the input did not arrive' >&2",
+        "exit 125",
+      ].mkString("\n"),
+      s" fettle ${quote(script)?}",
+    )
+    _ -> (s"$begun\n$script", "")
+  val tail = s"-u ${quote(user)?} -- /bin/sh -c ${quote(inner)?}$rest"
   how match
     Sudo -> Ok(s"exec sudo -n $tail")
     SudoPassword(_) if feed == NoPassword -> Ok(s"exec sudo -k -n $tail")

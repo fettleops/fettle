@@ -6,10 +6,11 @@ import avin.time.{Duration, millis, seconds}
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 
 import dev.avinlang.fettle.engine.{
-  Blocker, LeftStep, Opening, OtherApply, Running, SilentApply, StarvedStep, applyLock, applyLockAt,
-  holderText, localPath, localState, lockHeldText, lockScript, lockWait, fenceOpens, lockLost,
-  lockLostText, locked, pendingRecord, pendingRecordAt, stateDir, stateDirAt, stepScript, takeInput,
-  behindGate, takeLock, underGate, underLock, waitingLine
+  Blocker, HostLock, LeftStep, LockedTransport, Opening, OtherApply, Running, SilentApply,
+  StarvedStep, applyLock, applyLockAt, holderText, localPath, localState, lockHeldText, lockScript,
+  lockWait, fenceOpens, lockLost, lockLostText, locked, pendingRecord, pendingRecordAt,
+  runningFunction, stateDir, stateDirAt, stepScript, takeInput, behindGate, takeLock, underGate,
+  underLock, waitingLine
 }
 
 import dev.avinlang.fettle.transport.{
@@ -111,10 +112,10 @@ lockScriptText()
 leaseScriptText()
   val s = lockScript("/l/lock", "me", 5, 60).ok.get
   val runs = s.lines.filter(l -> l.contains("timeout "))
-  assertEq(runs.length, 3)
+  assertEq(runs.length, 2)
   for l in runs do assertEq((l, l.contains("9>&-")), (l, true))
   assertEq(s.contains("t=30"), true)
-  assertEq(s.endsWith("exec 9>&-\necho 'fettle-lock: free'\n:"), true)
+  assertEq(s.endsWith("exec 9>&-\necho \"fettle-lock: free${d:+ forgot}\"\n:"), true)
 
 // A transport whose `hold` answers a script that prints `lines` on standard output and `errs` on
 // standard error, then ends; it counts the holds started and closed.
@@ -486,6 +487,91 @@ heldBeats()
   assertEq(heard.get(), (said, 1))
   l.release()
 
+// A connection whose scripts end with nothing said the first `mute` times, as where becoming root fails, and
+// that runs the empty script where it `works`. It notes what is asked of it.
+private class Mute(
+    var mute: int,
+    val works: bool,
+    val did: Mutex[string],
+): Transport
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    did.update(d -> d + s"run $script;")
+    if works then Ok(Ran(ExitCode(0), Array.empty[byte](), Array.empty[byte]()))
+    else Err(TransportError("become root: no"))
+
+  override hold(script: string, input: Array[byte]) -> Result[Holding, TransportError]
+    did.update(d -> d + "hold;")
+    mute -= 1
+    Ok(Said(if mute >= 0 then [] else ["fettle-lock: taken "]))
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+// A held script that prints `lines` and ends.
+private class Said(lines: Vector[string]): Holding
+  private var left = lines
+
+  override line() -> Result[Option[string], TransportError]
+    val next = left.headOption
+    left = left.drop(1)
+    Ok(next)
+
+  override errors -> string = ""
+  override say(text: string) -> Result[unit, TransportError] = Ok(())
+  override close() -> unit = ()
+
+@test("a lock's connection that says nothing is asked why, and the lock taken over it if it works after all")
+muteLink()
+  for (mute, works, wanted, calls) in [
+    (0, true, "", "hold;"),
+    (1, true, "", "hold;run :;hold;"),
+    (2, true, "the script that takes it ended", "hold;run :;hold;"),
+    (1, false, "become root: no", "hold;run :;"),
+  ]
+    val did = Mutex("")
+    val open: Opening = () -> Ok(Mute(mute, works, did))
+    val said = takeLock(Holds([]), "/l", "me", 1.seconds, _ -> (), Some(open)) match
+      Ok(l) ->
+        l.release()
+        ""
+      Err(e) -> e.stripPrefix("its apply lock cannot be taken: ")
+    assertEq((mute, said, did.get()), (mute, wanted, calls))
+
+// A lock that is let go with the last step forgotten where `can`, and says whether that was `done`.
+private class Forgets(val can: bool, val done: bool, val log: Buffer[string]): HostLock
+  override release() -> unit = log += "release"
+
+  override forget() -> bool
+    log += "forget"
+    done
+
+  override forgets -> bool = can
+
+// A transport that notes each script in `log`.
+private class Scripts(val log: Buffer[string]): Transport
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    log += script
+    Err(TransportError("none"))
+
+  override hold(script: string, input: Array[byte]) -> Result[Holding, TransportError] =
+    Err(TransportError("none"))
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+@test("the last step is forgotten as the lock is let go, else by a script of its own, and never one begun since")
+forgetsWithTheLock()
+  for (can, done, later, wanted) in [
+    (true, true, false, "forget"),
+    (true, false, false, "forget, drop it"),
+    (true, true, true, "release"),
+    (false, false, false, "release"),
+  ]
+    val log = Buffer[string]()
+    val l = LockedTransport(Scripts(log), Some(Forgets(can, done, log)), () -> Err("no"))
+    assertEq(l.forgetsLast("drop it"), can)
+    if later then l.keepsLast()
+    _ = l.close()
+    assertEq((can, done, later, log.mkString(", ")), (can, done, later, wanted))
+
 @test("a lock's own connection that cannot be made is why the lock is not taken")
 heldNoLink()
   val open: Opening = () -> Err(TransportError("no route"))
@@ -717,6 +803,39 @@ private val timeoutStandIn: string = [
   "if [ $r = 143 ]; then r=124; fi",
   "exit $r",
 ].mkString("\n")
+
+@test(
+  "a host told to forget the last step does so as it lets the lock go, and leaves one at work",
+  timeout: 240,
+)
+forgetsAtTheEnd()
+  val kept = "step step.code step.err step.out"
+  for (locker, timed) in [("flock", true), ("lockf", true), ("flock", false)]
+    for (told, code, answer, left) in [
+      ("end", "0 a", "free", kept),
+      ("forget", "0 a", "free forgot", ""),
+      ("forget", "", "free", kept),
+    ]
+      val dir = lockTools("lock-forget", if timed then [("timeout", timeoutStandIn)] else [])
+      addLocker(dir, locker)
+      lockTaker(dir, "one", 5, 20)
+      val ran = onlyIn(
+        dir,
+        [
+          startTaker("one"),
+          runningFunction,
+          s"p=$$$$; echo \"$$p $$(fettle_since \"$$p\")\" >step; printf '%s' '$code' >step.code",
+          "echo x >step.out; echo y >step.err",
+          s"echo $told >&3; wait",
+          "tail -n 1 one.out",
+          "echo $(ls | grep '^step' | grep -v 'step.id')",
+        ].mkString("\n"),
+      )
+      assertEq(
+        (locker, timed, told, code, ran.out),
+        (locker, timed, told, code, s"fettle-lock: $answer\n$left\n"),
+      )
+      _ = fs.removeDirAll(dir)
 
 @test(
   "a lock lockf holds goes too once nothing was heard for the lease, and a waiting taker gets it",

@@ -56,16 +56,12 @@ private linux() -> bool = fs.exists("/proc/self/stat")
 private ungrouped(names: string) -> Vector[string] =
   names.trim.split(' ').filter(n -> n != "mkdir" and n != "rmdir").toVector
 
-// What each step starts with nothing sent to it: the gate and the lock are looked at, what the last step left
-// is removed, the step's name, the step and its end are written down, its output is kept, and its time is
-// watched. A shell that has no `/proc` asks for its own number and start, and for the time.
+// What each step starts with nothing sent to it, and that prints nothing: the gate and the lock are looked at,
+// the step is written down, and its time is watched. A shell that has no `/proc` asks for its own number and
+// start, and for the time.
 private val everyStep: Vector[string] =
-  if linux() then ["flock", "flock", "mv", "mv", "mv", "rm", "sleep", "tee", "tee"]
-  else
-    [
-      "date", "lockf", "lockf", "lockf", "mv", "mv", "mv", "ps", "ps", "rm", "sh", "sleep", "tee",
-      "tee",
-    ]
+  if linux() then ["flock", "flock", "mv", "sleep"]
+  else ["date", "lockf", "lockf", "lockf", "mv", "ps", "ps", "sh", "sleep"]
 
 @test("a step starts no more programs beside its own than it must", timeout: 240)
 stepCost()
@@ -73,6 +69,31 @@ stepCost()
   val dir = scratchDir("step-cost")
   val steps = ["a", "b"].map(id -> costedStep(dir, id, ":"))
   assertEq(ungrouped(shOut(programsOf(dir, steps))), everyStep)
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a step's output starts one program for each stream that has any, and is kept as it was",
+  timeout: 240,
+)
+outputCost()
+  if not linux() and not fs.exists("/System/Library") then return
+  val dir = scratchDir("step-cost-output")
+  for (body, tees, kept) in [
+    ("printf 'a\\\\b \\n'", 1, "a\\b \n"),
+    ("printf ' a'", 0, " a"),
+    ("printf '\\n\\n'", 1, "\n\n"),
+    ("printf ' -n %%s\\nb\\nc'", 1, " -n %s\nb\nc"),
+  ]
+    val steps = ["a", "b"].map(id -> costedStep(dir, id, s"$body\n$body >&2"))
+    val out = shOut(programsOf(dir, steps))
+    // What both steps print comes first.
+    assertEq((body, out.startsWith(kept + kept)), (body, true))
+    assertEq((body, out.split(' ').filter(w -> w.endsWith("tee")).length), (body, 2 * tees))
+    for name in ["out", "err"]
+      assertEq((body, name, textAt(s"$dir/step.$name")), (body, name, kept))
+  // The next one has nothing of it.
+  _ = shOut(programsOf(dir, [costedStep(dir, "c", ":")]))
+  assertEq((textAt(s"$dir/step.out"), textAt(s"$dir/step.err")), ("", ""))
   _ = fs.removeDirAll(dir)
 
 @test(
