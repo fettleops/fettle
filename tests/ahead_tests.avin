@@ -181,15 +181,17 @@ allChange()
   timeout: 300,
 )
 checkedAlone()
-  val dir = marked("ahead-check-action", ["c"])
+  val dir = marked("ahead-check-action", ["b", "c"])
   val b = GraphBuilder()
+  val on = b.add(mark("b"))
   val src = b.add(mark("a"))
-  b.add(mark("c"))
-  b.trigger([src], src, "restart", at(0))
+  _ = b.add(mark("c"))
+  b.trigger([src], on, "restart", at(2))
   val r = runOf(dir, b.finish())
-  assertEq((r.probed, r.outcomes), ("a c", "changed ok"))
-  // Its step, its check, its action, the probe of `c`, and the last; and the record is written twice.
-  assertEq(r.trips, 7)
+  assertEq((r.probed, r.outcomes), ("b a c", "ok changed ok"))
+  // The probe of `b` and `a`; the step of `a`, its check, its action, the probe of `c`, and the last; and the
+  // record is written twice.
+  assertEq(r.trips, 8)
   _ = fs.removeDirAll(dir)
   val short = marked("ahead-check-short", ["c"])
   val r2 = runOf(short, graphOf([mark("a", [("timeout", DurationV(30000))]), mark("c")]))
@@ -355,7 +357,7 @@ liveAtTurn()
     val l: Node = node(kind, "l", 2, fields)
     val r = runOf(dir, graphOf([mark("a"), mark("b"), l, mark("c"), mark("d")]))
     assertEq(r.probed, "a b c d l")
-    assertEq(r.trips, 5)
+    assertEq(r.trips, 4)
     assertEq(r.outcomes, "changed ok ok ok ok")
     _ = fs.removeDirAll(dir)
 
@@ -463,7 +465,7 @@ hangsOnce()
   assertEq(r.outcomes, "changed changed ok ok ok")
   // After `b`: `x` alone, then `c`, with which `d` is not run.
   assertEq(r.probed, "a b x c d b x c d")
-  assertEq(r.trips, 9)
+  assertEq(r.trips, 8)
   _ = fs.removeDirAll(dir)
 
 @test("a probe that fails ahead of its turn fails only its own resource, at its turn", timeout: 300)
@@ -489,7 +491,7 @@ private class NoAhead(): Transport
   var broken = 0
 
   override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
-    if script.contains("fettle_p=")
+    if script.contains("wait \"$fettle_p\"")
       broken += 1
       return Err(TransportError("the script was broken off"))
     inner.run(script, input)
