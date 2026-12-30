@@ -1,0 +1,42 @@
+module tests
+
+// A file the login cannot read, on real hosts (decision 491): `/etc/shadow`, which is root's, for the
+// targets' own login. Nothing on the target is changed.
+import dev.avinlang.fettle.engine.{Engine, builtinProvider, stageFunctions, stageLines}
+import dev.avinlang.fettle.graph.{ModeV, StrV}
+
+@test(
+  "ssh target: a file the login cannot read is refused by the plan and by a step, on debian12 and rocky9",
+  timeout: 300,
+)
+unreadableOnHosts()
+  for name in ["debian12", "rocky9"]
+    onTarget(s"fettle-$name") match
+      None -> return
+      Some(t) ->
+        defer _ = t.close()
+        val e = Engine(t, testContext(), s"$stateBox/pending", k -> builtinProvider(k))
+        val ofShadow = resourceOf("file", "/etc/shadow", [("content", StrV("new\n"))])
+        assertEq(
+          (
+            name,
+            planned(boxPlan(e, t, graphOf([ofShadow])).entries(0).delta)
+              .startsWith("error: the login cannot read the file `/etc/shadow`, "),
+          ),
+          (name, true),
+        )
+        // Its mode alone needs nothing of what is in it.
+        val ofMode = resourceOf("file", "/etc/shadow", [("mode", ModeV(0o604))])
+        assertEq(
+          (name, planned(boxPlan(e, t, graphOf([ofMode])).entries(0).delta).startsWith("~ mode ")),
+          (name, true),
+        )
+        val step =
+          s"( set -e\n$stageFunctions${stageLines("t", "/etc/shadow")}echo went on ) 2>&1\necho $$?"
+        assertEq(
+          (name, outOf(t, step)),
+          (
+            name,
+            "fettle: the login cannot read /etc/shadow, so its access control list and attributes would be lost with it: the file is not replaced\n1\n",
+          ),
+        )

@@ -2251,6 +2251,19 @@ class Engine(
       t -> plan.delegates(t),
     )
 
+  // What becomes of `p`, made by this engine, which finds everything as declared: nothing is asked of the
+  // host or changed, and the resources have their notes.
+  asFound(p: Plan) -> Applied
+    noted.clear()
+    ctx.facts = Some(p.facts)
+    ctx.graph = Some(p.graph)
+    for (x, k) in p.entries.zipWithIndex
+      if x.selected and x.probed and not x.elsewhere and not x.guardedOff
+        (x.delta, providers(x.node.id.kind)) match
+          (Ok(d), Some(provider)) if d.inSync -> note(k, x.node, provider, d)
+          _ -> ()
+    Applied(p, p.entries.map(_ -> Unchanged), [], noted.toVector)
+
   // What the apply that has ended did.
   applied -> Applied
     val c = course.get
@@ -2476,6 +2489,7 @@ class Engine(
         )(0)
         return Some(Failed(Failure(s"`$what` at $target cannot be planned: $why", "", "", [])))
       if p.errors == 0 and not p.hasWork and p.mayActions.isEmpty and not e.finishes(p)
+        c.blocks += BlockRun(i, target, e.asFound(p), true)
         leave()
         // What it owes a resource the run leaves alone stays owed.
         val kept = lent.filter(l -> p.entries.exists(x -> x.node.id == l.id and not x.selected))
@@ -2721,6 +2735,7 @@ class Engine(
     // A `reboot` in it started the boot this apply goes on in.
     boots = e.boots
     ctx.rebootedFor = boots.rebootedFor
+    if e.moves.nonEmpty then dropRebootNotes(plan)
     moves ++= e.moves
     seen = e.seen
     if held
@@ -2917,11 +2932,18 @@ class Engine(
       true,
     ))?
     ctx.facts = Some(fresh)
-    // An upgrade's notes are of a reboot that was required.
-    noted.filterInPlace((k, _) -> plan.graph.nodes(k).id.kind != "upgrade")
+    dropRebootNotes(plan)
     rebooted(plan, provider, after.current.value("boot"), record, fired) match
       Some(f) -> Err(f)
       None -> probeOne(provider, node).mapErr(plain)
+
+  // Forgets the notes an `upgrade` had before the host restarted, in the sections that ran too: they are of
+  // a reboot that was required.
+  private dropRebootNotes(plan: Plan)
+    noted.filterInPlace((k, _) -> plan.graph.nodes(k).id.kind != "upgrade")
+    for (s, i) in tries.runs.toVector.zipWithIndex
+      tries.runs(i) = s with {result = s.result.map(a ->
+        a with {notes = a.notes.filter((k, _) -> a.plan.graph.nodes(k).id.kind != "upgrade")})}
 
   // How long one try to reach the host may take when `left` milliseconds are left: at most half a
   // minute, and at least a quarter of one, so that a host that answers as the time runs out is still

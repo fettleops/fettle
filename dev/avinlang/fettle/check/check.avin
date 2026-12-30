@@ -18,8 +18,8 @@ import dev.avinlang.fettle.kinds.{
   waitFieldError, waitStatusEmpty, waitStatusError, waitTargetOf, declaredHostKeys, knownHostError,
   knownHostName, knownHostPortError, kernelModuleError, moduleParamError, sebooleanError,
   sefcontextNoRoot, sefcontextPatternError, sefcontextRoot, selinuxModeError, selinuxPolicyError,
-  setypeError, variableNameError, commandGuards, nestedTry, outsideSection, packageFileFaults,
-  PackageFields, sectionOnce, sectionReboot
+  setypeError, variableNameError, hasGuard, nestedTry, neverRuns, neverRunsHelp, outsideSection,
+  packageFileFaults, PackageFields, sectionOnce, sectionReboot
 }
 
 import dev.avinlang.fettle.fmt.{showExpr}
@@ -1726,17 +1726,21 @@ class Checker(
           for a in refs
             refExpr(a, env, "after")
         other -> misplaced(other, env, where, r.kind)
-    if (r.kind == "command"
-        and not triggered
-        and around.isEmpty
-        and not commandGuards.exists(f -> set.contains(f)))
-      error(
-        "E0222",
-        "a `command` with no guard runs on every apply",
-        r.span,
-        "no guard",
-        "give it `creates`, `removes`, `unless`, `onlyIf` or `on … -> run`, or say `always = true`",
-      )
+    if r.kind == "command" and not triggered and not hasGuard(f -> set.contains(f))
+      if around.isEmpty and not set.contains("always")
+        error(
+          "E0222",
+          "a `command` with no guard runs on every apply",
+          r.span,
+          "no guard",
+          "give it `creates`, `removes`, `unless`, `onlyIf` or `on … -> run`, or say `always = true`",
+        )
+      // A computed `always` is judged when the host is planned, in the same words.
+      for s in r.body
+        s match
+          FieldS("always", BoolE(false, _), sp) ->
+            error("E0222", neverRuns, sp, "never runs", neverRunsHelp(around.isDefined))
+          _ -> ()
     if r.kind == "command" then commandOutcome(r)
     for f in spec.fields
       if f.required and not set.contains(f.name)

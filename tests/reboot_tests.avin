@@ -988,6 +988,35 @@ notAfterFailedSection()
     )
     _ = fs.removeDirAll(dir)
 
+@test("a note that a reboot is required goes once the host was rebooted, whichever part of the run had it")
+notesOfSectionsRebooted()
+  val always = (n: Node) ->
+    val s = GraphBuilder()
+    s.add(n)
+    s.finish()
+  val none = GraphBuilder().finish()
+  for (inSection, after, said) in [
+    (upgrade("safe", 1), Some(reboot("if needed")), false),
+    (upgrade("safe", 1), None, true),
+    (reboot("if needed"), None, false),
+  ]
+    val dir = restartable("rb-section-notes")
+    asksForReboot(dir)
+    val b = GraphBuilder()
+    // Where the section reboots, what is before the `try` has the note.
+    if inSection.id.kind == "reboot" then b.add(upgrade("safe", 1))
+    val k = b.add(command("work", [("run", shc("true")), ("always", BoolV(true))]))
+    after.foreach(n -> _ = b.add(n))
+    val g = b.finish() with {tries = [TryBlock([k], none, none, always(inSection), at(1))]}
+    val e = rebootEngine(backAtOnce(dir))
+    val a = e.apply(planOf(e, g))
+    assertEq(restarts(dir), if said then 0 else 1)
+    assertEq(
+      (inSection.id.kind, showApplied([a], 3).contains("a reboot is required")),
+      (inSection.id.kind, said),
+    )
+    _ = fs.removeDirAll(dir)
+
 @test("an apply cut off while the host restarts does not restart it again")
 interrupted()
   val dir = restartable("rb-cut")

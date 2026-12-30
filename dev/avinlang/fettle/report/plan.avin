@@ -411,8 +411,9 @@ progress(a: Applied) -> (int, int)
     if e.elsewhere
       i += 1
       continue
-    if e.within.isDefined or a.ran(i).isDefined
-      val (d, t) = a.ran(i) match
+    val ran = a.ran(i).filter(b -> not b.asFound)
+    if e.within.isDefined or ran.isDefined
+      val (d, t) = ran match
         Some(b) -> progress(b.result)
         None -> blockNotRun(e, a.outcomes(i))
       done += d
@@ -616,12 +617,15 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
       Err(_) -> ()
   for r in results
     // A note may be found again by each plan a restart ended; one of a restart that is required is done.
-    val before =
-      r.earlier.flatMap(x -> [x] ++ x.blocks.map(b -> b.result)).flatMap(a -> notesOf(a, true))
-    val last = ([r] ++ r.blocks.map(b -> b.result)).flatMap(a -> notesOf(a, false))
-    for n in (before ++ last).distinct
+    for n in (r.earlier.flatMap(a -> notesWithin(a, true)) ++ notesWithin(r, false)).distinct
       out.write(n)
   out.text
+
+// The notes of `a` and of all that ran in it: the sections of its `try` blocks, and its `at` blocks,
+// each with what ran in them.
+private notesWithin(a: Applied, restarted: bool) -> Vector[string] = notesOf(a, restarted)
+  ++ a.sections.flatMap(s -> s.result.toOption.toVector).flatMap(x -> notesWithin(x, restarted))
+  ++ a.blocks.flatMap(b -> notesWithin(b.result, restarted))
 
 // The notes of `a`, each as the apply's ending has it; without those of an `upgrade`, which are of a
 // restart that is required, where the host has `restarted` since.
