@@ -21,7 +21,7 @@ private val counted: string =
 programsOf(dir: string, steps: Vector[string], input: string = ":") -> string
   val d = sq(dir)
   val out = StringWriter()
-  out.write(s"mkdir -p $d/bin; cd $d || exit 1\nprintf 'me\\n1\\n' >lock\n")
+  out.write(s"mkdir -p $d/bin; cd $d || exit 1\nrm -f held free\nprintf 'me\\n1\\n' >lock\n")
   out.write(s"for c in $counted; do\n  p=$$(command -v \"$$c\")\n")
   out.write("  case $p in /*) printf '#!/bin/sh\\necho %s >>%s/ran\\nPATH=\"%s\" exec %s \"$@\"\\n' \"$c\" \"$PWD\" \"$PATH\" \"$p\" >\"bin/$c\"; chmod +x \"bin/$c\" ;; esac\ndone\n")
   out.write(s"( exec 9>>lock\n$lockFunctions\nfettle_try 9 && : >held\n")
@@ -31,7 +31,7 @@ programsOf(dir: string, steps: Vector[string], input: string = ":") -> string
     out.write(
       s": >ran\n$input | PATH=\"$$PWD/bin\" /bin/sh -c ${sq(s)} || echo \"it ended with $$?\"\n"
     )
-  out.write("sort ran | tr '\\n' ' '\n: >free\n")
+  out.write("sort ran | tr '\\n' ' '\n: >free\nwait\n")
   out.text
 
 // A step in `dir` that runs `body` once the shell has begun to count its time, so that the `sleep` which does
