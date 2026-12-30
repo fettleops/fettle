@@ -4,11 +4,16 @@
    */
 module roles
 
+/* cron runs the nightly database backup and logrotate turns over the app's
+   logs. Ubuntu's image has both; Debian's cloud images may lack either.
+   */
 val basePackages = [
   "ca-certificates",
+  "cron",
   "curl",
   "git",
   "htop",
+  "logrotate",
   "rsync",
   "unzip",
   "vim",
@@ -19,11 +24,12 @@ val basePackages = [
 val kernelSettings = { "vm.swappiness": "10", "vm.vfs_cache_pressure": "50" }
 
 role baseSystem(name: string, timezone: string, swap: size)
-  /* The paths and package names below are Ubuntu's. `host.distro` is a fact
-     gathered when fettle connects; on any other system the run stops here
-     with this message, before anything changes.
+  /* The paths and package names below are those of Ubuntu and Debian.
+     `host.distro` is a fact gathered when fettle connects; on any other
+     system the run stops here with this message, before anything changes.
      */
-  assert host.distro is Ubuntu(_) else "written for Ubuntu, not ${host.distro}"
+  val supported = host.distro is Ubuntu(_) || host.distro is Debian(_)
+  assert supported else "written for Ubuntu and Debian, not ${host.distro}"
 
   /* The host name. On a cloud image cloud-init sets it back from the
      provider's metadata at every boot unless told to keep it.
@@ -32,12 +38,13 @@ role baseSystem(name: string, timezone: string, swap: size)
     content = "preserve_hostname: true\n"
 
   /* The name resolves locally first, so `sudo` never waits on DNS for it.
-     `replaces` takes the place of the image's own 127.0.1.1 line rather than
-     adding a second one.
+     The line stands beside the image's own 127.0.1.1 line, which holds the
+     provider's name for the machine: some providers have cloud-init put
+     theirs back at every boot, so a line that replaced it would be changed
+     again after each reboot. The tab is how cloud-init writes the file.
      */
   lineInFile "/etc/hosts"
-    line = "127.0.1.1 $name"
-    replaces = "127\\.0\\.1\\.1[[:space:]].*"
+    line = "127.0.1.1\t$name"
 
   /* The running name and /etc/hostname, set by `hostnamectl`. /etc/hosts is
      the `lineInFile` above, as fettle's `hostname` leaves it alone.
@@ -80,10 +87,11 @@ role baseSystem(name: string, timezone: string, swap: size)
     sysctl key
       value = value
 
-  // Security updates installed every day, unattended. Which updates count is
-  // Ubuntu's own `50unattended-upgrades`, which allows only the security
-  // pocket; the files below add a nightly reboot when an update needs one (a
-  // new kernel), at a quiet hour.
+  /* Security updates installed every day, unattended. Which updates count is
+     the distribution's own `50unattended-upgrades`: the security updates,
+     and on Debian those of its point releases too. The files below add a
+     nightly reboot when an update needs one (a new kernel), at a quiet hour.
+     */
   package "unattended-upgrades"
 
   file "/etc/apt/apt.conf.d/20auto-upgrades"
