@@ -211,6 +211,7 @@ data Draft(
     boots: Boots,
     owed: Vector[string],
     blocks: Vector[(int, Result[(Engine, Draft), string])] = [],
+    busy: Vector[int] = [],
 )
 
 impl Draft
@@ -762,6 +763,11 @@ class Engine(
   // it, in blocks and sections of the host that declares it.
   private var brought: Vector[Node] = []
 
+  // Whether this is the engine of an `at` block, and the actions the host that declares it is to call
+  // for in it as it is planned, which are not in the target's record.
+  private var ofBlock = false
+  private var called: Vector[Pending] = []
+
   // The notes of the resources applied so far, each with the resource's index.
   private val noted = Buffer[(int, string)]()
 
@@ -908,8 +914,17 @@ class Engine(
     val owed = readOwed(outputs(0).stdout)
     val entries = Buffer[Entry]()
     ctx.toApply.clear()
+    ctx.busy.clear()
     ctx.starting.clear()
     ctx.blocked.clear()
+    // What the run does before each resource, found as the plan finds it (`follow`), so that what a
+    // resource lacks is left to all that may bring it (decision 494).
+    val due = (owing(graph, selection, standings, recorded) ++ called).flatMap(p ->
+      dueOf(graph, p).toVector)
+    val steps = brought.map(n -> Earlier(n, host, Unsure, true)).toBuffer()
+    val walk = Walk(graph, Way(host, ofBlock, steps, due, owed))
+    walk.ended(-1)
+    val works = (m: int) -> ctx.toCome(graph.nodes(m).id)
     val blocks = Buffer[(int, Result[(Engine, Draft), string])]()
     var i = 0
     for node in graph.nodes
@@ -919,22 +934,39 @@ class Engine(
         if standings(i) == Selected
           // What may bring there what the block lacks: earlier blocks' steps, and sections' (decision 419).
           val target = node.id.title
-          val sections = stepsAhead(graph, i, m -> ctx.toApply.contains(graph.nodes(m).id), owed)
+          val sections = stepsAhead(graph, i, works, owed)
             .flatMap(n -> mayTake(n, host, false))
             .filter(s -> s.at == target).map(s -> s.node)
           val earlier = blocks.filter((k, _) -> graph.nodes(k).id.title == target).flatMap((k, b) ->
             b match
-              Ok((_, d)) -> blockSteps(d, actionsCalled(graph, k, recorded))
+              Ok((_, d)) -> blockSteps(d, actionsCalled(graph, k, recorded, walk.out))
               Err(_) -> []
           )
-          val there = blockDraft(node, false, selection, None, [], earlier.toVector ++ sections)
+          val calls = actionsCalled(graph, i, recorded, walk.out)
+          val there =
+            blockDraft(node, false, selection, None, [], earlier.toVector ++ sections, calls)
           // One with something to do begins the `try` it is in, as any resource does.
-          val works = there match
+          val alters = there match
             Ok((_, d)) -> not d.recorded.isEmpty or d.entries.exists(e ->
               e.selected and not e.delta.exists(x -> x.inSync))
             Err(_) -> true
-          if works or not actionsCalled(graph, i, recorded).isEmpty then ctx.toApply += node.id
+          if alters or not calls.isEmpty then ctx.toApply += node.id
           blocks += (i, there)
+          val doing = there match
+            Ok((_, d)) -> blockSteps(d, calls)
+            Err(_) -> []
+          steps ++= doing.map(n -> Earlier(n, target, Unsure, true))
+          // What only may be done there makes the block one that may change.
+          val e = entries.last
+          goPast(
+            walk,
+            if alters then e with {delta = Ok(toChange)}
+            else if doing.isEmpty then e
+            else e with {follows = [Follow(doing(0).id, "it may change")]},
+            i,
+          )
+        else
+          goPast(walk, entries.last, i)
         i += 1
         continue
       if not looked(i)
@@ -945,10 +977,11 @@ class Engine(
           standings(i),
           false,
         )
+        goPast(walk, entries.last, i)
         i += 1
         continue
       ctx.ahead.clear()
-      ctx.ahead ++= stepsAhead(graph, i, m -> ctx.toApply.contains(graph.nodes(m).id), owed)
+      ctx.ahead ++= stepsAhead(graph, i, works, owed)
       ctx.ahead ++= brought
       // A resource its guards leave alone is as declared: nothing changes it or runs its actions. One
       // whose guard waits for its program to be installed is planned as a change, and its guards run
@@ -984,6 +1017,7 @@ class Engine(
       if standings(i) != Selected
         val e = Entry(node, delta, [], standings(i), guarded = guarded)
         entries += e
+        goPast(walk, e, i)
         ctx.left(node.id) = e.outOfDate
         i += 1
         continue
@@ -1003,6 +1037,7 @@ class Engine(
           ctx.toApply += node.id
           if startsService(node, d) then ctx.starting += node.id
         _ -> ctx.toApply += node.id
+      goPast(walk, entries.last, i)
       i += 1
     ctx.ahead.clear()
     Ok(Draft(
@@ -1016,26 +1051,77 @@ class Engine(
       now,
       owed,
       blocks.toVector,
+      walk.busy.toVector.distinct,
     ))
 
-  // The actions the declaring host's changes found so far, or its record `recorded`, call for in the
-  // block at `i` of `graph`.
-  private actionsCalled(graph: Graph, i: int, recorded: Vector[Pending]) -> Vector[Pending] =
+  // A change of which no more is known.
+  private toChange -> Delta = Delta(Modify, "", [], None, Probed([], None))
+
+  // Goes past the resource at `i`, found as `e`, in `walk`, and gives `ctx` what may be done by then. One
+  // that cannot be planned counts as one to change, so that its error is not told of others too.
+  private goPast(walk: Walk, e: Entry, i: int)
+    val had = walk.busy.length
+    walk.pass(if e.delta.isErr then e with {delta = Ok(toChange)} else e, i)
+    ctx.busy ++= walk.busy.toVector.drop(had).map(k -> walk.out(k).node.id)
+
+  // The actions the changes of the declaring host, whose resources passed so far were `found` so, or its
+  // record `recorded`, call for in the block at `i` of `graph`; those that only may be called for too.
+  private actionsCalled(
+      graph: Graph,
+      i: int,
+      recorded: Vector[Pending],
+      found: Buffer[Entry],
+  ) -> Vector[Pending] =
     lentActions((graph.triggers.filter(t ->
       t.target == i
-        and t.sources.exists(s -> ctx.toApply.contains(graph.nodes(s).id))).map(t -> t.action)
+        and t.sources.exists(s ->
+          s < found.length and (found(s).fires or found(s).mayFire))).map(t -> t.action)
         ++ recorded.filter(p -> p.id == graph.nodes(i).id).map(p -> p.action)).toVector.distinct)
 
-  // The resources a block found as `d` has something to do on there, the actions `called` for among it.
+  // The resources a block found as `d` has, or may have, something to do on there, the actions `called`
+  // for among it.
   private blockSteps(d: Draft, called: Vector[Pending]) -> Vector[Node] =
-    d.entries.filter(e ->
+    d.entries.zipWithIndex.filter((e, k) ->
       e.selected
-        and (not e.delta.exists(x -> x.inSync)
-          or called.exists(p -> p.id == e.node.id))).map(e -> e.node).toVector
+        and (d.busy.contains(k)
+          or called.exists(p -> p.id == e.node.id))).map((e, _) -> e.node).toVector
+
+  // Whether the kind of the resource of `graph` that `r` names, if there is one, offers its action.
+  private offeredIn(graph: Graph, r: Pending) -> bool = graph.nodes.exists(n -> n.id == r.id
+    and not (if isBlock(n) then lentActions([r.action]).forall(
+        l -> not n.block.exists(b -> b.nodes.exists(m -> m.id == l.id))
+      )
+      else providers(n.id.kind).exists(p -> not p.offers(n, r.action))))
+
+  // Whether a run of `selection`, by which the resources of `graph` have `standings`, takes in the
+  // resource `r` names.
+  private takesIn(
+      graph: Graph,
+      selection: Selection,
+      standings: Vector[Standing],
+      r: Pending,
+  ) -> bool = selection.whole
+    or graph.nodes.zip(standings).exists((n, s) -> n.id == r.id and s == Selected)
+
+  // The actions of the host's record `recorded` that such a run owes and runs.
+  private owing(
+      graph: Graph,
+      selection: Selection,
+      standings: Vector[Standing],
+      recorded: Vector[Pending],
+  ) -> Vector[Pending] =
+    recorded.filter(r -> offeredIn(graph, r) and takesIn(graph, selection, standings, r))
+
+  // Where in `graph` the action `p`, called for from outside it, runs.
+  private dueOf(graph: Graph, p: Pending) -> Option[Due]
+    val target = graph.nodes.indexWhere(n -> n.id == p.id)
+    if target < 0 or isBlock(graph.nodes(target)) then None
+    else Some(Due(target, actionAfter(graph, target, p.action)))
 
   // The block `node` at its target as it stands there, with the engine that found it so, its connection
   // closed again unless it is to `change` the target; or why it cannot be planned. `ahead` are the
-  // steps still to run at the target before it, which may bring what it lacks.
+  // steps still to run at the target before it, which may bring what it lacks, and `calls` the actions
+  // its host is to call for in it, which may as well.
   private blockDraft(
       node: Node,
       change: bool,
@@ -1043,6 +1129,7 @@ class Engine(
       faulted: Option[string],
       lent: Vector[Pending],
       ahead: Vector[Node] = [],
+      calls: Vector[Pending] = [],
   ) -> Result[(Engine, Draft), string]
     val target = node.id.title
     val o = others match
@@ -1051,6 +1138,8 @@ class Engine(
     val facts = o.facts(target)?
     val e = engineAt(o, target, change, faulted, lent)?
     e.brought = ahead
+    e.ofBlock = true
+    e.called = calls
     e.passed = passed.within(node.id)
     // Its plan and report name both hosts.
     val d = e.draft(s"$thisHost at $target", facts, node.block.getOrElse(Graph([], [], [])), part)
@@ -1181,22 +1270,12 @@ class Engine(
     // run nor shown: another program may apply to this host too and owe it (decision 247). One of a
     // declared resource whose kind no longer offers the action is dropped.
     val ours = recorded.filter(r -> graph.nodes.exists(n -> n.id == r.id))
-    val offered = (r: Pending) -> graph.nodes.exists(n -> n.id == r.id
-      and not (if isBlock(n) then lentActions([r.action]).forall(
-          l -> not n.block.exists(b -> b.nodes.exists(m -> m.id == l.id))
-        )
-        else providers(n.id.kind).exists(p -> not p.offers(n, r.action))))
     // A run of part of the program drops only those of the resources it selects.
-    val inPart = (r: Pending) -> selection.whole
-      or graph.nodes.zip(standings).exists((n, s) -> n.id == r.id and s == Selected)
-    val declared = ours.filter(offered)
-    val dropped = ours.filter(r -> not offered(r) and inPart(r))
-    // Where in the graph each action called for from outside it runs.
-    val dueOf = (p: Pending) ->
-      val target = graph.nodes.indexWhere(n -> n.id == p.id)
-      if target < 0 or isBlock(graph.nodes(target)) then None
-      else Some(Due(target, actionAfter(graph, target, p.action)))
-    val due = (declared.filter(inPart) ++ calls.map(c -> c.action)).flatMap(p -> dueOf(p).toVector)
+    val inPart = (r: Pending) -> takesIn(graph, selection, standings, r)
+    val declared = ours.filter(r -> offeredIn(graph, r))
+    val dropped = ours.filter(r -> not offeredIn(graph, r) and inPart(r))
+    val due = (declared.filter(inPart) ++ calls.map(c -> c.action)).flatMap(p ->
+      dueOf(graph, p).toVector)
     // What reads a path a resource before it changes may change too, or does (decision 260), and each
     // block is planned after what runs before it (decision 418).
     val planned = follow(
@@ -2134,6 +2213,7 @@ class Engine(
     ctx.changed ++= passed.changes
     folded.clear()
     ctx.toApply.clear()
+    ctx.busy.clear()
     ctx.starting.clear()
     ctx.blocked.clear()
     val g = plan.graph
