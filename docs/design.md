@@ -7140,3 +7140,19 @@ stays out too, its `rescue` having run.
     lists or attributes. (f) **Known limits**: root in a jail may not see the attributes of `system`, which
     are then lost without a word; and a mode that changes alone, the content staying, is the host's own
     `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
+
+492. **The VPS examples say which systems they are for, and hold on each** (2026-12-30; found by applying
+    them to real machines). Review with the user. (a) **`examples/ubuntu-vps` is for Ubuntu and Debian**:
+    its `assert` lets both in, its directory keeps its name, and the one difference between them is
+    nginx's HTTP/2 line, chosen by the release. It installs `cron` and `logrotate`, which Debian's
+    images may lack. (b) **`examples/rhel-vps` asks for release 9 or later.** RHEL 8's sshd has no
+    `Include`, so a file in `sshd_config.d` made there would never be read: a green apply, with password
+    logins still allowed. The other way weighed was to edit `sshd_config` itself on 8: a second form of
+    the most delicate role, which every reader of the example would have to read past. (c) **The line of
+    /etc/hosts stands beside the image's own** `127.0.1.1` line. With `manage_etc_hosts: localhost`,
+    cloud-init looks at each boot for a line with the provider's names and, not finding it, adds it and
+    writes the whole file again with tabs; where that line is left alone, it does not touch the file.
+    Ours has a tab too, so it is found again in a file cloud-init has written. (d) **The stock nginx site
+    is removed `after` the new one is enabled**, so it stays when the new one fails. (e) gunicorn's
+    application is an argument, as `wsgi_app` needs 20.1; and its logs are reopened with
+    `systemctl kill --kill-who`, as systemd before 252 refuses `--kill-whom`.
