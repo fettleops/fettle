@@ -94,6 +94,7 @@ labelsOnRocky()
   keptLabels(t)
   archiveLabels(t)
   toolLabels(t)
+  withoutFindutils(t)
   _ = outOf(t, "touch /opt/off")
   changedOn(t, graphOf([labelledFile("/etc/cloud/cloud.cfg.d/98-fettle-hostname.cfg")]))
   assertEq(typesOf(t, "/etc/cloud/cloud.cfg.d/98-fettle-hostname.cfg"), "?")
@@ -196,6 +197,34 @@ private archiveLabels(t: Transport)
     "1\n",
   )
   assertEq(typesOf(t, "/opt/flat/bin/half /opt/flat/conf"), "bin_t net_conf_t")
+
+// Without findutils a tree with something to write is refused by the plan, and one as declared is not.
+private withoutFindutils(t: Transport)
+  assertEq(outOf(t, "rpm -e --nodeps findutils && echo removed"), "removed\n")
+  val sum = outOf(t, "sha256sum /opt/flat.tar.gz").split(' ')(0)
+  val refused = "error: findutils is not installed, and with SELinux the labels in a tree are kept with its `find` and `xargs`: declare `package \"findutils\"` before this"
+  val e = Engine(t, rootContext(), s"$stateBox/pending", k -> builtinProvider(k))
+  for (into, venv, said) in [
+    ("/opt/flat", "/opt/venv", "= ="),
+    ("/opt/flat2", "/opt/venv2", s"$refused $refused"),
+  ]
+    val g = graphOf([
+      resourceOf(
+        "archive",
+        if into == "/opt/flat" then "/srv/site/flat.tar.gz" else "/srv/site/flat2.tar.gz",
+        [
+          ("url", StrV("file:///opt/flat.tar.gz")),
+          ("sha256", StrV(sum)),
+          ("into", StrV(into)),
+        ],
+      ),
+      resourceOf("venv", venv, []),
+    ])
+    assertEq(boxPlan(e, t, g).entries.map(x -> planned(x.delta)).mkString(" "), said)
+  assertEq(
+    outOf(t, s"( set -e\n${treeFunctions}fettle_before /opt/flat ) >/dev/null 2>&1\necho $$?"),
+    "1\n",
+  )
 
 // What git and pip write in a tree of their own.
 private toolLabels(t: Transport)
