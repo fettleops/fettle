@@ -7140,3 +7140,19 @@ stays out too, its `rescue` having run.
     lists or attributes. (f) **Known limits**: root in a jail may not see the attributes of `system`, which
     are then lost without a word; and a mode that changes alone, the content staying, is the host's own
     `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
+
+494. **What a resource lacks is left to every resource before it that the run does something to, or
+    may** (found 2026-12-30: a `package` from an .rpm file whose key a `command` imports by `on key ->
+    run` was refused, "signed with a key the host's rpm does not trust", under a plan that showed the
+    import). Review with the user. Extends 229, 220, 411 and 419, for all that asks this question: a
+    program, a file, a directory, a user, a key, a repository's package. (a) **What counts**: a
+    resource the plan changes, or cannot plan; one marked `*`, which may change by what is before it
+    (260, 398, 418); and one an action runs on, or may, from where the action runs (233), so a command
+    triggered by a resource after the one that lacks something brings it nothing. An action an earlier
+    run left pending counts, and one the host that declares an `at` block calls for in it. (b) **What
+    does not**: a trigger none of whose sources changes or may, and an action on a resource `--skip`
+    names. There the lack is an error, as before. (c) A `try` whose resource only has an action to run,
+    or only may change, begins or may, so its `before` counts. (d) A `reboot "if needed"` after a command
+    that only an action runs, or that only may run, may restart the host, and the plan says so. (e) The
+    plan promises no more than for any other supplier: a command that may run and then does not leaves
+    the resource to fail at its turn, in the same words, before anything of it is done.

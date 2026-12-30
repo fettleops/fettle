@@ -1,0 +1,245 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Context, Create, Delta, Engine, InSync, PackageProvider, Pending, Plan, Provider, Reboot,
+  RebootProvider, Step, builtinProvider, readProbed,
+}
+
+import dev.avinlang.fettle.eval.{evaluate}
+import dev.avinlang.fettle.graph.{Node, ResourceId}
+import dev.avinlang.fettle.project.{checkProject}
+import dev.avinlang.fettle.report.{showHostPlan}
+import dev.avinlang.fettle.select.{Selection, termsOf}
+import dev.avinlang.fettle.shell.{Command, Output, Shell}
+
+// What a resource lacks is left to every resource before it that the run does something to, or may
+// (decision 494): one that changes, one that may change, and one an action is to run on.
+
+// The package `acme` of an .rpm file on the host, signed with a key its rpm does not trust.
+private class UntrustedPackage(): Provider
+  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string] =
+    Ok([Shell("true")])
+
+  override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    val found = "file=read\nfile-name=acme\nfile-version=1.1-1\nfile-arch=noarch\nfile-runs=yes\nfile-sign=untrusted\n"
+    PackageProvider().delta(node, [Output(0, "", ""), Output(0, found, "")], ctx)
+
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] = Ok([])
+
+// An `rpmRepository` that is to be made where `missing`, else as declared.
+private class RepositoryStub(val missing: bool): Provider
+  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string] =
+    Ok([Shell("true")])
+
+  override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string] =
+    Ok(Delta(if missing then Create else InSync, "", [], None, readProbed("")))
+
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] = Ok([])
+
+// The engine of a Rocky host whose files are this machine's.
+private rocky(dir: string, repository: bool = true) -> Engine = engineIn(
+  dir,
+  providers = k -> k match
+    "package" -> Some(UntrustedPackage())
+    "rpmRepository" -> Some(RepositoryStub(repository))
+    _ -> builtinProvider(k),
+)
+
+// The role `body`, `/T` in it written for `dir`, planned for web1 by `e`.
+private planOfBody(
+    e: Engine,
+    dir: string,
+    body: Vector[string],
+    part: Selection = Selection(),
+) -> Plan
+  val lines = ["role r()"]
+    ++ body.map(l -> "  " + l.replace("/T", dir))
+    ++ ["", "group web", "  host web1 at \"203.0.113.11\"", "", "apply web -> r()"]
+  val p = projectOf([("main.fettle", src(lines))])
+  assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
+  val g = evaluate(p.files, "web1", facts("rocky93"), x -> p.read(x), p.templates)
+  assertEq(g.diagnostics.map(d -> shown(d)).mkString("\n"), "")
+  e.plan("web1", facts("rocky93"), g.graph, part) match
+    Ok(x) -> x
+    Err(m) -> fail(s"the plan failed: $m")
+
+private val waits = "+ install 1.1-1 from /srv/acme.rpm (its signing key is not trusted yet)"
+
+// What a plan of `body` at `dir` says of the package: `waits`, or `refused` for its key.
+private packageIn(
+    dir: string,
+    body: Vector[string],
+    part: Selection = Selection(),
+    repository: bool = true,
+) -> string
+  val p = planOfBody(rocky(dir, repository), dir, body, part)
+  val said = planned(p.entries.find(e -> e.node.id.kind == "package").get.delta)
+  if said == waits then "waits"
+  else if said.startsWith(
+    "error: `/srv/acme.rpm` is signed with a key the host's rpm does not trust"
+  )
+    "refused"
+  else said
+
+private val keyFile: Vector[string] = ["val key = file \"/T/key\"", "  content = \"new\""]
+
+private importOn(source: string) -> Vector[string] =
+  ["command \"import\"", "  run = cmd\"rpm --import /T/key\"", s"  on $source -> run"]
+
+private val acmePackage: Vector[string] = ["package \"acme\"", "  path = \"/srv/acme.rpm\""]
+
+// `packageIn` for `body` where the file /T/key holds `held`, or is not there when that is empty.
+private withKey(held: string, body: Vector[string], part: Selection = Selection()) -> string
+  val dir = scratchDir("to-come-key")
+  if held.nonEmpty then _ = fs.writeText(s"$dir/key", held)
+  val said = packageIn(dir, body, part)
+  _ = fs.removeDirAll(dir)
+  said
+
+@test("a package waits for the key a triggered command imports, and only where the trigger fires")
+keyByTrigger()
+  val body = keyFile ++ importOn("key") ++ acmePackage
+  assertEq(withKey("", body), "waits")
+  assertEq(withKey("old", body), "waits")
+  // The file is as declared, so nothing imports the key.
+  assertEq(withKey("new", body), "refused")
+  // The file by itself imports nothing.
+  assertEq(withKey("", keyFile ++ acmePackage), "refused")
+
+@test("a triggered command that runs only after the package brings it nothing")
+keyTooLate()
+  // The action runs after its source, wherever the command stands (decision 233).
+  assertEq(withKey("", importOn("key") ++ acmePackage ++ keyFile), "refused")
+  assertEq(withKey("", importOn("key") ++ keyFile ++ acmePackage), "waits")
+
+@test("a package waits for a command that only may run, by its guard or by what triggers it")
+keyByDoubt()
+  val app = ["file \"/T/key\"", "  content = \"new\""].toVector
+  val asks = "  unless = sh\"test -e /T/key\""
+  val direct = app
+    ++ ["command \"import\"", "  run = cmd\"rpm --import /T/key\"", asks]
+    ++ acmePackage
+  assertEq(withKey("old", direct), "waits")
+  assertEq(withKey("new", direct), "refused")
+  val through = app
+    ++ ["val built = command \"build\"", "  run = cmd\"true\"", asks]
+    ++ importOn("built")
+    ++ acmePackage
+  assertEq(withKey("old", through), "waits")
+  assertEq(withKey("new", through), "refused")
+
+@test(
+  "a package waits for a command in a `before` that an action on a resource of its `try` begins"
+)
+keyInBefore()
+  val body = keyFile
+    ++ ["before", "  command \"import\"", "    run = cmd\"rpm --import /T/key\""]
+    ++ ["    unless = cmd\"false\"", "try", "  command \"reload\"", "    run = cmd\"true\""]
+    ++ ["    on key -> run"]
+    ++ acmePackage
+  assertEq(withKey("", body), "waits")
+  // With no action to run there is nothing to do in the `try`, and its `before` does not run.
+  assertEq(withKey("new", body), "refused")
+  // A `before` of the package's own `try` always runs ahead of it.
+  val own = ["before", "  command \"import\"", "    run = cmd\"rpm --import /T/key\""]
+    ++ ["    unless = cmd\"false\"", "try"]
+    ++ acmePackage.map(l -> "  " + l)
+  assertEq(withKey("", own), "waits")
+
+@test("a package waits for a repository that brings the key, and not for one that is there")
+keyByRepository()
+  val dir = scratchDir("to-come-repository")
+  val body = ["rpmRepository \"acme\"", "  baseurl = \"https://example.com/rpm\""] ++ acmePackage
+  assertEq(packageIn(dir, body), "waits")
+  assertEq(packageIn(dir, body, repository = false), "refused")
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a package waits for the import an earlier run left pending, and not for one this run leaves out"
+)
+keyByPending()
+  val body = keyFile ++ importOn("key") ++ acmePackage
+  val part = Selection([], termsOf("command import").ok.get)
+  assertEq(withKey("", body, part), "refused")
+  // The import fails here, where it is no file rpm knows, or there is no rpm at all.
+  val dir = scratchDir("to-come-pending")
+  val first = keyFile ++ importOn("key")
+  _ = rocky(dir).apply(planOfBody(rocky(dir), dir, first))
+  assertEq(textAt(s"$dir/key"), "new")
+  val again = planOfBody(rocky(dir), dir, body)
+  assertEq(again.recorded, [Pending(ResourceId("command", "import"), "run")])
+  assertEq(packageIn(dir, body), "waits")
+  _ = fs.removeDirAll(dir)
+
+// --- the same rule for what else a resource lacks -------------------------------------------------
+
+private val confFirst: Vector[string] = ["val conf = file \"/T/conf\"", "  content = \"x\""]
+
+private val toolOnConf: Vector[string] = [
+  "command \"install the tool\"",
+  "  run = sh\"echo 'test -e /T/used' >/T/tool; chmod +x /T/tool\"",
+  "  on conf -> run",
+]
+
+private val useTool: Vector[string] =
+  ["command \"use\"", "  run = sh\"touch /T/used\"", "  unless = sh\"/T/tool\""]
+
+private inBlock(lines: Vector[string]) -> Vector[string] =
+  ["at lb1"].toVector ++ lines.map(l -> "  " + l)
+
+// Applies `body`: its plan says `words` and has no error, nothing fails, and a second run finds
+// nothing to do.
+private brought(body: Vector[string], words: string)
+  val dir = scratchDir("to-come")
+  val r = aloneRun(dir, body)
+  val said = squeeze(showHostPlan(r.plan).replace(dir, "/T"))
+  assert(said.contains(words), said)
+  assertEq((r.plan.errors, r.applied.failed), (0, 0), said + r.heard)
+  val again = aloneRun(dir, body)
+  assertEq((again.plan.errors, again.plan.hasWork, again.applied.changed), (0, false, 0))
+  _ = fs.removeDirAll(dir)
+
+@test("a guard waits for the program a triggered command installs, and a file for the directory one makes")
+programByTrigger()
+  brought(confFirst ++ toolOnConf ++ useTool, "> command use (/T/tool is not installed yet)")
+  brought(
+    confFirst
+      ++ ["command \"lay out\"", "  run = sh\"mkdir -p /T/d\"", "  on conf -> run"]
+      ++ ["file \"/T/d/f\"", "  content = \"x\""],
+    "+ file /T/d/f",
+  )
+
+@test(
+  "in an `at` block a guard waits for what an action of the host that declares it installs there"
+)
+programInBlock()
+  val asked = "> command use (/T/tool is not installed yet)"
+  // In the same block, and in an earlier one at that target.
+  brought(confFirst ++ inBlock(toolOnConf ++ useTool), asked)
+  brought(confFirst ++ inBlock(toolOnConf) ++ inBlock(useTool), asked)
+  // Where the trigger is in the block with its source.
+  brought(inBlock(confFirst ++ toolOnConf) ++ inBlock(useTool), asked)
+
+@test("a reboot if needed may come of a command an action runs before it")
+rebootByTrigger()
+  val g = graphOf([node("command", "update the kernel", 1), resourceOf("reboot", "if needed", [])])
+  val c = rootContext()
+  c.facts = Some(facts("debian12"))
+  c.graph = Some(g)
+  c.reachable = true
+  val needs = () -> RebootProvider().delta(g.nodes(1), stubbed("boot=one/1\nfirst=systemd"), c)
+    .map(d -> (d.op, d.summary))
+  assertEq(needs(), Ok((InSync, "")))
+  c.busy += g.nodes(0).id
+  assertEq(
+    needs(),
+    Ok((Reboot(true), "the host may reboot, if `command update the kernel` makes it necessary")),
+  )
+  // One that changes and has an action too is named once.
+  c.toApply += g.nodes(0).id
+  assertEq(
+    needs(),
+    Ok((Reboot(true), "the host may reboot, if `command update the kernel` makes it necessary")),
+  )

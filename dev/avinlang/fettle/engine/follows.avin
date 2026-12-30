@@ -218,8 +218,12 @@ private mayTake(n: Node, at: string, inBlock: bool) -> Vector[Earlier] =
 // One pass over the resources of `g` in the order they apply, which keeps in `way.steps` what runs
 // before each: the `before` of a block that begins there, the resource itself or the steps of the `at`
 // block it is, the actions after it, and the `always` of a block that ends there (decisions 411 and 418).
-private class Walk(g: Graph, way: Way)
+class Walk(g: Graph, way: Way)
   val out = Buffer[Entry]()
+
+  // The resources, by their index, that the run does something to or may, as far as passed: each that
+  // changes or may, and each an action runs on, from where the action runs (decision 494).
+  val busy = Buffer[int]()
 
   // How many steps ran before the first resource.
   private val before = way.steps.length
@@ -262,7 +266,9 @@ private class Walk(g: Graph, way: Way)
   pass(e: Entry, i: int)
     out += (if isBlock(e.node) and not e.elsewhere then planned(e, i) else followed(e, way, before))
     val now = out(i)
-    if now.changing or now.may then _ = begin(way.at, t -> t.members.contains(i))
+    if now.changing or now.may
+      _ = begin(way.at, t -> t.members.contains(i))
+      busy += i
     if now.elsewhere
       // Another host does it for the run, with the sections of a `try` in the same `once` block.
       now.claim.filter(c -> c.works).foreach(c ->
@@ -276,6 +282,7 @@ private class Walk(g: Graph, way: Way)
     val acted = (called ++ way.due.filter(d -> d.after == i).map(d -> d.target)).toVector.distinct
       .filter(k -> not out(k).letBe and out(k).standing != SetAside)
     _ = begin(way.at, t -> acted.exists(k -> t.members.contains(k)))
+    busy ++= acted
     for k in acted
       if not isBlock(out(k).node)
         way.steps += Earlier(out(k).node, way.at, Unsure, way.inBlock, true)
