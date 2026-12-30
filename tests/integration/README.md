@@ -189,7 +189,7 @@ its accounts, and restart it. For FreeBSD, `tests/freebsd_integration_tests.avin
 4. Run the tests, from the repository root:
 
        FETTLE_SSH_TARGETS=~/fettle-hosts tests/integration/run.zsh
-       FETTLE_SSH_TARGETS=~/fettle-hosts tests/integration/run.zsh "freebsd: a restart"
+       FETTLE_SSH_TARGETS=~/fettle-hosts tests/integration/run.zsh "freebsd: a service"
 
 With `FETTLE_SSH_TARGETS` no container is brought up, and a test whose target the configuration does not
 name says it is skipped and passes, as does one that needs a container of its own. A target it does name

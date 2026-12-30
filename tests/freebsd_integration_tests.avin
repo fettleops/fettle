@@ -404,19 +404,31 @@ bsdHostInheritedList()
   if not h.onZfs()
     println("skipped: this host's root is not on ZFS, and UFS has no lists as the image mounts it")
     return
-  val d = s"${h.base}/d"
+  val named = "u:nobody:rwx:fd:allow,g:nobody:w:fd:deny"
+  inheritedKept(h, s"${h.base}/named", named)
+  inheritedKept(
+    h,
+    s"${h.base}/all",
+    s"$named,owner@:rwxp:fd:allow,group@:rx:fd:allow,everyone@:r:fd:allow",
+  )
+
+// A file made in the new directory `d`, whose list begins with `entries`, is edited twice with its list
+// as it was, then given a mode, which its entry for `nobody` may not exceed.
+private inheritedKept(h: BsdHost, d: string, entries: string)
   val a = s"$d/a"
-  _ = h.sh(s"mkdir $d; setfacl -a 0 u:nobody:rwx:fd:allow,g:nobody:w:fd:deny $d; echo old >$a")
+  _ = h.sh(s"mkdir $d; setfacl -a 0 $entries $d; echo old >$a")
   val list = () -> h.sh(s"getfacl -qn $a; stat -f %Lp $a")
   val was = list()
-  assert(was.contains("user:65534:") and was.contains("group:65534:") and was.contains("I:"), was)
+  assert(was.contains("user:65534:rwx-----------:------I:allow"), was)
+  assert(was.contains("group:65534:-w------------:------I:deny"), was)
   h.converges([s"file \"$a\"", "  content = \"new\\n\""])
   assertEq((h.sh(s"cat $a"), list()), ("new\n", was))
   h.converges([s"lineInFile \"$a\"", "  line = \"more\""])
   assertEq((h.sh(s"cat $a"), list()), ("new\nmore\n", was))
   h.converges([s"file \"$a\"", "  content = \"new\\n\"", "  mode = 0o600"])
   val shown = list()
-  assert(shown.contains("user:65534:------") and shown.endsWith("\n600\n"), shown)
+  assert(shown.contains("user:65534:--------------:------I:allow"), shown)
+  assert(shown.endsWith("\n600\n"), shown)
 
 @test(
   "ssh target: freebsd: a file with a flag that guards it is refused by name and keeps it",
