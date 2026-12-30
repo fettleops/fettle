@@ -57,12 +57,13 @@ role nginxSite(site: Site)
 
   /* nginx 1.25.1 moved HTTP/2 from a word of `listen` to a line of its own,
      `http2 on`, and warns about the old form. Which nginx a release ships is
-     known from the release, a fact fettle gathered on connecting: releases
-     before 24.10 ship nginx 1.24 or older. `version` compares releases as
-     dpkg compares versions, so 24.04 comes before 24.10.
+     known from the release, a fact fettle gathered on connecting: Ubuntu
+     before 24.10 and Debian before 13 ship nginx 1.24 or older. `version`
+     compares releases as dpkg compares versions, so 24.04 comes before 24.10.
      */
   val oldNginx = match host.distro
     Ubuntu(release) -> version(release) < version("24.10")
+    Debian(release) -> release < 13
     _ -> false
 
   /* The site, written once the certificate is there (`after cert`). It keeps
@@ -90,10 +91,12 @@ role nginxSite(site: Site)
     target = conf.path
 
   /* The stock site goes: removals run after everything else, so it serves the
-     first challenge before it is taken away.
+     first challenge before it is taken away. `after enabled` keeps it when
+     the new site could not be put in place, so nginx always has a site.
      */
   val stock = symlink "/etc/nginx/sites-enabled/default"
     present = false
+    after enabled
 
   // One reload for all three changes, after the last of them.
   service "nginx"
