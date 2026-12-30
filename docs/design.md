@@ -5709,6 +5709,7 @@ stays out too, its `rescue` having run.
     Another apply; one that no longer answers, whose lock ends within a minute or with its step; or a
     step an earlier apply left at work, whose run is named by a `by:` line in `step`. Each line gives the
     longest wait, and a new one is printed when the reason changes. The failure uses the same words.
+    What is this run's own is said to be (495).
 
 418. **A plan leaves out no step of an `at` block that the apply will run** (found 2026-12-24: the
     load balancer's `put web1 back` was not in the plan, as its `unless` held while the server was not
@@ -7385,6 +7386,21 @@ stays out too, its `rescue` having run.
     that only an action runs, or that only may run, may restart the host, and the plan says so. (e) The
     plan promises no more than for any other supplier: a command that may run and then does not leaves
     the resource to fail at its turn, in the same words, before anything of it is done.
+
+495. **A run that waits for itself says so** (found 2026-12-30: a run that lost its connection under a step
+    and connected again waited for "a step that an earlier fettle apply left at work", its own). Review with
+    the user. Amends 431. (a) **Who it is goes by the name** the lock and the step carry (430, 431): the
+    controller, the process and when the run began, and the host of the inventory. The same name is this run,
+    and the lines then say `a step of this run that is still at work` and `an earlier connection of this run`,
+    without the name, for each wait of 431, for a step whose input stopped coming (485), and for the failure
+    once the wait is over. (b) **The same run for another host** of the inventory is the same machine under two
+    names: the line names that host, and so does the failure where one had the lock while the other had lost
+    it (430). The run stops there as before. (c) **Another run's step** is one that `another fettle apply` left
+    at work, no longer `an earlier` one: after a lost lock it may have begun later than this run. Where the
+    host does not say whose the step is, it is one `a fettle apply` left. (d) **A step that could not be written
+    down** (470d) is that of the run whose name the lock still has, as it began under it; the taker reads the
+    name there. On the machine fettle runs on the failure now names the run too. (e) A step costs what it did:
+    only the script that takes the lock has changed, and that by no program more.
 
 496. **`fettle check` refuses what every host's plan would refuse and the source already shows**
     (2026-12-30; extends 493 to the fields of the built-in kinds). Review with the user. (a) **What it
