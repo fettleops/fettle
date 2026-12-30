@@ -72,6 +72,35 @@ apkAge()
   assert(isFresh(ageOf(apkIndexAge(root))))
   _ = fs.removeDirAll(dir)
 
+@test("apk's index of repositories on the host's own disk alone is never old, as apk keeps none of it")
+apkLocalAge()
+  val dir = stubHost("age-apklocal")
+  val root = s"$dir/root"
+  val age = (repositories: string) ->
+    put(dir, "root/etc/apk/repositories", repositories)
+    ageOf(apkIndexAge(root))
+  assertEq(age("/srv/archive"), 0)
+  assertEq(
+    age("#https://dl-cdn.alpinelinux.org/alpine/v3.20/main\n@own /srv/archive\nfile:///srv/more"),
+    0,
+  )
+  assertEq(age(""), 0)
+  // One that is fetched has an index to refresh, here never yet.
+  assertEq(age("/srv/archive\nhttps://dl-cdn.alpinelinux.org/alpine/v3.20/main"), -1)
+  assertEq(age("@edge http://dl-cdn.alpinelinux.org/alpine/edge/main"), -1)
+  put(dir, "root/etc/apk/repositories", "/srv/archive")
+  put(
+    dir,
+    "root/etc/apk/repositories.d/more.list",
+    "https://dl-cdn.alpinelinux.org/alpine/v3.23/main",
+  )
+  assertEq(ageOf(apkIndexAge(root)), -1)
+  // What was fetched of one before tells its own age.
+  put(dir, "root/etc/apk/cache/APKINDEX.1.tar.gz", "")
+  setTime(s"$root/etc/apk/cache/APKINDEX.1.tar.gz", longAgo)
+  assert(ageOf(apkIndexAge(root)) > 3600)
+  _ = fs.removeDirAll(dir)
+
 @test("zypper's and pacman's indexes are as old as their stamps, whatever touched their directories")
 otherAges()
   val dir = stubHost("age-other")

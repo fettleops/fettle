@@ -107,6 +107,8 @@ upgradeProbes()
   assert(dnfSafe.contains("needs-restarting -r >/dev/null 2>&1; [ $? -ne 1 ] || echo 'reboot='\n"))
   assertEq(dnfSafe.contains("index-age"), false)
   assert(dnfUpgradeProbe(Full).contains("s=$(dnf -q check-update --setopt=obsoletes=True)\n"))
+  for probe in [dnfSafe, dnfUpgradeProbe(Full)]
+    assert(probe.contains("\nr=$(dnf -q list --obsoletes --setopt=obsoletes=True) || exit 1\n"))
   val apkSafe = apkUpgradeProbe(Safe, "")
   assert(apkSafe.contains(apkIndexAge("")))
   assert(apkSafe.contains("s=$(apk upgrade --simulate) || exit 1\n"))
@@ -603,8 +605,12 @@ dnfSimulationRead()
       + "python3-a-package-name-long-enough-to-wrap.noarch\n"
       + "                                  1.2.3-4.el9                      appstream\n"
       + "openssl-libs.x86_64               1:3.2.2-6.el9_5                  baseos\n"
-      + "grub2-tools.x86_64                1:2.06-92.el9                    baseos\n"
-      + "\nObsoleting Packages\n"
+      + "grub2-tools.x86_64                1:2.06-92.el9                    baseos",
+  )
+  put(
+    dir,
+    "sim-obsoletes",
+    "Obsoleting Packages\n"
       + "grub2-tools.x86_64                1:2.06-92.el9                    baseos\n"
       + "    grub2-tools.x86_64            1:2.06-80.el9                    @baseos\n"
       + "newthing.x86_64                   2.0-1.el9                        baseos\n"
@@ -625,20 +631,32 @@ dnfSimulationRead()
   )
   _ = fs.removeDirAll(dir)
 
-@test("dnf5's check-update output is read: its headings are no packages")
+// A host whose dnf answers `check-update` with `sim` and `list --obsoletes` with `replaced`, with each of
+// `packages` installed at 1.0-1, and what `upgrade` in `mode` plans on it.
+private dnfAnswers(packages: string, sim: string, replaced: string, mode: string) -> Vector[string]
+  val dir = stubHost("up-dnfanswers")
+  for p in packages.split(" ")
+    put(dir, s"dpkg/$p", "installed 1.0-1")
+  put(dir, "sim", sim)
+  put(dir, "sim-obsoletes", replaced)
+  val p = stubPlan(stubEngine(dir, StubTransport(dir)), graphOf([upgrade(mode, 1)]), "rocky93")
+  val lines = planText(p, dir).lines
+  _ = fs.removeDirAll(dir)
+  lines.drop(1).takeWhile(l -> l.nonEmpty)
+
+// What dnf5 prints of `fettle-after`, which replaces `fettle-before`.
+private val replacedBefore =
+  "Obsoleting packages\nfettle-after.noarch      1.0-1 fettle-base\n    fettle-before.noarch 1.0-1 <unknown>"
+
+@test("dnf5's check-update output is read: its headings are no packages, and what it replaces counts once")
 dnf5SimulationRead()
-  val dir = stubHost("up-dnf5sim")
-  put(dir, "dpkg/fettle-upkeep", "installed 1.0-1")
-  put(dir, "dpkg/fettle-before", "installed 1.0-1")
-  put(
-    dir,
-    "sim",
-    "Upgrades\nfettle-upkeep.x86_64     1.1-1 fettle-base\n\nObsoleting packages\n"
-      + "fettle-after.noarch      1.0-1 fettle-base\n    fettle-before.noarch 1.0-1 <unknown>",
-  )
-  val p = stubPlan(stubEngine(dir, StubTransport(dir)), graphOf([upgrade("full", 1)]), "rocky93")
   assertEq(
-    planText(p, dir).lines.slice(1, 5),
+    dnfAnswers(
+      "fettle-upkeep fettle-before",
+      s"Upgrades\nfettle-upkeep.x86_64     1.1-1 fettle-base\n\n$replacedBefore",
+      replacedBefore,
+      "full",
+    ).take(4),
     [
       " ~ upgrade full 1 to upgrade, 1 to install, 1 to remove",
       " ~ fettle-upkeep 1.0-1 -> 1.1-1",
@@ -646,7 +664,71 @@ dnf5SimulationRead()
       " - fettle-before 1.0-1",
     ],
   )
+
+@test("dnf5 5.2's check-update leaves out what is only replaced: `list --obsoletes` tells it")
+dnf52SimulationRead()
+  // As Fedora 43 prints them: replaced packages only beside the upgrades that replace them.
+  assertEq(
+    dnfAnswers(
+      "fettle-before fettle-same fettle-gone",
+      "fettle-before.noarch   1.1-1   two\nfettle-same.x86_64     2.0-1   two\n\nObsoleting packages\n"
+        + "fettle-same.x86_64     2.0-1   two\n    fettle-same.x86_64 1.0-1   <unknown>",
+      "Obsoleting packages\n"
+        + "fettle-new.noarch        2.0-1 two\n    fettle-gone.noarch   1.0-1 <unknown>\n"
+        + "fettle-after.noarch      1.0-1 fettle-base\n    fettle-before.noarch 1.0-1 <unknown>\n"
+        + "fettle-same.x86_64       2.0-1 two\n    fettle-same.x86_64   1.0-1 <unknown>",
+      "full",
+    ).take(6),
+    [
+      " ~ upgrade full 1 to upgrade, 2 to install, 2 to remove",
+      " ~ fettle-same 1.0-1 -> 2.0-1",
+      " + fettle-new 2.0-1",
+      " - fettle-gone 1.0-1",
+      " + fettle-after 1.0-1",
+      " - fettle-before 1.0-1",
+    ],
+  )
+
+@test("dnf5 5.2 with nothing but a replaced package: full replaces it, safe leaves it, then no changes")
+dnf52OnStub()
+  val dir = stubHost("up-dnf52")
+  put(dir, "dnf52", "")
+  put(dir, "dpkg/oldthing", "installed 1.0-1")
+  put(dir, "obsolete/oldthing", "")
+  put(dir, "dist/newthing", "2.0-1")
+  val plan = (mode: string) ->
+    stubPlan(stubEngine(dir, StubTransport(dir)), graphOf([upgrade(mode, 1)]), "rocky93")
+  assertEq(plan("safe").hasWork, false)
+  val p = plan("full")
+  assertEq(
+    planText(p, dir).lines.slice(1, 4),
+    [
+      " ~ upgrade full 1 to install, 1 to remove",
+      " + newthing 2.0-1",
+      " - oldthing 1.0-1",
+    ],
+  )
+  assertEq(outcomesOf(stubEngine(dir, StubTransport(dir)).apply(p)), "changed")
+  assertEq(plan("full").hasWork, false)
   _ = fs.removeDirAll(dir)
+
+@test("dnf: a newer version that replaces another package is refused by safe and taken by full")
+dnfSafeReplacing()
+  val sim = "\nfettle-heir.x86_64     2.0-1   two"
+  val replaced = "Obsoleting Packages\nfettle-heir.x86_64     2.0-1   two\n    fettle-part.noarch 1.0-1   @System"
+  val refused = dnfAnswers("fettle-heir fettle-part", sim, replaced, "safe").mkString("\n")
+  assert(
+    refused.contains("the upgrade would remove `fettle-part`, which `safe` does not: `upgrade \"full\"` does"),
+    refused,
+  )
+  assertEq(
+    dnfAnswers("fettle-heir fettle-part", sim, replaced, "full").take(3),
+    [
+      " ~ upgrade full 1 to upgrade, 1 to remove",
+      " ~ fettle-heir 1.0-1 -> 2.0-1",
+      " - fettle-part 1.0-1",
+    ],
+  )
 
 @test("dnf: `needs-restarting -r` asking for a reboot is a note; a host without it notes nothing")
 dnfRebootOnStub()

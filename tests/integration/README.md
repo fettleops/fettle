@@ -105,6 +105,10 @@ the login of the next connection. `tests/silent_host_integration_tests.avin` use
 configuration whose `ServerAliveInterval 1` and `ServerAliveCountMax 2` make fettle notice in seconds. A
 dropped packet is not needed for it, so neither is a firewall in the targets.
 
+The tests of `upgrade` (`tests/upgrade_integration_tests.avin`) do the same with the scripts in
+`upgrades/`, which install older packages than the one repository they leave in the container holds.
+`make-apk.sh` and `make-rpm.sh` fetch the package builder over the network; `make-deb.sh` needs none.
+
 ## How tests use them
 
 The keypair, the known_hosts file and the generated config live in the state directory, which

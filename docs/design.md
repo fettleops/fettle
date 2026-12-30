@@ -6398,6 +6398,7 @@ stays out too, its `rescue` having run.
 422. **Systems beyond the shared ones run two at a time, for their tests only** (2026-12-24). Review with
     the user. The targets' virtual machine has 4 GiB and is shared, so `run.zsh --on` starts what is not
     up and removes it after. A test of a system the run does not have is counted as not run.
+
 426. **A step past its timeout is ended on the host at once** (2026-12-24; extends 352 and 362: until
     now it ran on for up to ten minutes unless a `rescue` waited, and what it made could appear
     after the report). Review with the user. (a) **The host ends it by itself**: the shell that waits for
@@ -7074,6 +7075,35 @@ stays out too, its `rescue` having run.
     where the boot's time was had once and not the other time, it is waited for. (d) Linux and macOS are
     read as before: `/proc` counts from the boot, and macOS keeps the time at which the process started.
     (e) Tried on stand-ins that print what FreeBSD 15 printed; **not run on a host whose clock was set**.
+
+472. **What dnf replaces is read from `dnf list --obsoletes`, and `safe` is refused where an upgrade
+    replaces another package** (2026-12-25; extends 228 and 333). Review with the user. (a) **What
+    misled.** `dnf check-update --setopt=obsoletes=True` of dnf5 5.2.18 (Fedora 43) names a replaced
+    package only where what replaces it is itself an upgrade, and exits with 0 where nothing else is
+    newer; so `upgrade "full"` said "no changes" while `dnf upgrade` had work. dnf4 (4.7, 4.14, 4.20)
+    and dnf5 5.4.10 name them all. `dnf list --obsoletes` gave the same rows, and exited with 0, on
+    all five, run on Rocky 8, 9 and 10 and Fedora 43 and 44; it installs nothing, honours `excludepkgs`, and
+    is run with `LC_ALL=C` as the rest of the probe is. `dnf --assumeno upgrade` was not taken: with `-q`
+    dnf4 prints no table, and it exits with 1 whether or not it could be done. (b) The probe asks both,
+    for one more run of dnf at each plan. (c) **A package that has a newer version and is replaced too
+    is planned as removed alone**, as that is what dnf does with it; it was listed twice. (d) **`safe`
+    removed packages.** rpm removes what a package it installs obsoletes, whatever dnf's `obsoletes`
+    says, so a `safe` upgrade of one whose newer version replaces another removed that other, and the
+    plan did not say so. By 333 it is refused now: `the upgrade would remove …, which safe does not`.
+    A package only replaced, by one that is not installed, is still left by `safe`. (e) **Not seen by the
+    plan**: a replacement that only a new dependency brings.
+
+473. **`upgrade` is tested against an archive of the test's own on every apt, dnf and apk system**
+    (2026-12-25). Review with the user. (a) An upgrade takes every package of its host, so each test has a
+    container of its own, whose only repository is a directory with packages made there
+    (`tests/integration/upgrades/`): one that is only newer, one whose newer version needs another package,
+    and one that is replaced (on Alpine, one that the archive holds only an older version of). `safe`
+    and `full` are each planned to the line, applied, and planned again with nothing to do. (b) **Found by
+    it**: apk keeps no copy of the index of a repository on the host's own disk, so on a host with no
+    other the index was of unknown age for ever (436), and an `upgrade` was never as declared. Its index
+    is never old now, as apk reads it anew each time. (c) apt 3.2 (Ubuntu 26.04) keeps an upgrade back
+    rather than remove a package that was asked for by name, in `dist-upgrade` too, where older ones
+    remove it; `full` does what the host's apt does, and the plan says so either way.
 
 476. **A run ends and forgets no step but its own** (2026-12-25; completes 428 and 430). Review with the
     user. A run whose lease ran out may still have a script on its way to the host while another run is at
