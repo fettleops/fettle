@@ -6355,7 +6355,9 @@ stays out too, its `rescue` having run.
     is on the disk before the tool starts and is removed when the account is whole. It holds one line,
     `home <path>` where the step is to make the home, which it is not where something stands at that
     path already, or `home`; never a password or a key. Where the tool fails without having made the
-    account, the record goes at once; where it fails after, it stays, as after a kill. busybox's
+    account, the record goes at once, unless a part of the home is there: `useradd` 4.8 (Ubuntu 22.04)
+    fills it before it writes the account, and the next apply took such a home for a whole one. Where it
+    fails after the account was made, the record stays, as after a kill. busybox's
     `adduser` succeeds also where it could not make the home or copy a file, so there the home is
     looked over after it, as in 413 (c), and the step fails where it cannot be made whole. (b) **The
     plan**: the user's probe, in the same round trip as before, prints the record, and the plan says

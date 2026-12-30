@@ -156,6 +156,18 @@ killedAccountsOn(image: string, busybox: bool = false)
   finished(target, [who("early")])
   assertEq(whole("early"), twin)
 
+  // The tool fails with no account made and a part of the home there, as `useradd` 4.8 does that is
+  // killed or finds the disk full.
+  cutAt(
+    target,
+    who("parted"),
+    at,
+    s"$tool() { mkdir -m 0700 /home/parted; head -c 1000 /etc/skel/.zz >/home/parted/.zz; return 12; }\n",
+  )
+  assertEq((wordsFor(t, [who("parted")]), recordOf(t, "parted")), ("+ user parted", "record"))
+  finished(target, [who("parted")])
+  assertEq(whole("parted"), twin)
+
   // Removed by hand after it was cut off.
   cutAt(target, who("handgone"), at, make("handgone") + die)
   _ = outOf(t, if busybox then "deluser handgone" else "userdel handgone")
