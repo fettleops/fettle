@@ -134,7 +134,9 @@ private venvProbe(node: Node, spec: VenvSpec) -> Result[Command, string]
   val report = s"cd / && d=$d && ${reportLine(spec)?}"
   val out = StringWriter()
   out.write(s"d=$d\nw=${quote(spec.python)?}\nr=${quote(spec.requirements)?}\n")
-  out.write("who() { stat -c '%U:%G' \"$1\" 2>/dev/null || stat -f '%Su:%Sg' \"$1\" 2>/dev/null; }\n")
+  out.write(
+    "who() { stat -c '%U:%G' \"$1\" 2>/dev/null || stat -f '%Su:%Sg' \"$1\" 2>/dev/null; }\n"
+  )
   out.write("me=$(id -un 2>/dev/null)\nprintf 'login=%s\\n' \"$me\"\n")
   out.write("if [ -L \"$d\" ]; then echo type=link\n")
   out.write("elif [ -d \"$d\" ]; then\n")
@@ -147,7 +149,9 @@ private venvProbe(node: Node, spec: VenvSpec) -> Result[Command, string]
   out.write(s"a=$$(who ${quote(parentOf(node.id.title))?})\nprintf 'above=%s\\n' \"$${a%%:*}\"\n")
   if present(node)
     out.write(runAsFunction)
-    out.write("if [ -n \"$r\" ]; then if [ -f \"$r\" ]; then echo file=yes; else echo file=no; fi; fi\n")
+    out.write(
+      "if [ -n \"$r\" ]; then if [ -f \"$r\" ]; then echo file=yes; else echo file=no; fi; fi\n"
+    )
     out.write("if command -v \"$w\" >/dev/null 2>&1; then\n")
     out.write("  printf 'tool=%s\\n' \"$(\"$w\" -I -B -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])' 2>/dev/null)\"\n")
     out.write("  if \"$w\" -I -B -c 'import venv, ensurepip' >/dev/null 2>&1; then echo ensure=yes; else echo ensure=no; fi\n")
@@ -158,8 +162,12 @@ private venvProbe(node: Node, spec: VenvSpec) -> Result[Command, string]
     out.write("  if [ -x \"$d/bin/python\" ]; then\n")
     out.write(s"    o=$$(who \"$$d\")\n    o=$${o%%:*}\n    c=${quote(report)?}\n")
     out.write("    if [ \"$(id -u)\" = 0 ] && [ \"$o\" != \"$me\" ]; then\n")
-    out.write("      if id -u \"$o\" >/dev/null 2>&1; then\n        fettle_as \"$o\" \"$c\" 2>/dev/null\n")
-    out.write("        if [ -n \"$fettle_no\" ]; then printf 'refused=%s\\n' \"$fettle_no\"; fi\n      fi\n")
+    out.write(
+      "      if id -u \"$o\" >/dev/null 2>&1; then\n        fettle_as \"$o\" \"$c\" 2>/dev/null\n"
+    )
+    out.write(
+      "        if [ -n \"$fettle_no\" ]; then printf 'refused=%s\\n' \"$fettle_no\"; fi\n      fi\n"
+    )
     out.write("    else sh -c \"$c\" 2>/dev/null; fi\n  fi\nfi\n")
   out.write(":")
   Ok(Shell(out.text))
@@ -185,9 +193,11 @@ private needsOf(p: Probed) -> Vector[Need] = p.entries.filter((k, _) -> k == "ne
 // most `namedPackages` of them, `pin` between a name and the version installed.
 private needsText(needs: Vector[Need], pin: string = "") -> string
   val one = (n: Need) ->
-    val to = if n.wanted.startsWith("==") and not n.wanted.contains(",") then n.wanted.replace(
-      "=", ""
-    ) else n.wanted
+    val to =
+      if n.wanted.startsWith("==") and not n.wanted.contains(",")
+        n.wanted.replace("=", "")
+      else
+        n.wanted
     if n.lacks.nonEmpty then s"${n.name} needs ${n.lacks}"
     else if n.found == "-" then s"install ${n.name}${if n.wanted == "*" then "" else pin + n.wanted}"
     else s"${n.name} ${n.found} -> $to"
@@ -239,7 +249,9 @@ private installAs(
     return Ok(None)
   // GNU's and busybox's `stat` name an account that is not there so; BSD's prints its number.
   if who == "UNKNOWN" or who.forall(c -> '0' <= c <= '9')
-    return Err(s"${node.id.title} belongs to an account the host does not have: declare its `owner`")
+    return Err(
+      s"${node.id.title} belongs to an account the host does not have: declare its `owner`"
+    )
   if not ctx.root
     return Err(s"installing as `$who` needs a root login, and the login is `$login`")
   Ok(Some(accountName(who)?))
@@ -273,9 +285,13 @@ private rebuildWhy(spec: VenvSpec, p: Probed) -> Option[string]
   val made = minorOf(p.value("made"))
   val runs = p.value("python")
   if p.value("state") == "making" then Some("rebuild: it was not finished")
-  else if runs.isEmpty then Some(s"rebuild: its Python${if made.isEmpty then "" else s" $made"} is gone")
+  else if runs.isEmpty then Some(
+    s"rebuild: its Python${if made.isEmpty then "" else s" $made"} is gone"
+  )
   else if made.nonEmpty and made != runs then Some(s"rebuild: Python $made -> $runs")
-  else if spec.chosen and p.value("tool").nonEmpty and p.value("tool") != runs then Some(s"rebuild: Python $runs -> ${p.value("tool")}")
+  else if spec.chosen and p.value("tool").nonEmpty and p.value("tool") != runs then Some(
+    s"rebuild: Python $runs -> ${p.value("tool")}"
+  )
   else None
 
 // The lack of the requirements file, which a resource before the `venv` may put there, and how the
@@ -296,7 +312,9 @@ class VenvProvider(): Provider
     kind match
       "file" -> return Err(s"$d is a file, not a virtual environment")
       "link" -> return Err(s"$d is a symlink, and a `venv` does not follow one")
-      "dir" -> return Err(s"$d holds files and is not a virtual environment; fettle never makes one over them")
+      "dir" -> return Err(
+        s"$d holds files and is not a virtual environment; fettle never makes one over them"
+      )
       "absent" | "empty" | "venv" -> ()
       _ -> return Err("the probe printed no type")
     if not present(node)
@@ -373,8 +391,8 @@ class VenvProvider(): Provider
     if state(0) == "installing"
       words += "finish an interrupted install"
       changes += FieldChange("install", "interrupted", "done")
-    else if spec.requirements.nonEmpty and p.value("hash") != (if state.length > 1 then state(1)
-        else "")
+    else if (spec.requirements.nonEmpty
+        and p.value("hash") != (if state.length > 1 then state(1) else ""))
       val file = lastPart(spec.requirements)
       words += (if state.length > 1 then s"$file changed" else s"install $file")
       changes += FieldChange(

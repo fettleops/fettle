@@ -56,7 +56,9 @@ private modulesProbe(node: Node) -> Result[Command, string]
   val out = StringWriter()
   out.write(hashFunction)
   out.write(s"d=${quote(node.id.title)?}\n")
-  out.write("who() { stat -c '%U:%G' \"$1\" 2>/dev/null || stat -f '%Su:%Sg' \"$1\" 2>/dev/null; }\n")
+  out.write(
+    "who() { stat -c '%U:%G' \"$1\" 2>/dev/null || stat -f '%Su:%Sg' \"$1\" 2>/dev/null; }\n"
+  )
   out.write("printf 'login=%s\\n' \"$(id -un 2>/dev/null)\"\n")
   out.write("if [ -d \"$d\" ]; then echo type=dir; printf 'owner=%s\\n' \"$(who \"$d\")\"\n")
   out.write("elif [ -e \"$d\" ] || [ -L \"$d\" ]; then echo type=file\nelse echo type=absent; fi\n")
@@ -68,10 +70,14 @@ private modulesProbe(node: Node) -> Result[Command, string]
     out.write("printf 'done=%s\\n' \"$(head -n 1 \"$m/.fettle\" 2>/dev/null)\"\n")
     out.write("l=\n")
     out.write(s"for f in ${lockFiles.mkString(" ")}; do if [ -z \"$$l\" ] && [ -f \"$$d/$$f\" ]; then l=$$f; fi; done\n")
-    out.write("if [ -n \"$l\" ]; then hash \"$d/$l\"; printf 'lock=%s\\nhash=%s\\n' \"$l\" \"$h\"; fi\n")
+    out.write(
+      "if [ -n \"$l\" ]; then hash \"$d/$l\"; printf 'lock=%s\\nhash=%s\\n' \"$l\" \"$h\"; fi\n"
+    )
     out.write("for f in yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do if [ -f \"$d/$f\" ]; then echo \"other=$f\"; break; fi; done\n")
     out.write("if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then\n")
-    out.write("  echo npm=yes\n  n=$(node --version 2>/dev/null)\n  n=${n#v}\n  echo \"node=${n%%.*}\"\n")
+    out.write(
+      "  echo npm=yes\n  n=$(node --version 2>/dev/null)\n  n=${n#v}\n  echo \"node=${n%%.*}\"\n"
+    )
     out.write(s"  if [ -n \"$$l\" ]; then node -e ${quote(lockReport)?} \"$$d\" \"$$l\" ${devWord(node)}; fi\n")
     out.write("fi\n")
   out.write(":")
@@ -104,10 +110,9 @@ private modulesMissing(node: Node, p: Probed, ctx: Context) -> Result[string, st
       ctx,
       Lack(
         s"$d has no `package-lock.json`",
-        lockFiles.map(f -> fileLack(s"$d/$f").by).foldLeft(
-          (n: Node) -> false,
-          (a, b) -> n -> a(n) or b(n),
-        ),
+        lockFiles
+          .map(f -> fileLack(s"$d/$f").by)
+          .foldLeft((n: Node) -> false, (a, b) -> n -> a(n) or b(n)),
       ),
       s"$d has no `package-lock.json` to install from$hint",
     )?
@@ -197,7 +202,9 @@ class NodeModulesProvider(): Provider
       lines.write(s"hash ${quote(p.value("lock"))?}\n")
       // npm 6 knows development dependencies by another option.
       if devWord(node) == "no"
-        lines.write("case $(npm --version) in [1-6].*) o=--only=production ;; *) o=--omit=dev ;; esac\n")
+        lines.write(
+          "case $(npm --version) in [1-6].*) o=--only=production ;; *) o=--omit=dev ;; esac\n"
+        )
       else lines.write("o=--include=dev\n")
       lines.write("npm ci \"$o\" --no-audit --no-fund --no-update-notifier --loglevel=error\n")
       lines.write("n=$(node --version)\nn=${n#v}\nmkdir -p node_modules\n")
@@ -233,7 +240,9 @@ private npmMark(name: string) -> string = s".fettle-${name.replace("/", "+")}"
 private npmProbe(node: Node, name: string, latest: bool) -> Result[Command, string]
   val out = StringWriter()
   out.write(s"n=${quote(name)?}\nk=${quote(npmMark(name))?}\n")
-  out.write("if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then\n  echo npm=yes\n")
+  out.write(
+    "if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then\n  echo npm=yes\n"
+  )
   out.write("  (cd / || exit\n"
     + realHome
     + "  c=$(mktemp -d) || exit\n  trap 'rm -rf \"$c\"' EXIT\n")

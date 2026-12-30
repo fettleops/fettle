@@ -179,7 +179,9 @@ private pwModify(
     if changed("group")
       val g = w.group.get
       before.write(s"v=$$(getent group ${quote(g)?} | cut -d: -f3 | head -n 1)\n")
-      before.write(s"if [ -z \"$$v\" ]; then echo \"fettle: there is no group \\`$g\\`\" >&2; exit 1; fi\n")
+      before.write(
+        s"if [ -z \"$$v\" ]; then echo \"fettle: there is no group \\`$g\\`\" >&2; exit 1; fi\n"
+      )
       give.write(s"  find \"$$h\" -xdev -depth -group \"$$g\" -exec chgrp -h \"$$v\" {} +\n")
       mail.write(s"  chgrp -h \"$$v\" \"/var/mail/$$n\"\n")
       words ++= ["-g", quote(g)?]
@@ -187,7 +189,9 @@ private pwModify(
     if changed("uid")
       val u = w.uid.get
       before.write(s"x=$$(getent passwd | awk -F: '$$3 == $u { print $$1; exit }')\n")
-      before.write(s"if [ -n \"$$x\" ]; then echo \"fettle: the uid $u is \\`$$x\\`'s\" >&2; exit 1; fi\n")
+      before.write(
+        s"if [ -n \"$$x\" ]; then echo \"fettle: the uid $u is \\`$$x\\`'s\" >&2; exit 1; fi\n"
+      )
       give.write(s"  find \"$$h\" -xdev -depth -user \"$$u\" -exec chown -h $u {} +\n")
       mail.write(s"  chown -h $u \"/var/mail/$$n\"\n")
       words ++= ["-u", s"$u"]
@@ -290,18 +294,20 @@ private pwGroupRemove(n: string) -> string =
 // Changes the gid of the group, and of the users whose primary group it is. Those get the new gid
 // first, held meanwhile by a group `fettle.regid`, and the group last, so that one cut off is seen by the
 // next plan and finished by the same script.
-private pwGroupGid(n: string, gid: long) -> string = pwUnblock + [
-  s"n=$n",
-  "g=$(getent group \"$n\" | cut -d: -f3)",
-  "p=$(getent group fettle.regid | cut -d: -f3)",
-  s"x=$$(getent group | awk -F: '$$3 == $gid && $$1 != \"fettle.regid\" { print $$1; exit }')",
-  s"if [ -n \"$$x\" ]; then echo \"fettle: the gid $gid is \\`$$x\\`'s\" >&2; exit 1; fi",
-  "w=$(getent passwd | awk -F: -v g=\"$g\" -v p=\"$p\" '$4 == g || p != \"\" && $4 == p { print $1 }')",
-  "if [ -n \"$w$p\" ]; then",
-  s"  if [ -z \"$$p\" ]; then pw groupadd fettle.regid -g $gid; elif [ \"$$p\" != $gid ]; then pw groupmod fettle.regid -g $gid; fi",
-  s"  for x in $$w; do pw usermod \"$$x\" -g $gid; done",
-  "  pw groupdel fettle.regid",
-  "fi",
-  s"pw groupmod $n -g $gid",
-  "",
-].mkString("\n")
+private pwGroupGid(n: string, gid: long) -> string =
+  pwUnblock
+    + [
+      s"n=$n",
+      "g=$(getent group \"$n\" | cut -d: -f3)",
+      "p=$(getent group fettle.regid | cut -d: -f3)",
+      s"x=$$(getent group | awk -F: '$$3 == $gid && $$1 != \"fettle.regid\" { print $$1; exit }')",
+      s"if [ -n \"$$x\" ]; then echo \"fettle: the gid $gid is \\`$$x\\`'s\" >&2; exit 1; fi",
+      "w=$(getent passwd | awk -F: -v g=\"$g\" -v p=\"$p\" '$4 == g || p != \"\" && $4 == p { print $1 }')",
+      "if [ -n \"$w$p\" ]; then",
+      s"  if [ -z \"$$p\" ]; then pw groupadd fettle.regid -g $gid; elif [ \"$$p\" != $gid ]; then pw groupmod fettle.regid -g $gid; fi",
+      s"  for x in $$w; do pw usermod \"$$x\" -g $gid; done",
+      "  pw groupdel fettle.regid",
+      "fi",
+      s"pw groupmod $n -g $gid",
+      "",
+    ].mkString("\n")

@@ -108,7 +108,9 @@ venvOn(alias: string, python: string, without: string)
   // The account's own settings name the only index there is.
   _ = h.sh(s"su -s /bin/sh ${h.who} -c 'mkdir -p ~/.config/pip && printf \"[global]\\nno-index = true\\nfind-links = $venvDir/wheels\\n\" >~/.config/pip/pip.conf'")
   val env = s"$venvDir/app/venv"
-  val version = () -> h.sh(s"$env/bin/python -B -c 'import fettle_a, fettle_b; print(fettle_a.version, fettle_b.version)'").trim
+  val version = () -> h.sh(
+    s"$env/bin/python -B -c 'import fettle_a, fettle_b; print(fettle_a.version, fettle_b.version)'"
+  ).trim
   val notOwned = () -> h.sh(s"find $env ! -user ${h.who} | head -n 3")
 
   h.body(venvBody(h, python, "fettle-a==1.0"))
@@ -167,8 +169,8 @@ private val movedDir: string = named("/srv/fettle-moved")
 // A checkout that moves to a commit with another requirements file (decision 260): the plan shows the
 // environment as one that may change and the command it would start, and the apply does both.
 @test(
-    "ssh target: a moved checkout on debian12 shows its venv and the action it starts as `*`",
-    timeout: 400,
+  "ssh target: a moved checkout on debian12 shows its venv and the action it starts as `*`",
+  timeout: 400,
 )
 movedCheckoutVenv()
   val h = appHost("fettle-debian12", account("fettlemoved")) match
@@ -187,7 +189,9 @@ movedCheckoutVenv()
     + "for r in fettle-a==1.0 fettle-a==2.0; do echo $r >requirements.txt; git add requirements.txt; "
     + s"$cfg commit -q -m \"$$r\"; git rev-parse HEAD >>commits; done; git push -q ../origin.git HEAD:refs/heads/main"))
   val commits = h.sh(s"cat $movedDir/src/commits").trim.split('\n')
-  val version = () -> h.sh(s"$movedDir/venv/bin/python -B -c 'import fettle_a; print(fettle_a.version)'").trim
+  val version = () -> h.sh(
+    s"$movedDir/venv/bin/python -B -c 'import fettle_a; print(fettle_a.version)'"
+  ).trim
   h.body(movedBody(h, movedDir, commits(0), note))
   h.converges()
   assertEq(version(), "1.0")
@@ -291,8 +295,12 @@ npmOn(alias: string, without: string)
   _ = h.sh(without)
   val scope = npmName.split("/")(0)
   val setting = s"$scope:registry=http://127.0.0.1:$port/"
-  _ = h.sh(s"echo '$setting' >>~root/.npmrc; su -s /bin/sh ${h.who} -c \"echo '$setting' >~/.npmrc\"")
-  _ = h.sh(s"setsid sh -c ${sq(registry)} registry $port $npmName $npmDir >/dev/null 2>&1 </dev/null &")
+  _ = h.sh(
+    s"echo '$setting' >>~root/.npmrc; su -s /bin/sh ${h.who} -c \"echo '$setting' >~/.npmrc\""
+  )
+  _ = h.sh(
+    s"setsid sh -c ${sq(registry)} registry $port $npmName $npmDir >/dev/null 2>&1 </dev/null &"
+  )
   val local = (f: string) -> s"$npmDir/app/node_modules/$npmName/$f"
   val global = (f: string) -> "\"$(npm root -g)/" + npmName + "/" + f + "\""
   val versionOf = (f: string) -> h.sh(s"sed -n 's/.*\"version\": \"\\([^\"]*\\)\".*/\\1/p' $f").trim

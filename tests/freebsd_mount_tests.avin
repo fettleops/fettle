@@ -400,11 +400,8 @@ bsdMountBoot()
   assertEq(needs(tmp([]), entries, "f zroot/home /home zfs rw 0 0\n"), "+ tmpfs (tmpfs), mount")
   assertEq(needs(tmp([]), "up=/", ""), "+ tmpfs (tmpfs), mount")
   assertEq(
-    needs(
-      mountOf("/mnt", "/home/a", "nullfs"),
-      "up=/\nfrom=/home/a\nfromup=/home/a",
-      "",
-    ).contains("the source is on /home (zfs)"),
+    needs(mountOf("/mnt", "/home/a", "nullfs"), "up=/\nfrom=/home/a\nfromup=/home/a", "")
+      .contains("the source is on /home (zfs)"),
     true,
   )
   // NFS is mounted once the network is up, after ZFS.
@@ -500,10 +497,17 @@ bsdMountApplies()
   assertEq(fstabOf(dir), s"$freebsd145Fstab\n/dev/gpt/data /T/data ufs rw 0 2\n")
   assertEq(bsdMountSettled(dir, nodes), true)
   // FreeBSD mounts from the line that was written.
-  _ = shOut(s"STUB=${sq(dir)}; export STUB; PATH=$dir/bin:$$PATH; umount ${sq(data)}; mount ${sq(data)}")
+  _ = shOut(
+    s"STUB=${sq(dir)}; export STUB; PATH=$dir/bin:$$PATH; umount ${sq(data)}; mount ${sq(data)}"
+  )
   assertEq((bsdMountSettled(dir, nodes), mountsRun(dir)), (true, "umount /T/data\nmount /T/data\n"))
   val tuned: Vector[Node] = [
-    mountOf(data, "/dev/gpt/data", "ufs", [optionsOf("noatime,nosuid,failok"), ("passno", IntV(2))]),
+    mountOf(
+      data,
+      "/dev/gpt/data",
+      "ufs",
+      [optionsOf("noatime,nosuid,failok"), ("passno", IntV(2))],
+    ),
   ]
   assertEq(bsdMountPlan(dir, tuned), " ~ mount /T/data change /etc/fstab, remount")
   assertEq(bsdMountApply(dir, tuned), "changed")
@@ -558,16 +562,16 @@ bsdMountTmpfs()
   )
   _ = fs.removeDirAll(dir)
 
-@test("mount on FreeBSD: a file system in use, or one that cannot be mounted, leaves fstab as it was")
+@test(
+  "mount on FreeBSD: a file system in use, or one that cannot be mounted, leaves fstab as it was"
+)
 bsdMountFails()
   val dir = bsdMountHost("bsd-mount-fails")
   val data = s"$dir/data"
   val before = fstabOf(dir)
   assertEq(
-    bsdMountFailure(
-      dir,
-      [mountOf(data, "/dev/gpt/bad", "ufs")],
-    ).contains("mount: /dev/gpt/bad: Invalid argument"),
+    bsdMountFailure(dir, [mountOf(data, "/dev/gpt/bad", "ufs")])
+      .contains("mount: /dev/gpt/bad: Invalid argument"),
     true,
   )
   assertEq(fstabOf(dir), before)
@@ -582,19 +586,21 @@ bsdMountFails()
   )
   put(dir, "busy", "")
   assertEq(
-    bsdMountFailure(
-      dir,
-      [mountAbsent(data)],
-    ).contains("umount: unmount of /T/data failed: Device busy"),
+    bsdMountFailure(dir, [mountAbsent(data)])
+      .contains("umount: unmount of /T/data failed: Device busy"),
     true,
   )
   assertEq(bsdMountSettled(dir, good), true)
   _ = fs.removeDirAll(dir)
 
-@test("mount on FreeBSD: links in the mount point and in a nullfs's source are followed as `mount` does")
+@test(
+  "mount on FreeBSD: links in the mount point and in a nullfs's source are followed as `mount` does"
+)
 bsdMountLinks()
   val dir = bsdMountHost("bsd-mount-links")
-  _ = shOut(s"cd ${sq(dir)} && mkdir -p usr/home usr/src && ln -s usr/home home && ln -s usr/src src")
+  _ = shOut(
+    s"cd ${sq(dir)} && mkdir -p usr/home usr/src && ln -s usr/home home && ln -s usr/src src"
+  )
   val nodes: Vector[Node] = [mountOf(s"$dir/home/code", s"$dir/src", "nullfs", [optionsOf("ro")])]
   assertEq(bsdMountApply(dir, nodes), "changed")
   assertEq(lastMount(dir), "/T/usr/src on /T/usr/home/code (nullfs, local, read-only)")
@@ -653,19 +659,15 @@ bsdMountProbed()
     true,
   )
   assertEq(
-    bsdMountPlan(
-      dir,
-      [mountOf(at, "/dev/ada1p1", "ext2fs", [("passno", IntV(2))])],
-    ).contains("`fsck_ext2fs`"),
+    bsdMountPlan(dir, [mountOf(at, "/dev/ada1p1", "ext2fs", [("passno", IntV(2))])])
+      .contains("`fsck_ext2fs`"),
     true,
   )
   // A program a package brings is waited for.
   val ntfs = mountOf(at, "/dev/da0s1", "ntfs", [optionsOf("mountprog=/usr/local/bin/ntfs-3g")])
   assertEq(
-    bsdMountPlan(
-      dir,
-      [ntfs],
-    ).contains("`/usr/local/bin/ntfs-3g`, which mounts `ntfs`, is not on this host"),
+    bsdMountPlan(dir, [ntfs])
+      .contains("`/usr/local/bin/ntfs-3g`, which mounts `ntfs`, is not on this host"),
     true,
   )
   val install = node("command", "ntfs", 1, [("run", shc("true")), ("always", BoolV(true))])

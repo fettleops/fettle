@@ -184,8 +184,9 @@ private playedBsd(users: List[string] = [], groups: List[string] = []) -> Played
   _ = fs.writeText(s"$dir/etc/master.passwd", accounts.map(mine).mkString(""))
   _ = fs.writeText(
     s"$dir/etc/group",
-    (["wheel:*:0:root,freebsd", "operator:*:5:root", "staff:*:2020:root"]
-      ++ groups).map(mine).mkString(""),
+    (["wheel:*:0:root,freebsd", "operator:*:5:root", "staff:*:2020:root"] ++ groups)
+      .map(mine)
+      .mkString(""),
   )
   _ = fs.writeText(s"$dir/skel/dot.profile", "profile of the skeleton\n")
   _ = fs.writeText(s"$dir/skel/dot.shrc", "shrc of the skeleton\n")
@@ -253,7 +254,9 @@ impl PlayedBsd
 private anaOn(h: PlayedBsd, fields: List[(string, Value)] = []) -> Node =
   user("ana", ("home", PathV(s"${h.dir}/home/ana")) :: fields)
 
-@test("FreeBSD: a user is read from master.passwd and the groups that list it, its hash never printed")
+@test(
+  "FreeBSD: a user is read from master.passwd and the groups that list it, its hash never printed"
+)
 bsdUserRead()
   val h = playedBsd([anaLine], ["ana:*:GRP:", "www:*:80:bo,ana"])
   val users = UserProvider()
@@ -429,10 +432,9 @@ bsdGroups()
   assertEq(h.plan(p, group("appg", [("gid", IntV(3050))])), "=")
   assertEq(h.apply(p, group("appg", [("gid", IntV(3051))])), "pw groupmod appg -g 3051")
   assertEq(h.log(), "pw groupadd appg -g 3050\npw groupmod appg -g 3051\n")
-  assert(h.apply(
-    p,
-    group("appg", [("gid", IntV(5))]),
-  ).endsWith("failed: fettle: the gid 5 is `operator`'s"))
+  assert(h
+    .apply(p, group("appg", [("gid", IntV(5))]))
+    .endsWith("failed: fettle: the gid 5 is `operator`'s"))
   // Cut off before the group has its new gid, it is finished by the same change.
   val staff = group("staff", [("gid", IntV(3060))])
   _ = fs.writeText(s"${h.dir}/cut", "regid")
@@ -443,10 +445,9 @@ bsdGroups()
   assertEq(h.plan(UserProvider(), user("bo", [("group", StrV("staff"))])), "=")
   assert(not h.read("etc/group").contains("fettle.regid"))
   // `pw groupdel` would leave `bo` without its group.
-  assert(h.apply(
-    p,
-    group("staff", [("present", BoolV(false))]),
-  ).endsWith("failed: fettle: `staff` is the primary group of `bo`"))
+  assert(h
+    .apply(p, group("staff", [("present", BoolV(false))]))
+    .endsWith("failed: fettle: `staff` is the primary group of `bo`"))
   _ = h.log()
   assertEq(h.apply(p, group("appg", [("present", BoolV(false))])), "pw groupdel appg")
   assertEq(h.log(), "pw groupdel appg\n")

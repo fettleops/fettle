@@ -225,12 +225,8 @@ archiveChecks()
     "error: an archive needs `into`, the directory it is unpacked into",
   )
   assertEq(
-    plan(archiveFrom(
-      "/opt/a.tar",
-      "/nonexistent/a.tar",
-      good,
-      "/opt/a",
-    )).startsWith("error: the source `/nonexistent/a.tar` cannot be read: "),
+    plan(archiveFrom("/opt/a.tar", "/nonexistent/a.tar", good, "/opt/a"))
+      .startsWith("error: the source `/nonexistent/a.tar` cannot be read: "),
     true,
   )
   val node = archive("/opt/a.tar", "https://e.com/a.tar", good, "/opt/a")
@@ -284,7 +280,9 @@ archiveFetcherToCome()
   ctx.blocked(curl.id) = true
   assertEq(plan("type=absent\n"), s"$none, and `package curl` failed")
 
-@test("an archive whose tool the host lacks is planned saying so, and its steps stop naming the package")
+@test(
+  "an archive whose tool the host lacks is planned saying so, and its steps stop naming the package"
+)
 archiveMissingTools()
   val good = sha("x")
   val node = archive("/opt/a.tar.xz", "https://e.com/a.tar.xz", good, "/opt/a")
@@ -397,18 +395,16 @@ archiveMismatch()
   val g = graphOf([archive(s"$dir/app.tar.gz", s"file://$src", sha("genuine"), s"$dir/opt")])
   val a = applyWith(engineIn(dir), g)
   assertEq(outcomesOf(a), "failed")
-  assert(showApplied(
-    [a],
-    1,
-  ).contains(s"gave a file whose SHA-256 is ${fileSha(src)}, not ${sha("genuine")}"))
+  assert(showApplied([a], 1)
+    .contains(s"gave a file whose SHA-256 is ${fileSha(src)}, not ${sha("genuine")}"))
   assertEq(entriesOf(s"$dir/opt"), "")
   assertEq(textAt(s"$dir/app.tar.gz"), "(missing)")
   assertEq(temporaries(dir), false)
   _ = fs.removeDirAll(dir)
 
 @test(
-    "an archive with a new SHA-256 unpacks over the old tree, whose other files stay",
-    timeout: 300,
+  "an archive with a new SHA-256 unpacks over the old tree, whose other files stay",
+  timeout: 300,
 )
 archiveChanges()
   val dir = scratchDir("archchange")
@@ -431,8 +427,8 @@ archiveChanges()
   _ = fs.removeDirAll(dir)
 
 @test(
-    "an archive whose tree is gone is unpacked again from the kept archive, without fetching",
-    timeout: 300,
+  "an archive whose tree is gone is unpacked again from the kept archive, without fetching",
+  timeout: 300,
 )
 archiveUnpacksAgain()
   val dir = scratchDir("archagain")
@@ -504,8 +500,8 @@ archiveEveryFormat()
     _ = fs.removeDirAll(dir)
 
 @test(
-    "an archive from a local source is uploaded; one whose SHA-256 differs cannot be planned",
-    timeout: 300,
+  "an archive from a local source is uploaded; one whose SHA-256 differs cannot be planned",
+  timeout: 300,
 )
 archiveFromSource()
   val dir = scratchDir("archsource")
@@ -553,13 +549,15 @@ messageArticles()
   )
 
 // The lines of an archive `/opt/a.tar.gz` fetched from a URL into `/opt/a`, then `more`.
-private archiveLines(more: Vector[string]) -> Vector[string] = [
-  "role r()",
-  "  archive \"/opt/a.tar.gz\"",
-  "    url = \"https://e.com/a.tar.gz\"",
-  s"    sha256 = \"${sha("x")}\"",
-  "    into = \"/opt/a\"",
-] ++ more
+private archiveLines(more: Vector[string]) -> Vector[string] =
+  [
+    "role r()",
+    "  archive \"/opt/a.tar.gz\"",
+    "    url = \"https://e.com/a.tar.gz\"",
+    s"    sha256 = \"${sha("x")}\"",
+    "    into = \"/opt/a\"",
+  ]
+    ++ more
 
 @test("an archive's `owner` and `group` are strings, its `stripComponents` an int, 0 or more")
 archiveFieldsChecked()
@@ -611,11 +609,14 @@ archiveOwnerOrdering()
 
 // A role with an `archive` or a `download` whose `sha256` is written `hash`, then `more` lines.
 private digestLines(kind: string, hash: string, more: Vector[string] = []) -> Vector[string] =
-  ["role r()"] ++ more ++ [
-    s"  $kind \"/opt/a.tar.gz\"",
-    "    url = \"https://e.com/a.tar.gz\"",
-    s"    sha256 = \"$hash\"",
-  ] ++ (if kind == "archive" then ["    into = \"/opt/a\""] else [])
+  ["role r()"]
+    ++ more
+    ++ [
+      s"  $kind \"/opt/a.tar.gz\"",
+      "    url = \"https://e.com/a.tar.gz\"",
+      s"    sha256 = \"$hash\"",
+    ]
+    ++ (if kind == "archive" then ["    into = \"/opt/a\""] else [])
 
 @test("an archive's or a download's sha256 written out must be 64 hexadecimal digits, in either case (E0275)")
 digestChecked()
@@ -636,7 +637,9 @@ digestChecked()
     // An interpolated digest is checked when the host is planned, in the same words.
     assertEq(errorsIn(digestLines(kind, "${h}", ["  val h = \"abc\""])), "")
 
-@test("an unpacked archive whose owner, group or stripComponents changed is unpacked again, not fetched")
+@test(
+  "an unpacked archive whose owner, group or stripComponents changed is unpacked again, not fetched"
+)
 archiveFieldChanges()
   val hash = sha("x")
   val kept = s"type=file\nattrs=644 root root\nsize=1\nsha256=$hash\n"
@@ -734,8 +737,8 @@ private ownersOf(file: string) -> string =
   shOut("ls -ld " + sq(file) + " | awk '{print $3 \":\" $4}'").trim
 
 @test(
-    "an archive with stripComponents loses that many leading path components, tar and zip alike",
-    timeout: 300,
+  "an archive with stripComponents loses that many leading path components, tar and zip alike",
+  timeout: 300,
 )
 archiveStrips()
   for name in ["a.tar.gz", "a.zip"]
@@ -781,8 +784,8 @@ archiveStrips()
     _ = fs.removeDirAll(dir)
 
 @test(
-    "an archive with stripComponents unpacks over the tree there, whose other files stay",
-    timeout: 300,
+  "an archive with stripComponents unpacks over the tree there, whose other files stay",
+  timeout: 300,
 )
 archiveStripsOver()
   val dir = scratchDir("archstripover")
@@ -810,8 +813,8 @@ archiveStripsOver()
   _ = fs.removeDirAll(dir)
 
 @test(
-    "an archive that strips every path component it has fails before `into` is made, keeping nothing",
-    timeout: 300,
+  "an archive that strips every path component it has fails before `into` is made, keeping nothing",
+  timeout: 300,
 )
 archiveStripsTooMany()
   val dir = scratchDir("archstripmany")
@@ -827,10 +830,9 @@ archiveStripsTooMany()
   ])
   val a = applyWith(engineIn(dir), g)
   assertEq(outcomesOf(a), "failed")
-  assert(showApplied(
-    [a],
-    1,
-  ).contains(s"fettle: $dir/app.tar.gz holds nothing below its first 2 path components (stripComponents = 2)"))
+  assert(showApplied([a], 1).contains(
+    s"fettle: $dir/app.tar.gz holds nothing below its first 2 path components (stripComponents = 2)"
+  ))
   assertEq(entriesOf(dir), "src.tar.gz\n")
   // An `into` that is there already is left as it was.
   _ = fs.createDirAll(s"$dir/opt")

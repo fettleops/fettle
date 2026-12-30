@@ -96,14 +96,14 @@ upgradeProbes()
   assert(aptSafe.contains(aptIndexAge("")))
   assert(aptSafe.contains("s=$(apt-get -s -o Debug::NoLocking=1 upgrade) || exit 1\n"))
   assert(aptSafe.contains("if [ -e /var/run/reboot-required ]; then echo \"reboot=$(sort -u /var/run/reboot-required.pkgs 2>/dev/null | tr '\\n' ' ')\"; fi\n"))
-  assert(aptUpgradeProbe(
-    Full,
-    "",
-  ).contains("s=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade) || exit 1\n"))
+  assert(aptUpgradeProbe(Full, "")
+    .contains("s=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade) || exit 1\n"))
   assert(aptUpgradeProbe(Safe, "/R").contains("if [ -e /R/var/run/reboot-required ]"))
   val dnfSafe = dnfUpgradeProbe(Safe)
   assert(dnfSafe.contains("s=$(dnf -q check-update --setopt=obsoletes=False)\nc=$?\n[ $c -eq 0 ] || [ $c -eq 100 ] || exit 1\n"))
-  assert(dnfSafe.contains("rpm -qa --qf 'have %{NAME}.%{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n'"))
+  assert(dnfSafe.contains(
+    "rpm -qa --qf 'have %{NAME}.%{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n'"
+  ))
   assert(dnfSafe.contains("needs-restarting -r >/dev/null 2>&1; [ $? -ne 1 ] || echo 'reboot='\n"))
   assertEq(dnfSafe.contains("index-age"), false)
   assert(dnfUpgradeProbe(Full).contains("s=$(dnf -q check-update --setopt=obsoletes=True)\n"))
@@ -112,7 +112,9 @@ upgradeProbes()
   val apkSafe = apkUpgradeProbe(Safe, "")
   assert(apkSafe.contains(apkIndexAge("")))
   assert(apkSafe.contains("s=$(apk upgrade --simulate) || exit 1\n"))
-  assert(apkSafe.contains("if [ -d /lib/modules ] && [ ! -d \"/lib/modules/$k\" ]; then echo \"reboot=$k\"; fi\n"))
+  assert(apkSafe.contains(
+    "if [ -d /lib/modules ] && [ ! -d \"/lib/modules/$k\" ]; then echo \"reboot=$k\"; fi\n"
+  ))
   assert(apkUpgradeProbe(Full, "").contains("s=$(apk upgrade --available --simulate) || exit 1\n"))
   for probe in [aptSafe, dnfSafe, apkSafe]
     for gnuOnly in ["--no-", "sed -i", "grep -P", "readlink -f", "xargs -r", "date -d"]
@@ -226,7 +228,11 @@ aptDeltas()
     "=",
   )
   assertEq(
-    upgradeNeeds(upgrade("safe", 1, [("refresh", DurationV(60000))]), "debian12", "index-age=120\n"),
+    upgradeNeeds(
+      upgrade("safe", 1, [("refresh", DurationV(60000))]),
+      "debian12",
+      "index-age=120\n",
+    ),
     "~ refresh the index (older than 1m) for newer versions",
   )
   // A failed probe cannot be planned and says why.
@@ -395,7 +401,9 @@ upgradableDebian(name: string, fresh: bool) -> string
     freshApt(dir)
   dir
 
-@test("apt safe upgrade: the plan lists each package, the apply upgrades them, a second plan is empty")
+@test(
+  "apt safe upgrade: the plan lists each package, the apply upgrades them, a second plan is empty"
+)
 aptUpgradeOnStub()
   val dir = upgradableDebian("up-apt", true)
   val g = graphOf([upgrade("safe", 1)])
@@ -506,10 +514,8 @@ refreshSharedOnStub()
     val e = stubEngine(dir, StubTransport(dir))
     val p = stubPlan(e, g, "debian12")
     assertEq(
-      planText(
-        p,
-        dir,
-      ).contains(" ~ upgrade safe 2 to upgrade; the index (older than 1h) is refreshed first"),
+      planText(p, dir)
+        .contains(" ~ upgrade safe 2 to upgrade; the index (older than 1h) is refreshed first"),
       true,
     )
     assertEq(outcomesOf(e.apply(p)), "changed changed")
@@ -522,7 +528,9 @@ refreshSharedOnStub()
     assertEq(textAt(s"$dir/dpkg/caddy"), "installed 2.9.1\n")
     _ = fs.removeDirAll(dir)
 
-@test("a reboot the host needs is a note of the apply, after an upgrade and when there was none to do")
+@test(
+  "a reboot the host needs is a note of the apply, after an upgrade and when there was none to do"
+)
 rebootOnStub()
   val dir = upgradableDebian("up-reboot", true)
   _ = fs.createDirAll(s"$dir/root/var/run")
@@ -549,7 +557,9 @@ rebootOnStub()
   )
   _ = fs.removeDirAll(dir)
 
-@test("dnf: the plan lists check-update's upgrades with rpm's installed versions; safe and full upgrade")
+@test(
+  "dnf: the plan lists check-update's upgrades with rpm's installed versions; safe and full upgrade"
+)
 dnfOnStub()
   val dir = stubHost("up-dnf")
   put(dir, "dpkg/nginx", "installed 1.20.1-14.el9_2.1")
@@ -689,7 +699,9 @@ dnf52SimulationRead()
     ],
   )
 
-@test("dnf5 5.2 with nothing but a replaced package: full replaces it, safe leaves it, then no changes")
+@test(
+  "dnf5 5.2 with nothing but a replaced package: full replaces it, safe leaves it, then no changes"
+)
 dnf52OnStub()
   val dir = stubHost("up-dnf52")
   put(dir, "dnf52", "")
@@ -718,7 +730,9 @@ dnfSafeReplacing()
   val replaced = "Obsoleting Packages\nfettle-heir.x86_64     2.0-1   two\n    fettle-part.noarch 1.0-1   @System"
   val refused = dnfAnswers("fettle-heir fettle-part", sim, replaced, "safe").mkString("\n")
   assert(
-    refused.contains("the upgrade would remove `fettle-part`, which `safe` does not: `upgrade \"full\"` does"),
+    refused.contains(
+      "the upgrade would remove `fettle-part`, which `safe` does not: `upgrade \"full\"` does"
+    ),
     refused,
   )
   assertEq(

@@ -383,10 +383,10 @@ becomeSudoOn(alias: string)
     "root-owned\n",
   )
   assertEq(
-    BecomeTransport(t, Sudo, "no-such-user").run(
-      "true",
-      Array.empty[byte](),
-    ).map(x -> x.out).mapErr(e -> e.failure),
+    BecomeTransport(t, Sudo, "no-such-user")
+      .run("true", Array.empty[byte]())
+      .map(x -> x.out)
+      .mapErr(e -> e.failure),
     Err(BecomeRefused),
   )
   _ = t.close()
@@ -446,10 +446,10 @@ private makeUser(t: Transport, name: string, sudoers: string, password: string) 
     s"printf '%s\\n' \"$$1\" >/etc/sudoers.d/$name",
     s"chmod 0440 /etc/sudoers.d/$name",
   ].mkString("\n")
-  root.run(
-    s"set -e\nset -- '${sudoers.replace("'", "'\\''")}'\n$script",
-    Array.empty[byte](),
-  ).map(r -> r.succeeded).getOrElse(false)
+  root
+    .run(s"set -e\nset -- '${sudoers.replace("'", "'\\''")}'\n$script", Array.empty[byte]())
+    .map(r -> r.succeeded)
+    .getOrElse(false)
 
 @test("ssh target: a script that closes its output early still reports how it ended")
 closesOutputEarly()
@@ -461,10 +461,9 @@ closesOutputEarly()
     Ok(ExitCode(3)),
   )
   assertEq(
-    t.run(
-      "echo before\nexec >/dev/null 2>&1\nsleep 1\nkill -9 $$",
-      Array.empty[byte](),
-    ).map(x -> (x.out, x.ending)),
+    t
+      .run("echo before\nexec >/dev/null 2>&1\nsleep 1\nkill -9 $$", Array.empty[byte]())
+      .map(x -> (x.out, x.ending)),
     Ok(("before\n", KilledBy(9))),
   )
   _ = t.close()
@@ -552,10 +551,9 @@ terminalClosesOutputEarly()
     Some(x) -> x
     None -> return
   assertEq(
-    t.runOnTerminal(
-      "exec >/dev/null 2>&1 </dev/null\nsleep 1\nexit 3",
-      Array.empty[byte](),
-    ).map(x -> x.ending),
+    t
+      .runOnTerminal("exec >/dev/null 2>&1 </dev/null\nsleep 1\nexit 3", Array.empty[byte]())
+      .map(x -> x.ending),
     Ok(ExitCode(3)),
   )
   _ = t.close()
@@ -637,10 +635,12 @@ becomeDoas()
   val t = onTarget("fettle-alpine3") match
     Some(x) -> x
     None -> return
-  val installed = BecomeTransport(t, Sudo).run(
-    "command -v doas >/dev/null || apk add --no-cache doas >/dev/null 2>&1 || exit 9\nmkdir -p /etc/doas.d\necho 'permit nopass fettle as root' >/etc/doas.d/fettle.conf\nchmod 0400 /etc/doas.d/fettle.conf",
-    Array.empty[byte](),
-  ).map(r -> r.ending)
+  val installed = BecomeTransport(t, Sudo)
+    .run(
+      "command -v doas >/dev/null || apk add --no-cache doas >/dev/null 2>&1 || exit 9\nmkdir -p /etc/doas.d\necho 'permit nopass fettle as root' >/etc/doas.d/fettle.conf\nchmod 0400 /etc/doas.d/fettle.conf",
+      Array.empty[byte](),
+    )
+    .map(r -> r.ending)
   if installed == Ok(ExitCode(9))
     println("skipped: doas could not be installed on alpine3 (no network?)")
     return
@@ -696,10 +696,9 @@ unknownAndTrusted()
   val p = connectSsh(pinned, config).ok.get
   _ = p.close()
   assertEq(
-    connectSsh(
-      target with {hostKey = Some("SHA256:AAAA")},
-      config,
-    ).map(_ -> ()).mapErr(e -> e.failure),
+    connectSsh(target with {hostKey = Some("SHA256:AAAA")}, config)
+      .map(_ -> ())
+      .mapErr(e -> e.failure),
     Err(HostKeyRefused),
   )
   // --accept-new records it during a run.
@@ -870,7 +869,9 @@ authFailures()
     Ok(_) -> assertEq("logged in", "refused")
   _ = fs.removeDirAll(dir)
 
-@test("ssh target: a key under a passphrase is used with its passphrase, and refused with a wrong one")
+@test(
+  "ssh target: a key under a passphrase is used with its passphrase, and refused with a wrong one"
+)
 passphraseKeys()
   val (dir, kh) = scratchKnownHosts()
   val target = direct("fettle-alpine3", kh) match
@@ -879,10 +880,12 @@ passphraseKeys()
   val config = emptyConfig()
   val local = LocalTransport()
   assertEq(
-    local.run(
-      s"ssh-keygen -q -t ed25519 -N 'pass phrase' -C fettle-passphrase -f '$dir/locked'",
-      Array.empty[byte](),
-    ).map(r -> r.succeeded),
+    local
+      .run(
+        s"ssh-keygen -q -t ed25519 -N 'pass phrase' -C fettle-passphrase -f '$dir/locked'",
+        Array.empty[byte](),
+      )
+      .map(r -> r.succeeded),
     Ok(true),
   )
   val admin = connectSsh(target with {acceptNew = true}, config) match
@@ -893,10 +896,12 @@ passphraseKeys()
   // The key of an earlier run on the same target is replaced: each run makes its own.
   val pub = fs.readBytes(dir + "/locked.pub").getOrElse(Array.empty[byte]())
   assertEq(
-    admin.run(
-      "sed -i /fettle-passphrase/d ~/.ssh/authorized_keys && cat >>~/.ssh/authorized_keys",
-      pub,
-    ).map(r -> r.succeeded),
+    admin
+      .run(
+        "sed -i /fettle-passphrase/d ~/.ssh/authorized_keys && cat >>~/.ssh/authorized_keys",
+        pub,
+      )
+      .map(r -> r.succeeded),
     Ok(true),
   )
   _ = admin.close()
@@ -1137,7 +1142,9 @@ assertOneHostOfTwo()
     Ok(["deb: the program cannot be evaluated for it; its errors are reported above", "ubu: planned"])
   )
   val text = made.map(showRunPlan).getOrElse("")
-  assert(text.contains("deb\n  the program cannot be evaluated for it; its errors are reported above\n"))
+  assert(
+    text.contains("deb\n  the program cannot be evaluated for it; its errors are reported above\n")
+  )
   assert(text.contains("1 host not planned."))
   // A host not planned makes the plan's exit status 1, as `fail` does.
   assertEq(
@@ -1373,8 +1380,8 @@ ownKindOn(alias: string)
   _ = fs.removeDirAll(dir)
 
 @test(
-    "ssh target: a kind whose program a package before it installs plans, applies and converges in one run on debian12",
-    timeout: 300,
+  "ssh target: a kind whose program a package before it installs plans, applies and converges in one run on debian12",
+  timeout: 300,
 )
 kindAfterPackageDebian()
   val t = onTarget("fettle-debian12") match
@@ -1935,17 +1942,19 @@ ownKindActionOn(alias: string)
 private val cronJob: string = named("fettle-it")
 private val cronJob2: string = cronJob + "-2"
 
-private cronBody(first: Vector[string], schedule: string, present: bool) -> Vector[string] = first ++ [
-  s"cron \"$cronJob\"",
-  s"  schedule = \"$schedule\"",
-  "  command = sh\"echo 'it''s 50%' \\\"a  b\\\" >/dev/null\"",
-  s"  present = $present",
-  s"cron \"$cronJob2\"",
-  "  schedule = \"@daily\"",
-  "  user = \"fettle\"",
-  "  command = cmd(\"true\")",
-  s"  present = $present",
-]
+private cronBody(first: Vector[string], schedule: string, present: bool) -> Vector[string] =
+  first
+    ++ [
+      s"cron \"$cronJob\"",
+      s"  schedule = \"$schedule\"",
+      "  command = sh\"echo 'it''s 50%' \\\"a  b\\\" >/dev/null\"",
+      s"  present = $present",
+      s"cron \"$cronJob2\"",
+      "  schedule = \"@daily\"",
+      "  user = \"fettle\"",
+      "  command = cmd(\"true\")",
+      s"  present = $present",
+    ]
 
 // The command of the job `cronJob`, as `cronBody` writes it.
 private val cronItCommand: string = "echo 'it''s 50%' \"a  b\" >/dev/null"
@@ -1993,7 +2002,11 @@ cronOn(alias: string, files: bool, cron: string = "cron")
     skipping(s"$alias has no package index (no network?)")
     return
   val first: Vector[string] = if files then [s"package \"$cron\""] else []
-  val others = if files then "ls /etc/cron.d | grep -v -e '^fettle' -e '^0hourly$'" else s"cat /etc/crontabs/root | $crontabOthers"
+  val others =
+    if files
+      "ls /etc/cron.d | grep -v -e '^fettle' -e '^0hourly$'"
+    else
+      s"cat /etc/crontabs/root | $crontabOthers"
   val before = outOf(root, others)
   val show =
     if files
@@ -2050,13 +2063,15 @@ private greeting(hash: bool) -> string =
 private val envJob: string = named("fettleenv")
 private val envFile: string = named("/opt/fettleenv")
 
-private cronEnvBody(first: Vector[string], present: bool, hash: bool) -> Vector[string] = first ++ [
-  s"cron \"$envJob\"",
-  "  schedule = \"* * * * *\"",
-  s"  environment = {\"GREETING\": \"${greeting(hash).replace("\"", "\\\"")}\", \"OTHER\": \"it's `date`\", \"PATH\": \"/usr/bin:/bin:/fettle-it\"}",
-  s"  command = sh\"printf '[%s][%s][%s]' \\\"$$$$GREETING\\\" \\\"$$$$OTHER\\\" \\\"$$$$PATH\\\" >${envFile}.new && mv ${envFile}.new $envFile\"",
-  s"  present = $present",
-]
+private cronEnvBody(first: Vector[string], present: bool, hash: bool) -> Vector[string] =
+  first
+    ++ [
+      s"cron \"$envJob\"",
+      "  schedule = \"* * * * *\"",
+      s"  environment = {\"GREETING\": \"${greeting(hash).replace("\"", "\\\"")}\", \"OTHER\": \"it's `date`\", \"PATH\": \"/usr/bin:/bin:/fettle-it\"}",
+      s"  command = sh\"printf '[%s][%s][%s]' \\\"$$$$GREETING\\\" \\\"$$$$OTHER\\\" \\\"$$$$PATH\\\" >${envFile}.new && mv ${envFile}.new $envFile\"",
+      s"  present = $present",
+    ]
 
 // A job's variables as the host's own cron gives them to it, on the target `alias`: the job is
 // applied, the host's cron runs it within two minutes, and what it wrote shows each variable as
@@ -2114,9 +2129,11 @@ private unitsBody(
     masked: bool,
 ) -> Vector[string]
   val unitText = (wanted: string) -> s"  content = \"[Service]\\nExecStart=/bin/sleep $secs\\n[Install]\\nWantedBy=$wanted\\n\""
-  val state = if masked then ["  masked = true"] else [
-    "  masked = false", "  running = true", "  enabled = true"
-  ]
+  val state =
+    if masked
+      ["  masked = true"]
+    else
+      ["  masked = false", "  running = true", "  enabled = true"]
   val dropIn: Vector[string] =
     if drop.isEmpty then []
     else
@@ -2128,14 +2145,24 @@ private unitsBody(
   val on = if drop.isEmpty then "  on unit -> restart" else "  on unit, drop -> restart"
   // The unit is a vendor's, under /usr/lib: a mask is a link in /etc/systemd/system, where systemctl
   // will not put one over a unit file.
-  [s"package \"$pam\"", s"user \"$who\"", s"val unit = file \"/usr/lib/systemd/system/$name.service\"", unitText("multi-user.target")] ++ dropIn ++ [s"service \"$name\""] ++ state ++ [on] ++ [
-    s"file \"/etc/systemd/user/$name.service\"",
-    unitText("default.target"),
-    s"service \"$name\"",
-    s"  user = \"$who\"",
-    "  running = true",
-    "  enabled = true",
+  [
+    s"package \"$pam\"",
+    s"user \"$who\"",
+    s"val unit = file \"/usr/lib/systemd/system/$name.service\"",
+    unitText("multi-user.target"),
   ]
+    ++ dropIn
+    ++ [s"service \"$name\""]
+    ++ state
+    ++ [on]
+    ++ [
+      s"file \"/etc/systemd/user/$name.service\"",
+      unitText("default.target"),
+      s"service \"$name\"",
+      s"  user = \"$who\"",
+      "  running = true",
+      "  enabled = true",
+    ]
 
 // systemd's extras on the target `alias` (decision 243): a unit file and a drop-in written and
 // reloaded once without a word in the program, the unit masked and unmasked, and the same unit in a
@@ -2207,8 +2234,8 @@ systemdOn(alias: string, pam: string = "libpam-systemd")
   _ = fs.removeDirAll(dir)
 
 @test(
-    "ssh target: apply as a user whose sudo needs a password, and what a wrong or missing one says",
-    timeout: 300,
+  "ssh target: apply as a user whose sudo needs a password, and what a wrong or missing one says",
+  timeout: 300,
 )
 applySudoPassword()
   for alias in [
@@ -2231,18 +2258,18 @@ applySudoPassword()
     // No password, and a wrong one: refused before anything runs, the password never shown.
     writeProject(dir, target, "Sudo", body)
     assertEq(
-      runRefusal(
-        dir,
-        kh,
-        true,
-      ).startsWith("fettle: box: its scripts cannot run as root: become root: sudo needs a password"),
+      runRefusal(dir, kh, true).startsWith(
+        "fettle: box: its scripts cannot run as root: become root: sudo needs a password"
+      ),
       true,
     )
     assertEq(applyCommand(args ++ ["--yes"]), 1)
     writeProject(dir, target, "SudoPassword(secret.literal(\"not-it\"))", body)
     val wrong = runRefusal(dir, kh, true)
     assertEq(
-      wrong.startsWith("fettle: box: its scripts cannot run as root: become root: sudo refused the password"),
+      wrong.startsWith(
+        "fettle: box: its scripts cannot run as root: become root: sudo refused the password"
+      ),
       true,
     )
     assertEq(wrong.contains("not-it"), false)
@@ -2353,11 +2380,9 @@ applyHostKeyAndLogin()
     [s"file \"$keyFile\"", "  content = \"x\""],
   )
   assertEq(
-    runRefusal(
-      dir,
-      kh,
-      false,
-    ).startsWith(s"fettle: box: the login was refused: ssh no-such-user@${target.host}:${target.port.get}: "),
+    runRefusal(dir, kh, false).startsWith(
+      s"fettle: box: the login was refused: ssh no-such-user@${target.host}:${target.port.get}: "
+    ),
     true,
   )
   assertEq(applyCommand(strict ++ ["--yes"]), 1)
@@ -2459,8 +2484,8 @@ private writeFourProject(dir: string, targets: Vector[SshTarget])
   _ = fs.writeText(dir + "/main.fettle", lines.mkString("\n"))
 
 @test(
-    "ssh target: apply to all four targets at once, every host changed, their applying overlapping; one after another under --parallel 1",
-    timeout: 300,
+  "ssh target: apply to all four targets at once, every host changed, their applying overlapping; one after another under --parallel 1",
+  timeout: 300,
 )
 applyFourAtOnce()
   val roots = Buffer[Transport]()
@@ -2548,8 +2573,8 @@ private writeOnceProject(dir: string, targets: Vector[SshTarget])
   _ = fs.writeText(dir + "/main.fettle", lines.mkString("\n"))
 
 @test(
-    "ssh target: once: a migration on debian12 and alpine3 runs on the first only, and both restart after it; one that fails holds both back",
-    timeout: 300,
+  "ssh target: once: a migration on debian12 and alpine3 runs on the first only, and both restart after it; one that fails holds both back",
+  timeout: 300,
 )
 onceOnTwoTargets()
   val two = ["fettle-debian12", "fettle-alpine3"]
@@ -2589,10 +2614,9 @@ onceOnTwoTargets()
   val restarted = (was: Vector[string]) -> processes().zip(was).map((now, before) -> now != before)
   assert(processes().forall(p -> p.toIntOption.exists(n -> n > 1)))
   // The seconds the log `suffix` holds on each host.
-  val times = (suffix: string) -> roots.toVector.map(r -> outOf(
-    r,
-    s"cat ${onceFile}.$suffix 2>/dev/null || true",
-  ).lines.map(l -> l.trim.toLongOption.getOrElse(-1)))
+  val times = (suffix: string) -> roots.toVector.map(r ->
+    outOf(r, s"cat ${onceFile}.$suffix 2>/dev/null || true").lines
+      .map(l -> l.trim.toLongOption.getOrElse(-1)))
   clear()
   // One host does it, whichever of the two the run starts with.
   for (words, first) in [(["pair"], 0), (["h1"], 1)]
@@ -2665,8 +2689,8 @@ private writeRolloutProject(dir: string, targets: Vector[SshTarget])
   _ = fs.writeText(dir + "/main.fettle", lines.mkString("\n"))
 
 @test(
-    "ssh target: a rollout of the four targets in batches of two, the second batch after the first; a failure in the first stops the second",
-    timeout: 300,
+  "ssh target: a rollout of the four targets in batches of two, the second batch after the first; a failure in the first stops the second",
+  timeout: 300,
 )
 applyFourInBatches()
   val roots = Buffer[Transport]()
@@ -4139,8 +4163,8 @@ handedOn(alias: string)
   _ = fs.removeDirAll(dir)
 
 @test(
-    "ssh target: plan of four containers, a host nothing answers and a host sudo refuses prints the same at --parallel 1, 2 and 8",
-    timeout: 300,
+  "ssh target: plan of four containers, a host nothing answers and a host sudo refuses prints the same at --parallel 1, 2 and 8",
+  timeout: 300,
 )
 planParallelSameText()
   val roots = Buffer[Transport]()
@@ -4245,10 +4269,14 @@ loginUnderSudo()
   val (dir, kh) = scratchKnownHosts()
   val target = direct("fettle-ubuntu2404", kh).get
   writeProject(dir, target, "Sudo", [])
-  val text = fs.readText(dir + "/main.fettle").getOrElse("").replace(
-    "role r()\n",
-    s"role r(login: string, user: string)\n  file \"$loginFile\"\n    content = \"$${login} $${user}\\n\"\n",
-  ).replace("apply it -> r()", "apply it as h -> r(h.login, h.user)")
+  val text = fs
+    .readText(dir + "/main.fettle")
+    .getOrElse("")
+    .replace(
+      "role r()\n",
+      s"role r(login: string, user: string)\n  file \"$loginFile\"\n    content = \"$${login} $${user}\\n\"\n",
+    )
+    .replace("apply it -> r()", "apply it as h -> r(h.login, h.user)")
   _ = fs.writeText(dir + "/main.fettle", text)
   assertEq(applyCommand(boxArgs(dir, kh) ++ ["--yes"]), 0)
   assertEq(outOf(t, s"sudo -n cat $loginFile"), s"${target.user.get} root\n")

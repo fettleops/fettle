@@ -35,12 +35,13 @@ recordLines(makes: bool, home: Option[string], tools: AccountTools) -> string
     if makes
       s"${place}if { [ -e \"$$h\" ] || [ -L \"$$h\" ]; } && [ \"$$(cat \"$$r\" 2>/dev/null)\" != \"home $$h\" ]; then h=; fi\n"
     else "h=\n"
-  said + [
-    "( umask 077; mkdir -p \"${r%/*}\"; echo \"home${h:+ $h}\" >\"$r.new\" )",
-    "sync \"$r.new\" 2>/dev/null || sync",
-    "mv -f \"$r.new\" \"$r\"",
-    "",
-  ].mkString("\n")
+  said
+    + [
+      "( umask 077; mkdir -p \"${r%/*}\"; echo \"home${h:+ $h}\" >\"$r.new\" )",
+      "sync \"$r.new\" 2>/dev/null || sync",
+      "mv -f \"$r.new\" \"$r\"",
+      "",
+    ].mkString("\n")
 
 // The lines that run `create`, the command that makes the account, and take the record away again
 // where it failed with no account made. One that failed after it made the account leaves it unfinished
@@ -123,52 +124,55 @@ homeLines(tools: AccountTools, bare: bool, system: bool) -> string
         "      if selinuxenabled 2>/dev/null; then restorecon \"$s\"; fi",
         "    fi",
       ]
-  (if pw then pwConf else "") + runAsFunction + accountLines + ([
-      "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)",
-      "if [ \"$(cat \"$r\")\" = \"home $h\" ]; then",
-      walkFunction.trim,
-      giveFunction,
-      skeleton,
-    ]
-    ++ mode
-    ++ [
-      "  if [ ! -e \"$h\" ] && [ ! -L \"$h\" ]; then",
-      "    ( umask 022; mkdir -p \"$(dirname \"$h\")\" )",
-      "    ( umask 077; mkdir \"$h\" )",
-      "  fi",
-      "  o=",
-      s"  if [ -d \"$$h\" ] && [ ! -L \"$$h\" ]; then o=$$($uidOf \"$$h\"); fi",
-      "  if [ \"$o\" = 0 ] && [ \"$u\" != 0 ]; then",
-      "    fettle_entry() {",
-      "      f=; for d in $k; do if [ -e \"$d/$1\" ] || [ -L \"$d/$1\" ]; then f=1; fi; done",
-      "      if [ -z \"$f\" ]; then echo \"$1\"; fi",
-      "      if [ -d \"$1\" ] && [ ! -L \"$1\" ]; then fettle_walk \"$1\"; fi",
-      "    }",
-      "    x=$(cd \"$h\" && fettle_walk .)",
-      "    if [ -z \"$x\" ]; then",
-      "      chmod \"$m\" \"$h\"",
-      "      fettle_give \"$h\"",
-      "      o=$u",
-      "    fi",
-      s"  elif [ \"$$o\" = \"$$u\" ] && [ \"$$($modeOf \"$$h\")\" = 0 ]; then chmod \"$$m\" \"$$h\"",
-      "  fi",
-      "  if [ \"$o\" = \"$u\" ]; then",
-      "    for d in $k; do",
-      "      if [ ! -d \"$d\" ]; then continue; fi",
-      "      s=$(mktemp -d /tmp/fettle.XXXXXX)",
-      "      cp -RpP \"$d/.\" \"$s\"",
-      "      fettle_give \"$s\"",
-      s"      fettle_skel=${if busybox or pw then "$s" else "$d"}; fettle_from=$$s; fettle_to=$$h",
-      "      export fettle_skel fettle_from fettle_to",
-      s"      fettle_as \"$$n\" ${quote(fillScript(pw)).getOrElse("")}",
-      "      rm -rf \"$s\"",
-      "    done",
-      "    if selinuxenabled 2>/dev/null; then restorecon -R \"$h\"; fi",
-    ]
-    ++ mailbox
-    ++ ["  fi"]
-    ++ (if pw and not bare then ["  if [ -n \"$k\" ]; then rm -rf \"$k\"; fi"] else [])
-    ++ ["fi", ""]).mkString("\n")
+  (if pw then pwConf else "")
+    + runAsFunction
+    + accountLines
+    + ([
+        "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)",
+        "if [ \"$(cat \"$r\")\" = \"home $h\" ]; then",
+        walkFunction.trim,
+        giveFunction,
+        skeleton,
+      ]
+      ++ mode
+      ++ [
+        "  if [ ! -e \"$h\" ] && [ ! -L \"$h\" ]; then",
+        "    ( umask 022; mkdir -p \"$(dirname \"$h\")\" )",
+        "    ( umask 077; mkdir \"$h\" )",
+        "  fi",
+        "  o=",
+        s"  if [ -d \"$$h\" ] && [ ! -L \"$$h\" ]; then o=$$($uidOf \"$$h\"); fi",
+        "  if [ \"$o\" = 0 ] && [ \"$u\" != 0 ]; then",
+        "    fettle_entry() {",
+        "      f=; for d in $k; do if [ -e \"$d/$1\" ] || [ -L \"$d/$1\" ]; then f=1; fi; done",
+        "      if [ -z \"$f\" ]; then echo \"$1\"; fi",
+        "      if [ -d \"$1\" ] && [ ! -L \"$1\" ]; then fettle_walk \"$1\"; fi",
+        "    }",
+        "    x=$(cd \"$h\" && fettle_walk .)",
+        "    if [ -z \"$x\" ]; then",
+        "      chmod \"$m\" \"$h\"",
+        "      fettle_give \"$h\"",
+        "      o=$u",
+        "    fi",
+        s"  elif [ \"$$o\" = \"$$u\" ] && [ \"$$($modeOf \"$$h\")\" = 0 ]; then chmod \"$$m\" \"$$h\"",
+        "  fi",
+        "  if [ \"$o\" = \"$u\" ]; then",
+        "    for d in $k; do",
+        "      if [ ! -d \"$d\" ]; then continue; fi",
+        "      s=$(mktemp -d /tmp/fettle.XXXXXX)",
+        "      cp -RpP \"$d/.\" \"$s\"",
+        "      fettle_give \"$s\"",
+        s"      fettle_skel=${if busybox or pw then "$s" else "$d"}; fettle_from=$$s; fettle_to=$$h",
+        "      export fettle_skel fettle_from fettle_to",
+        s"      fettle_as \"$$n\" ${quote(fillScript(pw)).getOrElse("")}",
+        "      rm -rf \"$s\"",
+        "    done",
+        "    if selinuxenabled 2>/dev/null; then restorecon -R \"$h\"; fi",
+      ]
+      ++ mailbox
+      ++ ["  fi"]
+      ++ (if pw and not bare then ["  if [ -n \"$k\" ]; then rm -rf \"$k\"; fi"] else [])
+      ++ ["fi", ""]).mkString("\n")
 
 // The shell function that gives a directory and all below it to the user, what a directory holds
 // before the directory itself, so the user has no part of the tree while root still changes it.
@@ -222,7 +226,7 @@ private fillScript(pw: bool) -> string = "set -e\nLC_ALL=C\n"
     "}",
     "cd \"$fettle_from\"",
     "fettle_walk .",
-    ].mkString("\n")
+  ].mkString("\n")
 
 // The command that prints the size of a file.
 private sizeOf(pw: bool) -> string = if pw then "stat -f %z" else "stat -c %s"

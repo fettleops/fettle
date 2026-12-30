@@ -132,12 +132,12 @@ guardNotFound()
     ),
   ])
   val line = bodyOf(planText(planWith(engineIn(dir), g), dir))
-  assert(line.startsWith(" x command c cannot be planned: the `unless` command could not be run (status 127)"))
+  assert(line.startsWith(
+    " x command c cannot be planned: the `unless` command could not be run (status 127)"
+  ))
   val o = graphOf([command("c", [("run", shc("true")), ("onlyIf", shc("exit 126"))])])
-  assert(bodyOf(planText(
-    planWith(engineIn(dir), o),
-    dir,
-  )).contains("the `onlyIf` command could not be run (status 126)"))
+  assert(bodyOf(planText(planWith(engineIn(dir), o), dir))
+    .contains("the `onlyIf` command could not be run (status 126)"))
   _ = fs.removeDirAll(dir)
 
 // A graph of a command `install` that makes the program `<dir>/bin/tooly` (exiting 1) by `run`,
@@ -178,10 +178,8 @@ guardStillMissing()
   assertEq(fs.exists(s"$dir/done"), false)
   // Nothing before it still to apply: it cannot be planned.
   _ = fs.writeText(s"$dir/flag", "")
-  assert(bodyOf(planText(
-    planWith(engineIn(dir), g),
-    dir,
-  )).contains(" x command c cannot be planned: the `unless` command could not be run (status 127)"))
+  assert(bodyOf(planText(planWith(engineIn(dir), g), dir))
+    .contains(" x command c cannot be planned: the `unless` command could not be run (status 127)"))
   _ = fs.removeDirAll(dir)
 
 @test("a deferred guard's plan, applied with nothing having changed the host, never runs the command blind")
@@ -229,7 +227,10 @@ commandStdin()
   assertEq(
     probeText(
       CommandProvider(),
-      command("c", [("run", shc("true")), ("unless", CommandV("true", [], Some(StrV("x")), false))]),
+      command(
+        "c",
+        [("run", shc("true")), ("unless", CommandV("true", [], Some(StrV("x")), false))],
+      ),
     ),
     "error: an `unless` command takes no standard input",
   )
@@ -311,8 +312,8 @@ confAndCommand(dir: string, fields: List[(string, Value)], content: string) -> G
   b.finish()
 
 @test(
-    "a triggered command runs as the action; its guards still decide, so it runs once",
-    timeout: 300,
+  "a triggered command runs as the action; its guards still decide, so it runs once",
+  timeout: 300,
 )
 commandTriggered()
   val dir = scratchDir("triggered")
@@ -342,14 +343,20 @@ commandTriggered()
   assertEq(textAt(log), "ran\nran\n")
   _ = fs.removeDirAll(dir)
 
-@test("a command needs `run`, and a download its `url` and `sha256` or `sha256From`, at `fettle check`")
+@test(
+  "a command needs `run`, and a download its `url` and `sha256` or `sha256From`, at `fettle check`"
+)
 requiredFields()
   assertEq(
     errorsIn(["role r()", "  command \"c\"", "    always = true"]),
     "main.fettle:2:3 E0245 a `command` needs the field `run`",
   )
   assertEq(
-    errorsIn(["role r()", "  download \"/usr/local/bin/x\"", "    url = \"https://example.com/x\""]),
+    errorsIn([
+      "role r()",
+      "  download \"/usr/local/bin/x\"",
+      "    url = \"https://example.com/x\"",
+    ]),
     "main.fettle:2:3 E0245 a `download` needs the field `sha256` or `sha256From`",
   )
   assertEq(
@@ -375,8 +382,8 @@ removesGuard()
   _ = fs.removeDirAll(dir)
 
 @test(
-    "`removes` with `creates` and `onlyIf`: the command runs only when all three say so",
-    timeout: 300,
+  "`removes` with `creates` and `onlyIf`: the command runs only when all three say so",
+  timeout: 300,
 )
 removesCombinations()
   val dir = scratchDir("removes-combined")
@@ -435,7 +442,9 @@ removesChecked()
     "",
   )
   assertEq(
-    errorsIn(["role r()", "  command \"c\"", "    run = cmd(\"rm\", \"x\")", "    removes = \"x\""]),
+    errorsIn([
+      "role r()", "  command \"c\"", "    run = cmd(\"rm\", \"x\")", "    removes = \"x\""
+    ]),
     "main.fettle:4:15 E0220 `x` is not an absolute path",
   )
   assertEq(
@@ -480,10 +489,8 @@ okStatusWithoutZero()
   val dir = scratchDir("okstatus-zero")
   val a = applyWith(engineIn(dir), graphOf([everyTime("true", [("okStatus", statuses([3]))])]))
   assertEq(outcomesOf(a), "failed")
-  assert(showApplied(
-    [a],
-    1,
-  ).contains("  exited with status 0, which `okStatus = [3]` does not accept\n"))
+  assert(showApplied([a], 1)
+    .contains("  exited with status 0, which `okStatus = [3]` does not accept\n"))
   assertEq(
     outcomesOf(applyWith(
       engineIn(dir),
@@ -590,7 +597,9 @@ outcomeChecked()
     "main.fettle:5:23 E0294 `failIfOutputHas` is empty, and every output holds the empty text",
   )
 
-@test("a computed `okStatus` or `failIfOutputHas` that cannot be right makes the command unplannable")
+@test(
+  "a computed `okStatus` or `failIfOutputHas` that cannot be right makes the command unplannable"
+)
 outcomeAtPlan()
   assertEq(
     probeText(CommandProvider(), everyTime("true", [("okStatus", statuses([300]))])),
@@ -792,7 +801,9 @@ dirDeferredBlind()
     "error: there is no directory `/srv/app` on the host",
   )
 
-@test("`dir` is an absolute path at check and at plan; a relative `creates` beside it is still refused")
+@test(
+  "`dir` is an absolute path at check and at plan; a relative `creates` beside it is still refused"
+)
 dirChecked()
   val head = ["role r()", "  command \"c\"", "    run = cmd(\"m\")", "    always = true"]
   assertEq(errorsIn(head ++ ["    dir = \"/srv/app\""]), "")
@@ -812,7 +823,9 @@ dirChecked()
     "error: `dir` is an absolute path, and `srv` is not one",
   )
 
-@test("`environment` reaches the command and its guards; a secret value never enters a script's text")
+@test(
+  "`environment` reaches the command and its guards; a secret value never enters a script's text"
+)
 environmentRuns()
   val dir = scratchDir("cmd-env")
   val out = s"$dir/out"
@@ -841,7 +854,9 @@ environmentRuns()
   assert(not showApplied([a], 1).contains("s3cret"))
   _ = fs.removeDirAll(dir)
 
-@test("a guard whose variables hold a secret is probed with the secret on its input, not in its text")
+@test(
+  "a guard whose variables hold a secret is probed with the secret on its input, not in its text"
+)
 environmentGuardProbe()
   val node = command(
     "c",
@@ -1069,10 +1084,8 @@ downloadMismatch()
   val g = graphOf([download(s"$dir/tool", s"file://$dir/src", sha("genuine\n"))])
   val a = applyWith(engineIn(dir), g)
   assertEq(outcomesOf(a), "failed")
-  assert(showApplied(
-    [a],
-    1,
-  ).contains(s"gave a file whose SHA-256 is ${sha("tampered\n")}, not ${sha("genuine\n")}"))
+  assert(showApplied([a], 1)
+    .contains(s"gave a file whose SHA-256 is ${sha("tampered\n")}, not ${sha("genuine\n")}"))
   assertEq(entriesOf(dir), "src\n")
   _ = fs.writeText(s"$dir/tool", "old\n")
   val b = applyWith(engineIn(dir), g)

@@ -57,7 +57,9 @@ val anaAsIs: List[(string, Value)] = [
 
 // --- names and entries -----------------------------------------------------------------------------
 
-@test("a user or group name is a letter or `_`, then letters, digits, `_`, `.`, `-`, and a final `$`")
+@test(
+  "a user or group name is a letter or `_`, then letters, digits, `_`, `.`, `-`, and a final `$`"
+)
 accountNames()
   for ok in [
     "ana",
@@ -84,14 +86,10 @@ accountNames()
     "a234567890123456789012345678901bc",
   ]
     assert(accountName(bad).isErr)
-  assert(probeText(
-    UserProvider(),
-    user("-rf"),
-  ).startsWith("error: `-rf` is not a user or group name"))
-  assert(probeText(
-    GroupProvider(),
-    group("a:b"),
-  ).startsWith("error: `a:b` is not a user or group name"))
+  assert(probeText(UserProvider(), user("-rf"))
+    .startsWith("error: `-rf` is not a user or group name"))
+  assert(probeText(GroupProvider(), group("a:b"))
+    .startsWith("error: `a:b` is not a user or group name"))
   assertEq(
     planned(deltaOf(
       UserProvider(),
@@ -103,7 +101,8 @@ accountNames()
 
 @test("a passwd entry keeps a Unicode comment, and empty fields, and a malformed one is refused")
 passwdEntries()
-  val zoe = passwdEntry("zoe:x:1003:1003:Zoë Ångström-Øberg 🎻,Raum 3,,:/home/zoe:/bin/bash").getOrElse(fail("no entry"))
+  val zoe = passwdEntry("zoe:x:1003:1003:Zoë Ångström-Øberg 🎻,Raum 3,,:/home/zoe:/bin/bash")
+    .getOrElse(fail("no entry"))
   assertEq(zoe.gecos, "Zoë Ångström-Øberg 🎻,Raum 3,,")
   assertEq(
     s"${zoe.name} ${zoe.uid} ${zoe.gid} ${zoe.home} ${zoe.shell}",
@@ -382,12 +381,8 @@ userHomeIsCheckout()
     val g = graphOf([user("app", fields), node("gitCheckout", co, 2, more)])
     val n = g.nodes.find(n -> n.id.kind == "user").get
     val ctx = contextOn("debian12", g)
-    stepsText(
-      UserProvider(),
-      n,
-      deltaOf(UserProvider(), n, [probeFixture(fixture)], ctx),
-      ctx,
-    ).lines(0)
+    stepsText(UserProvider(), n, deltaOf(UserProvider(), n, [probeFixture(fixture)], ctx), ctx)
+      .lines(0)
   val debian = "debian12-user-absent"
   val alpine = "alpine320-user-absent"
   val home: List[(string, Value)] = [("home", PathV("/srv/app"))]
@@ -525,15 +520,19 @@ passwords()
     steps,
     s"## chpasswd -e (the password of ana) (withheld)\nset -e\nchpasswd -e\n## input\nana:$other\n## end\n",
   )
-  val shown = UserProvider().steps(
-    user("ana", [("password", secretText(other))]),
-    deltaOf(
-      UserProvider(),
+  val shown = UserProvider()
+    .steps(
       user("ana", [("password", secretText(other))]),
-      [probeFixture("debian12-user-ana")],
-    ).getOrElse(fail("no delta")),
-    rootContext(),
-  ).getOrElse([]).map(s -> s.shown + s.script).mkString("")
+      deltaOf(
+        UserProvider(),
+        user("ana", [("password", secretText(other))]),
+        [probeFixture("debian12-user-ana")],
+      ).getOrElse(fail("no delta")),
+      rootContext(),
+    )
+    .getOrElse([])
+    .map(s -> s.shown + s.script)
+    .mkString("")
   assert(not shown.contains(other))
   assert(not plan.contains("$6$"))
   assertEq(userPlan("rocky9-user-ana", "ana", [("password", StrV("!"))]), "~ password changed")

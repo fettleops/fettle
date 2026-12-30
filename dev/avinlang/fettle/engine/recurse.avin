@@ -67,7 +67,9 @@ private handedAround(node: Node, g: Graph) -> Result[Around, string]
     val path = n.id.title
     n.id.kind match
       "gitCheckout" if within(top, path) and not removal(n) ->
-        return Err(s"`${n.id.shown}` makes all it would hand over: give the checkout its `owner` and `group`")
+        return Err(
+          s"`${n.id.shown}` makes all it would hand over: give the checkout its `owner` and `group`"
+        )
       "gitCheckout" | "recurse" | "mount" | "venv" -> if below(
         path,
         top,
@@ -89,10 +91,11 @@ private handedAround(node: Node, g: Graph) -> Result[Around, string]
           if removal(n) then whole += findPattern(path, top)
           else
             // What a copied tree's entry was given from the same declaration agrees already.
-            val same = if n.id.kind == "directory" then handedMode(node, "mode") else handedMode(
-              node,
-              "fileMode",
-            )
+            val same =
+              if n.id.kind == "directory"
+                handedMode(node, "mode")
+              else
+                handedMode(node, "fileMode")
             val made = n.tree.nonEmpty
             if text(n, "owner").exists(o -> not made or text(node, "owner") != Some(o))
               owner += findPattern(path, top)
@@ -217,7 +220,9 @@ private handedSetup(node: Node, a: Around) -> Result[string, string]
     text(node, f) match
       Some(v) ->
         out.write(s"$name=${quote(v)?}\n$test='! $flag'\n")
-        out.write(s"find . -prune $flag \"$$$name\" >/dev/null 2>&1 || { $test='! -name'; $name=.; }\n")
+        out.write(
+          s"find . -prune $flag \"$$$name\" >/dev/null 2>&1 || { $test='! -name'; $name=.; }\n"
+        )
       None -> ()
   Ok(out.text)
 
@@ -308,14 +313,18 @@ private val entriesProgram: string = raw"""
 private surveyLines(groups: Vector[(string, string)], links: Vector[string]) -> string
   val out = StringWriter()
   out.write("sf=-c; sv='h %d:%i %h //%n'; sa='%a:%U:%G'\n")
-  out.write("stat -c %i . >/dev/null 2>&1 || { sf=-f; sv='h %d:%i %l //%N'; sa='%Mp%Lp:%Su:%Sg'; }\n")
+  out.write(
+    "stat -c %i . >/dev/null 2>&1 || { sf=-f; sv='h %d:%i %l //%N'; sa='%Mp%Lp:%Su:%Sg'; }\n"
+  )
   out.write("look() {\n  out=$({ find . -xdev \"$@\" -name .")
   for (letter, tests) in groups
     out.write(findGroup(tests, s"printf '$letter//%s\\n'"))
   if not links.isEmpty
     out.write(findGroup(s"! -type d -links +1 ${anyOf(links)}", "stat \"$sf\" \"$sv\""))
   out.write(s"; echo \"z//$$?\"; } | awk -v most=$namedEntries '\n$entriesProgram')\n}\n")
-  out.write("survey() { look \"$@\" 2>/dev/null || look \"$@\" 2>/dev/null || look \"$@\" || exit 1; }\n")
+  out.write(
+    "survey() { look \"$@\" 2>/dev/null || look \"$@\" 2>/dev/null || look \"$@\" || exit 1; }\n"
+  )
   out.text
 
 // The shell functions that print what `entriesProgram` says as the probe's lines: an entry's letters,
@@ -375,10 +384,9 @@ private differingLine(node: Node, d: Differing) -> string
       words += s"mode ${modeText(d.mode)} -> ${modeText(kept | m)}"
   )
   if loses
-    val bits = [
-      ("setuid", 0o4000),
-      ("setgid", 0o2000),
-    ].filter((_, b) -> (d.mode & long(b)) != 0).map((w, _) -> w)
+    val bits = [("setuid", 0o4000), ("setgid", 0o2000)]
+      .filter((_, b) -> (d.mode & long(b)) != 0)
+      .map((w, _) -> w)
     words += s"loses ${bits.mkString(" and ")}"
   s"~ ${handedPath(node, d.path)}  ${words.mkString(", ")}"
 
