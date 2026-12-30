@@ -232,6 +232,27 @@ failedRemovalSkips()
   // Run order: package old, user ana, group staff.
   assertEq(ranOf(b, ["ana"]), ("package old remove", "changed failed skipped"))
 
+@test("a removal declared `after` a creation is skipped when that, or what it follows, failed")
+failedCreationKeepsWhatItReplaces()
+  val sites = () ->
+    val b = GraphBuilder()
+    val conf = b.add(node("file", "/etc/site", 1))
+    val enabled = b.add(node("symlink", "/etc/enabled/site", 2))
+    val stock = b.add(node("symlink", "/etc/enabled/default", 3, [absent]))
+    b.order(conf, enabled, After, at(2))
+    b.order(enabled, stock, After, at(3))
+    b
+  assertEq(
+    orderOf(sites()),
+    "file /etc/site, symlink /etc/enabled/site, symlink /etc/enabled/default",
+  )
+  assertEq(ranOf(sites(), ["/etc/site"]), ("(missing)", "failed skipped skipped"))
+  assertEq(
+    ranOf(sites(), ["/etc/enabled/site"]),
+    ("file /etc/site create", "changed failed skipped"),
+  )
+  assertEq(ranOf(sites()).1, "changed changed changed")
+
 @test("a trigger from a removed directory beside an `after` on the file in it is no ordering cycle")
 removalTriggerNoCycle()
   val b = GraphBuilder()

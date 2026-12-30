@@ -5,7 +5,7 @@ import dev.avinlang.fettle.project.{Project, checkProject, filesUnder, load, und
 import dev.avinlang.fettle.syntax.{parseSource}
 import dev.avinlang.fettle.fmt.{format}
 import dev.avinlang.fettle.eval.{evaluate}
-import dev.avinlang.fettle.graph.{showGraph}
+import dev.avinlang.fettle.graph.{StrV, showGraph}
 import dev.avinlang.fettle.cli.{main as cliMain}
 import dev.avinlang.fettle.engine.{likelyMaker, makesDirectory, providersWith}
 
@@ -79,16 +79,22 @@ cliCommands()
   assertEq(cliMain(["frob"]), 2)
   assertEq(cliMain([]), 2)
 
-// `examples/ubuntu-vps`, the walkthrough of the documentation site: a whole Ubuntu VPS, applied to
-// a real one. It checks clean, is in canonical form, and evaluates for its host on Ubuntu.
+// `examples/ubuntu-vps`, the walkthrough of the documentation site: a whole Ubuntu or Debian VPS,
+// applied to real ones. It checks clean, is in canonical form, and evaluates for its host on both.
 
 val vps: string = "examples/ubuntu-vps"
 
 loadVps() -> Project = load(vps).getOrElse(Project("", [], [], [], []))
 
-vpsGraph() -> string
+vpsGraph() -> string = vpsGraphOn("Ubuntu", "24.04")
+
+// The graph of the Ubuntu VPS example's host on `distro` `release`, or its diagnostics. The account
+// fettle logs in as is the example's, not the fixture's.
+vpsGraphOn(distro: string, release: string) -> string
   val p = loadVps()
-  val e = evaluate(p.files, "web1", facts("ubuntu2404"), x -> p.read(x), p.templates)
+  val f = facts(if distro == "Debian" then "debian12"
+    else "ubuntu2404") with {distro = distro, version = release, user = "ubuntu"}
+  val e = evaluate(p.files, "web1", f, x -> p.read(x), p.templates)
   if not e.diagnostics.isEmpty then return e.diagnostics.map(d -> shown(d)).mkString("\n")
   showGraph(e.graph)
 
@@ -122,29 +128,80 @@ vpsLinesFit()
       if l.charCount > 80 then tooLong += s"$rel:${i + 1}: ${l.charCount} characters"
   assertEq(tooLong.mkString("\n"), "")
 
-@test(
-  "the Ubuntu VPS example writes `http2 on` from Ubuntu 24.10, whose nginx is 1.26, and not before"
-)
+@test("the Ubuntu VPS example writes `http2 on` from Ubuntu 24.10 and Debian 13, whose nginx is 1.26, and not before")
 vpsHttp2ByRelease()
-  val p = loadVps()
-  for (release, newer) in [
-    ("20.04", false),
-    ("22.04", false),
-    ("24.04", false),
-    ("24.10", true),
-    ("25.04", true),
+  for (distro, release, newer) in [
+    ("Ubuntu", "20.04", false),
+    ("Ubuntu", "22.04", false),
+    ("Ubuntu", "24.04", false),
+    ("Ubuntu", "24.10", true),
+    ("Ubuntu", "26.04", true),
+    ("Debian", "11", false),
+    ("Debian", "12", false),
+    ("Debian", "13", true),
+    ("Debian", "14", true),
   ]
-    val e = evaluate(
-      p.files,
-      "web1",
-      facts("ubuntu2404") with {version = release},
-      x -> p.read(x),
-      p.templates,
+    val g = vpsGraphOn(distro, release)
+    val at = s"$distro $release"
+    assert(g.startsWith("1. file "))
+    assertEq((at, g.contains("http2 on;")), (at, newer))
+    assertEq((at, g.contains("listen 443 ssl http2;")), (at, not newer))
+
+@test(
+  "the Ubuntu VPS example is one program for Ubuntu and Debian: only nginx's HTTP/2 line differs"
+)
+vpsOnDebian()
+  assertEq(vpsGraphOn("Debian", "12"), vpsGraphOn("Ubuntu", "24.04"))
+  assertEq(vpsGraphOn("Debian", "13"), vpsGraphOn("Ubuntu", "26.04"))
+
+@test("the Ubuntu VPS example stops before any change on a system it is not written for")
+vpsRefusesOthers()
+  for (distro, release) in [("Rhel", "9"), ("Fedora", "44"), ("Alpine", "3.20")]
+    val g = vpsGraphOn(distro, release)
+    assert(g.contains("E0315"))
+    assert(g.contains(s"written for Ubuntu and Debian, not $distro("))
+
+@test("the Ubuntu VPS example installs cron and logrotate, which Debian's images may lack, before the files they read")
+vpsInstallsWhatItsFilesNeed()
+  val g = vpsGraphOn("Debian", "13")
+  assert(0 < g.indexOf("package \"cron\"") < g.indexOf(". cron \"pg-backup\""))
+  assert(0 < g.indexOf("package \"logrotate\"") < g.indexOf("file \"/etc/logrotate.d/hello\""))
+
+@test(
+  "the Ubuntu VPS example adds its line of /etc/hosts beside the image's own, in cloud-init's form"
+)
+vpsHostsLine()
+  val p = loadVps()
+  val e = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates)
+  val line = e.graph.nodes.find(n -> n.id.kind == "lineInFile" and n.id.title == "/etc/hosts").get
+  // With `replaces` it would take away the line cloud-init puts back at the next boot, and with a
+  // space for the tab it would not be found again in a file cloud-init has written.
+  assertEq(line.field("line"), Some(StrV("127.0.1.1\tweb1")))
+  assertEq(line.field("replaces"), None)
+
+@test("the Ubuntu VPS example takes nginx's stock site away only after its own site is enabled")
+vpsKeepsStockSite()
+  val g = vpsGraph()
+  assert(g.contains("symlink /etc/nginx/sites-enabled/app.example.com -> symlink /etc/nginx/sites-enabled/default: `after` says so\n"))
+  assert(not g.contains("removed, so `symlink /etc/nginx/sites-enabled/default`"))
+
+@test("both VPS examples have gunicorn reopen its logs by the option every systemd knows")
+vpsLogrotateSignal()
+  // systemctl before 252, Ubuntu 22.04's among them, refuses `--kill-whom`, and the script's
+  // `|| true` would hide it.
+  for g in [vpsGraph(), rhelVpsGraph("Rhel", "9")]
+    assert(g.contains("systemctl kill --kill-who=main --signal=USR1 hello.service"))
+    assert(not g.contains("--kill-whom=main"))
+
+@test(
+  "both VPS examples name gunicorn's application on its command line, which every version reads"
+)
+vpsGunicornApplication()
+  for g in [vpsGraph(), vpsGraphOn("Debian", "12"), rhelVpsGraph("Rhel", "9")]
+    assert(
+      g.contains("ExecStart=/usr/bin/gunicorn --config /etc/hello/gunicorn.conf.py hello:app\\n")
     )
-    assertEq(e.diagnostics.length, 0)
-    val g = showGraph(e.graph)
-    assertEq((release, g.contains("http2 on;")), (release, newer))
-    assertEq((release, g.contains("listen 443 ssl http2;")), (release, not newer))
+    assert(not g.contains("wsgi_app"))
 
 @test("the Ubuntu VPS example evaluates on Ubuntu with its secrets kept secret")
 vpsEvaluates()
@@ -362,10 +419,17 @@ rhelVpsSharesUbuntuFiles()
 
 @test("the RHEL VPS example stops before any change on a system it is not written for")
 rhelVpsRefusesOthers()
-  for (distro, release) in [("Ubuntu", "24.04"), ("Debian", "12"), ("Alpine", "3.20")]
+  // RHEL 8 is refused too: its sshd reads no `sshd_config.d`, so the hardening would do nothing.
+  for (distro, release) in [
+    ("Rhel", "7"),
+    ("Rhel", "8"),
+    ("Ubuntu", "24.04"),
+    ("Debian", "12"),
+    ("Alpine", "3.20"),
+  ]
     val g = rhelVpsGraph(distro, release)
     assert(g.contains("E0315"))
-    assert(g.contains(s"written for RHEL and Fedora, not $distro("))
+    assert(g.contains(s"written for RHEL 9+ and Fedora, not $distro("))
 
 @test("the template renders each host's site, and the key file's content stays a secret")
 templateRendered()
