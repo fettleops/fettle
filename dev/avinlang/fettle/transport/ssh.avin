@@ -17,53 +17,53 @@ import dev.avinlang.ssh
 // `ProxyJump`, `StrictHostKeyChecking`, `UserKnownHostsFile`, `ConnectTimeout`,
 // `ServerAliveInterval` and `ServerAliveCountMax`.
 data SshTarget(
-  // The host as named: an alias of the SSH configuration, a host name or an address.
-  host: string,
-  port: Option[int] = None,
-  user: Option[string] = None,
-  // Private keys to log in with, tried after the agent and before the configuration's own.
-  keys: Vector[string] = [],
-  // A password to log in with where no key is taken.
-  password: Option[string] = None,
-  // The SHA-256 fingerprint the host's key must have (`SHA256:…`); no known-hosts file is read then.
-  hostKey: Option[string] = None,
-  // The known-hosts file; the configuration's `UserKnownHostsFile`, else `~/.ssh/known_hosts`.
-  knownHosts: Option[string] = None,
-  // Whether a host the known-hosts file does not list is trusted and added to it.
-  acceptNew: bool = false,
-  // How long reaching the host may take, connection, handshake and host key together; the
-  // configuration's `ConnectTimeout`, else ten seconds.
-  connectTimeout: Option[Duration] = None,
-  // How long one wait for the host may last once connected, while a script runs; none where `None`.
-  timeout: Option[Duration] = None,
-  // The passphrase of a private key that cannot be used without one, asked for by the key's path; it
-  // may be asked from the thread of any host of a run.
-  passphrase: @sendable (string) -> Option[string] = askPassphrase
+    // The host as named: an alias of the SSH configuration, a host name or an address.
+    host: string,
+    port: Option[int] = None,
+    user: Option[string] = None,
+    // Private keys to log in with, tried after the agent and before the configuration's own.
+    keys: Vector[string] = [],
+    // A password to log in with where no key is taken.
+    password: Option[string] = None,
+    // The SHA-256 fingerprint the host's key must have (`SHA256:…`); no known-hosts file is read then.
+    hostKey: Option[string] = None,
+    // The known-hosts file; the configuration's `UserKnownHostsFile`, else `~/.ssh/known_hosts`.
+    knownHosts: Option[string] = None,
+    // Whether a host the known-hosts file does not list is trusted and added to it.
+    acceptNew: bool = false,
+    // How long reaching the host may take, connection, handshake and host key together; the
+    // configuration's `ConnectTimeout`, else ten seconds.
+    connectTimeout: Option[Duration] = None,
+    // How long one wait for the host may last once connected, while a script runs; none where `None`.
+    timeout: Option[Duration] = None,
+    // The passphrase of a private key that cannot be used without one, asked for by the key's path; it
+    // may be asked from the thread of any host of a run.
+    passphrase: @sendable (string) -> Option[string] = askPassphrase,
 )
 
 // What a connection uses once the SSH configuration has filled in what the target leaves out.
 data SshPlan(
-  // The configuration's name for the host, as the target named it.
-  alias: string,
-  // The host connected to, and its port.
-  hostName: string,
-  port: int,
-  user: string,
-  // The private keys tried, in order: the target's, then the configuration's (or `ssh`'s defaults).
-  keys: Vector[string],
-  // The keys the target named itself, one of which that is missing or cannot be used is the error
-  // reported.
-  named: Vector[string],
-  // Whether the SSH agent is asked first (not where `IdentitiesOnly yes`).
-  useAgent: bool,
-  proxyJump: Option[string],
-  hostKeys: ssh.HostKeys,
-  knownHosts: string,
-  connectTimeout: Duration,
-  // How often the host is asked for an answer while it is waited for, and how many of these intervals
-  // together it may be silent for before the connection is given up as lost.
-  keepalive: Duration,
-  keepaliveMax: int
+    // The configuration's name for the host, as the target named it.
+    alias: string,
+    // The host connected to, and its port.
+    hostName: string,
+    port: int,
+    user: string,
+    // The private keys tried, in order: the target's, then the configuration's (or `ssh`'s defaults).
+    keys: Vector[string],
+    // The keys the target named itself, one of which that is missing or cannot be used is the error
+    // reported.
+    named: Vector[string],
+    // Whether the SSH agent is asked first (not where `IdentitiesOnly yes`).
+    useAgent: bool,
+    proxyJump: Option[string],
+    hostKeys: ssh.HostKeys,
+    knownHosts: string,
+    connectTimeout: Duration,
+    // How often the host is asked for an answer while it is waited for, and how many of these intervals
+    // together it may be silent for before the connection is given up as lost.
+    keepalive: Duration,
+    keepaliveMax: int,
 )
 
 impl SshPlan
@@ -123,7 +123,10 @@ planFor(target: SshTarget, config: ssh.SshConfig) -> Result[SshPlan, TransportEr
     useAgent = not h.identitiesOnly,
     proxyJump = h.proxyJump,
     hostKeys = hostKeys,
-    knownHosts = target.knownHosts.map(k -> expandHome(k)).orElse(h.knownHosts).getOrElse(ssh.defaultKnownHosts()),
+    knownHosts = target.knownHosts
+      .map(k -> expandHome(k))
+      .orElse(h.knownHosts)
+      .getOrElse(ssh.defaultKnownHosts()),
     connectTimeout = target.connectTimeout.orElse(h.connectTimeout).getOrElse(10.seconds),
     keepalive = h.keepalive.getOrElse(30.seconds),
     keepaliveMax = h.keepaliveMax.getOrElse(3),
@@ -400,7 +403,9 @@ class SshTransport(private val session: ssh.Session, val where: string): Transpo
         TransportError(s"ssh $where: the script cannot be sent: $e"))?
     // A terminal passes its input line by line, so a script read through it would not arrive whole.
     if pty.isDefined and ahead.length > 0 then
-      return Err(TransportError(s"ssh $where: a script of ${ahead.length} bytes is too long to run on a terminal"))
+      return Err(TransportError(
+        s"ssh $where: a script of ${ahead.length} bytes is too long to run on a terminal"
+      ))
     val running = session.exec(line, pty = pty).mapErr(e -> broke(e))?
     defer _ = running.close()
     // A script that ended before it had read all of its input has said why, and how it ended, in what is
@@ -446,7 +451,9 @@ class SshTransport(private val session: ssh.Session, val where: string): Transpo
       execRequest(script, pty.isDefined).mapErr(e ->
         TransportError(s"ssh $where: the script cannot be sent: $e"))?
     if pty.isDefined and ahead.length > 0 then
-      return Err(TransportError(s"ssh $where: a script of ${ahead.length} bytes is too long to run on a terminal"))
+      return Err(TransportError(
+        s"ssh $where: a script of ${ahead.length} bytes is too long to run on a terminal"
+      ))
     val running = session.exec(line, pty = pty).mapErr(e -> broke(e))?
     sentTo(running, ahead, input) match
       Ok(_) | Err(ssh.CommandEnded) -> Ok(SshHolding(running, where))
