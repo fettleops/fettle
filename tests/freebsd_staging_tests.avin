@@ -492,3 +492,18 @@ bsdNotCarried()
     "0\n1\n",
   )
   _ = fs.removeDirAll(dir)
+
+@test("on FreeBSD too no step replaces a file the login cannot read")
+bsdUnreadable()
+  if shOut("uname").trim != "Darwin" or shOut("id -u").trim == "0" then return
+  val dir = keeperHost("bsd-unread")
+  val ctx = testContext()
+  ctx.facts = Some(keeperFacts)
+  assertEq(
+    keeperSh(
+      dir,
+      s"echo old >conf; /bin/chmod 200 conf\n( set -e\n${stagingOn(ctx)}${stageLines("t", sq(s"$dir/srv/conf"))}echo went on )\necho \"status $$?\"; ls -A",
+    ).replace(dir, "/T"),
+    "fettle: the login cannot read /T/srv/conf, so its access control list and attributes would be lost with it: the file is not replaced\nstatus 1\nconf\n",
+  )
+  _ = fs.removeDirAll(dir)

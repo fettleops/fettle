@@ -6466,7 +6466,7 @@ stays out too, its `rescue` having run.
     content is written, and the hashes of the kernel's integrity measurement. (e) **A new file** is what
     it was: mode 0600 until its own is set, with the list its directory gives. A replaced one is not
     given that list. A link that is replaced passes nothing on, a hard link is broken, and a file the
-    login cannot read is treated as new. (f) **`validate`** reads the staged file beside its place, as before,
+    login cannot read is not replaced (491). (f) **`validate`** reads the staged file beside its place, as before,
     since a configuration may include its neighbours by a relative path. (g) **An owner or a group with no
     account** is kept as the number it is; as root, such a file could not be replaced at all, as `stat`
     calls it `UNKNOWN` and `chown` refuses that name.
@@ -7140,3 +7140,21 @@ stays out too, its `rescue` having run.
     lists or attributes. (f) **Known limits**: root in a jail may not see the attributes of `system`, which
     are then lost without a word; and a mode that changes alone, the content staying, is the host's own
     `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
+
+491. **What fettle leaves out, it says** (2026-12-30; amends 432e, completes 433 and 445). Review with the
+    user. (a) **Notes.** An apply's ending has the notes of every resource it dealt with: those of a `try`
+    block's sections, which were lost, and those of an `at` block that had nothing left to do, which were
+    lost as nothing in it was applied; a host's own are said in that case. A note that a reboot is required
+    goes when the host is rebooted, whichever part of the run had it. A run that ends with `Nothing to apply.`
+    has no ending, and says none. (b) **A file the login cannot read is not replaced.** It was taken for a
+    new one, so its list, attributes, label and, without root, its owner were lost without a word, and the
+    plan showed `-1 B` for its size. Losing a list changes who may read a file (433a), and here nothing can tell
+    whether there is one. `file`, `download` and `archive` are refused by the plan, as `lineInFile` and
+    `replaceInFile` were already; every other kind's step fails before it writes, on FreeBSD too. Keeping
+    what the login cannot see is not possible, and a note after the apply would come too late. What does not
+    replace the file goes on: a mode alone, a removal, a link to it. (c) **Labels need findutils.** On a
+    host with SELinux the labels of a tree that `tar`, `unzip` or `pip` writes in are listed by `find` and set
+    through `xargs`. Without them an `archive` or a `venv` with something to write is refused by the plan,
+    which names the package, unless a resource before it may still bring it. Another way to list labels, a
+    `stat` for each entry from a loop in the shell, would be slow in a large tree, for a package that nearly
+    every such host has. The step checks again before it writes. A host without SELinux is asked for nothing.

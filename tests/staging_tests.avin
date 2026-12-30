@@ -218,3 +218,76 @@ blindNote()
   assertEq(applyWith(e, g).notes, [(0, unseenNote)])
   assertEq(applyWith(e, g).notes, [])
   _ = fs.removeDirAll(dir)
+
+// The plan of `node` alone, its error where it cannot be planned.
+private unreadPlan(dir: string, node: Node) -> string =
+  bodyOf(planText(planWith(engineIn(dir), graphOf([node])), dir))
+
+@test(
+  "a file the login cannot read is not taken for a new one: the plan refuses it, and the file stays"
+)
+unreadablePlanned()
+  if shOut("id -u").trim == "0" then return
+  val dir = scratchDir("staging-unread")
+  val f = s"$dir/conf"
+  _ = fs.writeText(f, "old\n")
+  marked(f)
+  _ = shOut(s"chmod 200 ${sq(f)}")
+  val src = packed(dir, "src.tar.gz", [("app/run", "v1\n")])
+  val hash = fileSha(src)
+  _ = shOut(s"cp ${sq(f)} ${sq(dir)}/kept.tar.gz; echo x >${sq(dir)}/kept.tar.gz; chmod 200 ${sq(dir)}/kept.tar.gz")
+  for n in [
+    resourceOf("file", f, [("content", StrV("new\n"))]),
+    resourceOf("file", f, [("content", StrV("new\n")), ("mode", ModeV(0o600))]),
+    resourceOf("download", f, [("url", StrV(s"file://$src")), ("sha256", StrV(hash))]),
+    archive(s"$dir/kept.tar.gz", s"file://$src", hash, s"$dir/opt"),
+  ]
+    val said = unreadPlan(dir, n)
+    if not said.contains("the login cannot read the file") then fail(s"${n.id.shown}: $said")
+    assertEq((n.id.kind, outcomesOf(applyWith(engineIn(dir), graphOf([n])))), (n.id.kind, "failed"))
+  assertEq(modeOf(f), "200")
+  // What does not replace the file needs nothing of what is in it.
+  assertEq(
+    unreadPlan(dir, resourceOf("file", f, [("mode", ModeV(0o600))])),
+    " ~ file /T/conf mode 0200 -> 0600",
+  )
+  assertEq(unreadPlan(dir, resourceOf("file", f, [("present", BoolV(false))])), " - file /T/conf")
+  // A link is replaced whatever it leads to.
+  _ = shOut(s"ln -s conf ${sq(dir)}/link")
+  assertEq(
+    outcomesOf(applyWith(
+      engineIn(dir),
+      graphOf([resourceOf("file", s"$dir/link", [("content", StrV("new\n"))])]),
+    )),
+    "changed",
+  )
+  // One it can read again is replaced as any other.
+  _ = shOut(s"chmod 600 ${sq(f)}")
+  assertEq((textAt(f), marksOf(f)), ("old\n", "600" + macMarks))
+  assertEq(
+    outcomesOf(applyWith(
+      engineIn(dir),
+      graphOf([resourceOf("file", f, [("content", StrV("new\n"))])]),
+    )),
+    "changed",
+  )
+  assertEq(marksOf(f), "600" + macMarks)
+  _ = fs.removeDirAll(dir)
+
+@test("no step replaces a file the login cannot read, whatever the kind")
+unreadableStaged()
+  if shOut("id -u").trim == "0" then return
+  val dir = scratchDir("staging-unread-step")
+  val f = sq(s"$dir/conf")
+  _ = shOut(s"echo old >$f; chmod 200 $f")
+  val r = local("set -e\n" + stageFunctions + stageLines("t", f) + "echo went on\n")
+  assertEq(
+    (codeOf(r), r.out, r.err.replace(dir, "/T")),
+    (
+      1,
+      "",
+      "fettle: the login cannot read /T/conf, so its access control list and attributes would be lost with it: the file is not replaced\n",
+    ),
+  )
+  assertEq(shOut(s"chmod 600 $f") + entriesOf(dir) + textAt(s"$dir/conf"), "conf\nold\n")
+  _ = fs.removeDirAll(dir)
