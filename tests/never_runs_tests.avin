@@ -1,0 +1,154 @@
+module tests
+
+import dev.avinlang.fettle.project.{checkProject}
+
+// A `command` that nothing would ever run is refused (decision 493): where `always = false` is
+// written out, by the check; where `always` comes to `false` on a host, when that host is planned.
+
+private val never: string =
+  "E0222 a `command` with `always = false`, no guard and no trigger never runs"
+
+// The role `r` with the lines `params` for its parameters, holding `lines`.
+private roleOf(lines: Vector[string], params: string = "") -> Vector[string] =
+  [s"role r($params)"] ++ lines.map(l -> s"  $l")
+
+// A command with the fields `fields`.
+private idle(fields: Vector[string]) -> Vector[string] =
+  ["command \"idle\"", "  run = cmd(\"true\")"] ++ fields.map(l -> s"  $l")
+
+private indented(lines: Vector[string]) -> Vector[string] = lines.map(l -> s"  $l").toVector
+
+// The help of the errors of checking `lines`.
+private helps(lines: Vector[string]) -> string = checkProject(projectOf([
+  ("main.fettle", src(lines)),
+])).filter(d -> not d.warning).map(d -> d.help).mkString("\n")
+
+@test("`always = false` with no guard and no trigger is refused by the check, at the field")
+writtenFalse()
+  assertEq(errorsIn(roleOf(idle(["always = false"]))), s"main.fettle:4:5 $never")
+  assertEq(
+    helps(roleOf(idle(["always = false"]))),
+    "give it `creates`, `removes`, `unless`, `onlyIf` or `on … -> run`, or put it under an `if` with `always = true`",
+  )
+
+@test("a command with neither `always` nor a guard is refused as before")
+nothingWritten() = assertEq(
+  errorsIn(roleOf(idle([]))),
+  "main.fettle:2:3 E0222 a `command` with no guard runs on every apply",
+)
+
+@test("`always`, true or false, beside a guard or a trigger is accepted by the check and the plan")
+besideOthers()
+  val first = ["val f = file \"/etc/x\"", "  content = \"x\""]
+  for value in ["true", "false", "host.distro is Alpine"]
+    for other in [
+      "creates = \"/x\"",
+      "removes = \"/x\"",
+      "unless = cmd(\"a\")",
+      "onlyIf = cmd(\"a\")",
+      "on f -> run",
+    ]
+      val shown = graphText(roleOf(first ++ idle([s"always = $value", other])))
+      assert(shown.contains("command \"idle\""), s"always = $value, $other: $shown")
+      assertEq(shown.contains("E0222"), false, s"always = $value, $other")
+
+@test(
+  "an `always` that comes to `false` on the host, with nothing else to say when, stops its plan"
+)
+computedFalse()
+  val computed = roleOf(idle(["always = host.distro is Alpine"]))
+  assertEq(errorsIn(computed), "")
+  assertEq(graphText(computed), s"main.fettle:4:5 $never")
+  assert(graphText(roleOf(idle(["always = host.distro is Debian(_)"]))).contains("always = true"))
+  // A role's parameter, a value bound by a name, and an operation on a written one.
+  assertEq(
+    graphText(roleOf(idle(["always = often"]), "often: bool = false")),
+    s"main.fettle:4:5 $never",
+  )
+  assert(graphText(roleOf(idle(["always = often"]), "often: bool = true"))
+    .contains("always = true"))
+  assertEq(
+    graphText(roleOf(["val often = false"] ++ idle(["always = often"]))),
+    s"main.fettle:5:5 $never",
+  )
+  assertEq(graphText(roleOf(idle(["always = not true"]))), s"main.fettle:4:5 $never")
+
+@test("under an `if` the command is declared only where it is to run")
+underAnIf()
+  val body = (test: string) ->
+    roleOf([s"if $test"] ++ indented(idle(["always = true"])) ++ ["package \"a\""])
+  assertEq(graphText(body("host.distro is Alpine")).contains("idle"), false)
+  assert(graphText(body("host.distro is Debian(_)")).contains("command \"idle\""))
+
+@test("a role called by a role, an `if`, a `for`, an `as` and a `once` block refuse it alike")
+nestedAlike()
+  for head in ["if host.distro is Debian(_)", "for x in [1]", "as \"app\"", "once"]
+    assertEq(
+      errorsIn(roleOf([head] ++ indented(idle(["always = false"])))),
+      s"main.fettle:5:7 $never",
+      head,
+    )
+    assertEq(
+      graphText(roleOf([head] ++ indented(idle(["always = host.distro is Alpine"])))),
+      s"main.fettle:5:7 $never",
+      head,
+    )
+  assertEq(
+    graphText(["role inner(often: bool)"]
+      ++ indented(idle(["always = often"]))
+      ++ roleOf(["inner(often = false)"])),
+    s"main.fettle:4:5 $never",
+  )
+
+@test(
+  "in `before`, `rescue` and `always` a command needs no `always`, and `always = false` is refused"
+)
+inSections()
+  val tried = ["try", "  package \"a\""]
+  for word in ["before", "rescue", "always"]
+    val around = (fields: Vector[string]) ->
+      val section = [word] ++ indented(idle(fields))
+      roleOf(if word == "before" then section ++ tried else tried ++ section)
+    val line = if word == "before" then 5 else 7
+    assertEq(errorsIn(around([])), "", word)
+    assertEq(errorsIn(around(["always = false"])), s"main.fettle:$line:7 $never", word)
+    assertEq(
+      helps(around(["always = false"])),
+      "leave `always` out, as the command runs when its section does, or put the command under an `if`",
+      word,
+    )
+    assertEq(
+      graphText(around(["always = host.distro is Alpine"])),
+      s"main.fettle:$line:7 $never",
+      word,
+    )
+    assertEq(errorsIn(around(["always = false", "creates = \"/x\""])), "", word)
+    assertEq(errorsIn(around(["always = true"])), "", word)
+  // `try` itself is no section that says when.
+  assertEq(
+    errorsIn(roleOf(["try"]
+      ++ indented(idle(["always = false"]))
+      ++ ["rescue", "  package \"a\""])),
+    s"main.fettle:5:7 $never",
+  )
+
+@test("in an `at` block it is refused by the check, and by the plan where it is computed")
+inAt()
+  val lb = ["", "group lb", "  host lb1 at \"10.0.0.9\""]
+  val at = (fields: Vector[string]) -> roleOf(["at lb1"] ++ indented(idle(fields))) ++ lb
+  assertEq(errorsIn(at(["always = false"])), s"main.fettle:5:7 $never")
+  assertEq(graphText(at(["always = host.distro is Alpine"])), s"main.fettle:5:7 $never")
+  assertEq(errorsIn(at(["always = false", "unless = cmd(\"a\")"])), "")
+
+@test("a declared kind holds no `command`, and a parameter of its own named `always` is its own")
+ownKind()
+  val poll = [
+    "kind poll(name: string, always: bool = false)",
+    "  probe = cmd(\"a\")",
+    "  ok = not always",
+    "  apply = cmd(\"b\")",
+    "  show = name",
+    "",
+  ]
+  assertEq(errorsIn(poll ++ roleOf(["poll \"x\"", "  always = false"])), "")
+  assert(syntaxOf(src(["kind k(name: string)"] ++ indented(idle(["always = false"])))).nonEmpty)
