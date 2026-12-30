@@ -174,10 +174,11 @@ private planLines(
     ownBoot: string = "",
 ) -> string
   val e = rebootEngine(backAtOnce(dir), ownBoot = ownBoot)
-  planText(
-    stubPlan(e, g, fixture),
-    dir,
-  ).lines.drop(1).filter(l -> l.nonEmpty).map(l -> l.trim).mkString("\n")
+  planText(stubPlan(e, g, fixture), dir).lines
+    .drop(1)
+    .filter(l -> l.nonEmpty)
+    .map(l -> l.trim)
+    .mkString("\n")
 
 // How many times the host was told to restart.
 private restarts(dir: string) -> int = logOf(dir).lines.count(l -> l == "systemctl reboot")
@@ -325,7 +326,9 @@ private bsdRestartable(name: string) -> string
   bsdBootInto(dir, "1798164811")
   dir
 
-@test("FreeBSD's boot is the time its kernel gave /dev, which a set clock leaves and a restart changes")
+@test(
+  "FreeBSD's boot is the time its kernel gave /dev, which a set clock leaves and a restart changes"
+)
 bsdDevTold()
   val dir = bsdRestartable("rb-bsd")
   val probe = () -> readProbed(outOf(StubTransport(dir), bootProbe(s"$dir/root")))
@@ -420,16 +423,16 @@ needEachFamily()
   assertEq(planLines(dir, g, "alpine320").lines(0), "no changes")
   _ = fs.createDirAll(s"$dir/root/lib/modules/0.0.0-no-such-kernel")
   assertEq(
-    planLines(
-      dir,
-      g,
-      "alpine320",
-    ).lines(0).contains("will reboot: a reboot is required (the running kernel"),
+    planLines(dir, g, "alpine320")
+      .lines(0)
+      .contains("will reboot: a reboot is required (the running kernel"),
     true,
   )
   _ = fs.removeDirAll(dir)
 
-@test("without the program `needs-restarting`, dnf's own subcommand tells; without either, nothing does")
+@test(
+  "without the program `needs-restarting`, dnf's own subcommand tells; without either, nothing does"
+)
 needByDnf()
   val dir = restartable("rb-dnf5")
   _ = fs.remove(s"$dir/bin/needs-restarting")
@@ -462,7 +465,10 @@ needsRestartingMissing()
   c.toApply += both.nodes(0).id
   assertEq(
     RebootProvider().delta(both.nodes(1), unknown, c).map(d -> (d.op, d.summary)),
-    Ok((Reboot(true), "the host may reboot; `needs-restarting`, which tells, is not installed yet")),
+    Ok((
+      Reboot(true),
+      "the host may reboot; `needs-restarting`, which tells, is not installed yet",
+    )),
   )
 
 // --- The refusals ----------------------------------------------------------------------------------
@@ -488,7 +494,9 @@ rebootRefusals()
     val login = Engine(backAtOnce(dir), testContext(), pendingIn(dir), rebootKinds(dir))
     assertEq(
       planOf(login, g).entries(0).delta.err,
-      Some("a reboot needs root, and the login is not root's: set `become` in the host's `connect`"),
+      Some(
+        "a reboot needs root, and the login is not root's: set `become` in the host's `connect`"
+      ),
     )
   // A container is restarted from inside only where an init runs it.
   val g = graphOf([reboot("on change")])
@@ -539,17 +547,13 @@ planMay()
   assertEq(planLines(dir, others).contains("may reboot"), false)
   val run = (n: string) -> command(n, [("run", shc("true")), ("always", BoolV(true))])
   assertEq(
-    planLines(
-      dir,
-      graphOf([run("a"), run("b"), reboot("if needed")]),
-    ).contains("if `command a` or `command b` makes it necessary"),
+    planLines(dir, graphOf([run("a"), run("b"), reboot("if needed")]))
+      .contains("if `command a` or `command b` makes it necessary"),
     true,
   )
   assertEq(
-    planLines(
-      dir,
-      graphOf([run("a"), run("b"), run("c"), reboot("if needed")]),
-    ).contains("if `command a` or one of 2 others makes it necessary"),
+    planLines(dir, graphOf([run("a"), run("b"), run("c"), reboot("if needed")]))
+      .contains("if `command a` or one of 2 others makes it necessary"),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -763,7 +767,7 @@ restartsTwice()
         Ok(())
     ,
     gone = () -> gone,
-    )
+  )
   val e = rebootEngine(t, clock)
   assertEq(outcomesOf(e.apply(planOf(e, graphOf([reboot("if needed")])))), "changed")
   assertEq((t.tries, clock.at), (3, 20000))
@@ -832,7 +836,7 @@ refusedWhileStarting()
           cameBack(dir)
           Ok(())
     )
-    )
+  )
   assertEq(outcomesOf(login.apply(planOf(login, g))), "changed")
   // Refused to the end: after 5, 25 and 125 seconds, and as the time runs out; the failure says so.
   asksForReboot(dir)
@@ -956,7 +960,9 @@ notAfterFailure()
   )
   _ = fs.removeDirAll(dir)
 
-@test("a failed section of a `try` holds a restart back as a failed resource does, unless `mayFail`")
+@test(
+  "a failed section of a `try` holds a restart back as a failed resource does, unless `mayFail`"
+)
 notAfterFailedSection()
   for allowed in [false, true]
     val dir = restartable("rb-section")
@@ -976,10 +982,8 @@ notAfterFailedSection()
     assertEq(a.sections.map(s -> s.word), ["always"])
     assertEq(restarts(dir), if allowed then 1 else 0)
     assertEq(
-      showApplied(
-        [a],
-        3,
-      ).contains("\nskipped: web1 reboot if needed: something in the `always` of the `try` at g.fettle:1 failed\n"),
+      showApplied([a], 3)
+        .contains("\nskipped: web1 reboot if needed: something in the `always` of the `try` at g.fettle:1 failed\n"),
       not allowed,
     )
     _ = fs.removeDirAll(dir)
@@ -1066,8 +1070,8 @@ private class Waiting(): Clock
     system.pause(ms)
 
 @test(
-    "--host-timeout ends the wait, and the ending names the limit, the reboot and the wait for the host",
-    timeout: 300,
+  "--host-timeout ends the wait, and the ending names the limit, the reboot and the wait for the host",
+  timeout: 300,
 )
 hostTimeoutEndsWait()
   val (dir, ended, seconds) = givenTime(seconds ->
@@ -1133,8 +1137,8 @@ private neverBackEngine(dir: string, clock: Clock, others: Option[Others] = None
   )
 
 @test(
-    "--host-timeout in a reboot of a `try`, an `at` block, or both: the wait and where it is",
-    timeout: 900,
+  "--host-timeout in a reboot of a `try`, an `at` block, or both: the wait and where it is",
+  timeout: 900,
 )
 hostTimeoutEndsNestedWait()
   for (body, where) in [

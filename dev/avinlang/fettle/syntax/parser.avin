@@ -403,10 +403,13 @@ private syntaxError(
 // Whether the token at `i`, where a syntax error was found, is a `[` written directly after a value: a
 // name or a closing bracket, as `xs[0]` indexes a list in other languages.
 private indexing(tokens: Vector[Token], i: int) -> bool =
-  i >= 1 and isSym(tokens(i), "[") and touching(tokens(i - 1), tokens(i)) and (isName(tokens(i - 1))
-    or isSym(tokens(i - 1), ")")
-    or isSym(tokens(i - 1), "]")
-    or isSym(tokens(i - 1), "}"))
+  i >= 1
+    and isSym(tokens(i), "[")
+    and touching(tokens(i - 1), tokens(i))
+    and (isName(tokens(i - 1))
+      or isSym(tokens(i - 1), ")")
+      or isSym(tokens(i - 1), "]")
+      or isSym(tokens(i - 1), "}"))
 
 // The `host` of the line a syntax error at token `i` stands on, where that line declares a host
 // outside a group: `host <name>` beginning a line the grammar could not read at its name (at the top
@@ -828,15 +831,10 @@ object Grammar: TokenParsers[Token]
     n,
     s,
   ) -> (e: Expr) -> FieldE(e, n, e.extent.through(s)))
-    | sym("(") ~> args ~ sym(")") ^^ (match (given, close) -> (e: Expr) -> CallE(
-      e,
-      given,
-      e.extent.through(close.extent),
-    ))
-    | kw("with") ~> sym("{") ~> commas(fieldInit) ~ (opt(sym(",")) ~> sym("}")) ^^ (match (
-      fs,
-      close,
-    ) -> (e: Expr) -> WithE(e, fs, e.extent.through(close.extent)))
+    | sym("(") ~> args ~ sym(")")
+      ^^ (match (given, close) -> (e: Expr) -> CallE(e, given, e.extent.through(close.extent)))
+    | kw("with") ~> sym("{") ~> commas(fieldInit) ~ (opt(sym(",")) ~> sym("}"))
+      ^^ (match (fs, close) -> (e: Expr) -> WithE(e, fs, e.extent.through(close.extent)))
 
   lazy val fieldInit: P[FieldInit] = name ~ (sym("=") ~> expr)
     ^^ (match ((n, s), v) -> FieldInit(n, v, s.through(v.extent)))
@@ -854,10 +852,8 @@ object Grammar: TokenParsers[Token]
     body,
     p.extent.through(body.extent),
   ))
-    | sym("(") ~ repsep(lambdaParam, sym(",")) ~ (sym(")") ~ sym("->") ~> expr) ^^ (match (
-      (open, ps),
-      body,
-    ) -> LambdaE(ps, body, open.extent.through(body.extent)))
+    | sym("(") ~ repsep(lambdaParam, sym(",")) ~ (sym(")") ~ sym("->") ~> expr)
+      ^^ (match ((open, ps), body) -> LambdaE(ps, body, open.extent.through(body.extent)))
 
   // A function after a field's `=`, outside brackets: its body on the line of its `->`, or in the
   // block under a line that ends there. Either way its line is ended.
@@ -866,36 +862,26 @@ object Grammar: TokenParsers[Token]
     body,
     p.extent.through(body.extent),
   ))
-    | sym("(") ~ repsep(lambdaParam, sym(",")) ~ (sym(")") ~ sym("->") ~> rhs) ^^ (match (
-      (open, ps),
-      body,
-    ) -> LambdaE(ps, body, open.extent.through(body.extent)))
+    | sym("(") ~ repsep(lambdaParam, sym(",")) ~ (sym(")") ~ sym("->") ~> rhs)
+      ^^ (match ((open, ps), body) -> LambdaE(ps, body, open.extent.through(body.extent)))
 
   lazy val lambdaName: P[Pattern] = kw("_") ^^ (t -> WildP(t.extent))
     | name ^^ (match (n, s) -> BindP(n, s))
 
   lazy val lambdaParam: P[Pattern] = lambdaName
-    | sym("(") ~ rep1sep(lambdaParam, sym(",")) ~ sym(")") ^^ (match ((open, ps), close) -> TupleP(
-      ps,
-      open.extent.through(close.extent),
-    ))
+    | sym("(") ~ rep1sep(lambdaParam, sym(",")) ~ sym(")")
+      ^^ (match ((open, ps), close) -> TupleP(ps, open.extent.through(close.extent)))
 
   lazy val primary: P[Expr] = literal
     | name ^^ (match (n, s) -> NameE(n, s))
     | sym("(") ~ commas(expr) ~ opt(sym(",")) ~ sym(")") ^^ (match (((open, items), comma), close) ->
       if items.length == 1 and comma.isEmpty then items.head else TupleE(items, open.extent.through(close.extent)))
-    | sym("(") ~ expr ~ (sym(":") ~> typeExpr) ~ sym(")") ^^ (match (
-      ((open, x), t),
-      close,
-    ) -> AscribeE(x, t, open.extent.through(close.extent)))
-    | sym("[") ~ commas(expr) ~ (opt(sym(",")) ~> sym("]")) ^^ (match (
-      (open, items),
-      close,
-    ) -> ListE(items, open.extent.through(close.extent)))
-    | sym("{") ~ commas(entry) ~ (opt(sym(",")) ~> sym("}")) ^^ (match ((open, es), close) -> MapE(
-      es,
-      open.extent.through(close.extent),
-    ))
+    | sym("(") ~ expr ~ (sym(":") ~> typeExpr) ~ sym(")")
+      ^^ (match (((open, x), t), close) -> AscribeE(x, t, open.extent.through(close.extent)))
+    | sym("[") ~ commas(expr) ~ (opt(sym(",")) ~> sym("]"))
+      ^^ (match ((open, items), close) -> ListE(items, open.extent.through(close.extent)))
+    | sym("{") ~ commas(entry) ~ (opt(sym(",")) ~> sym("}"))
+      ^^ (match ((open, es), close) -> MapE(es, open.extent.through(close.extent)))
 
   lazy val entry: P[(Expr, Expr)] = expr ~ (sym(":") ~> expr)
 
@@ -922,14 +908,10 @@ object Grammar: TokenParsers[Token]
     | name ~ opt(sym("(") ~> repsep(pattern, sym(",")) ~ sym(")")) ^^ (match ((n, s), fields) -> fields match
       Some((fs, close)) -> VariantP(n, fs, s.through(close.extent))
       None -> BindP(n, s))
-    | sym("(") ~ rep1sep(pattern, sym(",")) ~ sym(")") ^^ (match ((open, ps), close) -> TupleP(
-      ps,
-      open.extent.through(close.extent),
-    ))
-    | sym("-") ~ tokenMatch("a number", match IntLit(v, s) -> (v, s)) ^^ (match (m, (v, s)) -> LitP(
-      IntE(-v, m.extent.through(s)),
-      m.extent.through(s),
-    ))
+    | sym("(") ~ rep1sep(pattern, sym(",")) ~ sym(")")
+      ^^ (match ((open, ps), close) -> TupleP(ps, open.extent.through(close.extent)))
+    | sym("-") ~ tokenMatch("a number", match IntLit(v, s) -> (v, s))
+      ^^ (match (m, (v, s)) -> LitP(IntE(-v, m.extent.through(s)), m.extent.through(s)))
     | literal ^^ (e -> LitP(e, e.extent))
 
   // --- Statements -----------------------------------------------------------------------------
@@ -1191,7 +1173,9 @@ object Grammar: TokenParsers[Token]
 
   lazy val dataDecl: P[Decl] = opt(kw("private")) ~ (kw("data") ~! (name ~ opt(params) ~ (newline ~> opt(indent ~> rep1(variant) <~ dedent)))) ^^ (match (p, (d, (((n, s), ps), vs))) ->
     val variants = vs.getOrElse(List[Variant]())
-    val end = variants.lastOption.map(v -> v.span).getOrElse(ps.flatMap(x -> x.lastOption).map(x -> x.span).getOrElse(s))
+    val end = variants.lastOption
+      .map(v -> v.span)
+      .getOrElse(ps.flatMap(x -> x.lastOption).map(x -> x.span).getOrElse(s))
     val start = p.map(t -> t.extent).getOrElse(d.extent)
     DataD(DataDecl(n, ps.getOrElse(List[Param]()), variants, p.isDefined, start.through(end))))
 

@@ -16,9 +16,10 @@ private guardSh(text: string) -> Value = CommandV(text, [], None, true)
 // The checker's error codes for a role whose one resource has the body `body`.
 private codesOf(body: string) -> string
   val text = s"role r()\n$body\n"
-  checkProject(projectOf([
-    ("main.fettle", text),
-  ])).filter(d -> not d.warning).map(d -> d.code).mkString(",")
+  checkProject(projectOf([("main.fettle", text)]))
+    .filter(d -> not d.warning)
+    .map(d -> d.code)
+    .mkString(",")
 
 @test("every kind takes `unless` and `onlyIf`, each a command")
 guardsTyped()
@@ -41,16 +42,18 @@ guardsOnOwnKinds()
   val kind = "kind mark(name: string)\n  probe = cmd(\"true\")\n  ok = true\n  apply = cmd(\"true\")\n  show = name\n"
   val use = "role r()\n  mark \"m\"\n    unless = sh\"true\"\n"
   assertEq(
-    checkProject(projectOf([
-      ("main.fettle", kind + "\n" + use),
-    ])).filter(d -> not d.warning).map(d -> s"${d.code} ${d.message}").mkString("\n"),
+    checkProject(projectOf([("main.fettle", kind + "\n" + use)]))
+      .filter(d -> not d.warning)
+      .map(d -> s"${d.code} ${d.message}")
+      .mkString("\n"),
     "",
   )
   val bad = "kind mark(name: string, unless: string)\n  probe = cmd(\"true\")\n  ok = true\n  apply = cmd(\"true\")\n  show = name\n"
   assertEq(
-    checkProject(projectOf([
-      ("main.fettle", bad),
-    ])).filter(d -> not d.warning).map(d -> d.code).mkString(","),
+    checkProject(projectOf([("main.fettle", bad)]))
+      .filter(d -> not d.warning)
+      .map(d -> d.code)
+      .mkString(","),
     "E0280",
   )
 
@@ -81,10 +84,8 @@ guardOnlyIf()
     " no changes",
   )
   assertEq(
-    bodyOf(planText(
-      planWith(engineIn(dir), of([("onlyIf", guardSh("true"))])),
-      dir,
-    )).contains("file /T/a"),
+    bodyOf(planText(planWith(engineIn(dir), of([("onlyIf", guardSh("true"))])), dir))
+      .contains("file /T/a"),
     true,
   )
   assertEq(
@@ -141,10 +142,8 @@ guardUnrunnable()
     ),
   ])
   assertEq(
-    bodyOf(planText(
-      planWith(engineIn(dir), g),
-      dir,
-    )).contains("cannot be planned: its `onlyIf` command could not be run (status 127)"),
+    bodyOf(planText(planWith(engineIn(dir), g), dir))
+      .contains("cannot be planned: its `onlyIf` command could not be run (status 127)"),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -207,10 +206,8 @@ guardOffDropsActions()
   val web2 = open.add(node("service", "nginx", 1))
   val conf2 = open.add(node("file", "/conf2", 2))
   open.trigger([conf2], web2, "reload", at(3))
-  _ = engineIn(dir, providers = guardKinds(log)).apply(planWith(
-    engineIn(dir, providers = guardKinds(log)),
-    open.finish(),
-  ))
+  _ = engineIn(dir, providers = guardKinds(log))
+    .apply(planWith(engineIn(dir, providers = guardKinds(log)), open.finish()))
   assert(textAt(log).contains("nginx reload"), textAt(log))
   _ = fs.removeDirAll(dir)
 
@@ -280,10 +277,8 @@ guardWaitsInVain()
   assertEq(whyFailed(a, 1).startsWith("its `unless` command could not be run (status 127): "), true)
   assertEq(fs.exists(s"$dir/a"), false)
   _ = fs.writeText(s"$dir/flag", "")
-  assert(bodyOf(planText(
-    planWith(engineIn(dir), g),
-    dir,
-  )).contains(" x file /T/a cannot be planned: its `unless` command could not be run (status 127)"))
+  assert(bodyOf(planText(planWith(engineIn(dir), g), dir))
+    .contains(" x file /T/a cannot be planned: its `unless` command could not be run (status 127)"))
   _ = fs.removeDirAll(dir)
 
 @test("only statuses 126 and 127 make a guard wait; any other failure is its answer")

@@ -115,17 +115,26 @@ repositoryHost(kind: string, m: Manager, ctx: Context) -> Result[unit, string]
 
 // Whether `c` may stand in a package name or version: ASCII letters and digits and `. + _ -`, and
 // in a version also `~`, `:` and `,` (which FreeBSD writes before an epoch: `1.26.2_1,3`).
-private nameChar(c: char) -> bool = 'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '.' or c == '+' or c == '_' or c == '-'
+private nameChar(c: char) -> bool =
+  'a' <= c <= 'z'
+    or 'A' <= c <= 'Z'
+    or '0' <= c <= '9'
+    or c == '.'
+    or c == '+'
+    or c == '_'
+    or c == '-'
 
 private versionChar(c: char) -> bool = nameChar(c) or c == '~' or c == ':' or c == ','
 
 // Whether `name` is a package name every manager takes: plain characters, not starting with one a
 // command would read as an option or a hidden file.
 validPackageName(name: string) -> bool =
-  name.nonEmpty and not name.exists(c -> not nameChar(c)) and not (name.startsWith("-")
-    or name.startsWith(".")
-    or name.startsWith("+")
-    or name.startsWith("_"))
+  name.nonEmpty
+    and not name.exists(c -> not nameChar(c))
+    and not (name.startsWith("-")
+      or name.startsWith(".")
+      or name.startsWith("+")
+      or name.startsWith("_"))
 
 // Whether `v` is a package version: plain characters, not starting with `-`.
 validVersion(v: string) -> bool =
@@ -364,8 +373,8 @@ packageState(m: Manager, name: string, p: Probed) -> PackageState
 // Whether the installed version `installed` is the declared `wanted`: the same, or for dnf, zypper and
 // pacman the version without its release.
 private sameVersion(m: Manager, installed: string, wanted: string) -> bool =
-  installed == wanted or ((m == Dnf or m == Zypper or m == Pacman)
-    and installed.startsWith(wanted + "-"))
+  installed == wanted
+    or ((m == Dnf or m == Zypper or m == Pacman) and installed.startsWith(wanted + "-"))
 
 // The versions of `name` the repositories hold, as the probe `p` listed them.
 private versionsOf(name: string, p: Probed) -> Vector[string] =
@@ -959,7 +968,9 @@ aptRepoOf(node: Node) -> Result[AptRepo, string]
       or name.exists(c -> not repoNameChar(c))
       or name.startsWith(".")
       or name.startsWith("-"))
-    return Err(s"`$name` is not a repository name (letters, digits, `_`, `-` and `.`, as apt reads them)")
+    return Err(
+      s"`$name` is not a repository name (letters, digits, `_`, `-` and `.`, as apt reads them)"
+    )
   val uris = repoWords(node, "uris")?
   val suites = repoWords(node, "suites")?
   val components = repoWords(node, "components")?
@@ -967,7 +978,9 @@ aptRepoOf(node: Node) -> Result[AptRepo, string]
   if uris.isEmpty then return Err("an aptRepository needs `uris`")
   if suites.isEmpty then return Err("an aptRepository needs `suites`")
   if components.isEmpty and suites.exists(s -> not s.endsWith("/"))
-    return Err("an aptRepository with no `components` names each suite as an exact path ending in `/`")
+    return Err(
+      "an aptRepository with no `components` names each suite as an exact path ending in `/`"
+    )
   val declaredKey = keyUrlOf(node)?
   val key = declaredKey match
     Some(k) -> k
@@ -1078,10 +1091,9 @@ class AptRepositoryProvider(val dir: string = "/etc/apt", val root: string = "")
       val now = asc.orElse(gpg).map(h -> shortHash(h)).getOrElse("absent")
       changes += FieldChange("key", now, shortHash(r.keySha256))
       words += s"key $now -> ${shortHash(r.keySha256)}"
-    val expected = aptSourcesLines(
-      r,
-      s"$dir/keyrings/${r.name}.${ext.getOrElse("asc")}",
-    ).map(l -> l + "\n").mkString("")
+    val expected = aptSourcesLines(r, s"$dir/keyrings/${r.name}.${ext.getOrElse("asc")}")
+      .map(l -> l + "\n")
+      .mkString("")
     var diff: Option[(string, string)] = None
     val current = if sources then p.rest.getOrElse("") else ""
     if not sources or current != expected
@@ -1143,7 +1155,9 @@ class AptRepositoryProvider(val dir: string = "/etc/apt", val root: string = "")
             body.write(s"cat ${quote(path)?} >\"$$t\"\n")
             body.write("hash \"$t\"\n")
             body.write(s"if [ \"$$h\" != ${r.keySha256} ]; then\n")
-            body.write(s"  echo \"the key at \"$url\" has SHA-256 $$h, not the pinned ${r.keySha256}\" >&2\n")
+            body.write(
+              s"  echo \"the key at \"$url\" has SHA-256 $$h, not the pinned ${r.keySha256}\" >&2\n"
+            )
             body.write("  exit 1\nfi\n")
             body.write("if head -c 64 \"$t\" | grep -q 'BEGIN PGP PUBLIC KEY BLOCK'; then e=asc; o=gpg; else e=gpg; o=asc; fi\n")
           None ->
@@ -1157,7 +1171,9 @@ class AptRepositoryProvider(val dir: string = "/etc/apt", val root: string = "")
     for l in aptSourcesLines(r, "@KEY@").filter(l -> not l.startsWith("Signed-By:"))
       lines += quote(l)?
     body.write(stageLines("s", "\"$d/sources.list.d/$n.sources\""))
-    body.write(s"printf '%s\\n' ${lines.mkString(" ")} \"Signed-By: $$d/keyrings/$$n.$$e\" >\"$$s\"\n")
+    body.write(
+      s"printf '%s\\n' ${lines.mkString(" ")} \"Signed-By: $$d/keyrings/$$n.$$e\" >\"$$s\"\n"
+    )
     body.write(ownLines("s") + placeLines("s", "\"$d/sources.list.d/$n.sources\""))
     Ok(Step(body.text, input, s"write $dir/sources.list.d/${node.id.title}.sources"))
 
@@ -1220,7 +1236,9 @@ rpmRepoOf(node: Node) -> Result[RpmRepo, string]
   if baseurl.isEmpty and metalink.isEmpty and mirrorlist.isEmpty
     return Err("an rpmRepository needs `baseurl`, `metalink` or `mirrorlist`")
   if metalink.isDefined and mirrorlist.isDefined
-    return Err("an rpmRepository takes `metalink` or `mirrorlist`, not both: dnf reads only the metalink")
+    return Err(
+      "an rpmRepository takes `metalink` or `mirrorlist`, not both: dnf reads only the metalink"
+    )
   val enabled = repoFlagOf(node, "enabled", true)?
   val gpgcheck = repoFlagOf(node, "gpgcheck", true)?
   val repoGpgcheck = repoFlagOf(node, "repoGpgcheck", false)?
@@ -1359,10 +1377,14 @@ class RpmRepositoryProvider(
               body.write(s"cat ${quote(path)?} >\"$$t\"\n")
               body.write("hash \"$t\"\n")
               body.write(s"if [ \"$$h\" != $pin ]; then\n")
-              body.write(s"  echo \"the key at \"$url\" has SHA-256 $$h, not the pinned $pin\" >&2\n")
+              body.write(
+                s"  echo \"the key at \"$url\" has SHA-256 $$h, not the pinned $pin\" >&2\n"
+              )
               body.write("  exit 1\nfi\n")
               body.write("if ! head -c 64 \"$t\" | grep -q 'BEGIN PGP PUBLIC KEY BLOCK'; then\n")
-              body.write(s"  echo \"the key at \"$url\" is not ASCII-armored, as rpm imports a key\" >&2\n")
+              body.write(
+                s"  echo \"the key at \"$url\" is not ASCII-armored, as rpm imports a key\" >&2\n"
+              )
               body.write("  exit 1\nfi\n")
             None ->
               // A key fetched here and checked, its bytes on the step's standard input.

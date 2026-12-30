@@ -32,12 +32,13 @@ recordLines(makes: bool, home: Option[string], busybox: bool) -> string
     if makes
       s"h=$place\nif { [ -e \"$$h\" ] || [ -L \"$$h\" ]; } && [ \"$$(cat \"$$r\" 2>/dev/null)\" != \"home $$h\" ]; then h=; fi\n"
     else "h=\n"
-  said + [
-    "( umask 077; mkdir -p \"${r%/*}\"; echo \"home${h:+ $h}\" >\"$r.new\" )",
-    "sync \"$r.new\" 2>/dev/null || sync",
-    "mv -f \"$r.new\" \"$r\"",
-    "",
-  ].mkString("\n")
+  said
+    + [
+      "( umask 077; mkdir -p \"${r%/*}\"; echo \"home${h:+ $h}\" >\"$r.new\" )",
+      "sync \"$r.new\" 2>/dev/null || sync",
+      "mv -f \"$r.new\" \"$r\"",
+      "",
+    ].mkString("\n")
 
 // The lines that run `create`, the command that makes the account, and take the record away again
 // where it failed with no account made. One that failed after it made the account leaves it unfinished
@@ -113,46 +114,48 @@ homeLines(busybox: bool, bare: bool, system: bool) -> string
         "      if selinuxenabled 2>/dev/null; then restorecon \"$s\"; fi",
         "    fi",
       ]
-  runAsFunction + accountLines + ([
-      "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)",
-      "if [ \"$(cat \"$r\")\" = \"home $h\" ]; then",
-      skeleton,
-    ]
-    ++ mode
-    ++ [
-      "  if [ ! -e \"$h\" ] && [ ! -L \"$h\" ]; then",
-      "    ( umask 022; mkdir -p \"$(dirname \"$h\")\" )",
-      "    ( umask 077; mkdir \"$h\" )",
-      "  fi",
-      "  o=",
-      "  if [ -d \"$h\" ] && [ ! -L \"$h\" ]; then o=$(stat -c %u \"$h\"); fi",
-      "  if [ \"$o\" = 0 ] && [ \"$u\" != 0 ]; then",
-      "    x=$(cd \"$h\" && find . | while IFS= read -r p; do",
-      "      f=; for d in $k; do if [ -e \"$d/$p\" ] || [ -L \"$d/$p\" ]; then f=1; fi; done",
-      "      if [ -z \"$f\" ] && [ \"$p\" != . ]; then echo \"$p\"; fi",
-      "    done)",
-      "    if [ -z \"$x\" ]; then",
-      "      chmod \"$m\" \"$h\"",
-      "      find \"$h\" -depth -exec chown -h \"$u:$g\" {} +",
-      "      o=$u",
-      "    fi",
-      "  elif [ \"$o\" = \"$u\" ] && [ \"$(stat -c %a \"$h\")\" = 0 ]; then chmod \"$m\" \"$h\"",
-      "  fi",
-      "  if [ \"$o\" = \"$u\" ]; then",
-      "    for d in $k; do",
-      "      if [ ! -d \"$d\" ]; then continue; fi",
-      "      s=$(mktemp -d /tmp/fettle.XXXXXX)",
-      "      cp -RpP \"$d/.\" \"$s\"",
-      "      find \"$s\" -depth -exec chown -h \"$u:$g\" {} +",
-      s"      fettle_skel=${if busybox then "$s" else "$d"}; fettle_from=$$s; fettle_to=$$h",
-      "      export fettle_skel fettle_from fettle_to",
-      s"      fettle_as \"$$n\" ${quote(fillScript).getOrElse("")}",
-      "      rm -rf \"$s\"",
-      "    done",
-      "    if selinuxenabled 2>/dev/null; then restorecon -R \"$h\"; fi",
-    ]
-    ++ mailbox
-    ++ ["  fi", "fi", ""]).mkString("\n")
+  runAsFunction
+    + accountLines
+    + ([
+        "h=$(printf '%s\\n' \"$e\" | cut -d: -f6)",
+        "if [ \"$(cat \"$r\")\" = \"home $h\" ]; then",
+        skeleton,
+      ]
+      ++ mode
+      ++ [
+        "  if [ ! -e \"$h\" ] && [ ! -L \"$h\" ]; then",
+        "    ( umask 022; mkdir -p \"$(dirname \"$h\")\" )",
+        "    ( umask 077; mkdir \"$h\" )",
+        "  fi",
+        "  o=",
+        "  if [ -d \"$h\" ] && [ ! -L \"$h\" ]; then o=$(stat -c %u \"$h\"); fi",
+        "  if [ \"$o\" = 0 ] && [ \"$u\" != 0 ]; then",
+        "    x=$(cd \"$h\" && find . | while IFS= read -r p; do",
+        "      f=; for d in $k; do if [ -e \"$d/$p\" ] || [ -L \"$d/$p\" ]; then f=1; fi; done",
+        "      if [ -z \"$f\" ] && [ \"$p\" != . ]; then echo \"$p\"; fi",
+        "    done)",
+        "    if [ -z \"$x\" ]; then",
+        "      chmod \"$m\" \"$h\"",
+        "      find \"$h\" -depth -exec chown -h \"$u:$g\" {} +",
+        "      o=$u",
+        "    fi",
+        "  elif [ \"$o\" = \"$u\" ] && [ \"$(stat -c %a \"$h\")\" = 0 ]; then chmod \"$m\" \"$h\"",
+        "  fi",
+        "  if [ \"$o\" = \"$u\" ]; then",
+        "    for d in $k; do",
+        "      if [ ! -d \"$d\" ]; then continue; fi",
+        "      s=$(mktemp -d /tmp/fettle.XXXXXX)",
+        "      cp -RpP \"$d/.\" \"$s\"",
+        "      find \"$s\" -depth -exec chown -h \"$u:$g\" {} +",
+        s"      fettle_skel=${if busybox then "$s" else "$d"}; fettle_from=$$s; fettle_to=$$h",
+        "      export fettle_skel fettle_from fettle_to",
+        s"      fettle_as \"$$n\" ${quote(fillScript).getOrElse("")}",
+        "      rm -rf \"$s\"",
+        "    done",
+        "    if selinuxenabled 2>/dev/null; then restorecon -R \"$h\"; fi",
+      ]
+      ++ mailbox
+      ++ ["  fi", "fi", ""]).mkString("\n")
 
 // The script, run as the user, that copies into its home `$fettle_to` what it lacks of the skeleton
 // `$fettle_skel`, whose copy is `$fettle_from`, with its modes and times; a link into the skeleton leads

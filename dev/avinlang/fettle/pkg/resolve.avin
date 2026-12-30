@@ -175,7 +175,11 @@ private localManifest(w: Want) -> Result[Manifest, string]
   val pm = parseManifest(file, text, Some(s"the package at ${w.url}, needed by ${w.by},"))?
   val own = ownName(w.url, pm.about)
   if own != w.label
-    val whose = if pm.about.name.isDefined then "" else s", its directory's name, as its $manifestFile gives no `package { name = … }`"
+    val whose =
+      if pm.about.name.isDefined
+        ""
+      else
+        s", its directory's name, as its $manifestFile gives no `package { name = … }`"
     return Err(s"${w.where}: the dependency `${w.label}` names ${w.url}, which is the package `$own`$whose; label the dependency with the package's own name, `$own { path = … }`, and give it a `name` to import it as another")
   Ok(pm)
 
@@ -364,7 +368,9 @@ recorded(root: string, m: Manifest, cache: string) -> Result[List[Package], stri
     val e = sum.find(x -> x.url == w.url) match
       Some(x) -> x
       None ->
-        return Err(s"`${w.url}`, needed by ${w.by}, is not in $sumFile; run `fettle get` to record it")
+        return Err(
+          s"`${w.url}`, needed by ${w.by}, is not in $sumFile; run `fettle get` to record it"
+        )
     if w.version.after(e.version)
       return Err(s"$sumFile records `${w.url}` at ${e.version.tag}, but ${w.by} needs ${w.version.tag}; run `fettle get` to record it")
     if loaded.contains(w.url) then continue
@@ -432,14 +438,10 @@ get(root: string, spec: Option[string], cache: string) -> Result[string, string]
         None -> newestVersion(url)?)
   // The name is known once the package is fetched, so the packages are chosen before the text is made.
   val others = m.deps.filter(d -> d.git != url)
-  val dep = m.deps.find(d -> d.git == url).map(d -> d with {version = v}).getOrElse(Dep(
-    "",
-    url,
-    v,
-    None,
-    (0, 0),
-    0,
-  ))
+  val dep = m.deps
+    .find(d -> d.git == url)
+    .map(d -> d with {version = v})
+    .getOrElse(Dep("", url, v, None, (0, 0), 0))
   val packages = resolve(root, m with {deps = others :+ dep}, cache)?
   val label = packages.find(p -> p.url == url).map(p -> p.name).getOrElse(nameOfUrl(url))
   val text = withDependency(m, label, url, v)

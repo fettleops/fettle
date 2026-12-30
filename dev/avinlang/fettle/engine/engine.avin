@@ -225,20 +225,20 @@ impl Draft
 // one it runs now where a `reboot` had it asked for. `mayActions` are the actions that run only if a
 // resource that may change does (decision 260); the apply runs them as their triggers fire.
 data Plan(
-  host: string,
-  facts: Facts,
-  graph: Graph,
-  entries: Vector[Entry],
-  actions: Vector[PlannedAction],
-  recorded: Vector[Pending],
-  dropped: Vector[Pending],
-  asides: Vector[Aside] = [],
-  boots: Boots = Boots(),
-  mayActions: Vector[PlannedAction] = [],
-  // The `always` sections the pending record owes (decision 362), this program's or another's.
-  owed: Vector[string] = [],
-  // The part of the program it is a plan of, which a block's plan made at its turn is of too.
-  part: Selection = Selection(),
+    host: string,
+    facts: Facts,
+    graph: Graph,
+    entries: Vector[Entry],
+    actions: Vector[PlannedAction],
+    recorded: Vector[Pending],
+    dropped: Vector[Pending],
+    asides: Vector[Aside] = [],
+    boots: Boots = Boots(),
+    mayActions: Vector[PlannedAction] = [],
+    // The `always` sections the pending record owes (decision 362), this program's or another's.
+    owed: Vector[string] = [],
+    // The part of the program it is a plan of, which a block's plan made at its turn is of too.
+    part: Selection = Selection(),
 )
 
 impl Plan
@@ -424,26 +424,26 @@ data ActionRun(target: int, action: string, outcome: Outcome)
 // how many changes and actions were tried again, and how often the connection was made again, those of
 // sections included; and whether it was `severed`: lost, and not to be made again.
 data Applied(
-  plan: Plan,
-  outcomes: Vector[Outcome],
-  actions: Vector[ActionRun],
-  notes: Vector[(int, string)] = [],
-  // The sections of `try` blocks that ran (decision 360), and what the pending record holds after.
-  sections: Vector[SectionRun] = [],
-  recorded: Vector[Pending] = [],
-  // What the `at` blocks that ran did, each at its target. A block counts as what it holds.
-  blocks: Vector[BlockRun] = [],
-  retried: int = 0,
-  reconnected: int = 0,
-  severed: bool = false,
-  // The restart of a host that ended the plan here, to be planned again, if one did (decision 440), and
-  // the resources whose steps it may have cut off.
-  restarted: Option[Restart] = None,
-  interrupted: Vector[ResourceId] = [],
-  // What applying the plans before this one did, each ended by a restart, and why the host was not
-  // planned again after this one, if that failed.
-  earlier: Vector[Applied] = [],
-  unplanned: Option[string] = None,
+    plan: Plan,
+    outcomes: Vector[Outcome],
+    actions: Vector[ActionRun],
+    notes: Vector[(int, string)] = [],
+    // The sections of `try` blocks that ran (decision 360), and what the pending record holds after.
+    sections: Vector[SectionRun] = [],
+    recorded: Vector[Pending] = [],
+    // What the `at` blocks that ran did, each at its target. A block counts as what it holds.
+    blocks: Vector[BlockRun] = [],
+    retried: int = 0,
+    reconnected: int = 0,
+    severed: bool = false,
+    // The restart of a host that ended the plan here, to be planned again, if one did (decision 440), and
+    // the resources whose steps it may have cut off.
+    restarted: Option[Restart] = None,
+    interrupted: Vector[ResourceId] = [],
+    // What applying the plans before this one did, each ended by a restart, and why the host was not
+    // planned again after this one, if that failed.
+    earlier: Vector[Applied] = [],
+    unplanned: Option[string] = None,
 )
 
 // A restart in the middle of an apply that fettle did not make: of the host the plan is for, or of `at`,
@@ -473,7 +473,10 @@ impl Applied
   skipped -> int = outcomes.count(o -> o.skipped) + inner(a -> a.skipped)
 
   // The failures `mayFail` allowed, of resources and of actions.
-  allowed -> int = outcomes.count(o -> o.tolerated) + actions.count(a -> a.outcome.tolerated) + inner(a -> a.allowed)
+  allowed -> int =
+    outcomes.count(o -> o.tolerated)
+      + actions.count(a -> a.outcome.tolerated)
+      + inner(a -> a.allowed)
 
   // The sum of `count` over the sections and blocks applied.
   private inner(count: (Applied) -> int) -> int = sections.flatMap(s ->
@@ -950,11 +953,11 @@ class Engine(
       // A resource its guards leave alone is as declared: nothing changes it or runs its actions. One
       // whose guard waits for its program to be installed is planned as a change, and its guards run
       // again at its turn (decision 229).
-      val verdict = if guardSlots(i).isEmpty then Ok(Unguarded) else guardVerdict(
-        node,
-        guardSlots(i).map(k -> outputs(k)),
-        ctx,
-      )
+      val verdict =
+        if guardSlots(i).isEmpty
+          Ok(Unguarded)
+        else
+          guardVerdict(node, guardSlots(i).map(k -> outputs(k)), ctx)
       val guarded = verdict.getOrElse(Unguarded)
       val delta = (slots(i), retriesOf(node), verdict) match
         (_, Err(e), _) -> Err(e)
@@ -1104,12 +1107,21 @@ class Engine(
       Some(Err(why)) -> return Some(plain with {delta = Err(why)})
       None -> return None
     val calls = Buffer[Call]()
-    for p in lentActions(d.recorded.filter(r -> r.id == node.id).map(r -> r.action).toVector.distinct)
+    for p in lentActions(d.recorded
+        .filter(r -> r.id == node.id)
+        .map(r -> r.action)
+        .toVector
+        .distinct)
       calls += Call(p, [], false)
     val triggers = d.graph.triggers.filter(t -> t.target == i)
     for (a, p) in triggers.map(t -> t.action).toVector.distinct.flatMap(a ->
       lentActions([a]).map(p -> (a, p)))
-      val sources = triggers.filter(t -> t.action == a).flatMap(t -> t.sources.toVector).filter(s -> s < i).toVector.distinct
+      val sources = triggers
+        .filter(t -> t.action == a)
+        .flatMap(t -> t.sources.toVector)
+        .filter(s -> s < i)
+        .toVector
+        .distinct
       val sure = sources.filter(s -> entries(s).fires)
       val callers = if sure.isEmpty then sources.filter(s -> entries(s).mayFire) else sure
       if not callers.isEmpty
@@ -1170,7 +1182,9 @@ class Engine(
     // declared resource whose kind no longer offers the action is dropped.
     val ours = recorded.filter(r -> graph.nodes.exists(n -> n.id == r.id))
     val offered = (r: Pending) -> graph.nodes.exists(n -> n.id == r.id
-      and not (if isBlock(n) then lentActions([r.action]).forall(l -> not n.block.exists(b -> b.nodes.exists(m -> m.id == l.id)))
+      and not (if isBlock(n) then lentActions([r.action]).forall(
+          l -> not n.block.exists(b -> b.nodes.exists(m -> m.id == l.id))
+        )
         else providers(n.id.kind).exists(p -> not p.offers(n, r.action))))
     // A run of part of the program drops only those of the resources it selects.
     val inPart = (r: Pending) -> selection.whole
@@ -1331,7 +1345,15 @@ class Engine(
     _ -> ""
 
   // The command that prints the host's boot, when `graph` has a `reboot`: the first of its probe's.
-  private bootCommand(graph: Graph) -> Option[Command] = graph.nodes.filter(n -> isReboot(n.id)).flatMap(n -> providers(n.id.kind).flatMap(p -> p.probes(n, ctx).toOption).flatMap(cs -> cs.headOption).toVector).headOption
+  private bootCommand(graph: Graph) -> Option[Command] =
+    graph.nodes
+      .filter(n -> isReboot(n.id))
+      .flatMap(n ->
+        providers(n.id.kind)
+          .flatMap(p -> p.probes(n, ctx).toOption)
+          .flatMap(cs -> cs.headOption)
+          .toVector)
+      .headOption
 
   // The resources that are not selected and are out of date, and go before one the plan changes or
   // cannot plan, or before one an action of `actions` runs on, or are that one.
@@ -1964,8 +1986,8 @@ class Engine(
         r.endingText,
         hidden,
       ))
-    else if step.failText.nonEmpty and (r.out.contains(step.failText)
-        or r.err.contains(step.failText))
+    else if (step.failText.nonEmpty
+        and (r.out.contains(step.failText) or r.err.contains(step.failText)))
       val lines = (r.out.lines ++ r.err.lines).filter(l -> l.contains(step.failText))
       val shown = if step.withheld then hidden else lastLines(lines.mkString("\n"), 20)
       Some(Failure(
@@ -2088,7 +2110,12 @@ class Engine(
     span = plan.entries.length.max(1)
     ends.clear()
     for (e, k) in plan.entries.zipWithIndex
-      ends += e.fires or isBlock(e.node) or e.mayFire and e.elsewhere or e.op.isEmpty or e.node.id.kind == "waitFor" or plan.actions.exists(a -> a.after == k)
+      ends += e.fires
+        or isBlock(e.node)
+        or e.mayFire and e.elsewhere
+        or e.op.isEmpty
+        or e.node.id.kind == "waitFor"
+        or plan.actions.exists(a -> a.after == k)
     noted.clear()
     thisHost = plan.host
     mine = false
@@ -2448,7 +2475,9 @@ class Engine(
       _ -> Did(
         did,
         (passed.actions(id)
-          ++ c.runs.filter(r -> r.target == k and not r.outcome.blocks).map(r -> r.action)).distinct,
+          ++ c.runs
+            .filter(r -> r.target == k and not r.outcome.blocks)
+            .map(r -> r.action)).distinct,
       )
 
   // The outcome of the resource at `i`, which another host does for the run, once that host has
@@ -2593,7 +2622,7 @@ class Engine(
       ),
       others = others,
       stepFile = stepFile,
-      )
+    )
     e.above = Some(self)
     e.boots = boots
     e.mayReplan = replans
@@ -2601,11 +2630,10 @@ class Engine(
     inSection = Some(e)
     touched = true
     forget()
-    val result = e.plan(
-      plan.host,
-      ctx.facts.getOrElse(plan.facts),
-      steps,
-    ).map(p -> e.apply(p)).mapErr(m -> Failure(s"its steps cannot be planned: $m", "", "", []))
+    val result = e
+      .plan(plan.host, ctx.facts.getOrElse(plan.facts), steps)
+      .map(p -> e.apply(p))
+      .mapErr(m -> Failure(s"its steps cannot be planned: $m", "", "", []))
     inSection = None
     if e.severed then sever(e.severedBy)
     otherBoot = e.otherBoot
@@ -2850,11 +2878,9 @@ class Engine(
       fired: Buffer[(int, string)],
   ) -> Option[Failure]
     val done = fired.filter((j, _) -> isReboot(plan.graph.nodes(j).id)).toVector
-      ++ plan.actions.filter(a -> isReboot(plan.graph.nodes(a.target).id)
-        and record.contains(Pending(
-          plan.graph.nodes(a.target).id,
-          a.action,
-        ))).map(a -> (a.target, a.action))
+      ++ plan.actions.filter(a -> isReboot(plan.graph.nodes(a.target).id) and record.contains(
+        Pending(plan.graph.nodes(a.target).id, a.action)
+      )).map(a -> (a.target, a.action))
     for x in done
       if not folded.contains(x) then folded += x
     fired.filterInPlace((j, _) -> not isReboot(plan.graph.nodes(j).id))
@@ -2877,7 +2903,11 @@ class Engine(
 
   // What the apply is at work on, or was when it was cut off; `None` before its first resource and
   // once it has ended.
-  atWork -> Option[Working] = inSection.flatMap(e -> e.atWork).orElse(there.flatMap(e -> e.atWork).map(w -> Working(w.node, w.action, w.others, thereAt))).orElse(work)
+  atWork -> Option[Working] =
+    inSection
+      .flatMap(e -> e.atWork)
+      .orElse(there.flatMap(e -> e.atWork).map(w -> Working(w.node, w.action, w.others, thereAt)))
+      .orElse(work)
 
   // Whether what comes after the resource at `k` is skipped: it failed or was skipped, or the run
   // leaves it as it is and it comes after one that did.
@@ -3371,7 +3401,11 @@ class Engine(
         else probeOne(provider, node) match
           Err(e) -> Err(Failure(s"it cannot be verified: $e", "", "", []))
           Ok(after) if not after.inSync ->
-            val what = if after.summary.nonEmpty then after.summary else after.changes.map(c -> c.field).mkString(", ")
+            val what =
+              if after.summary.nonEmpty
+                after.summary
+              else
+                after.changes.map(c -> c.field).mkString(", ")
             Err(Failure(s"it did not converge: $what", "", "", []))
           Ok(after) -> Ok(Some(after))
       val outcome = verified match

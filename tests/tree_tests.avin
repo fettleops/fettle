@@ -51,15 +51,14 @@ private sampleTree(dir: string) -> string
 
 // The lines of a role declaring the tree `source` at `target`, with `extra` lines in its block.
 private treeRole(target: string, source: string, extra: Vector[string] = []) -> Vector[string] =
-  [
-    "role r()",
-    s"  val site = directory \"$target\"",
-    s"    source = \"$source\"",
-  ] ++ extra.map(l -> s"    $l")
+  ["role r()", s"  val site = directory \"$target\"", s"    source = \"$source\""]
+    ++ extra.map(l -> s"    $l")
 
 // --- the walk ----------------------------------------------------------------------------------------
 
-@test("walkTree lists a tree's directories before what they hold, in name order, hidden names included")
+@test(
+  "walkTree lists a tree's directories before what they hold, in name order, hidden names included"
+)
 walksTree()
   val dir = scratchDir("walk-tree")
   val s = sampleTree(dir)
@@ -70,7 +69,9 @@ walksTree()
   )
   _ = fs.removeDirAll(dir)
 
-@test("walkTree copies a link to a file as that file, with its mode, and takes a root that is a link")
+@test(
+  "walkTree copies a link to a file as that file, with its mode, and takes a root that is a link"
+)
 walksLinkToFile()
   val dir = scratchDir("walk-link")
   val s = sampleTree(dir)
@@ -249,10 +250,8 @@ twoSourcesDisagree()
       s"    source = \"$dir\"",
     ]
   assertEq(
-    treeGraph(
-      roles,
-      dir,
-    ).contains("E0401 `directory /T/site` is declared twice with different fields"),
+    treeGraph(roles, dir)
+      .contains("E0401 `directory /T/site` is declared twice with different fields"),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -314,7 +313,9 @@ absentMakesNothing()
 
 // --- purge in the graph ------------------------------------------------------------------------------
 
-@test("purge adds a `purge` resource after its directory, with the removals, and every trigger's source")
+@test(
+  "purge adds a `purge` resource after its directory, with the removals, and every trigger's source"
+)
 purgeInGraph()
   val dir = scratchDir("purge-graph")
   val s = sampleTree(dir)
@@ -334,10 +335,9 @@ purgeInGraph()
     true,
   )
   assertEq(
-    showGraph(g).replace(
-      dir,
-      "/T",
-    ).contains("directory /T/site -> purge /T/site: it removes what that directory holds undeclared"),
+    showGraph(g).replace(dir, "/T").contains(
+      "directory /T/site -> purge /T/site: it removes what that directory holds undeclared"
+    ),
     true,
   )
   val triggered = graphFrom(treeRole(s"$dir/site", s, ["purge = true"])
@@ -413,11 +413,8 @@ treeFieldsChecked()
 purgeRootChecked()
   for p in ["/", "/etc", "/srv/", "/home/ed", "/usr/local", "/var/lib", "//etc/./"]
     assertEq(
-      errorsIn([
-        "role r()",
-        s"  directory \"$p\"",
-        "    purge = true",
-      ]).contains("E0264 `purge` refuses"),
+      errorsIn(["role r()", s"  directory \"$p\"", "    purge = true"])
+        .contains("E0264 `purge` refuses"),
       true,
     )
   for p in ["/etc/nginx/conf.d", "/var/www", "/srv/site", "/usr/local/app", "/opt/app"]
@@ -441,7 +438,9 @@ refusedPurgeNames()
 
 // --- plan and apply ----------------------------------------------------------------------------------
 
-@test("a tree is copied with its modes, a second plan is empty, and a changed local file is planned")
+@test(
+  "a tree is copied with its modes, a second plan is empty, and a changed local file is planned"
+)
 copiesTree()
   val dir = scratchDir("copy")
   val s = sampleTree(dir)
@@ -460,10 +459,8 @@ copiesTree()
   assertEq(planWith(engineIn(dir), g).hasWork, false)
   _ = fs.writeText(s"$s/a.txt", "changed\n")
   assertEq(
-    planText(
-      planWith(engineIn(dir), graphFrom(treeRole(s"$dir/site", s))),
-      dir,
-    ).contains(" ~ file /T/site/a.txt"),
+    planText(planWith(engineIn(dir), graphFrom(treeRole(s"$dir/site", s))), dir)
+      .contains(" ~ file /T/site/a.txt"),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -481,7 +478,9 @@ uncopiableTreePlan()
   val missing =
     planText(planWith(engineIn(dir), graphFrom(treeRole(s"$dir/site", s"$dir/nowhere"))), dir)
   assertEq(
-    missing.contains("cannot be planned: the source `/T/nowhere` cannot be copied: `/T/nowhere` does not exist"),
+    missing.contains(
+      "cannot be planned: the source `/T/nowhere` cannot be copied: `/T/nowhere` does not exist"
+    ),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -498,10 +497,9 @@ computedAbsentTree()
     "    present = absent",
   ])
   assertEq(
-    planText(
-      planWith(engineIn(dir), g),
-      dir,
-    ).contains("cannot be planned: a directory declared absent takes neither `source` nor `purge`"),
+    planText(planWith(engineIn(dir), g), dir).contains(
+      "cannot be planned: a directory declared absent takes neither `source` nor `purge`"
+    ),
     true,
   )
   _ = fs.removeDirAll(dir)
@@ -529,10 +527,8 @@ purgesUndeclared()
     ])
   val p = planWith(engineIn(dir), g)
   assertEq(
-    planText(
-      p,
-      dir,
-    ).contains(" - purge /T/site remove 5 undeclared entries\n - /T/site/.stale\n - /T/site/link\n - /T/site/old/ (and all it holds)\n - /T/site/stale.html\n - /T/site/sub/gone.txt\n"),
+    planText(p, dir)
+      .contains(" - purge /T/site remove 5 undeclared entries\n - /T/site/.stale\n - /T/site/link\n - /T/site/old/ (and all it holds)\n - /T/site/stale.html\n - /T/site/sub/gone.txt\n"),
     true,
   )
   _ = engineIn(dir).apply(p)
@@ -696,10 +692,9 @@ purgeHeld()
   assertEq(textAt(s"$dir/log"), "ran\n")
   assertEq(entriesOf(s"$dir/certs"), "new\nold\n")
   assertEq(
-    showApplied([a], 0).replace(
-      dir,
-      "/T",
-    ).contains("\nskipped: web1 purge /T/certs: `file /T/conf` did not apply, and may still need what the purge removes\n"),
+    showApplied([a], 0)
+      .replace(dir, "/T")
+      .contains("\nskipped: web1 purge /T/certs: `file /T/conf` did not apply, and may still need what the purge removes\n"),
     true,
   )
   _ = fs.writeText(s"$dir/valid", "")

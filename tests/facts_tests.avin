@@ -17,7 +17,9 @@ private val systems: Vector[string] = [
 ]
 
 // The recorded output of the facts script `tests/fixtures/facts/<name>.txt`, parsed, as JSON.
-recorded(name: string) -> string = fs.readText(s"tests/fixtures/facts/$name.txt").mapErr(e -> e.message).flatMap(t -> parseFacts(t)) match
+recorded(name: string) -> string = fs.readText(
+  s"tests/fixtures/facts/$name.txt"
+).mapErr(e -> e.message).flatMap(t -> parseFacts(t)) match
   Ok(f) -> factsJson(f)
   Err(e) -> s"error: $e"
 
@@ -61,10 +63,8 @@ jsonRoundTrip()
 @test("other distributions are `Other` with their id")
 otherDistros()
   assertEq(
-    factsOf(debianWith([
-      "os-release.ID=nixos",
-      "os-release.VERSION_ID=\"24.05\"",
-    ])).contains("\"distro\": \"Other\", \"version\": \"nixos\""),
+    factsOf(debianWith(["os-release.ID=nixos", "os-release.VERSION_ID=\"24.05\""]))
+      .contains("\"distro\": \"Other\", \"version\": \"nixos\""),
     true,
   )
   assertEq(
@@ -88,14 +88,10 @@ suseAndArch()
     ("sles", "15.7"),
     ("sles_sap", "15.7"),
   ]
-    assert(factsOf(debianWith([
-      s"os-release.ID=\"$id\"",
-      s"os-release.VERSION_ID=\"$version\"",
-    ])).contains(s"\"distro\": \"Suse\", \"version\": \"$version\""))
-  assert(factsOf(debianWith(
-    ["os-release.ID=archarm"],
-    ["os-release.VERSION_ID"],
-  )).contains("\"distro\": \"Arch\", \"version\": \"\""))
+    assert(factsOf(debianWith([s"os-release.ID=\"$id\"", s"os-release.VERSION_ID=\"$version\""]))
+      .contains(s"\"distro\": \"Suse\", \"version\": \"$version\""))
+  assert(factsOf(debianWith(["os-release.ID=archarm"], ["os-release.VERSION_ID"]))
+    .contains("\"distro\": \"Arch\", \"version\": \"\""))
   // A read-only system updated as a whole, which `zypper install` cannot change, is not one of them.
   assert(factsOf(debianWith(["os-release.ID=opensuse-microos"])).contains("\"distro\": \"Other\""))
 
@@ -106,9 +102,8 @@ osReleaseQuoting()
     true,
   )
   assertEq(
-    factsOf(debianWith([
-      "os-release.ID=\"a\\\"b\\\\c\\$d\\`e\\qf\"",
-    ])).contains("\"version\": \"a\\\"b\\\\c$d`e\\\\qf\""),
+    factsOf(debianWith(["os-release.ID=\"a\\\"b\\\\c\\$d\\`e\\qf\""]))
+      .contains("\"version\": \"a\\\"b\\\\c$d`e\\\\qf\""),
     true,
   )
   assertEq(
@@ -217,9 +212,8 @@ showingFacts()
   val a = parseFacts(fs.readText("tests/fixtures/facts/arch.txt").getOrElse("")).ok.get
   assertEq(showFacts(a).split('\n')(1), "distro           Arch")
   assertEq(
-    showFacts(Facts(
-      "Linux", "Other", "nixos", "Amd64", "Systemd", 1, 1, "h", "u", false
-    )).split('\n')(1),
+    showFacts(Facts("Linux", "Other", "nixos", "Amd64", "Systemd", 1, 1, "h", "u", false))
+      .split('\n')(1),
     "distro           Other(nixos)",
   )
 
@@ -252,7 +246,10 @@ gatheringLocally()
   assertEq(f.kernel.nonEmpty, true)
   assertEq(f.missing.isEmpty, true)
   assertEq(
-    f.interfaces.find(i -> i.name == "lo0").flatMap(i -> i.ipv4.headOption).map(a -> s"${a.ip}/${a.prefix}"),
+    f.interfaces
+      .find(i -> i.name == "lo0")
+      .flatMap(i -> i.ipv4.headOption)
+      .map(a -> s"${a.ip}/${a.prefix}"),
     Some("127.0.0.1/8"),
   )
   val root = f.mounts.find(m -> m.path == "/").get
@@ -295,11 +292,8 @@ factsCommandUnreachable()
   val port = l.port()
   _ = l.close()
   assertEq(
-    failure([
-      s"nobody@127.0.0.1:$port",
-      "--ssh-config",
-      "/dev/null",
-    ]).startsWith(s"1 fettle: ssh nobody@127.0.0.1:$port: cannot connect"),
+    failure([s"nobody@127.0.0.1:$port", "--ssh-config", "/dev/null"])
+      .startsWith(s"1 fettle: ssh nobody@127.0.0.1:$port: cannot connect"),
     true,
   )
   assertEq(failure(["nobody@h:0"]), "1 fettle: `nobody@h:0`: `0` is not a TCP port")
