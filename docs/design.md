@@ -5882,7 +5882,8 @@ stays out too, its `rescue` having run.
     ending counts them (`changed 3, retried 2`).
 
 351. **A lost connection is made again** (2026-12-22). Review with the user. (a) For ten minutes
-    (decision 450 says how often, and why so long); a refused host key or login ends it at once. One that cannot be made again fails
+    (decision 450 says how often, and why so long); a refused host key ends it at once, and a refused
+    login is tried again (488). One that cannot be made again fails
     the resource and skips the rest of the host. The first connection of a run is not tried again:
     a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
     again. A step may have finished, so its resource is probed: as declared, it has changed and fires
@@ -6488,7 +6489,7 @@ stays out too, its `rescue` having run.
     `reboot` waits ten too. There is no option of its own: `--host-timeout` ends either wait sooner, and a
     `reboot`'s `timeout` stays that resource's. (b) **How often**: 1, 3 and 7 seconds after the loss, then
     every 5 seconds, and once more as the time ends. (c) **What waiting cannot cure** ends it at once: a
-    host key, a login or a lock that is refused. (d) **The wait is not the step's time**: a step whose
+    host key or a lock that is refused; a refused login is tried again (488). (d) **The wait is not the step's time**: a step whose
     `timeout` runs out while the host is away has not timed out, but is one that a lost connection cut
     off; nor does the wait count in a `waitFor`'s time or in that of a lock waited for. Where the host is
     back before that `timeout`, what is left of the change has the time that is left. (e) **A host is waited
@@ -6502,6 +6503,21 @@ stays out too, its `rescue` having run.
     user. `web1  away    ssh web1: connection refused; waiting up to 9m more for the host to come back`, at
     the first try that fails and then every minute, for a lost connection, for an `at` block's target, and
     after the first minute of a `reboot`. `--host-timeout` running out meanwhile names the wait too.
+
+488. **A login refused by a host this run was logged in to is tried again until the wait's end**
+    (2026-12-25; completes 450). Review with the user. (a) **Why.** While systemd starts, `pam_nologin` refuses
+    every login but root's, and most servers are reached as another user: sshd takes the key, says `System is
+    booting up` and closes the connection. A `reboot` tried again already; both waits follow one rule
+    now, and so does an `at` block's target. (b) **How often.** 20 seconds after the first refusal, 100 after the
+    next ones, and at the wait's end, never more than four in ten minutes: fail2ban bans an address for
+    ten minutes at the fifth failure in ten (`maxretry`, `findtime`). Its `sshd` filter as it comes does not
+    count these refusals; its stricter modes do, and a ban would shut out the person too. sshd's own
+    `PerSourcePenalties` (OpenSSH 9.8) counts five seconds for each and acts at fifteen, which such pauses never
+    reach. 100 seconds is just over the 90 systemd gives a service that hangs. The cost: in a wait of ten
+    minutes a host that refuses for longer than two is found as late as the wait's end. (c) **What is
+    said**: `the login was refused and is tried again: …` at the first refusal and every minute, and a wait
+    that ends so fails with `the login was refused`. (d) A host key that changed, a lock another run took, and a
+    login refused at the first connection of a run still end at once.
 
 436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
     new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
