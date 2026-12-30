@@ -5319,8 +5319,10 @@ user.
     to write as Ansible's relative form. (c) **How each is done**: a bare command (no `dir`, no
     variable) runs as before, `su -s /bin/sh <user> -c <line>` for a user. Otherwise the line is
     `/bin/sh -c 'cd <dir> || exit 1; export N=<value> …; exec <command>'`, through the same `su`
-    for a user. `su` without `-l` loads no login files and sets `HOME`, `SHELL`, `USER` and
-    `LOGNAME` to the user's, on util-linux and BusyBox alike, so `HOME` is the user's home; a
+    for a user. `su` without `-l` loads no login files and sets `HOME`, `USER` and `LOGNAME`
+    to the user's, on util-linux and BusyBox alike, so `HOME` is the user's home. `SHELL` is the shell
+    `su` is told to run, `/bin/sh`, whatever the account's own is. For
+    root, both leave `USER` and `LOGNAME` as they find them; a
     variable the program names is exported after that, so it wins. As for `as`, a `user` needs
     a root login. (d) **Secrets**: a secret value is never in a script's text, the plan, the
     recorded command, or any process's arguments (`ps`). The step reads each one from its
@@ -6714,9 +6716,10 @@ stays out too, its `rescue` having run.
     interrupted account. (a) **Linux** keeps `su -s /bin/sh <user> -c <line>`. The `su` of FreeBSD and
     macOS takes no shell (`-s` is another option there, so `/bin/sh` was read as the user's name). There it is `su -fm <user>`,
     which runs the shell of the account that calls it. That may be `csh`, so the line is handed to
-    `/bin/sh` in a variable, by words both shells read alike, and `HOME`, `USER`, `LOGNAME` and `SHELL` are
-    set from the user's account. A user whose own shell is `nologin` or `csh` works on both. (b) **Not
-    become is not a status.** `su` ends with 1 when it refuses, as a command may, so `okStatus = [0, 1]`
+    `/bin/sh` in a variable, by words both shells read alike, and `HOME`, `USER` and `LOGNAME` are
+    set from the user's account and `SHELL` to `/bin/sh`, as Linux's `su -s /bin/sh` sets it: on no system
+    is `SHELL` the account's own. `USER` and `LOGNAME` are set there for root too. A user whose own shell
+    is `nologin` or `csh` works on both. (b) **Not become is not a status.** `su` ends with 1 when it refuses, as a command may, so `okStatus = [0, 1]`
     called a command that never ran `changed`. The shell that has become the user now says so
     before it runs the line; without that word nothing ran, whatever the status. The step then prints
     `fettle: not run: <why>` and ends with 126, and the engine fails it whatever `okStatus` lists, all 256
@@ -7174,6 +7177,18 @@ stays out too, its `rescue` having run.
     is removed `after` the new one is enabled**, so it stays when the new one fails. (e) gunicorn's
     application is an argument, as `wsgi_app` needs 20.1; and its logs are reopened with
     `systemctl kill --kill-who`, as systemd before 252 refuses `--kill-whom`.
+
+493. **A `command` that nothing would ever run is refused** (2026-12-30; extends 46 and 360). Review with
+    the user. `always = false` with no guard and no trigger satisfied `E0222`, which looked only for the
+    field; the command then never ran, and no plan named it. (a) **Written out**, it is `E0222` at `fettle
+    check`, at the field: ``a `command` with `always = false`, no guard and no trigger never runs``.
+    (b) **Computed** (a role's parameter, a fact, a bound value), it is the same error when the host is
+    planned, where it comes to `false`. It is an error and not a line of the plan, as a line that says
+    "never" would stand in every plan and call for nothing. What is to run on some hosts only goes under an
+    `if`, with `always = true`, and then the program says so. (c) **Beside a guard or a trigger** `always
+    = false` is what leaving it out is, and is accepted. (d) **In a `before`, `rescue` or `always`** a
+    command needs nothing to say when it runs, but `always = false` alone is refused there too: taking it
+    as left out would run, in a recovery, a command whose author wrote that it is not to.
 
 494. **What a resource lacks is left to every resource before it that the run does something to, or
     may** (found 2026-12-30: a `package` from an .rpm file whose key a `command` imports by `on key ->

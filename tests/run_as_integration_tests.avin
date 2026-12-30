@@ -38,7 +38,7 @@ private runsAs(alias: string, expires: bool)
   val first = command(
     named("whoami"),
     [
-      ("run", shc("echo \"$(id -un) $HOME $USER it's\" >who; exit 1")),
+      ("run", shc("echo \"$(id -un) $HOME $USER $LOGNAME $SHELL it's\" >who; exit 1")),
       ("creates", PathV(s"$dir/who")),
       ("dir", PathV(dir)),
       ("user", StrV(who)),
@@ -55,7 +55,8 @@ private runsAs(alias: string, expires: bool)
   val all = [user, place, first, guarded]
   val (e, p) = planOver(root, dir, all)
   assertEq(outcomesOf(e.apply(p)), "changed changed changed changed", alias)
-  assertEq(outOf(root, s"cat $dir/who"), s"$who /home/$who $who it's\n")
+  // `SHELL` is the shell `su` is told to run, not the account's own.
+  assertEq(outOf(root, s"cat $dir/who"), s"$who /home/$who $who $who /bin/sh it's\n")
   assertEq(outOf(root, s"stat -c %U $dir/who"), s"$who\n")
   assertEq(planOver(root, dir, all).1.hasWork, false, alias)
 
