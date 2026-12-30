@@ -993,7 +993,8 @@ fettle_carry() {
 fettle_stage() {
   fettle_in=; fettle_new=; fettle_unseen=; fettle_at=${1%/*}
   trap fettle_drop EXIT
-  if [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ]; then
+  if [ -f "$1" ] && [ ! -L "$1" ]; then
+    fettle_readable "$1"
     fettle_in=$(mktemp -d "$fettle_at/.fettle.XXXXXX")
     fettle_new=$fettle_in/new
     if ! cp --attributes-only --preserve=all "$1" "$fettle_new" 2>/dev/null; then
@@ -1023,6 +1024,12 @@ fettle_label() {
     case $fettle_c in
       *:*:*) fettle_c=${fettle_c#*:*:}; chcon -t "${fettle_c%%:*}" "$1" 2>/dev/null || : ;;
     esac
+  fi
+}
+fettle_readable() {
+  if [ ! -r "$1" ]; then
+    printf 'fettle: the login cannot read %s, so its access control list and attributes would be lost with it: the file is not replaced\n' "$1" >&2
+    exit 1
   fi
 }
 fettle_stage "$h/.ssh/authorized_keys"

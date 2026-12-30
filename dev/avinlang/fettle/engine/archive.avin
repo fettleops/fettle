@@ -131,7 +131,7 @@ private stripMarkerOf(path: string) -> string = path + ".unpacked"
 private recordedStrip(probed: string) -> long = probed.trim.toLongOption.getOrElse(0)
 
 // The probe of what `into` and `creates` are, the `stripComponents` recorded in `marker`, and which
-// of `tools` the host lacks.
+// of `tools` the host lacks, `find` for the tree's labels apart (`treeProbe`).
 private archiveStateProbe(
     into: string,
     creates: Option[string],
@@ -154,7 +154,7 @@ private archiveStateProbe(
   out.write("m=\n")
   for t in tools
     out.write(s"command -v $t >/dev/null 2>&1 || m=\"$$m $t\"\n")
-  out.write("echo \"missing=$m\"")
+  out.write("echo \"missing=$m\"\n" + treeProbe + ":")
   Ok(Shell(out.text))
 
 // The lines unpacking the shell word `file`, of `format`, into `"$d"`; `named` is the archive's path
@@ -201,6 +201,11 @@ class ArchiveProvider(): Provider
     Ok(out.toVector)
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    val d = needed(node, outputs, ctx)?
+    if d.inSync then Ok(d) else treeChange(node, d, ctx)
+
+  // What `node` needs, its tree's labels left aside.
+  private needed(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val spec = archiveSpecOf(node, ctx)?
     val url = spec.origin match
       FromUrl(_) -> true
@@ -223,7 +228,8 @@ class ArchiveProvider(): Provider
           ("strip", s"$strip"),
           ("missing", missing.mkString(" ")),
           ("fetcher", fetcher),
-        ],
+        ]
+        ++ state.entries.filter((k, _) -> k == "labels"),
       None,
     )
     if into == "other" then return Err(s"`into` ${spec.into} is not a directory")
@@ -247,6 +253,7 @@ class ArchiveProvider(): Provider
         ))
       "file" ->
         if f.sha256 != spec.sha256
+          replaceable(node.id.title, probed)?
           val note = fetch()? + tools
           Ok(Delta(
             Modify,

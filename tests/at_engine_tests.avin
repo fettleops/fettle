@@ -7,14 +7,17 @@ import avin.time.{seconds}
 import dev.avinlang.fettle.cli.{HostApplied, HostPlan, hostStages}
 
 import dev.avinlang.fettle.engine.{
-  Draft, Engine, OnceBoard, Others, Pending, Turns, builtinProvider
+  Context, Delta, DirectoryProvider, Draft, Engine, OnceBoard, Others, Pending, Probed, Provider,
+  Step, Turns, builtinProvider
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
 import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.graph.{Node}
 import dev.avinlang.fettle.project.{Project, checkProject}
 import dev.avinlang.fettle.report.{NotPlanned, Unplanned, showApplied, showHostPlan}
 import dev.avinlang.fettle.runner.{HostWork, fanOut}
+import dev.avinlang.fettle.shell.{Command, Output}
 import dev.avinlang.fettle.transport.{LocalTransport, TransportError}
 
 // Applying `at` blocks (decisions 341, 342 and 346 to 349): runs of several hosts, each an engine on
@@ -22,6 +25,27 @@ import dev.avinlang.fettle.transport.{LocalTransport, TransportError}
 // wait for each other for ever fail their test and do not hang it.
 
 private debianFacts() -> Facts = facts("debian12")
+
+// The kind `directory` with a note of each one that ended as declared.
+private class Noting(): Provider
+  private val inner = DirectoryProvider()
+
+  override steady(node: Node) -> bool = true
+
+  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string] =
+    inner.probes(node, ctx)
+
+  override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string] =
+    inner.delta(node, outputs, ctx)
+
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] =
+    inner.steps(node, delta, ctx)
+
+  override notes(node: Node, found: Probed, ctx: Context) -> Vector[string] =
+    [s"it is ${found.value("type")}"]
+
+private providerHere(kind: string) -> Option[Provider] =
+  if kind == "directory" then Some(Noting()) else builtinProvider(kind)
 
 // The targets of a test run: this machine under every name but those of `down`, which are not reached.
 private class Here(
@@ -46,7 +70,7 @@ private class Here(
     LocalTransport(),
     testContext(),
     s"$dir/state-$target/pending-for/$host",
-    k -> builtinProvider(k),
+    k -> providerHere(k),
     faulted = faulted,
     lent = lent,
   ))
@@ -99,7 +123,7 @@ private atHost(
       t,
       testContext(),
       s"$dir/state-$name/pending",
-      k -> builtinProvider(k),
+      k -> providerHere(k),
       board = board,
       place = place,
       others = Some(Here(dir, name, place, turns, down)),
@@ -352,3 +376,47 @@ turnsHeld()
   t.giveAll(0)
   assertEq(t.tryTake("a", 1), true)
   assertEq(t.seen("a"), (1, 1))
+
+// The notes an apply's ending says, in its order.
+private notesSaid(r: AtRun, dir: string) -> Vector[string] =
+  ending(r, dir).lines.filter(l -> l.startsWith("note: ")).toVector
+
+@test(
+  "at apply: a note of a resource in a block is said, changed or as declared, in the block or not"
+)
+atNotes()
+  val dir = scratchDir("at-notes")
+  val lines = ["role r()"]
+    ++ stepAt("  ", "one")
+    ++ ["  directory \"/T/own\"", "  at lb1", "    directory \"/T/there\""]
+  val said = [
+    "note: web1 directory /T/own: it is dir",
+    "note: web1 at lb1 directory /T/there: it is dir",
+  ]
+  val r = atRun(dir, ["web1"], lines)
+  assertEq(notesSaid(r, dir), said)
+  assertEq(ending(r, dir).lines.toVector(0), "web1  [3/3]  changed 3")
+  // Nothing in the block is left to do, while the host has something.
+  _ = fs.remove(s"$dir/one-web1")
+  val again = atRun(dir, ["web1"], lines)
+  assertEq(notesSaid(again, dir), said)
+  assertEq(ending(again, dir).lines.toVector(0), "web1  [1/1]  changed 1")
+  _ = fs.removeDirAll(dir)
+
+@test("at apply: a note of a resource in a section of a `try` is said, and of a block in one")
+atSectionNotes()
+  val dir = scratchDir("at-section-notes")
+  val lines = [
+    "role r()", "  try", "    command \"break\"", "      run = sh\"exit 3\"", "      always = true",
+    "  rescue", "    directory \"/T/rescued\"", "    at lb1", "      directory \"/T/there\"",
+    "  always", "    directory \"/T/always\"",
+  ]
+  val said = [
+    "note: web1 directory /T/rescued: it is dir",
+    "note: web1 at lb1 directory /T/there: it is dir",
+    "note: web1 directory /T/always: it is dir",
+  ]
+  assertEq(notesSaid(atRun(dir, ["web1"], lines), dir), said)
+  // Each of them is as declared the next time.
+  assertEq(notesSaid(atRun(dir, ["web1"], lines), dir), said)
+  _ = fs.removeDirAll(dir)

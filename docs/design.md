@@ -5323,8 +5323,10 @@ user.
     to write as Ansible's relative form. (c) **How each is done**: a bare command (no `dir`, no
     variable) runs as before, `su -s /bin/sh <user> -c <line>` for a user. Otherwise the line is
     `/bin/sh -c 'cd <dir> || exit 1; export N=<value> …; exec <command>'`, through the same `su`
-    for a user. `su` without `-l` loads no login files and sets `HOME`, `SHELL`, `USER` and
-    `LOGNAME` to the user's, on util-linux and BusyBox alike, so `HOME` is the user's home; a
+    for a user. `su` without `-l` loads no login files and sets `HOME`, `USER` and `LOGNAME`
+    to the user's, on util-linux and BusyBox alike, so `HOME` is the user's home. `SHELL` is the shell
+    `su` is told to run, `/bin/sh`, whatever the account's own is. For
+    root, both leave `USER` and `LOGNAME` as they find them; a
     variable the program names is exported after that, so it wins. As for `as`, a `user` needs
     a root login. (d) **Secrets**: a secret value is never in a script's text, the plan, the
     recorded command, or any process's arguments (`ps`). The step reads each one from its
@@ -6481,7 +6483,7 @@ stays out too, its `rescue` having run.
     content is written, and the hashes of the kernel's integrity measurement. (e) **A new file** is what
     it was: mode 0600 until its own is set, with the list its directory gives. A replaced one is not
     given that list. A link that is replaced passes nothing on, a hard link is broken, and a file the
-    login cannot read is treated as new. (f) **`validate`** reads the staged file beside its place, as before,
+    login cannot read is not replaced (491). (f) **`validate`** reads the staged file beside its place, as before,
     since a configuration may include its neighbours by a relative path. (g) **An owner or a group with no
     account** is kept as the number it is; as root, such a file could not be replaced at all, as `stat`
     calls it `UNKNOWN` and `chown` refuses that name.
@@ -6729,9 +6731,10 @@ stays out too, its `rescue` having run.
     interrupted account. (a) **Linux** keeps `su -s /bin/sh <user> -c <line>`. The `su` of FreeBSD and
     macOS takes no shell (`-s` is another option there, so `/bin/sh` was read as the user's name). There it is `su -fm <user>`,
     which runs the shell of the account that calls it. That may be `csh`, so the line is handed to
-    `/bin/sh` in a variable, by words both shells read alike, and `HOME`, `USER`, `LOGNAME` and `SHELL` are
-    set from the user's account. A user whose own shell is `nologin` or `csh` works on both. (b) **Not
-    become is not a status.** `su` ends with 1 when it refuses, as a command may, so `okStatus = [0, 1]`
+    `/bin/sh` in a variable, by words both shells read alike, and `HOME`, `USER` and `LOGNAME` are
+    set from the user's account and `SHELL` to `/bin/sh`, as Linux's `su -s /bin/sh` sets it: on no system
+    is `SHELL` the account's own. `USER` and `LOGNAME` are set there for root too. A user whose own shell
+    is `nologin` or `csh` works on both. (b) **Not become is not a status.** `su` ends with 1 when it refuses, as a command may, so `okStatus = [0, 1]`
     called a command that never ran `changed`. The shell that has become the user now says so
     before it runs the line; without that word nothing ran, whatever the status. The step then prints
     `fettle: not run: <why>` and ends with 126, and the engine fails it whatever `okStatus` lists, all 256
@@ -7109,7 +7112,7 @@ stays out too, its `rescue` having run.
     is tested or refused on every system** (2026-12-25). Review with the user. (a) `package "curl"`
     followed by a `download`, on a Debian or Ubuntu host that has neither `curl` nor `wget`, was
     "cannot be planned", so the first run could not converge the host. Both now follow 229, as a
-    `waitFor`'s URL does: where a `package`, `command` or `archive` before them is still to apply they
+    `waitFor`'s URL does: where a `package`, `command` or `archive` before them is still to come (494) they
     plan with `(curl or wget is not installed yet)`, and otherwise the host "has neither `curl` nor
     `wget` to fetch with", naming the supplier that failed. (b) `download`, `aptRepository`, `reboot`,
     `cron`, systemd's extras, `gitCheckout` and `waitFor` are behaviours of 421's table on every system
@@ -7147,7 +7150,8 @@ stays out too, its `rescue` having run.
     done without where the shell can**: `cksum` compares two files instead of `cmp`, and the shell's own
     patterns walk a directory instead of `find` (openSUSE Leap 16 and Rocky Linux 8 have none), for a
     stripped archive (138), the home of an interrupted account (413), a `venv` made anew and the
-    cgroups of a step that is ended (427) alike. (c) **Otherwise the
+    cgroups of a step that is ended (427) alike; only the labels of a tree on a host with SELinux need
+    it (491). (c) **Otherwise the
     script stops and names it**: `runuser` for a user's service and `su` for another account's `venv`,
     which Fedora's smallest installation lacks, would have read as a unit that is not there and an
     environment to make again; whatever runs as another user is told of a missing `su` by the one
@@ -7267,3 +7271,65 @@ stays out too, its `rescue` having run.
     lists or attributes. (f) **Known limits**: root in a jail may not see the attributes of `system`, which
     are then lost without a word; and a mode that changes alone, the content staying, is the host's own
     `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
+
+491. **What fettle leaves out, it says** (2026-12-30; amends 432e, completes 433 and 445). Review with the
+    user. (a) **Notes.** An apply's ending has the notes of every resource it dealt with: those of a `try`
+    block's sections, which were lost, and those of an `at` block that had nothing left to do, which were
+    lost as nothing in it was applied; a host's own are said in that case. A note that a reboot is required
+    goes when the host is rebooted, whichever part of the run had it. A run that ends with `Nothing to apply.`
+    has no ending, and says none. (b) **A file the login cannot read is not replaced.** It was taken for a
+    new one, so its list, attributes, label and, without root, its owner were lost without a word, and the
+    plan showed `-1 B` for its size. Losing a list changes who may read a file (433a), and here nothing can tell
+    whether there is one. `file`, `download` and `archive` are refused by the plan, as `lineInFile` and
+    `replaceInFile` were already; every other kind's step fails before it writes, on FreeBSD too. Keeping
+    what the login cannot see is not possible, and a note after the apply would come too late. What does not
+    replace the file goes on: a mode alone, a removal, a link to it. (c) **Labels need findutils.** On a
+    host with SELinux the labels of a tree that `tar`, `unzip` or `pip` writes in are listed by `find` and set
+    through `xargs`. Without them an `archive` or a `venv` with something to write is refused by the plan,
+    which names the package, unless a resource before it may still bring it. Another way to list labels, a
+    `stat` for each entry from a loop in the shell, would be slow in a large tree, for a package that nearly
+    every such host has. The step checks again before it writes. A host without SELinux is asked for nothing.
+
+492. **The VPS examples say which systems they are for, and hold on each** (2026-12-30; found by applying
+    them to real machines). Review with the user. (a) **`examples/ubuntu-vps` is for Ubuntu and Debian**:
+    its `assert` lets both in, its directory keeps its name, and the one difference between them is
+    nginx's HTTP/2 line, chosen by the release. It installs `cron` and `logrotate`, which Debian's
+    images may lack. (b) **`examples/rhel-vps` asks for release 9 or later.** RHEL 8's sshd has no
+    `Include`, so a file in `sshd_config.d` made there would never be read: a green apply, with password
+    logins still allowed. The other way weighed was to edit `sshd_config` itself on 8: a second form of
+    the most delicate role, which every reader of the example would have to read past. (c) **The line of
+    /etc/hosts stands beside the image's own** `127.0.1.1` line. With `manage_etc_hosts: localhost`,
+    cloud-init looks at each boot for a line with the provider's names and, not finding it, adds it and
+    writes the whole file again with tabs; where that line is left alone, it does not touch the file.
+    Ours has a tab too, so it is found again in a file cloud-init has written. (d) **The stock nginx site
+    is removed `after` the new one is enabled**, so it stays when the new one fails. (e) gunicorn's
+    application is an argument, as `wsgi_app` needs 20.1; and its logs are reopened with
+    `systemctl kill --kill-who`, as systemd before 252 refuses `--kill-whom`.
+
+493. **A `command` that nothing would ever run is refused** (2026-12-30; extends 46 and 360). Review with
+    the user. `always = false` with no guard and no trigger satisfied `E0222`, which looked only for the
+    field; the command then never ran, and no plan named it. (a) **Written out**, it is `E0222` at `fettle
+    check`, at the field: ``a `command` with `always = false`, no guard and no trigger never runs``.
+    (b) **Computed** (a role's parameter, a fact, a bound value), it is the same error when the host is
+    planned, where it comes to `false`. It is an error and not a line of the plan, as a line that says
+    "never" would stand in every plan and call for nothing. What is to run on some hosts only goes under an
+    `if`, with `always = true`, and then the program says so. (c) **Beside a guard or a trigger** `always
+    = false` is what leaving it out is, and is accepted. (d) **In a `before`, `rescue` or `always`** a
+    command needs nothing to say when it runs, but `always = false` alone is refused there too: taking it
+    as left out would run, in a recovery, a command whose author wrote that it is not to.
+
+494. **What a resource lacks is left to every resource before it that the run does something to, or
+    may** (found 2026-12-30: a `package` from an .rpm file whose key a `command` imports by `on key ->
+    run` was refused, "signed with a key the host's rpm does not trust", under a plan that showed the
+    import). Review with the user. Extends 229, 220, 411 and 419, for all that asks this question: a
+    program, a file, a directory, a user, a key, a repository's package. (a) **What counts**: a
+    resource the plan changes, or cannot plan; one marked `*`, which may change by what is before it
+    (260, 398, 418); and one an action runs on, or may, from where the action runs (233), so a command
+    triggered by a resource after the one that lacks something brings it nothing. An action an earlier
+    run left pending counts, and one the host that declares an `at` block calls for in it. (b) **What
+    does not**: a trigger none of whose sources changes or may, and an action on a resource `--skip`
+    names. There the lack is an error, as before. (c) A `try` whose resource only has an action to run,
+    or only may change, begins or may, so its `before` counts. (d) A `reboot "if needed"` after a command
+    that only an action runs, or that only may run, may restart the host, and the plan says so. (e) The
+    plan promises no more than for any other supplier: a command that may run and then does not leaves
+    the resource to fail at its turn, in the same words, before anything of it is done.
