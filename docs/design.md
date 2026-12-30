@@ -7254,3 +7254,26 @@ stays out too, its `rescue` having run.
     that only an action runs, or that only may run, may restart the host, and the plan says so. (e) The
     plan promises no more than for any other supplier: a command that may run and then does not leaves
     the resource to fail at its turn, in the same words, before anything of it is done.
+
+496. **`fettle check` refuses what every host's plan would refuse and the source already shows**
+    (2026-12-30; extends 493 to the fields of the built-in kinds). Review with the user. (a) **What it
+    finds**: fields that exclude each other (`content` and `source` of a `file`, `url` and `source` of an
+    `archive`, `metalink` and `mirrorlist` of an `rpmRepository`: `E0430`); a field a present resource
+    needs (`target` of a `symlink`, `uris`, `suites`, `key` and `keySha256` of an `aptRepository`, the
+    address and the key of an `rpmRepository`: `E0245`); a `validate` that does not name the staged file
+    (`E0431`); standard input for a `validate`, a guard or a `cron`'s command (`E0432`); and a value
+    written out that its field cannot take: a URL or repository (`E0433`), an archive's name (`E0434`), a
+    repository's fields (`E0435`), a line, a block or a job's command (`E0436`), an account's name or
+    number (`E0437`), a password that is no hash (`E0438`), the name of a package or a service, or a
+    package's version (`E0439`). A repository's `keySha256` and a user's `authorizedKeys` have the codes
+    such values had (`E0275`, `E0460`). (b) **Only what is certain.** A value that is not written out is
+    the plan's to judge, a string with an interpolation in it too. What only a present resource is held
+    to is asked where `present` is left out or `true`, not where it is `false` or computed. `none` for one
+    of two fields that exclude each other is not a second. The name of a `gitCheckout`'s or a `venv`'s
+    `owner` is not looked at, as the plan takes any name that is the login's own. (c) **One wording.** The
+    check and the providers ask the same functions (`kinds/refusals.avin`), so the messages are the
+    plan's, unchanged; the check adds the place, a code and where it helps what to write. (d) **A code for
+    each sort of mistake, not for each kind**: a sort is explained once, and a kind added later has its
+    code already. (e) A `cron` or a `blockInFile` that writes `present = true` needs the fields that one
+    without `present` needs; before, the word alone put that off to the plan. (f) A NUL character in a
+    value stays the plan's to refuse, whatever the field.
