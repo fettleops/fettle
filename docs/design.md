@@ -6299,6 +6299,7 @@ stays out too, its `rescue` having run.
     project of their own, or no `name`, which does nothing in a project. (d) **Not reported there**:
     a dependency by `path`, which only a package fetched by `git` may not have, as a package used by
     `path` may.
+
 411. **What a block's sections run ahead of a resource comes before it** (found 2026-12-23: a guard in
     a `try` whose program the block's own `before` installs could not be planned). Review with the
     user. Changes 360(b) for a resource that cannot be asked yet, and extends 229, 397 and 398. (a)
@@ -6322,31 +6323,6 @@ stays out too, its `rescue` having run.
     change or an action. Where nothing does, `before` does not run and the answer stands. A step's
     change is always `may change first`. An action left pending by an earlier run is not foreseen here,
     though it begins a block too.
-417. **A relative `source` in a program names a file of the project** (found 2026-12-23: `source =
-    "files/known_hosts"` was `E0220`, though the same path in a package, `local(…)` and an
-    inventory's `key` were read relative to the package or the project). Review with the user. (a)
-    **The rule is the field's type**: `source` of `file`, `archive` and `package` is a local file, of
-    `directory` a local tree, and such a field takes a path of the project, wherever fettle is run
-    from, or an absolute one, taken as it is. It resolves as `local(…)` does, by the same code. A
-    path on the host (a title, `creates`, `into`, `dir`, a declared kind's field of type `path`,
-    `source` by name or not) stays absolute (`E0220`, `E0313`). (b) **Where the field is written
-    says whose file it is**, as in 393b, not where the path was made: a package's role given
-    `"files/x"` by the program reads the package's `files/x`, and the program given it by a
-    package's function reads its own. A package's `source` may still not leave the package (393c, 410);
-    a project's may, by `..` or a link, as its `local(…)` may. A relative path is passed to a role as
-    a `string`, since a `path` is absolute. (c) **What is not there is found as early as it is
-    known**: a path written out, in each branch of an `if` or a `match` too, by the check (`E0211`),
-    a computed one when the host is evaluated (`E0318`); so is a directory where a file is read, or
-    the reverse. Both name the path, and a note gives the whole path it was looked for at, for
-    `local(…)` too. A package's missing `source`, found only by the plan until now, is the same
-    error. An absolute path of the project's is still looked for by the plan alone, as the check may
-    run on another machine. An empty path is refused: it would be the whole project. (d) **The graph
-    has the name the project knows the file by**, `files/motd` or `ufw@v1.2.0/files/motd`, so
-    `fettle graph` prints the same text in every checkout; the run finds the file by it, and holds a
-    package's to the package again as it reads. The plan's errors give that name and the whole path.
-    (e) `~` is not expanded, as in `local(…)`; the help says so. Nothing holds back a tree that has
-    the project's vault in it, `source = "."` say: the vault goes to the host encrypted, as before
-    with its absolute path.
 
 412. **The making of an account is recorded, and one cut off is finished** (2026-12-23). Review with
     the user. `useradd` and `adduser` write the account first and make its home after, so one killed
@@ -6393,6 +6369,32 @@ stays out too, its `rescue` having run.
     link in the home cannot lead root to write elsewhere. (f) **Not made good**: the subordinate ids
     (`/etc/subuid`), where the kill falls between the last two files the tool writes, before the home.
 
+417. **A relative `source` in a program names a file of the project** (found 2026-12-23: `source =
+    "files/known_hosts"` was `E0220`, though the same path in a package, `local(…)` and an
+    inventory's `key` were read relative to the package or the project). Review with the user. (a)
+    **The rule is the field's type**: `source` of `file`, `archive` and `package` is a local file, of
+    `directory` a local tree, and such a field takes a path of the project, wherever fettle is run
+    from, or an absolute one, taken as it is. It resolves as `local(…)` does, by the same code. A
+    path on the host (a title, `creates`, `into`, `dir`, a declared kind's field of type `path`,
+    `source` by name or not) stays absolute (`E0220`, `E0313`). (b) **Where the field is written
+    says whose file it is**, as in 393b, not where the path was made: a package's role given
+    `"files/x"` by the program reads the package's `files/x`, and the program given it by a
+    package's function reads its own. A package's `source` may still not leave the package (393c, 410);
+    a project's may, by `..` or a link, as its `local(…)` may. A relative path is passed to a role as
+    a `string`, since a `path` is absolute. (c) **What is not there is found as early as it is
+    known**: a path written out, in each branch of an `if` or a `match` too, by the check (`E0211`),
+    a computed one when the host is evaluated (`E0318`); so is a directory where a file is read, or
+    the reverse. Both name the path, and a note gives the whole path it was looked for at, for
+    `local(…)` too. A package's missing `source`, found only by the plan until now, is the same
+    error. An absolute path of the project's is still looked for by the plan alone, as the check may
+    run on another machine. An empty path is refused: it would be the whole project. (d) **The graph
+    has the name the project knows the file by**, `files/motd` or `ufw@v1.2.0/files/motd`, so
+    `fettle graph` prints the same text in every checkout; the run finds the file by it, and holds a
+    package's to the package again as it reads. The plan's errors give that name and the whole path.
+    (e) `~` is not expanded, as in `local(…)`; the help says so. Nothing holds back a tree that has
+    the project's vault in it, `source = "."` say: the vault goes to the host encrypted, as before
+    with its absolute path.
+
 421. **Each behaviour is tested on every system it exists on, from one table** (2026-12-24). Review with
     the user. `tests/integration/systems.tsv` holds what differs between the systems, and
     `tests/matrix_support.avin` one function for each behaviour; the `@test` for each pair is written
@@ -6400,6 +6402,7 @@ stays out too, its `rescue` having run.
     is out of date, a kind has no line, or a line names no test. AlmaLinux 8, 9 and 10 run a smaller
     set: they are rebuilt from the same sources as Rocky Linux, so what can differ is their release
     file, repositories and keys, which the facts, package, service and account tests read.
+
 422. **Systems beyond the shared ones run two at a time, for their tests only** (2026-12-24). Review with
     the user. The targets' virtual machine has 4 GiB and is shared, so `run.zsh --on` starts what is not
     up and removes it after. A test of a system the run does not have is counted as not run.
@@ -6502,42 +6505,27 @@ stays out too, its `rescue` having run.
     packages never has it. fettle does not install them itself. (c) The plan does not say it: it would
     take a probe of its own, and the plan is about what is declared.
 
-450. **A host that goes away in an apply is waited for for ten minutes, as one a `reboot` restarts is**
-    (2026-12-24; a VPS that was away for 95 seconds was given up after 60; amends 351a and 255d). Review
-    with the user. (a) **The bound** is the `reboot` kind's own default, by one constant: both wait for the
-    same machine to come up. A server with a slow firmware takes three to eight minutes, and Ansible's
-    `reboot` waits ten too. There is no option of its own: `--host-timeout` ends either wait sooner, and a
-    `reboot`'s `timeout` stays that resource's. (b) **How often**: 1, 3 and 7 seconds after the loss, then
-    every 5 seconds, and once more as the time ends. (c) **What waiting cannot cure** ends it at once: a
-    host key or a lock that is refused; a refused login is tried again (488). (d) **The wait is not the step's time**: a step whose
-    `timeout` runs out while the host is away has not timed out, but is one that a lost connection cut
-    off; nor does the wait count in a `waitFor`'s time or in that of a lock waited for. Where the host is
-    back before that `timeout`, what is left of the change has the time that is left. (e) **A host is waited
-    for in vain once in a run**: its own part and the `at` blocks for it tell each other, and whoever comes
-    next tries once. A host that was back and goes away again has ten minutes again. (f) **The last try
-    of a `reboot`** has fifteen seconds to connect, log in and ask, so the wait may end that much late;
-    it had one, and gave up a host that was back. One that goes away again while its services start is
-    connected to again.
+434. **A pattern is rewritten to what every host's `awk` reads alike** (supersedes 131 where it left
+    the reading to the host; 159 and 239 follow it). The program's text is no longer sent. The
+    `awk`s were run on Debian 12, Rocky 9, Alpine 3, Ubuntu 26.04, Leap 16, Arch and the Mac: the
+    mawk of Debian 12 (and Ubuntu 22.04) takes `a{3}` as characters, so the old line was not found
+    and the new one was put beside it; `server {` matched nothing on Alpine; `^a$` nothing on the
+    Mac; `\s` and `\w` were classes to gawk and BusyBox only; `[\.]` held a backslash to BusyBox.
+    So fettle reads the pattern itself and writes an interval out (as nested halves: mawk refuses
+    some fifty groups in one another), a brace that is a character as `[{]`, an empty alternative as
+    `(…)?`, `\s \w \d` and their opposites as classes, a bracket expression with its special
+    characters where each is itself, and leaves out a `^` at the start and a `$` at the end. **A
+    backslash in brackets escapes**, as POSIX has it for `awk`, so `[\]` is not closed. Refused
+    (`E0256` where written out, at plan where computed): back-references, `\<`, `\b`, `a+?`, a
+    repetition with nothing before it, more than 255 times, `[[.a.]]`, an unknown class, an anchor
+    in the middle, a character of several bytes in `[^…]`. Refusing intervals was the other choice:
+    they are common, and the rewriting is exact. Review with the user.
 
-451. **A wait for a host says that it goes on, why, and for how long still** (2026-12-24). Review with the
-    user. `web1  away    ssh web1: connection refused; waiting up to 9m more for the host to come back`, at
-    the first try that fails and then every minute, for a lost connection, for an `at` block's target, and
-    after the first minute of a `reboot`. `--host-timeout` running out meanwhile names the wait too.
-
-488. **A login refused by a host this run was logged in to is tried again until the wait's end**
-    (2026-12-25; completes 450). Review with the user. (a) **Why.** While systemd starts, `pam_nologin` refuses
-    every login but root's, and most servers are reached as another user: sshd takes the key, says `System is
-    booting up` and closes the connection. A `reboot` tried again already; both waits follow one rule
-    now, and so does an `at` block's target. (b) **How often.** 20 seconds after the first refusal, 100 after the
-    next ones, and at the wait's end, never more than four in ten minutes: fail2ban bans an address for
-    ten minutes at the fifth failure in ten (`maxretry`, `findtime`). Its `sshd` filter as it comes does not
-    count these refusals; its stricter modes do, and a ban would shut out the person too. sshd's own
-    `PerSourcePenalties` (OpenSSH 9.8) counts five seconds for each and acts at fifteen, which such pauses never
-    reach. 100 seconds is just over the 90 systemd gives a service that hangs. The cost: in a wait of ten
-    minutes a host that refuses for longer than two is found as late as the wait's end. (c) **What is
-    said**: `the login was refused and is tried again: …` at the first refusal and every minute, and a wait
-    that ends so fails with `the login was refused`. (d) A host key that changed, a lock another run took, and a
-    login refused at the first connection of a run still end at once.
+435. **Each system's real output is a fixture** (`tests/fixtures/hosts`), recorded by
+    `tests/integration/host-tools-probe.sh`, and the parsers are tested by running fettle's own
+    scripts with stubs that print it. A stub answers only the words that were recorded, so a script
+    that comes to run another command fails its test. A new system is its file and a row in each
+    table. Review with the user.
 
 436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
     new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
@@ -6575,82 +6563,6 @@ stays out too, its `rescue` having run.
     `pkg` has not been run. (g) **Each automatic cure has its own count**: the repair of dpkg (350) and
     this refresh are each made once for a change, whatever it was tried again for before, where a lost
     connection or a wait for a lock used to use up dpkg's repair. Review with the user.
-434. **A pattern is rewritten to what every host's `awk` reads alike** (supersedes 131 where it left
-    the reading to the host; 159 and 239 follow it). The program's text is no longer sent. The
-    `awk`s were run on Debian 12, Rocky 9, Alpine 3, Ubuntu 26.04, Leap 16, Arch and the Mac: the
-    mawk of Debian 12 (and Ubuntu 22.04) takes `a{3}` as characters, so the old line was not found
-    and the new one was put beside it; `server {` matched nothing on Alpine; `^a$` nothing on the
-    Mac; `\s` and `\w` were classes to gawk and BusyBox only; `[\.]` held a backslash to BusyBox.
-    So fettle reads the pattern itself and writes an interval out (as nested halves: mawk refuses
-    some fifty groups in one another), a brace that is a character as `[{]`, an empty alternative as
-    `(…)?`, `\s \w \d` and their opposites as classes, a bracket expression with its special
-    characters where each is itself, and leaves out a `^` at the start and a `$` at the end. **A
-    backslash in brackets escapes**, as POSIX has it for `awk`, so `[\]` is not closed. Refused
-    (`E0256` where written out, at plan where computed): back-references, `\<`, `\b`, `a+?`, a
-    repetition with nothing before it, more than 255 times, `[[.a.]]`, an unknown class, an anchor
-    in the middle, a character of several bytes in `[^…]`. Refusing intervals was the other choice:
-    they are common, and the rewriting is exact. Review with the user.
-
-435. **Each system's real output is a fixture** (`tests/fixtures/hosts`), recorded by
-    `tests/integration/host-tools-probe.sh`, and the parsers are tested by running fettle's own
-    scripts with stubs that print it. A stub answers only the words that were recorded, so a script
-    that comes to run another command fails its test. A new system is its file and a row in each
-    table. Review with the user.
-
-448. **A system fettle does not know is managed by what it is made from** (found 2026-12-24 on
-    CloudLinux 9, where no package could be planned). Review with the user. `host.distro` stays
-    `Other("cloudlinux")`, which `is Other("cloudlinux")` tells: it never says a host is a RHEL. Beside
-    it the facts keep `like`, the first name of os-release's `ID_LIKE` fettle knows (the file lists the
-    closest first), and packages, repositories, upgrades, the need of a reboot, locales, `debconf` and
-    the package a virtual environment asks for go by that. (a) **A program does not see `like`.** It is
-    enough to choose a tool and not to choose a name or a version: Oracle Linux 9 says it is like
-    Fedora, whose package names and releases are others. A role for such a system names it. `fettle
-    facts` shows it (`Other(cloudlinux), like Rhel`), and the JSON holds it. (b) **A derivative whose
-    `/usr` is mounted read-only is refused** where it would need its package manager, as its system is
-    an image changed as a whole (SLE Micro, SteamOS); before, it was refused as unknown. A system fettle knows by its `ID` is
-    not asked: some mount `/usr` read-only and let the package manager open it. (c) **A host of the
-    RHEL family without `dnf`** (release 7 and what is made from it, Amazon Linux 2) is told that `dnf` is
-    not on it; before, each package was said not to be in the repositories. (d) No derivative is supported by
-    this: supported is what has been tested, and a message names the families, not the derivatives.
-
-449. **`host.codename` on a system made from Ubuntu or Debian is the codename of that release**
-    (2026-12-24; extends 263). Review with the user. Linux Mint 22.3 calls itself `zena`, and the
-    repositories it can use, laid out by codename, have `noble`; so there it is `UBUNTU_CODENAME`,
-    else `DEBIAN_CODENAME` (Mint's edition made from Debian), else `VERSION_CODENAME`, which Raspbian
-    shares with Debian. One that gives only a name of its own, as Kali's `kali-rolling`, keeps it.
-
-452. **Without `flock`, the apply lock is taken with `lockf`** (found 2026-12-24 on FreeBSD 15.0 and 14.5,
-    where no apply ran; completes 294 and 429). Review with the user. FreeBSD's base system has no
-    `flock`; its `lockf` takes a lock on an open descriptor. (a) **The same lock**: both programs call
-    flock(2), whose lock belongs to the open file, so it outlives the program that took it and goes when
-    the last process closes the file. On both FreeBSD systems a second descriptor was refused after
-    `lockf` had ended, and got the lock once the first was closed. The lease, the check before a step,
-    its gate (430, 470) and the waiting lines are therefore the same. (b) **The forms**: `flock -n FD` is
-    `lockf -s -t 0 FD`, `flock FD` is `lockf -s FD`. No wait with a limit is asked of either (busybox's
-    `flock` has none): the script tries once a second. `-k` is implied with a descriptor, so the file is
-    not removed. (c) **`lockf` says 75 when another holds the lock.** Any other failure, of the lock or of
-    its gate, ends the attempt at once in `lockf`'s words, and a step does not begin on it. `flock`'s
-    handling is unchanged. (d) `flock` is used wherever it is installed. A `lockf` older than FreeBSD 13.3
-    and 14.1 wants a command and ends with 64; that host is refused as one with neither program, both
-    named. (e) **A Mac reached over SSH** has no `flock` either. Where its `lockf` has the descriptor form,
-    as macOS 27's has, an apply now runs; an older Mac is refused as before. macOS has no `timeout`, so
-    the lock there stays until the connection ends (429d). The machine fettle runs on locks the file
-    itself and needs neither; what a step there goes by then is told in 470g.
-
-453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
-    Review with the user. (a) A step at work is known by its process number and when that process started.
-    Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the
-    locale's words. So once the host's time zone was changed, or the next apply logged in with another
-    `LANG`, a step still running was taken for ended, and the same command ran beside itself. It is
-    asked with `TZ=UTC0 LC_ALL=C` now, when it is written down and when it is compared. `UTC0` is a rule and
-    not a name, so it needs no zone files. It also tells apart two starts in the hour that the end of
-    summer time repeats. Linux's `/proc` counts from the boot, and is read as before. (b) **Nothing is read
-    in the old form**, as no release wrote it: 0.0.7 and those before it keep no record of a step. (c)
-    **Known limit, FreeBSD**: its kernel counts a start from the boot and adds the boot's time when asked,
-    and that time moves when the clock is set, though not while it is only slewed. So a step at work while
-    the clock is set by a second or more, or by less across a second's edge, was still taken for ended
-    (cured by 471).
-    macOS keeps the time at which the process started, which a set clock does not move.
 
 438. **A host that says nothing for three keepalive intervals of 30 seconds is lost** (2026-12-24). Review
     with the user. A host that restarts at once, or whose network goes, closes no connection, and a step
@@ -6727,6 +6639,133 @@ stays out too, its `rescue` having run.
     comes back has its actions run once more, which is harmless. The cost is two small writes to the disk for each
     change that calls for an action, and for each action that has run: 4 to 8 ms in the test containers. macOS has
     no `fsync` and its `sync` takes no file; its perl writes out the one file there (489e).
+
+444. **What fettle makes has the label the policy gives its path; what it replaces keeps its own**
+    (2026-12-24). Review with the user. On a host whose SELinux runs, a new file took the type of its
+    directory, which is wrong where the policy or a `sefcontext` has a rule for the path itself. (a) **A new
+    file** gets its type, by `matchpathcon` and `chcon`, while it is staged, so it is right from the moment
+    it is in its place; a new directory by `mkdir -Z`. Only the type is set, as `restorecon` does. A new link is
+    given it just after. (b) **A file or link that is there** keeps its whole label, also one no rule gives
+    it: fettle declares no labels, so it may be somebody's `chcon`. A label that an earlier fettle left wrong
+    is therefore kept, until `restorecon` is run. (c) **A new file in a tree labelled by `chcon` alone**
+    gets the policy's type and not the tree's: a `sefcontext` is how such a tree is declared. (d) **No
+    SELinux**, SELinux disabled, or no `selinuxenabled`: nothing more is run than that question, and nothing
+    is printed. A file system that keeps no labels fails no step. (e) The plan does not look at labels.
+
+445. **A tree another program writes is labelled as soon as it is written** (2026-12-24). Review with the
+    user. `tar`, `unzip` and `pip` replace files by new ones, which lose their label. (a) An `archive` and
+    a `venv` note the labels in their directory first; afterwards what is new gets the policy's and what
+    was there its own again, also where the step fails. For that moment a file has its directory's type.
+    Staging every file with its own label would take a program run for each. (b) A new `gitCheckout` is
+    labelled by its path before git writes in it, and once more by each rule when it is in its place; what
+    git writes later, and all that npm writes, has its directory's type. (c) Other file systems mounted below
+    the directory are left out.
+
+446. **A service waiting for its next try is not running** (found 2026-12-24: a crash loop planned as
+    `no changes`). Review with the user. systemd calls it `activating`, as it does a slow start; its
+    `SubState` tells them apart (`auto-restart` against `start-pre`, `start`, `start-post`). How the last
+    try ended does not matter: a program that goes to the background under `Restart=always` loops with a
+    success each time. (a) The plan says `start (it keeps ending, and systemd is waiting to start it
+    again)`, and the step is a `restart`, since a `start` would wait until the next try is due. (b) With
+    `running = false` it is not stopped either, so it is stopped. (c) A plan takes what it sees at that
+    moment: a loop caught while its process runs looks active, and one look cannot tell it from a service
+    that was started again once, last week. (d) A unit systemd gave up on (`start-limit-hit`) is
+    `failed`, which never counted as running. Before each start and restart fettle has systemd forget the
+    failed ones (`reset-failed`), or it refuses to start what has been put right since. (e) OpenRC's
+    `crashed` never counted as running, but `rc-service start` takes such a service for started and does
+    nothing, so it is restarted. A service `supervise-daemon` starts again and again is `started` to
+    OpenRC until it gives up, and counts as running until then.
+
+447. **A start, restart or reload fails when the service does not stay up** (2026-12-24). Review with the
+    user. The step looks at the unit once the command is done, a trigger's action as well as the
+    resource's own change: one that waits for its next try or has failed fails the step, with the last 15
+    lines its journal got since the step began. They are shown where `systemctl` itself fails too. (a)
+    **Only some services are waited for**: systemd calls a `Type=` of `simple`, `exec` or `idle` started as
+    soon as its process runs, so where `Restart=` would start it again, the step looks a second time after
+    two seconds. So it does where systemd already waits for the next try, which may be the one that lasts.
+    Every other type has said that it is ready, or has ended, when `systemctl` returns, and
+    costs nothing more. (b) **A loop that runs whenever it is looked at** is told by `NRestarts` (systemd
+    235): one that grew in those two seconds gives the service two more, three times in all, so a
+    service that needed a second try passes. (c) **Not seen**: a service that first ends after more than
+    two seconds, which the next plan shows. (d) On OpenRC the step asks for the status once, without a
+    wait, and fails on `crashed`; OpenRC keeps no journal to show.
+
+448. **A system fettle does not know is managed by what it is made from** (found 2026-12-24 on
+    CloudLinux 9, where no package could be planned). Review with the user. `host.distro` stays
+    `Other("cloudlinux")`, which `is Other("cloudlinux")` tells: it never says a host is a RHEL. Beside
+    it the facts keep `like`, the first name of os-release's `ID_LIKE` fettle knows (the file lists the
+    closest first), and packages, repositories, upgrades, the need of a reboot, locales, `debconf` and
+    the package a virtual environment asks for go by that. (a) **A program does not see `like`.** It is
+    enough to choose a tool and not to choose a name or a version: Oracle Linux 9 says it is like
+    Fedora, whose package names and releases are others. A role for such a system names it. `fettle
+    facts` shows it (`Other(cloudlinux), like Rhel`), and the JSON holds it. (b) **A derivative whose
+    `/usr` is mounted read-only is refused** where it would need its package manager, as its system is
+    an image changed as a whole (SLE Micro, SteamOS); before, it was refused as unknown. A system fettle knows by its `ID` is
+    not asked: some mount `/usr` read-only and let the package manager open it. (c) **A host of the
+    RHEL family without `dnf`** (release 7 and what is made from it, Amazon Linux 2) is told that `dnf` is
+    not on it; before, each package was said not to be in the repositories. (d) No derivative is supported by
+    this: supported is what has been tested, and a message names the families, not the derivatives.
+
+449. **`host.codename` on a system made from Ubuntu or Debian is the codename of that release**
+    (2026-12-24; extends 263). Review with the user. Linux Mint 22.3 calls itself `zena`, and the
+    repositories it can use, laid out by codename, have `noble`; so there it is `UBUNTU_CODENAME`,
+    else `DEBIAN_CODENAME` (Mint's edition made from Debian), else `VERSION_CODENAME`, which Raspbian
+    shares with Debian. One that gives only a name of its own, as Kali's `kali-rolling`, keeps it.
+
+450. **A host that goes away in an apply is waited for for ten minutes, as one a `reboot` restarts is**
+    (2026-12-24; a VPS that was away for 95 seconds was given up after 60; amends 351a and 255d). Review
+    with the user. (a) **The bound** is the `reboot` kind's own default, by one constant: both wait for the
+    same machine to come up. A server with a slow firmware takes three to eight minutes, and Ansible's
+    `reboot` waits ten too. There is no option of its own: `--host-timeout` ends either wait sooner, and a
+    `reboot`'s `timeout` stays that resource's. (b) **How often**: 1, 3 and 7 seconds after the loss, then
+    every 5 seconds, and once more as the time ends. (c) **What waiting cannot cure** ends it at once: a
+    host key or a lock that is refused; a refused login is tried again (488). (d) **The wait is not the step's time**: a step whose
+    `timeout` runs out while the host is away has not timed out, but is one that a lost connection cut
+    off; nor does the wait count in a `waitFor`'s time or in that of a lock waited for. Where the host is
+    back before that `timeout`, what is left of the change has the time that is left. (e) **A host is waited
+    for in vain once in a run**: its own part and the `at` blocks for it tell each other, and whoever comes
+    next tries once. A host that was back and goes away again has ten minutes again. (f) **The last try
+    of a `reboot`** has fifteen seconds to connect, log in and ask, so the wait may end that much late;
+    it had one, and gave up a host that was back. One that goes away again while its services start is
+    connected to again.
+
+451. **A wait for a host says that it goes on, why, and for how long still** (2026-12-24). Review with the
+    user. `web1  away    ssh web1: connection refused; waiting up to 9m more for the host to come back`, at
+    the first try that fails and then every minute, for a lost connection, for an `at` block's target, and
+    after the first minute of a `reboot`. `--host-timeout` running out meanwhile names the wait too.
+
+452. **Without `flock`, the apply lock is taken with `lockf`** (found 2026-12-24 on FreeBSD 15.0 and 14.5,
+    where no apply ran; completes 294 and 429). Review with the user. FreeBSD's base system has no
+    `flock`; its `lockf` takes a lock on an open descriptor. (a) **The same lock**: both programs call
+    flock(2), whose lock belongs to the open file, so it outlives the program that took it and goes when
+    the last process closes the file. On both FreeBSD systems a second descriptor was refused after
+    `lockf` had ended, and got the lock once the first was closed. The lease, the check before a step,
+    its gate (430, 470) and the waiting lines are therefore the same. (b) **The forms**: `flock -n FD` is
+    `lockf -s -t 0 FD`, `flock FD` is `lockf -s FD`. No wait with a limit is asked of either (busybox's
+    `flock` has none): the script tries once a second. `-k` is implied with a descriptor, so the file is
+    not removed. (c) **`lockf` says 75 when another holds the lock.** Any other failure, of the lock or of
+    its gate, ends the attempt at once in `lockf`'s words, and a step does not begin on it. `flock`'s
+    handling is unchanged. (d) `flock` is used wherever it is installed. A `lockf` older than FreeBSD 13.3
+    and 14.1 wants a command and ends with 64; that host is refused as one with neither program, both
+    named. (e) **A Mac reached over SSH** has no `flock` either. Where its `lockf` has the descriptor form,
+    as macOS 27's has, an apply now runs; an older Mac is refused as before. macOS has no `timeout`, so
+    the lock there stays until the connection ends (429d). The machine fettle runs on locks the file
+    itself and needs neither; what a step there goes by then is told in 470g.
+
+453. **A process is known by its start in UTC and in the C locale** (2026-12-24; found on FreeBSD).
+    Review with the user. (a) A step at work is known by its process number and when that process started.
+    Where there is no `/proc` (FreeBSD, macOS) `ps -o lstart=` tells the start, in the zone's time and the
+    locale's words. So once the host's time zone was changed, or the next apply logged in with another
+    `LANG`, a step still running was taken for ended, and the same command ran beside itself. It is
+    asked with `TZ=UTC0 LC_ALL=C` now, when it is written down and when it is compared. `UTC0` is a rule and
+    not a name, so it needs no zone files. It also tells apart two starts in the hour that the end of
+    summer time repeats. Linux's `/proc` counts from the boot, and is read as before. (b) **Nothing is read
+    in the old form**, as no release wrote it: 0.0.7 and those before it keep no record of a step. (c)
+    **Known limit, FreeBSD**: its kernel counts a start from the boot and adds the boot's time when asked,
+    and that time moves when the clock is set, though not while it is only slewed. So a step at work while
+    the clock is set by a second or more, or by less across a second's edge, was still taken for ended
+    (cured by 471).
+    macOS keeps the time at which the process started, which a set clock does not move.
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
@@ -6818,56 +6857,6 @@ stays out too, its `rescue` having run.
     dataset holds and what its pool has free. (d) `swap` is `vm.swap_total`; `vm` is `kern.vm_guest`
     in `systemd-detect-virt`'s names (`hv` is `microsoft`, `vbox` is `oracle`, `generic` is
     `vm-other`); `container` is `jail` where `security.jail.jailed` is 1.
-
-444. **What fettle makes has the label the policy gives its path; what it replaces keeps its own**
-    (2026-12-24). Review with the user. On a host whose SELinux runs, a new file took the type of its
-    directory, which is wrong where the policy or a `sefcontext` has a rule for the path itself. (a) **A new
-    file** gets its type, by `matchpathcon` and `chcon`, while it is staged, so it is right from the moment
-    it is in its place; a new directory by `mkdir -Z`. Only the type is set, as `restorecon` does. A new link is
-    given it just after. (b) **A file or link that is there** keeps its whole label, also one no rule gives
-    it: fettle declares no labels, so it may be somebody's `chcon`. A label that an earlier fettle left wrong
-    is therefore kept, until `restorecon` is run. (c) **A new file in a tree labelled by `chcon` alone**
-    gets the policy's type and not the tree's: a `sefcontext` is how such a tree is declared. (d) **No
-    SELinux**, SELinux disabled, or no `selinuxenabled`: nothing more is run than that question, and nothing
-    is printed. A file system that keeps no labels fails no step. (e) The plan does not look at labels.
-
-445. **A tree another program writes is labelled as soon as it is written** (2026-12-24). Review with the
-    user. `tar`, `unzip` and `pip` replace files by new ones, which lose their label. (a) An `archive` and
-    a `venv` note the labels in their directory first; afterwards what is new gets the policy's and what
-    was there its own again, also where the step fails. For that moment a file has its directory's type.
-    Staging every file with its own label would take a program run for each. (b) A new `gitCheckout` is
-    labelled by its path before git writes in it, and once more by each rule when it is in its place; what
-    git writes later, and all that npm writes, has its directory's type. (c) Other file systems mounted below
-    the directory are left out.
-
-446. **A service waiting for its next try is not running** (found 2026-12-24: a crash loop planned as
-    `no changes`). Review with the user. systemd calls it `activating`, as it does a slow start; its
-    `SubState` tells them apart (`auto-restart` against `start-pre`, `start`, `start-post`). How the last
-    try ended does not matter: a program that goes to the background under `Restart=always` loops with a
-    success each time. (a) The plan says `start (it keeps ending, and systemd is waiting to start it
-    again)`, and the step is a `restart`, since a `start` would wait until the next try is due. (b) With
-    `running = false` it is not stopped either, so it is stopped. (c) A plan takes what it sees at that
-    moment: a loop caught while its process runs looks active, and one look cannot tell it from a service
-    that was started again once, last week. (d) A unit systemd gave up on (`start-limit-hit`) is
-    `failed`, which never counted as running. Before each start and restart fettle has systemd forget the
-    failed ones (`reset-failed`), or it refuses to start what has been put right since. (e) OpenRC's
-    `crashed` never counted as running, but `rc-service start` takes such a service for started and does
-    nothing, so it is restarted. A service `supervise-daemon` starts again and again is `started` to
-    OpenRC until it gives up, and counts as running until then.
-
-447. **A start, restart or reload fails when the service does not stay up** (2026-12-24). Review with the
-    user. The step looks at the unit once the command is done, a trigger's action as well as the
-    resource's own change: one that waits for its next try or has failed fails the step, with the last 15
-    lines its journal got since the step began. They are shown where `systemctl` itself fails too. (a)
-    **Only some services are waited for**: systemd calls a `Type=` of `simple`, `exec` or `idle` started as
-    soon as its process runs, so where `Restart=` would start it again, the step looks a second time after
-    two seconds. So it does where systemd already waits for the next try, which may be the one that lasts.
-    Every other type has said that it is ready, or has ended, when `systemctl` returns, and
-    costs nothing more. (b) **A loop that runs whenever it is looked at** is told by `NRestarts` (systemd
-    235): one that grew in those two seconds gives the service two more, three times in all, so a
-    service that needed a second try passes. (c) **Not seen**: a service that first ends after more than
-    two seconds, which the next plan shows. (d) On OpenRC the step asks for the status once, without a
-    wait, and fails on `crashed`; OpenRC keeps no journal to show.
 
 460. **The integration tests run on a real host where no container can stand for it** (2026-12-24).
     Review with the user. `FETTLE_SSH_TARGETS=<dir>` has `tests/integration/run.zsh` use the hosts of
@@ -7292,6 +7281,21 @@ stays out too, its `rescue` having run.
     lists or attributes. (f) **Known limits**: root in a jail may not see the attributes of `system`, which
     are then lost without a word; and a mode that changes alone, the content staying, is the host's own
     `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
+
+488. **A login refused by a host this run was logged in to is tried again until the wait's end**
+    (2026-12-25; completes 450). Review with the user. (a) **Why.** While systemd starts, `pam_nologin` refuses
+    every login but root's, and most servers are reached as another user: sshd takes the key, says `System is
+    booting up` and closes the connection. A `reboot` tried again already; both waits follow one rule
+    now, and so does an `at` block's target. (b) **How often.** 20 seconds after the first refusal, 100 after the
+    next ones, and at the wait's end, never more than four in ten minutes: fail2ban bans an address for
+    ten minutes at the fifth failure in ten (`maxretry`, `findtime`). Its `sshd` filter as it comes does not
+    count these refusals; its stricter modes do, and a ban would shut out the person too. sshd's own
+    `PerSourcePenalties` (OpenSSH 9.8) counts five seconds for each and acts at fifteen, which such pauses never
+    reach. 100 seconds is just over the 90 systemd gives a service that hangs. The cost: in a wait of ten
+    minutes a host that refuses for longer than two is found as late as the wait's end. (c) **What is
+    said**: `the login was refused and is tried again: …` at the first refusal and every minute, and a wait
+    that ends so fails with `the login was refused`. (d) A host key that changed, a lock another run took, and a
+    login refused at the first connection of a run still end at once.
 
 489. **A step starts a program on its host only for what a shell cannot do itself** (2026-12-26; keeps what
     426 to 441, 470 and 485 promise). Review with the user. Those decisions had put 23 programs around

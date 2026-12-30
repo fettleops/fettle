@@ -1328,6 +1328,108 @@ bsdHostJail()
   )
   says(resourceOf("reboot", "if needed"), "the host is a container (jail) with no init")
 
+// --- Accounts ------------------------------------------------------------------------------------
+
+// Each test has accounts of its own names, with their homes in its own directory, and removes them
+// through fettle.
+@test("ssh target: freebsd: a user is made, changed and removed, its home kept", timeout: 3600)
+bsdHostUser()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val who = "fettletann"
+  val home = s"${h.base}/ann"
+  val entry = () -> h.sh(s"grep '^$who:' /etc/master.passwd | cut -d: -f2,3,9,10")
+  val groups = () -> h.sh(s"id -Gn $who | tr ' ' '\\n' | sort | tr '\\n' ' '")
+  h.converges([
+    s"user \"$who\"",
+    "  uid = 3071",
+    s"  home = \"$home\"",
+    "  groups = [\"operator\", \"games\"]",
+    "  shell = \"/bin/sh\"",
+    "  password = secret.literal(\"$6$salt$one\")",
+  ])
+  assertEq(entry(), s"$$6$$salt$$one:3071:$home:/bin/sh\n")
+  assertEq(groups(), s"$who games operator ")
+  // The skeleton's files are there under their own names, and all of the home is the user's.
+  assertEq(
+    h.sh(s"stat -f %Su $home $home/.profile; find $home ! -user $who"),
+    s"$who\n$who\n",
+  )
+  _ = h.sh(s"echo kept >$home/note; chown $who $home/note")
+  h.converges([
+    s"user \"$who\"",
+    "  uid = 3072",
+    s"  home = \"$home\"",
+    "  groups = [\"operator\"]",
+    "  shell = \"/bin/csh\"",
+    "  password = secret.literal(\"!$6$salt$two\")",
+  ])
+  assertEq(entry(), s"*LOCKED*$$6$$salt$$two:3072:$home:/bin/csh\n")
+  assertEq(groups(), s"$who operator ")
+  assertEq(h.sh(s"stat -f %u $home $home/note"), "3072\n3072\n")
+  h.converges([s"user \"$who\"", "  present = false"])
+  assertEq(h.sh(s"id $who >/dev/null 2>&1 || echo gone; cat $home/note"), "gone\nkept\n")
+
+@test("ssh target: freebsd: a system user has an id below 750 and no home", timeout: 3600)
+bsdHostSystemUser()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val who = "fettletsys"
+  h.converges([s"user \"$who\"", "  system = true"])
+  val id = h.sh(s"id -u $who").trim.toInt
+  assert(id >= 100 and id < 750, s"the uid is $id")
+  assertEq(h.sh(s"ls -d /home/$who 2>/dev/null || echo none"), "none\n")
+  h.converges([s"user \"$who\"", "  present = false"])
+
+@test("ssh target: freebsd: a group is made, changed with its users and removed", timeout: 3600)
+bsdHostGroup()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val who = "fettletbob"
+  val grp = "fettletgrp"
+  val user = [s"user \"$who\"", s"  group = \"$grp\"", s"  home = \"${h.base}/bob\""]
+  h.converges([s"group \"$grp\"", "  gid = 3073"] ++ user)
+  assertEq(h.sh(s"id -g $who"), "3073\n")
+  h.converges([s"group \"$grp\"", "  gid = 3074"] ++ user)
+  assertEq(h.sh(s"id -g $who; pw groupshow $grp | cut -d: -f3"), "3074\n3074\n")
+  h.fails([s"group \"$grp\"", "  present = false"], s"`$grp` is the primary group of `$who`")
+  h.converges([s"user \"$who\"", "  present = false"])
+  h.converges([s"group \"$grp\"", "  present = false"])
+  assertEq(h.sh(s"pw groupshow $grp >/dev/null 2>&1 || echo gone"), "gone\n")
+
+@test("ssh target: freebsd: a member of a group is added and taken away", timeout: 3600)
+bsdHostMember()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val members = () -> h.sh("pw groupshow games | cut -d: -f4")
+  h.converges(["groupMember \"games\"", "  user = \"nobody\""])
+  assert(members().trim.split(',').contains("nobody"), members())
+  h.converges(["groupMember \"games\"", "  user = \"nobody\"", "  present = false"])
+  assert(not members().trim.split(',').contains("nobody"), members())
+
+@test("ssh target: freebsd: what `pw` cannot do to an account is refused", timeout: 3600)
+bsdHostAccountsRefused()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  h.refusesWith(
+    ["group \"fettletgrp\"", "  gid = 0"],
+    "FreeBSD's `pw` gives no group the gid 0, which is `wheel`'s",
+  )
+  h.refusesWith(
+    ["user \"root\"", "  group = \"operator\""],
+    "FreeBSD's `pw` does not change the primary group of a user with the uid 0",
+  )
+
 // --- What is refused -----------------------------------------------------------------------------
 
 private refusedOn(lines: Vector[string], why: string)
@@ -1336,18 +1438,6 @@ private refusedOn(lines: Vector[string], why: string)
     None -> return
   defer h.close()
   h.refuses(lines, why)
-
-private val noAccounts: string =
-  "the host has neither the shadow utilities (`useradd`) nor busybox's `adduser`"
-
-@test("ssh target: freebsd: a user is refused", timeout: 3600)
-bsdHostUser() = refusedOn(["user \"ana\"", "  shell = \"/bin/sh\""], noAccounts)
-
-@test("ssh target: freebsd: a group is refused", timeout: 3600)
-bsdHostGroup() = refusedOn(["group \"appg\"", "  gid = 3050"], noAccounts)
-
-@test("ssh target: freebsd: a member of a group is refused", timeout: 3600)
-bsdHostMember() = refusedOn(["groupMember \"operator\"", "  user = \"nobody\""], noAccounts)
 
 @test("ssh target: freebsd: a locale is refused", timeout: 3600)
 bsdHostLocale() =
