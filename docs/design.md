@@ -7199,8 +7199,8 @@ stays out too, its `rescue` having run.
     `%` or `#` in an ftp or file URL, which it does not decode; a host in other letters than ASCII, or
     an IPv6 address with a zone; a URL with `?` straight after the host; a `status` its library has
     no name for (429 among them), as it cannot tell it from others; and `contains` with a status
-    other than 200, as it keeps no other body. A `waitFor` refused so is still left to the apply
-    when a resource before it may install `curl`. (e) **Certificates** are checked against
+    other than 200, as it keeps no other body. What is refused so is still left to the apply when
+    a resource before it may install `curl`. (e) **Certificates** are checked against
     FreeBSD's own roots, `/etc/ssl/cert.pem` and `/etc/ssl/certs`, which `certctl` keeps. One that is
     not trusted is named; a host with no roots at all is told that instead. `insecure` is
     `--no-verify-peer --no-verify-hostname`. (f) **Proxies**: `fetch` uses `HTTP_PROXY` for https too

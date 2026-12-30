@@ -396,6 +396,27 @@ fetchRefuses()
     secret,
   )
 
+@test("what FreeBSD's fetch cannot fetch, or a host without it, waits for the curl a package before it installs")
+fetchLeftToCurl()
+  val url = "https://ed:pw@e.com/a.tar"
+  val pkg = resourceOf("package", "curl")
+  for node in [
+    download("/srv/a", url, sha("x")),
+    archive("/srv/a.tar", url, sha("x"), "/srv/a"),
+  ]
+    val into = if node.id.kind == "archive" then [printed("into=dir\nmissing=\n")] else []
+    val p = if node.id.kind == "archive" then ArchiveProvider(): Provider else DownloadProvider()
+    for fetcher in ["fetch", "none"]
+      val probes = [printed("type=absent\n")] ++ into ++ [printed(s"fetcher=$fetcher\n")]
+      val ctx = contextOn("debian12", graphOf([pkg, node]))
+      ctx.facts = Some(fetchFacts())
+      val refused = planned(deltaOf(p, node, probes, ctx))
+      assert(refused.startsWith("error: the host has n"), refused)
+      ctx.toApply += pkg.id
+      val left = planned(deltaOf(p, node, probes, ctx))
+      assert(left.startsWith("+ from "), left)
+      assert(left.endsWith(" (curl or wget is not installed yet)"), left)
+
 @test("a waitFor FreeBSD's fetch cannot tell the answer of cannot be planned, unless curl may still come")
 fetchWaitRefused()
   val dir = fetchHost("bsd-fetch-refused")
