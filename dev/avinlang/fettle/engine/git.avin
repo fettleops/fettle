@@ -5,7 +5,7 @@ import dev.avinlang.fettle.graph.{
   removal, systemKnownHosts, usualHome
 }
 
-import dev.avinlang.fettle.kinds.{gitRefNameError, gitRevisionError, gitTargetFields}
+import dev.avinlang.fettle.kinds.{gitRefNameError, gitRepoError, gitRevisionError, gitTargetFields}
 import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The provider of `gitCheckout`: a git working tree at its path, checked out at the commit its
@@ -131,12 +131,9 @@ private val notHeld: string = "--not --remotes --tags --glob='refs/fettle/*'"
 // The `repo` of `node`, checked: a URL or path git reads, on one line, not taken for an option.
 private repoOf(node: Node) -> Result[string, string]
   val u = text(node, "repo").getOrElse("")
-  if u.isEmpty then return Err("a `gitCheckout` needs a `repo`")
-  if u.exists(c -> int(c) <= 32 or int(c) == 127)
-    return Err(s"the repo `$u` holds a space or a control character")
-  if u.startsWith("-")
-    return Err(s"the repo `$u` begins with `-`, which git would read as an option")
-  Ok(u)
+  gitRepoError(u) match
+    Some(e) -> Err(e)
+    None -> Ok(u)
 
 // The `revision` of `node`, checked as a commit's full SHA-1 and written in lower case.
 private revisionOf(node: Node) -> Result[string, string]

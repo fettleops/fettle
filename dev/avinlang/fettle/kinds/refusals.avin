@@ -1,0 +1,258 @@
+module dev.avinlang.fettle.kinds
+
+// What a built-in kind refuses of its fields, alone or together (decision 496): the checker asks these
+// for what a program writes out, the kind's provider for what it computes, so both refuse the same
+// things in the same words.
+
+// --- Where a file comes from ---------------------------------------------------------------------
+
+val fileTwoSources: string = "a file takes `content` or `source`, not both"
+val archiveTwoSources: string = "an archive takes `url` or `source`, not both"
+val symlinkNoTarget: string = "a symlink needs a `target`"
+
+// The formats fettle unpacks, each with the suffixes that name it.
+private val archiveSuffixes: Vector[(string, string)] = [
+  (".tar.gz", "tar.gz"),
+  (".tgz", "tar.gz"),
+  (".tar.xz", "tar.xz"),
+  (".txz", "tar.xz"),
+  (".tar.bz2", "tar.bz2"),
+  (".tbz2", "tar.bz2"),
+  (".tbz", "tar.bz2"),
+  (".tar", "tar"),
+  (".zip", "zip"),
+]
+
+// The format of the archive kept at `path`, from its name's suffix, in any case.
+archiveFormat(path: string) -> Result[string, string]
+  val name = path.toLower
+  archiveSuffixes.find((s, _) -> name.endsWith(s)) match
+    Some((_, f)) -> Ok(f)
+    None ->
+      Err(s"`$path` names no archive fettle unpacks: its name ends in none of ${archiveSuffixes.map((s, _) -> s).mkString(", ")}")
+
+// Whether `text` holds a space or a control character.
+private hasBlank(text: string) -> bool = text.exists(c -> int(c) <= 32 or int(c) == 127)
+
+// Why the host cannot fetch `url`, if it cannot: it is `https://`, `http://`, `ftp://` or `file://`, on
+// one line.
+fetchUrlError(url: string) -> Option[string] =
+  if not ["https://", "http://", "ftp://", "file://"].exists(s -> url.startsWith(s))
+    Some(s"`$url` is not an https, http, ftp or file URL")
+  else if hasBlank(url) then Some(s"the URL `$url` holds a space or a control character")
+  else None
+
+// Why git cannot be given the repository `repo`, if it cannot: a URL or a path, on one line, not taken
+// for an option.
+gitRepoError(repo: string) -> Option[string] =
+  if repo.isEmpty then Some("a `gitCheckout` needs a `repo`")
+  else if hasBlank(repo) then Some(s"the repo `$repo` holds a space or a control character")
+  else if repo.startsWith("-")
+    Some(s"the repo `$repo` begins with `-`, which git would read as an option")
+  else None
+
+// --- Commands ------------------------------------------------------------------------------------
+
+// What the language's `staged` evaluates to inside `validate`: a path standing for the staged file.
+val stagedPath: string = "${staged}"
+
+val validateNoFile: string = "a `validate` command names the file it checks as `%s`"
+val validateInput: string = "a `validate` command takes no standard input"
+val cronInput: string = "a cron job's `command` takes no standard input"
+
+// Why the guard `name` (`unless` or `onlyIf`) may not be given standard input.
+guardInput(name: string) -> string = s"an `$name` command takes no standard input"
+
+// Why `line` cannot be a cron job's command, if it cannot: it is one line, since a job is one line.
+cronLineError(line: string) -> Option[string] =
+  if line.isEmpty then Some("a cron job's `command` is empty")
+  else if line.exists(c -> int(c) < 32 and c != '\t' or int(c) == 127)
+    Some("a cron job's `command` is one line with no control characters")
+  else None
+
+// --- Lines and blocks ----------------------------------------------------------------------------
+
+// The longest `line`, in bytes: a word of a command's environment has a limit on every system, and
+// 64 KiB is under each of them.
+val lineLimit: int = 65536
+
+// Why `line` cannot be the line of a `lineInFile`, if it cannot: it is one line, with no line break in
+// it and no carriage return at its end, of at most `lineLimit` bytes.
+lineTextError(line: string) -> Option[string] =
+  if line.contains("\n") then Some("`line` is one line, and this holds a line break")
+  else if line.endsWith("\r")
+    Some("`line` ends with a carriage return, which is a line's end, not its text")
+  else if line.byteLength > lineLimit then Some(s"`line` is longer than $lineLimit bytes")
+  else None
+
+// Why `block` cannot be the block of a `blockInFile` between `markers` (none where they are not known),
+// if it cannot: it is at most `blockLimit` bytes, and none of its lines ends with a carriage return (a
+// line's end, not its text) or is one of the markers, which would end or begin the block inside it.
+blockTextError(block: string, markers: Option[(string, string)]) -> Option[string]
+  if block.byteLength > blockLimit then return Some(s"`block` is longer than $blockLimit bytes")
+  var i = 0
+  for l in blockLines(block)
+    i += 1
+    if l.endsWith("\r")
+      return Some(
+        s"line $i of `block` ends with a carriage return, which is a line's end, not its text"
+      )
+    if markers.exists((begin, end) -> l == begin or l == end)
+      return Some(s"line $i of `block` is the block's own marker `$l`")
+  None
+
+// --- Accounts ------------------------------------------------------------------------------------
+
+// Why `name` cannot name a user or a group, if it cannot: 1 to 32 ASCII characters, a letter or `_`
+// first, then letters, digits, `_`, `.` and `-`, with an optional `$` last (a Samba machine account). So
+// no name is taken for an option or a number (a uid), and none holds a `:`, which separates the fields of
+// `/etc/passwd`.
+accountNameError(name: string) -> Option[string]
+  val body = if name.endsWith("$") then name.slice(0, name.byteLength - 1) else name
+  val chars = body.forall(c ->
+    'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '.' or c == '-')
+  val first = chars
+    and body.nonEmpty
+    and body.slice(0, 1).forall(c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or c == '_')
+  if first and name.byteLength <= 32 then None
+  else
+    Some(s"`$name` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32")
+
+// Why `n` cannot be the `uid` or `gid` given in `field`, if it cannot.
+accountNumberError(field: string, n: long) -> Option[string] =
+  if 0 <= n <= 4294967294 then None else Some(s"`$field` is $n, outside 0 to 4294967294")
+
+// Why `key`, trimmed, cannot be one of a user's `authorizedKeys`, if it cannot.
+accountKeyError(key: string) -> Option[string] =
+  if key.isEmpty then Some("an authorized key is empty")
+  else if key.exists(c -> c == '\n' or c == '\r' or int(c) == 0)
+    Some("an authorized key is one line")
+  else None
+
+// Why `hash` cannot be a user's `password`, if it cannot: what `chpasswd -e` takes is a crypt(3) hash
+// (`$6$…`, `$y$…`) or a locked or disabled entry (`!…`, `*`), on one line, holding no `:`.
+passwordHashError(hash: string) -> Option[string] =
+  if hash.exists(c -> c == ':' or c == '\n' or c == '\r' or int(c) == 0)
+    Some("`password` holds a `:` or a line end, which no password hash does")
+  else if not (hash.startsWith("$") or hash.startsWith("!") or hash.startsWith("*"))
+    Some("`password` is a crypt(3) hash (`$y$…`, `$6$…`, made with `mkpasswd`), not a password")
+  else None
+
+// --- Packages and services -----------------------------------------------------------------------
+
+// Whether `c` may stand in a package name or version: ASCII letters and digits and `. + _ -`, and
+// in a version also `~`, `:` and `,` (which FreeBSD writes before an epoch: `1.26.2_1,3`).
+private nameChar(c: char) -> bool =
+  'a' <= c <= 'z'
+    or 'A' <= c <= 'Z'
+    or '0' <= c <= '9'
+    or c == '.'
+    or c == '+'
+    or c == '_'
+    or c == '-'
+
+private versionChar(c: char) -> bool = nameChar(c) or c == '~' or c == ':' or c == ','
+
+// Whether `name` is a package name every manager takes: plain characters, not starting with one a
+// command would read as an option or a hidden file.
+validPackageName(name: string) -> bool =
+  name.nonEmpty
+    and not name.exists(c -> not nameChar(c))
+    and not (name.startsWith("-")
+      or name.startsWith(".")
+      or name.startsWith("+")
+      or name.startsWith("_"))
+
+// Whether `v` is a package version: plain characters, not starting with `-`.
+validVersion(v: string) -> bool =
+  v.nonEmpty and not v.exists(c -> not versionChar(c)) and not v.startsWith("-")
+
+packageNameError(name: string) -> Option[string] =
+  if validPackageName(name) then None else Some(s"`$name` is not a package name")
+
+// Why `v` cannot be a package's `version`, if it cannot.
+packageVersionError(v: string) -> Option[string] =
+  if v == "latest" or validVersion(v) then None
+  else Some(s"`$v` is not a package version (exact, such as `2.8.4-1`, or `latest`)")
+
+// Whether `name` may be a service's name: not empty, not starting with `-`, and no white space or
+// control character or `/`.
+validServiceName(name: string) -> bool =
+  name.nonEmpty and not name.startsWith("-") and not hasBlank(name) and not name.contains("/")
+
+serviceNameError(name: string) -> Option[string] =
+  if validServiceName(name) then None else Some(s"`$name` is not a service name")
+
+// --- Repositories --------------------------------------------------------------------------------
+
+// Whether `c` may stand in a repository's file name: what apt reads in `sources.list.d`.
+private repoNameChar(c: char) -> bool =
+  'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '-' or c == '.'
+
+// Why `name` cannot be the title of an `aptRepository` or an `rpmRepository` (`kind`), if it cannot.
+repoNameError(kind: string, name: string) -> Option[string] =
+  if (name.nonEmpty
+      and name.forall(c -> repoNameChar(c))
+      and not name.startsWith(".")
+      and not name.startsWith("-"))
+    None
+  else if kind == "aptRepository"
+    Some(s"`$name` is not a repository name (letters, digits, `_`, `-` and `.`, as apt reads them)")
+  else Some(s"`$name` is not a repository id (letters, digits, `_`, `-` and `.`)")
+
+// Whether `w` may stand as one value of a repository's file: no white space, no control character, no
+// `#`.
+private repoWord(w: string) -> bool = w.nonEmpty and not hasBlank(w) and not w.contains("#")
+
+// Why `text` cannot be a value of the repository's field `field`, if it cannot.
+repoWordError(field: string, text: string) -> Option[string] =
+  if repoWord(text) then None
+  else Some(s"`$text` in `$field` holds white space, a control character or `#`")
+
+// Why dnf cannot fetch from `url`, given in `field`, if it cannot.
+repoUrlError(field: string, url: string) -> Option[string] =
+  repoWordError(field, url)
+    .orElse(if ["https://", "http://", "ftp://", "file:///"].exists(s -> url.startsWith(s))
+        then None
+      else Some(s"`$field` is an https://, http://, ftp:// or file:/// URL, not `$url`"))
+
+// Why `key` cannot be the URL of a repository's signing key, if it cannot.
+repoKeyError(key: string) -> Option[string] =
+  if repoWord(key) and ["https://", "http://", "file:///"].exists(s -> key.startsWith(s)) then None
+  else Some(s"`key` is the URL of the signing key (https://…), not `$key`")
+
+// Why `hash` cannot be a repository's `keySha256`, if it cannot.
+repoPinError(hash: string) -> Option[string] =
+  if hash.byteLength == 64 and hash.forall(c -> '0' <= c <= '9' or 'a' <= c <= 'f') then None
+  else Some(s"`keySha256` is 64 lowercase hexadecimal digits, not `$hash`")
+
+// Why `text` cannot be an `rpmRepository`'s `description`, if it cannot.
+repoDescriptionError(text: string) -> Option[string] =
+  if text.trim.nonEmpty and not text.exists(c -> int(c) < 32 or int(c) == 127) then None
+  else Some("`description` is one line of text, not empty, without control characters")
+
+// The fields a present `aptRepository` needs, each with why.
+val aptRepositoryNeeds: Vector[(string, string)] = [
+  ("uris", "an aptRepository needs `uris`"),
+  ("suites", "an aptRepository needs `suites`"),
+  ("key", "an aptRepository needs `key`, the URL of its signing key"),
+  ("keySha256", "an aptRepository needs `keySha256`, the SHA-256 its key must have"),
+]
+
+// Why a present `aptRepository` may not leave `field`, one of those it needs, out.
+aptRepositoryNeed(field: string) -> string =
+  aptRepositoryNeeds.find((f, _) -> f == field).map((_, why) -> why).getOrElse("")
+
+val aptSuiteNoComponents: string =
+  "an aptRepository with no `components` names each suite as an exact path ending in `/`"
+
+val rpmRepositoryNoUrl: string = "an rpmRepository needs `baseurl`, `metalink` or `mirrorlist`"
+
+val rpmRepositoryTwoLists: string =
+  "an rpmRepository takes `metalink` or `mirrorlist`, not both: dnf reads only the metalink"
+
+val rpmRepositoryNoPin: string =
+  "an rpmRepository with a `key` needs `keySha256`, the SHA-256 its key must have"
+
+val rpmRepositoryPinAlone: string = "`keySha256` pins a `key`, and this rpmRepository has none"
+val rpmRepositoryNoKey: string = "an rpmRepository that checks signatures (`gpgcheck`, unless set false, or `repoGpgcheck`) needs `key`, the URL of its signing key"

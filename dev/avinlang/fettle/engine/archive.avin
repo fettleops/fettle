@@ -3,6 +3,7 @@ module dev.avinlang.fettle.engine
 import avin.crypto
 import avin.encoding
 import dev.avinlang.fettle.graph.{IntV, Node, PathV}
+import dev.avinlang.fettle.kinds.{archiveFormat, archiveTwoSources, fetchUrlError}
 import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The provider of `archive`: a tar or zip archive, fetched from a `url` or uploaded from a local
@@ -41,27 +42,6 @@ impl Origin
     FromUrl(u) -> u
     FromSource(f, _) -> f
 
-// The formats fettle unpacks, each with the suffixes that name it.
-private val archiveSuffixes: Vector[(string, string)] = [
-  (".tar.gz", "tar.gz"),
-  (".tgz", "tar.gz"),
-  (".tar.xz", "tar.xz"),
-  (".txz", "tar.xz"),
-  (".tar.bz2", "tar.bz2"),
-  (".tbz2", "tar.bz2"),
-  (".tbz", "tar.bz2"),
-  (".tar", "tar"),
-  (".zip", "zip"),
-]
-
-// The format of the archive kept at `path`, from its name's suffix, in any case.
-archiveFormat(path: string) -> Result[string, string]
-  val name = path.toLower
-  archiveSuffixes.find((s, _) -> name.endsWith(s)) match
-    Some((_, f)) -> Ok(f)
-    None ->
-      Err(s"`$path` names no archive fettle unpacks: its name ends in none of ${archiveSuffixes.map((s, _) -> s).mkString(", ")}")
-
 // The tools unpacking `format` needs.
 private toolsOf(format: string) -> Vector[string] = format match
   "tar.gz" -> ["tar", "gzip"]
@@ -80,13 +60,11 @@ private originOf(node: Node, ctx: Context) -> Result[Origin, string] = (
   text(node, "url"),
   node.field("source"),
 ) match
-  (Some(_), Some(_)) -> Err("an archive takes `url` or `source`, not both")
+  (Some(_), Some(_)) -> Err(archiveTwoSources)
   (Some(url), None) ->
-    val schemes = ["https://", "http://", "ftp://", "file://"]
-    if not schemes.exists(s -> url.startsWith(s))
-      return Err(s"`$url` is not an https, http, ftp or file URL")
-    if url.exists(c -> int(c) <= 32 or int(c) == 127)
-      return Err(s"the URL `$url` holds a space or a control character")
+    fetchUrlError(url) match
+      Some(e) -> return Err(e)
+      None -> ()
     Ok(FromUrl(url))
   (None, Some(PathV(p))) -> Ok(FromSource(
     p,

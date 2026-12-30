@@ -377,8 +377,9 @@ transportOf(
 ) -> Result[Transport, Unplanned] =
   transportTo(t, config, become).mapErr(e -> unusable(t.name, e))
 
-// `transportOf`'s transport, or how the host could not be reached.
-transportTo(t: Target, config: Option[ssh.SshConfig], become: bool = true) -> Result[Transport, TransportError] = (
+// `transportOf`'s transport, or how the host could not be reached. No empty script is run over it first where
+// it is not `asked`: whoever runs something else over it finds out as well.
+transportTo(t: Target, config: Option[ssh.SshConfig], become: bool = true, asked: bool = true) -> Result[Transport, TransportError] = (
   t.remote,
   config,
 ) match
@@ -386,7 +387,8 @@ transportTo(t: Target, config: Option[ssh.SshConfig], become: bool = true) -> Re
     val typed = Mutex(Passphrases(reach.target.passphrase))
     val known =
       reach with {target = reach.target with {passphrase = key -> typed.with(p -> p.of(key))}}
-    val open = () -> connected(known, c, become).flatMap(x -> readied(x))
+    val open = () -> connected(known, c, become).flatMap(x ->
+      if asked then readied(x) else Ok(x))
     val first = open()?
     typed.with(p -> p.done = true)
     Ok(RenewableTransport(first, open))
@@ -717,7 +719,7 @@ private hostWork(
       val lockFor: Option[(bool) -> Result[Transport, string]] = if not lock then None
       else
         Some(root ->
-          lockedFor(t.name, transport, root, a.hostTimeout, shared.run, turns, Some(() -> transportTo(t, config))).map(x ->
+          lockedFor(t.name, transport, root, a.hostTimeout, shared.run, turns, Some(() -> transportTo(t, config, asked = false))).map(x ->
             opened = Some(x)
             x
           )

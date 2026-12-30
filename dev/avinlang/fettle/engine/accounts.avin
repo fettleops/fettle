@@ -3,6 +3,11 @@ module dev.avinlang.fettle.engine
 import avin.crypto
 import avin.encoding
 import dev.avinlang.fettle.graph.{BoolV, IntV, ListV, Node, SecretV, StrV, Value, homeOf, removal}
+
+import dev.avinlang.fettle.kinds.{
+  accountKeyError, accountNameError, accountNumberError, passwordHashError
+}
+
 import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The providers of `user` and `group`. Each probe first says which tools the host manages accounts
@@ -13,20 +18,10 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // `/etc/group` where the host has no `getent`. A user's groups come from `id -Gn`. Only what a field declares is compared; a home directory is never
 // removed.
 
-// Whether `name` may name a user or a group: 1 to 32 ASCII characters, a letter or `_` first, then
-// letters, digits, `_`, `.` and `-`, with an optional `$` last (a Samba machine account). So no name
-// is taken for an option or a number (a uid), and none holds a `:`, which separates the fields of
-// `/etc/passwd`.
-accountName(name: string) -> Result[string, string]
-  val body = if name.endsWith("$") then name.slice(0, name.byteLength - 1) else name
-  val chars = body.forall(c ->
-    'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '.' or c == '-')
-  val first = chars
-    and body.nonEmpty
-    and body.slice(0, 1).forall(c -> 'a' <= c <= 'z' or 'A' <= c <= 'Z' or c == '_')
-  if first and name.byteLength <= 32 then Ok(name)
-  else
-    Err(s"`$name` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32")
+// `name`, checked as the name of a user or a group.
+accountName(name: string) -> Result[string, string] = accountNameError(name) match
+  Some(e) -> Err(e)
+  None -> Ok(name)
 
 // The tools a host manages accounts with: the shadow utilities, busybox's applets, or FreeBSD's `pw`.
 data AccountTools
@@ -107,8 +102,9 @@ groupEntry(line: string) -> Result[GroupEntry, string]
 // The int field `name` of `node`, if set.
 private number(node: Node, name: string) -> Result[Option[long], string] = node.field(name) match
   None -> Ok(None)
-  Some(IntV(n)) if 0 <= n <= 4294967294 -> Ok(Some(n))
-  Some(IntV(n)) -> Err(s"`$name` is $n, outside 0 to 4294967294")
+  Some(IntV(n)) -> accountNumberError(name, n) match
+    Some(e) -> Err(e)
+    None -> Ok(Some(n))
   Some(other) -> Err(s"`$name` is a number, not `${other.shown}`")
 
 // The list of strings `name` of `node`, if set.
@@ -325,9 +321,9 @@ private wantedUser(node: Node, ctx: Context, reveal: bool) -> Result[WantedUser,
     _ = accountName(g)?
   val keys = strings(node, "authorizedKeys")?.map(ks -> ks.map(k -> k.trim).distinct)
   for k in keys.getOrElse([])
-    if k.isEmpty then return Err("an authorized key is empty")
-    if k.exists(c -> c == '\n' or c == '\r' or int(c) == 0)
-      return Err("an authorized key is one line")
+    accountKeyError(k) match
+      Some(e) -> return Err(e)
+      None -> ()
   val (password, secret) = node.field("password") match
     None -> (None, false)
     Some(StrV(t)) -> (Some(t), false)
@@ -337,7 +333,9 @@ private wantedUser(node: Node, ctx: Context, reveal: bool) -> Result[WantedUser,
     )
     Some(other) -> return Err(s"`password` is a string or a secret, not `${other.shown}`")
   password match
-    Some(h) if reveal -> _ = passwordHash(h)?
+    Some(h) if reveal -> passwordHashError(h) match
+      Some(e) -> return Err(e)
+      None -> ()
     _ -> ()
   Ok(WantedUser(
     number(node, "uid")?,
@@ -350,17 +348,6 @@ private wantedUser(node: Node, ctx: Context, reveal: bool) -> Result[WantedUser,
     password,
     secret,
   ))
-
-// `hash` checked as what `chpasswd -e` takes: a crypt(3) hash (`$6$…`, `$y$…`) or a locked or
-// disabled entry (`!…`, `*`), on one line, holding no `:`.
-private passwordHash(hash: string) -> Result[string, string]
-  if hash.exists(c -> c == ':' or c == '\n' or c == '\r' or int(c) == 0)
-    return Err("`password` holds a `:` or a line end, which no password hash does")
-  if not (hash.startsWith("$") or hash.startsWith("!") or hash.startsWith("*"))
-    return Err(
-      "`password` is a crypt(3) hash (`$y$…`, `$6$…`, made with `mkpasswd`), not a password"
-    )
-  Ok(hash)
 
 // The SHA-256 of `text` in hexadecimal.
 sha256Hex(text: string) -> string = encoding.toHex(crypto.sha256(text.utf8.toVector))

@@ -572,15 +572,26 @@ private hostPath(file: string) -> Result[string, string] =
 // the script ends, as a power cut would else lose or empty it and with it the actions owed (decision
 // 441): the new file's bytes before it takes the old one's place, and then the directory. FreeBSD and
 // BusyBox have `fsync`, coreutils a `sync` that takes files; a `sync` that takes none writes all there is.
+//
+// macOS has only that last one, which takes as long as whatever every program there has written takes. Its
+// perl writes out the one file and the directory, and with `F_FULLFSYNC` (51) has the drive do so too, which
+// neither `sync` nor fsync(2) asks of it there. Where perl does not do it, `sync` does.
 recordScript(f: string) -> string =
   s"set -e\numask 077\nf=$f\n" + raw"""
+    d=$${f%/*}
+    t=$$f.new
+    [ -d "$$d" ] || mkdir -p "$$d"
+    """ + takeInput("t") + raw"""
     onDisk() { fsync "$$1" 2>/dev/null || sync "$$1" 2>/dev/null || sync 2>/dev/null || :; }
-    d=$(dirname "$$f")
-    mkdir -p "$$d"
-    cat >"$$f.new"
-    onDisk "$$f.new"
-    mv -f "$$f.new" "$$f"
-    onDisk "$$d"
+    if [ -d /System/Library ] && ! command -v fsync >/dev/null 2>&1 && perl -e '
+      ($$t, $$f, $$d) = @ARGV;
+      open($$h, "+<", $$t) && fcntl($$h, 51, 0) && rename($$t, $$f) or exit 1;
+      open($$e, "<", $$d) && fcntl($$e, 51, 0) or exit 1;
+    ' "$$t" "$$f" "$$d" 2>/dev/null; then :
+    else
+      if [ -e "$$t" ]; then onDisk "$$t"; mv -f "$$t" "$$f"; fi
+      onDisk "$$d"
+    fi
     """
 
 // The engine for one host, reached through `transport`. `ctx` reads local files and secrets,
@@ -841,7 +852,7 @@ class Engine(
     commands += Shell(s"f=$f\nif [ -f \"$$f\" ]; then cat \"$$f\"; fi")
     // Under the lock, what an apply that was cut off left at work has ended by now.
     val earlierAt = if onEarlier.isEmpty then None else stepWord.toOption.map(w ->
-      commands += Shell(gate.0 + earlierScript(w))
+      commands += Shell(behindGate(gate.0, earlierScript(w)))
       commands.length - 1
     )
     val slots = Buffer[Result[Vector[int], string]]()
@@ -1626,19 +1637,42 @@ class Engine(
     probed(key) = outputs
     needOf(p, node, outputs)
 
+  // What the resource at `i` needs now that its change is made, from a probe that takes those of the
+  // resources after it along (`probeFrom`), so that the next one need not ask again (decision 489). It is
+  // probed alone where something runs before the next one's turn; where the plan did not foresee the change,
+  // and so tells little of what comes next; and where its time is nearly up, which is for its own probe.
+  private probeChanged(p: Provider, i: int, node: Node) -> Result[Delta, string]
+    val plan = course match
+      Some(c) -> c.plan
+      None -> return probeOne(p, node)
+    val alone = not ends(i) or plan.actions.exists(a -> a.after == i) or isBlock(node)
+      or secondsLeft.exists(s -> s < long(60 + aheadSeconds))
+    if alone then return probeOne(p, node)
+    val commands = p.probes(node, ctx)?
+    val key = keyOf(commands)
+    if commands.isEmpty or probed.contains(key) then return probeOne(p, node)
+    val outputs = probeFrom(plan, i, commands, key, changed = true)?
+    probed(key) = outputs
+    needOf(p, node, outputs)
+
   // Runs `commands`, the probe of the resource at `i`, known by `key`, and in the same script the
   // probes of the steady resources after it that have no answer yet, up to `span` resources in all
-  // and none past one that `ends` it; their outputs go into `held`. Where the script gives no
+  // and none past one that `ends` it, unless that is the one at `i` and it has `changed` already; their
+  // outputs go into `held`. Where the script gives no
   // answer, whatever the reason, the resource is probed alone, so it answers only for itself.
   private probeFrom(
       plan: Plan,
       i: int,
       commands: Vector[Command],
       key: string,
+      changed: bool = false,
   ) -> Result[Vector[Output], string]
     val ahead = Buffer[(string, Vector[Command])]()
     var j = i
-    while lookAhead and not ends(j) and j + 1 < plan.entries.length and ahead.length + 1 < span
+    while (lookAhead
+        and (changed and j == i or not ends(j))
+        and j + 1 < plan.entries.length
+        and ahead.length + 1 < span)
       j += 1
       val node = plan.graph.nodes(j)
       providers(node.id.kind) match
@@ -1902,13 +1936,13 @@ class Engine(
     l: LockedTransport -> l.lapsed
     _ -> false
 
-  // The lines that let a step begin only while this run holds the host's lock, and the name it has there,
+  // The functions that let a step begin only while this run holds the host's lock, and the name it has there,
   // where it took one (decision 430); else both empty.
   private gate -> (string, string) = transport match
     l: LockedTransport -> l.gate.getOrElse(("", ""))
     _ -> ("", "")
 
-  // Runs `script`, which begins with the lines of `gate`: once more where it did not begin, the lock having run
+  // Runs `script`, which begins as `gate` lets it: once more where it did not begin, the lock having run
   // out, and could be had again. Where it could not, the host is given up.
   private runFenced(script: string, input: Array[byte]) -> Result[Ran, TransportError]
     var tries = 0
@@ -1969,6 +2003,9 @@ class Engine(
       )
       underway = Some(keep)
       stepped = true
+      transport match
+        l: LockedTransport -> l.keepsLast()
+        _ -> ()
       runFenced(stepScript(how, step.script), step.input) match
         // The host gave it up, or it had not all of its input, over a connection that still works.
         Ok(r) if sent < 3 and r.ending == ExitCode(lostStatus) and r.err.contains(inputCutShort) ->
@@ -2130,7 +2167,15 @@ class Engine(
     if not stepped or severed or cutOff then return
     stepped = false
     stepWord.toOption.foreach(f ->
-      _ = transport.run(gate.0 + forgetStepScript(f), Array.empty[byte]()))
+      val script = behindGate(gate.0, forgetStepScript(f))
+      val left = transport match
+        l: LockedTransport -> stepBesideLock(l, f) and l.forgetsLast(script)
+        _ -> false
+      if not left then _ = transport.run(script, Array.empty[byte]()))
+
+  // Whether `f` is the step file whoever holds the lock `l` looks at.
+  private stepBesideLock(l: LockedTransport, f: string) -> bool =
+    l.file.nonEmpty and hostPath(stepFileBeside(l.file)) == Ok(f)
 
   // How many seconds the step at work has left until fettle gives it up, rounded up: at the end of its
   // resource's or action's time, or of the host's (`cutOffAt`) where that is sooner.
@@ -3500,7 +3545,8 @@ class Engine(
       // A command that ran is not probed again: its exit status was its outcome.
       val verified: Result[Option[Delta], Failure] =
         if runs(d.op) then Ok(None)
-        else probeOne(provider, node) match
+        else (if k == group(group.length - 1).0 then probeChanged(provider, k, node)
+            else probeOne(provider, node)) match
           Err(e) -> Err(Failure(s"it cannot be verified: $e", "", "", []))
           Ok(after) if not after.inSync ->
             val what =

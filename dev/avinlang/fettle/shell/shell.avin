@@ -165,7 +165,7 @@ private val scratch: string = "fettle_d"
 // A POSIX `sh` script that runs `commands` one after the other, each in a subshell with standard input
 // from `/dev/null`, and prints for each a header line `<marker> <index> <code> <stdout bytes> <stderr
 // bytes>` followed by exactly that many bytes of its output and then of its error output. Each command's
-// output goes to a file first and is counted with `wc -c`, so no output, however it looks, is taken for
+// output goes to a file first and is counted there, so no output, however it looks, is taken for
 // a header. The script begins with `<marker> begin` and ends with `<marker> end`; `marker` is a word
 // the output cannot guess, a fresh random one per script. Its scratch directory (from `mktemp -d`) is
 // removed on exit; failing to make one exits with 125 before `begin`. The inputs of its `Fed`
@@ -190,15 +190,33 @@ probeScript(
   out.write(s"trap 'rm -rf \"$$$scratch\"' EXIT\n")
   out.write("trap 'exit 129' HUP\ntrap 'exit 130' INT\ntrap 'exit 143' TERM\n")
   out.write(feedReads(commands ++ ahead))
+  out.write(sayFunction)
   out.write(s"printf '%s begin\\n' $marker\n")
   for (c, i) in commands.zipWithIndex
     val line = isolated(c, i)?
     out.write(s"(\n$line\n) >\"$$$scratch/o\" 2>\"$$$scratch/e\" </dev/null\n")
-    out.write(s"printf '%s %s %s %s %s\\n' $marker $i \"$$?\" $$(wc -c <\"$$$scratch/o\") $$(wc -c <\"$$$scratch/e\")\n")
-    out.write(s"cat \"$$$scratch/o\" \"$$$scratch/e\"\n")
+    out.write(s"fettle_say $marker $i \"$$?\" \"$$$scratch/o\" \"$$$scratch/e\"\n")
   if not ahead.isEmpty then out.write(aheadLines(ahead, commands.length, marker, seconds)?)
   out.write(s"printf '%s end\\n' $marker\n")
   Ok(out.text)
+
+// The shell function that prints the header of a command and what the command printed, given the marker, the
+// command's number and code, and the files its output and its error output are in. A file that is empty, as
+// the one of the error output mostly is, starts no program.
+private val sayFunction: string = [
+  "fettle_size() { fettle_n=0; if [ -s \"$1\" ]; then fettle_n=$(wc -c <\"$1\"); fi; }",
+  "fettle_say() {",
+  "  fettle_size \"$4\"; fettle_o=$fettle_n; fettle_size \"$5\"",
+  "  printf '%s %s %s %s %s\\n' \"$1\" \"$2\" \"$3\" $fettle_o $fettle_n",
+  "  case $fettle_o,$fettle_n in",
+  "    0,0) ;;",
+  "    *,0) cat \"$4\" ;;",
+  "    0,*) cat \"$5\" ;;",
+  "    *) cat \"$4\" \"$5\" ;;",
+  "  esac",
+  "}",
+  "",
+].mkString("\n")
 
 // The lines of a probe script that run `ahead`, the first of them numbered `from`. The subshell keeps
 // each command's output in files of its own and, once it has ended, its code in `<index>.c`. A second
@@ -222,8 +240,10 @@ private aheadLines(
   out.write("fettle_w=$!\nwait \"$fettle_p\" 2>/dev/null\nkill \"$fettle_w\" 2>/dev/null\n")
   out.write(s"fettle_i=$from\nwhile [ \"$$fettle_i\" -lt ${from + ahead.length} ]; do\n")
   out.write(s"  fettle_f=$d/$$fettle_i\n  if [ -s \"$$fettle_f.c\" ]; then\n")
-  out.write(s"    printf '%s %s %s %s %s\\n' $marker \"$$fettle_i\" \"$$(cat \"$$fettle_f.c\")\" $$(wc -c <\"$$fettle_f.o\") $$(wc -c <\"$$fettle_f.e\")\n")
-  out.write("    cat \"$fettle_f.o\" \"$fettle_f.e\"\n")
+  out.write("    IFS= read -r fettle_c <\"$fettle_f.c\"\n")
+  out.write(
+    s"    fettle_say $marker \"$$fettle_i\" \"$$fettle_c\" \"$$fettle_f.o\" \"$$fettle_f.e\"\n"
+  )
   out.write(s"  else printf '%s %s - 0 0\\n' $marker \"$$fettle_i\"; fi\n  fettle_i=$$((fettle_i + 1))\ndone\n")
   Ok(out.text)
 

@@ -1788,6 +1788,8 @@ class Checker(
     if r.kind == "service" then serviceMasked(r)
     if r.kind == "waitFor" then waitFor(r)
     else if r.kind != "reboot" then retriesField(r)
+    for f in writtenFaults(r)
+      error(f.code, f.message, f.span, f.label, f.help)
     RefTy(r.kind)
 
   // Checks a resource of `k`, a kind the program declares: its title has the type of `k`'s first
@@ -1871,6 +1873,8 @@ class Checker(
           s"no `${p.name}`",
         )
     retriesField(r)
+    for f in guardFaults(r)
+      error(f.code, f.message, f.span, f.label, f.help)
     RefTy(programKinds.resolve(r.kind, currentFile).getOrElse(r.kind))
 
   // A resource's `retries` written out as a negative number (`E0298`, decision 235). A computed one
@@ -2559,7 +2563,7 @@ class Checker(
           literalText(parts).flatMap(t -> blockMarkerError(name, t)).foreach(e ->
             error("E0261", e, sp, "not part of a marker line"))
         _ -> ()
-    if not set.contains("present") and not set.contains("block")
+    if certainlyPresent(r) and not set.contains("block")
       error("E0245", "a `blockInFile` needs the field `block`", r.span, "no `block`")
 
   // An `authorizedKey`'s key, options and path, where written out (decision 245): one public key
@@ -2806,8 +2810,8 @@ class Checker(
         _ -> ()
 
   // What a `cron` owes beyond its fields' types: a name cron reads, a schedule cron reads (both
-  // checked where they are written out, without interpolation), and `schedule` and `command` unless
-  // it says `present`, which may remove it.
+  // checked where they are written out, without interpolation), and `schedule` and `command` where it
+  // is present for certain.
   private cronJob(r: ResourceDecl, set: Vector[string])
     r.title match
       StrE([TextP(name)], _, sp) -> cronNameError(name) match
@@ -2821,7 +2825,7 @@ class Checker(
           None -> ()
         FieldS("environment", MapE(entries, _), _) -> cronEnvironment(entries)
         _ -> ()
-    if not set.contains("present")
+    if certainlyPresent(r)
       for f in ["schedule", "command"]
         if not set.contains(f)
           error("E0245", s"a `cron` needs the field `$f`", r.span, s"no `$f`")
