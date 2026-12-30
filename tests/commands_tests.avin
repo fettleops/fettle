@@ -1163,6 +1163,32 @@ downloadChecks()
     "error: the host has neither `curl` nor `wget` to fetch with",
   )
 
+@test("a download on a host with neither curl nor wget waits for what may install one before it")
+downloadFetcherToCome()
+  val good = sha("x")
+  val curl = resourceOf("package", "curl")
+  val node = download("/usr/local/bin/x", "https://e.com/x", good)
+  val plan = (kept: string, first: Node, toApply: bool, blocked: bool) ->
+    val ctx = contextOn("debian12", graphOf([first, node]))
+    if toApply then ctx.toApply += first.id
+    if blocked then ctx.blocked(first.id) = true
+    planned(deltaOf(DownloadProvider(), node, [printed(kept), printed("fetcher=none\n")], ctx))
+  val old = s"type=file\nattrs=644 root root\nsize=1\nsha256=${sha("y")}\n"
+  assertEq(
+    plan("type=absent\n", curl, true, false),
+    "+ from https://e.com/x (curl or wget is not installed yet)",
+  )
+  assertEq(
+    plan("type=link\ntarget=2f78\n", curl, true, false),
+    "~ replace the symlink with a download (curl or wget is not installed yet)",
+  )
+  assertEq(plan(old, curl, true, false).endsWith(") (curl or wget is not installed yet)"), true)
+  // Installed already, and still no fetcher: nothing is to come. Nor is it from what installs nothing.
+  val none = "error: the host has neither `curl` nor `wget` to fetch with"
+  assertEq(plan("type=absent\n", curl, false, false), none)
+  assertEq(plan("type=absent\n", resourceOf("directory", "/srv/x"), true, false), none)
+  assertEq(plan("type=absent\n", curl, false, true), s"$none, and `package curl` failed")
+
 // The steps of the download `node` from the probe outputs `outputs`.
 downloadSteps(node: Node, outputs: Vector[Output]) -> string =
   stepsText(DownloadProvider(), node, deltaOf(DownloadProvider(), node, outputs))

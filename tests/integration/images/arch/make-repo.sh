@@ -17,7 +17,7 @@ target=$2
 mkdir -p "$out/base" "$out/old"
 
 # The distribution's packages, with the dependencies the target lacks.
-pacman --config /tmp/pacman.conf -r "$target" --cachedir "$out/base" -Sw --noconfirm nginx tree cronie
+pacman --config /tmp/pacman.conf -r "$target" --cachedir "$out/base" -Sw --noconfirm nginx tree cronie git
 rm -f "$out"/base/*.sig
 
 # package <directory> <name> <version> [<line of .PKGINFO> [<line run before the install>]]

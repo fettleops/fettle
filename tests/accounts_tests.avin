@@ -405,6 +405,31 @@ userHomeIsCheckout()
   )
   assertEq(steps(debian, [("system", BoolV(true))], "/home/app", []), "## useradd -r -M app")
 
+@test("on SUSE, whose useradd has a second skeleton that -k leaves in, fettle makes that empty home itself")
+userHomeIsCheckoutOnSuse()
+  val steps = (more: List[(string, Value)], co: string, probe: string) ->
+    val g =
+      graphOf([user("app", ("home", PathV("/srv/app")) :: more), node("gitCheckout", co, 2, [])])
+    val n = g.nodes.find(n -> n.id.kind == "user").get
+    val ctx = contextOn("debian12", g)
+    ctx.facts = Some(facts("debian12") with {distro = "Suse"})
+    val out = [Output(0, probe, "")]
+    stepsText(UserProvider(), n, deltaOf(UserProvider(), n, out, ctx), ctx)
+  val fresh = "tools=shadow\npasswd=\n"
+  val made = steps([], "/srv/app", fresh)
+  assertEq(made.lines(0), "## useradd -d /srv/app -M app")
+  // The home is made, with no skeleton to fill it from.
+  assert(made.contains("mkdir \"$h\""), made)
+  assert(made.contains("\nk=\n"), made)
+  assertEq(
+    steps([("system", BoolV(true))], "/srv/app", fresh).lines(0),
+    "## useradd -r -d /srv/app -M app",
+  )
+  // Any other home is `useradd`'s to make and fill.
+  val other = steps([], "/srv/app/src", fresh)
+  assertEq(other.lines(0), "## useradd -d /srv/app -m app")
+  assert(not other.contains("mkdir \"$h\""), other)
+
 @test("a system user gets no home directory unless it declares one or keys")
 systemUsers()
   assertEq(userPlan("debian12-user-absent", "caddy", [("system", BoolV(true))]), "+ system")

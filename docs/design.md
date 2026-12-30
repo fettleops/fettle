@@ -7105,6 +7105,24 @@ stays out too, its `rescue` having run.
     rather than remove a package that was asked for by name, in `dist-upgrade` too, where older ones
     remove it; `full` does what the host's apt does, and the plan says so either way.
 
+475. **A download and an archive wait for the `curl` that a package before them installs, and every kind
+    is tested or refused on every system** (2026-12-25). Review with the user. (a) `package "curl"`
+    followed by a `download`, on a Debian or Ubuntu host that has neither `curl` nor `wget`, was
+    "cannot be planned", so the first run could not converge the host. Both now follow 229, as a
+    `waitFor`'s URL does: where a `package`, `command` or `archive` before them is still to apply they
+    plan with `(curl or wget is not installed yet)`, and otherwise the host "has neither `curl` nor
+    `wget` to fetch with", naming the supplier that failed. (b) `download`, `aptRepository`, `reboot`,
+    `cron`, systemd's extras, `gitCheckout` and `waitFor` are behaviours of 421's table on every system
+    they exist on, AlmaLinux included. The server a test fetches from is systemd's
+    `systemd-socket-activate` or BusyBox's `nc`, as several systems have no Python. (c) `locale` is
+    refused on openSUSE and Arch Linux, where fettle makes none yet; `COVERAGE.md` writes `no` there,
+    not a gap, since the refusal is what is tested, and gives the reason for each `n/a` and `no`.
+    (d) `FETTLE_TARGET_SET` names a set of targets of a run's own, so that a changed image is tested
+    without a reset of the shared targets under other runs.
+    (e) On SUSE, `useradd` fills a new home from `/usr/etc/skel` as well, which `-k` does not replace, so
+    259(d)'s home for a checkout was not empty and the checkout refused it. There the account is made
+    with `-M`, and fettle makes the home itself, by the lines that finish an interrupted account (412).
+
 476. **A run ends and forgets no step but its own** (2026-12-25; completes 428 and 430). Review with the
     user. A run whose lease ran out may still have a script on its way to the host while another run is at
     work there. (a) **Ending a step at its timeout goes by the step's name.** `step.id` must name it,

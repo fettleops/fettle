@@ -1,0 +1,103 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
+import dev.avinlang.fettle.transport.{BecomeTransport, Sudo, connectSsh}
+
+// jq 1.7.1's release on GitHub, and the hashes its `sha256sum.txt` lists for the Linux binaries, which
+// need no C library.
+private val jqRelease = "https://github.com/jqlang/jq/releases/download/jq-1.7.1"
+private val jqAmd64 = "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5"
+private val jqArm64 = "4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5"
+
+// A `download` on a container of this run's own of the system `s`: from a server on the host, with
+// `curl` installed before it in the same run where the image has no fetcher, refused for its hash,
+// fetched, left alone, mended, replaced and given another mode without a fetch; and over HTTPS from
+// GitHub, its hash read by fettle from the release's checksum file (decision 310).
+downloadOn(s: System)
+  val (scratch, known) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(scratch)
+  val (target, name) = restartableOf(s.name, known, "fetch") match
+    Some(x) -> x
+    None -> return
+  defer removeContainer(name)
+  val t = connectSsh(target, emptyConfig()).ok.get
+  val root = BecomeTransport(t, Sudo)
+  val (dir, kh) = scratchKnownHosts()
+  defer _ = fs.removeDirAll(dir)
+  val args = boxArgs(dir, kh)
+  val port = 28173
+  assertEq(
+    outOf(root, "mkdir /srv/www && cd /srv/www && echo one >one && echo two >two && echo made"),
+    "made\n",
+  )
+  serve(root, "/srv/www", port)
+  awaitServer(root, "/srv/www")
+  val first = if s.fetcher.isEmpty then ["package \"curl\""] else []
+  val body = (page: string, sha: string, mode: string) -> first
+    ++ [
+      "directory \"/opt/fetched\"",
+      "download \"/opt/fetched/page\"",
+      s"  url = \"http://127.0.0.1:$port/$page\"",
+      s"  sha256 = \"$sha\"",
+      "  owner = \"fettle\"",
+      s"  mode = $mode",
+    ]
+  val state = "cd /opt/fetched && cat page && stat -c '%a %U' page && ls -A"
+  val (one, two) = (sha("one\n"), sha("two\n"))
+
+  // What the server gives is not what is declared: nothing is kept of it.
+  writeProject(dir, target, "Sudo", body("one", two, "0o640"))
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 1)
+  assertEq(outOf(root, "ls -A /opt/fetched"), "")
+  // Nor is an answer that the server has no such file.
+  writeProject(dir, target, "Sudo", body("none", one, "0o640"))
+  assertEq(applyCommand(args ++ ["--yes"]), 1)
+  assertEq(outOf(root, "ls -A /opt/fetched"), "")
+
+  writeProject(dir, target, "Sudo", body("one", one, "0o640"))
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(outOf(root, state), "one\n640 fettle\npage\n")
+  assertEq(planCommand(args), 0)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+
+  // Changed on the host, it is fetched again; and another file is declared.
+  _ = outOf(root, "echo mine >/opt/fetched/page")
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(outOf(root, state), "one\n640 fettle\npage\n")
+  writeProject(dir, target, "Sudo", body("two", two, "0o640"))
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(outOf(root, state), "two\n640 fettle\npage\n")
+
+  // Another mode needs no fetch: the server is gone.
+  stopServer(root, "/srv/www")
+  writeProject(dir, target, "Sudo", body("two", two, "0o600"))
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(outOf(root, state), "two\n600 fettle\npage\n")
+  assertEq(planCommand(args), 0)
+
+  val (binary, pin) =
+    if outOf(root, "uname -m").trim == "aarch64" then ("jq-linux-arm64", jqArm64)
+    else ("jq-linux-amd64", jqAmd64)
+  writeProject(
+    dir,
+    target,
+    "Sudo",
+    [
+      "download \"/opt/fetched/jq\"",
+      s"  url = \"$jqRelease/$binary\"",
+      s"  sha256From = \"$jqRelease/sha256sum.txt\"",
+      "  mode = 0o755",
+    ],
+  )
+  assertEq(planCommand(args), 2)
+  assertEq(applyCommand(args ++ ["--yes"]), 0)
+  assertEq(outOf(root, "/opt/fetched/jq --version").trim, "jq-1.7.1")
+  assertEq(outOf(root, "sha256sum /opt/fetched/jq | cut -d' ' -f1").trim, pin)
+  assertEq(planCommand(args), 0)
+  _ = t.close()

@@ -228,16 +228,16 @@ class ArchiveProvider(): Provider
     )
     if into == "other" then return Err(s"`into` ${spec.into} is not a directory")
     if into.isEmpty then return Err("the probe printed nothing of `into`")
-    val note = missing.map(t -> s" ($t is not installed yet)").mkString("")
+    val tools = missing.map(t -> s" ($t is not installed yet)").mkString("")
     val fetch = () -> spec.origin match
-      FromUrl(u) -> fetchable(fetcher, u, ctx).map(_ -> ())
-      FromSource(_, _) -> Ok(())
+      FromUrl(u) -> fetchNote(node, fetcher, u, ctx)
+      FromSource(_, _) -> Ok("")
     f.kind match
       "absent" ->
-        fetch()?
+        val note = fetch()? + tools
         Ok(Delta(Create, s"from ${spec.origin.shown} into ${spec.into}$note", [], None, p))
       "link" ->
-        fetch()?
+        val note = fetch()? + tools
         Ok(Delta(
           Modify,
           s"replace the symlink with the archive, unpack into ${spec.into}$note",
@@ -247,7 +247,7 @@ class ArchiveProvider(): Provider
         ))
       "file" ->
         if f.sha256 != spec.sha256
-          fetch()?
+          val note = fetch()? + tools
           Ok(Delta(
             Modify,
             s"from ${spec.origin.shown} (sha256 ${shortHash(f.sha256)} -> ${shortHash(spec.sha256)}) into ${spec.into}$note",
@@ -277,7 +277,7 @@ class ArchiveProvider(): Provider
           else
             Ok(Delta(
               Modify,
-              s"unpack into ${spec.into} again (${why.toVector.mkString(", ")})$note",
+              s"unpack into ${spec.into} again (${why.toVector.mkString(", ")})$tools",
               changes.toVector,
               None,
               p,
