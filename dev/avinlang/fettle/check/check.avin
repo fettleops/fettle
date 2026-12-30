@@ -670,10 +670,8 @@ class Checker(
 
   // The type `name` names in the current file, by its program-wide name.
   private findType(name: string) -> Option[string] =
-    find(
-      name,
-      m -> types.idOf(qualified(m.name, name)),
-    ).orElse(builtinData.find(d -> d.name == name).map(d -> d.name))
+    find(name, m -> types.idOf(qualified(m.name, name)))
+      .orElse(builtinData.find(d -> d.name == name).map(d -> d.name))
 
   private findData(name: string) -> Option[DataDecl] = findType(name).flatMap(id -> types.get(id))
 
@@ -714,9 +712,11 @@ class Checker(
       Some(s) -> Some((current.kindOf(name), s))
       None -> imported.get(name) match
         Some(mn) ->
-          val what = modules.get(mn).map(m -> m.kindOf(name)).getOrElse("a name").replace(
-            "a ", "an imported "
-          )
+          val what = modules
+            .get(mn)
+            .map(m -> m.kindOf(name))
+            .getOrElse("a name")
+            .replace("a ", "an imported ")
           Some((what, importUses(name).0))
         None -> None
 
@@ -1709,7 +1709,11 @@ class Checker(
           for src in sources
             onSource(src, env)
           if not spec.hasAction(action)
-            val offered = if spec.actions.isEmpty then s"`${r.kind}` offers no actions" else s"`${r.kind}` offers ${spec.actions.map(a -> s"`$a`").mkString(", ")}"
+            val offered =
+              if spec.actions.isEmpty
+                s"`${r.kind}` offers no actions"
+              else
+                s"`${r.kind}` offers ${spec.actions.map(a -> s"`$a`").mkString(", ")}"
             error(
               "E0214",
               s"`${r.kind}` has no action `$action`",
@@ -1816,9 +1820,11 @@ class Checker(
               "nothing removes it",
               s"give `${k.name}` a `remove = cmd(…)` that removes what its `apply` makes, and an `exists`",
             )
-          val wanted = fields.find(p -> p.name == name).map(p -> reportedType(p.declared)).orElse(if name
-              == "present" then Some(BoolTy)
-            else None).orElse(commonFields.find(f -> f.name == name).map(f -> fieldTy(f.kind)))
+          val wanted = fields
+            .find(p -> p.name == name)
+            .map(p -> reportedType(p.declared))
+            .orElse(if name == "present" then Some(BoolTy) else None)
+            .orElse(commonFields.find(f -> f.name == name).map(f -> fieldTy(f.kind)))
           wanted match
             None ->
               error(
@@ -2323,10 +2329,9 @@ class Checker(
         _ -> ()
     for s in r.body
       s match
-        FieldS("value", StrE(parts, _, sp), _) -> literalText(parts).foreach(v -> debconfValueError(
-          declared.getOrElse(""),
-          v,
-        ).foreach(e -> error("E0409", e, sp, "not an answer")))
+        FieldS("value", StrE(parts, _, sp), _) -> literalText(parts).foreach(v ->
+          debconfValueError(declared.getOrElse(""), v)
+            .foreach(e -> error("E0409", e, sp, "not an answer")))
         _ -> ()
 
   // What a `reboot` owes beyond its fields' types (decision 255): a title that says when it is made
@@ -2678,7 +2683,11 @@ class Checker(
               "write the pattern as `re\"…\"`, whose groups `check` counts",
             )
           else if groups >= 0 and ps.length != wanted
-            val what = if groups == 0 then "the whole match, as there are no groups" else s"its ${count(groups)} groups"
+            val what =
+              if groups == 0
+                "the whole match, as there are no groups"
+              else
+                s"its ${count(groups)} groups"
             error(
               "E0328",
               s"`pattern` gives the function ${count(wanted)} ${if wanted == 1 then "string" else "strings"}, $what, and the function takes ${count(ps.length)}",
@@ -3214,8 +3223,8 @@ class Checker(
             "remove it",
           )
         covered ++= fresh
-        all = (not optional
-          or covered.contains("none")) and presentCovered(inner, variants, covered)
+        all = (not optional or covered.contains("none"))
+          and presentCovered(inner, variants, covered)
     if not all and t != ErrTy
       if optional
         val present = if presentCovered(inner, variants, covered) then [] else ["`Some(_)`"]
@@ -4388,7 +4397,11 @@ class Checker(
           if groups == unknownGroups
             computedGroups(method, pattern, " given a function")
           else if groups >= 0 and ps.length != wanted
-            val what = if groups == 0 then "the whole match, as there are no groups" else s"its ${count(groups)} groups"
+            val what =
+              if groups == 0
+                "the whole match, as there are no groups"
+              else
+                s"its ${count(groups)} groups"
             error(
               "E0328",
               s"this pattern gives the function ${count(wanted)} ${if wanted == 1 then "string" else "strings"}, $what, and the function takes ${count(ps.length)}",
@@ -4574,7 +4587,9 @@ class Checker(
           (t, method) match
             (ListTy(_), "first" | "head") -> "write `get(0)`, which is `none` where the list is empty"
             (ListTy(_), "last") -> "write `get(-1)`, which is `none` where the list is empty"
-            _ -> fettleName(method).filter(n -> functionsOf(t).contains(n)).map(n -> s"fettle calls it `$n`").getOrElse(didYouMean(method, functionsOf(t)))
+            _ -> fettleName(method).filter(
+              n -> functionsOf(t).contains(n)
+            ).map(n -> s"fettle calls it `$n`").getOrElse(didYouMean(method, functionsOf(t)))
         )
         ErrTy
 
@@ -4849,7 +4864,11 @@ class Checker(
           Some(inner) ->
             for (innerName, it) in inner
               if not iniPlain(withoutOpt(it))
-                val where = if innerName.isEmpty then "a section's values are" else s"a section's field `$innerName` is"
+                val where =
+                  if innerName.isEmpty
+                    "a section's values are"
+                  else
+                    s"a section's field `$innerName` is"
                 return iniRefused(where, withoutOpt(it), s)
           None ->
             val where = if name.isEmpty then "the map's values are" else s"the field `$name` is"

@@ -222,12 +222,14 @@ private editProbe(
     else textLines(runs.first)?
   val compiled = StringWriter()
   for (pattern, field) in patterns
-    compiled.write(s"if ! e=$$(R=${quote(pattern)?} LC_ALL=C awk '$patternProgram' 2>&1 </dev/null); then\n"
-      + "  echo type=pattern\n"
-      + s"  echo field=$field\n"
-      + "  echo --\n"
-      + "  printf '%s\\n' \"$e\"\n"
-      + "el")
+    compiled.write(
+      s"if ! e=$$(R=${quote(pattern)?} LC_ALL=C awk '$patternProgram' 2>&1 </dev/null); then\n"
+        + "  echo type=pattern\n"
+        + s"  echo field=$field\n"
+        + "  echo --\n"
+        + "  printf '%s\\n' \"$e\"\n"
+        + "el"
+    )
   val first = compiled.text + "if"
   Ok([
     Shell(s"p=$p\n"
@@ -285,12 +287,8 @@ private editTrouble(
     if not present(node) then Ok(Delta(InSync, "", [], None, probed))
     else
       val path = node.id.title
-      leftToEarlier(
-        node,
-        ctx,
-        fileLack(path),
-        missingFileError(node.id.kind, path),
-      ).map(_ -> Delta(Modify, deferred, changes, None, probed))
+      leftToEarlier(node, ctx, fileLack(path), missingFileError(node.id.kind, path))
+        .map(_ -> Delta(Modify, deferred, changes, None, probed))
   "pattern" ->
     val said = probed.rest.getOrElse("").trim.lines.find(l -> l.trim.nonEmpty).getOrElse("").trim
     Err(s"the host's `awk` refuses the pattern of `${probed.value("field")}`: $said")

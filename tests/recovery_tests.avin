@@ -75,10 +75,14 @@ private step(name: string, then_: string = "true") -> string =
   s"    command \"$name\"\n      run = sh\"echo $name >>D/log; $then_\"\n"
 
 // The maintenance block: `migrate` runs until `D/migrated` exists.
-private maintenance(migrate: string) -> string = "  before\n" + step("on") + "  try\n" + step(
-  "migrate",
-  migrate,
-) + "      creates = \"D/migrated\"\n" + "  always\n" + step("off")
+private maintenance(migrate: string) -> string =
+  "  before\n"
+    + step("on")
+    + "  try\n"
+    + step("migrate", migrate)
+    + "      creates = \"D/migrated\"\n"
+    + "  always\n"
+    + step("off")
 
 // --- The language ------------------------------------------------------------------------------
 
@@ -175,7 +179,9 @@ sectionIdentity()
   assert(g.contains("  rescue:\n    1. file \"/a\""))
   assert(again("old", "older").contains("E0401"))
 
-@test("a declared kind's resource keeps `retries`, `delay` and `mayFail`; no parameter takes the name")
+@test(
+  "a declared kind's resource keeps `retries`, `delay` and `mayFail`; no parameter takes the name"
+)
 ownKindPolicy()
   val kind = (ps: string) -> s"kind mark($ps)\n  probe = cmd(\"true\")\n  ok = true\n  apply = cmd(\"true\")\n  show = name\n"
   val g = graphText((kind("name: string")
@@ -183,9 +189,8 @@ ownKindPolicy()
   assert(g.contains("retries = 2"))
   assert(g.contains("delay = 1s"))
   assert(g.contains("mayFail = true"))
-  assert(checkProject(projectOf([
-    ("main.fettle", kind("name: string, mayFail: bool")),
-  ])).exists(d -> d.code == "E0280"))
+  assert(checkProject(projectOf([("main.fettle", kind("name: string, mayFail: bool"))]))
+    .exists(d -> d.code == "E0280"))
 
 // --- Applying ----------------------------------------------------------------------------------
 
@@ -270,10 +275,8 @@ beforeFails()
   val r = tryRun(dir, body)
   assertEq(logged(dir), "on undo off next")
   assertEq((r.applied.failed, r.applied.skipped), (1, 1))
-  assert(showApplied(
-    [r.applied],
-    0,
-  ).contains("\nskipped: web1 command work: the `before` of the `try` at main.fettle:5 failed\n"))
+  assert(showApplied([r.applied], 0)
+    .contains("\nskipped: web1 command work: the `before` of the `try` at main.fettle:5 failed\n"))
   _ = fs.removeDirAll(dir)
 
 @test("a failing `rescue` is reported too and `always` still runs, `--stop-on-failure` or not")
@@ -312,16 +315,14 @@ alwaysFails()
   val r = tryRun(dir, body("exit 1"))
   assertEq(applyStatus([r.applied]), 1)
   assertEq(record(dir), "{\"always\":\"command off\"}")
-  assert(showApplied(
-    [r.applied],
-    0,
-  ).contains("note: web1 the `always` of the `try` at main.fettle:2 stays pending"))
+  assert(showApplied([r.applied], 0)
+    .contains("note: web1 the `always` of the `try` at main.fettle:2 stays pending"))
   val next = tryRun(dir, body("true"))
   assertEq(planStatus([next.plan]), 2)
-  assert(planText(
-    next.plan,
-    dir,
-  ).contains("> command off always after the `try` at main.fettle:2 (pending from an earlier run)"))
+  assert(planText(next.plan, dir)
+    .contains(
+      "> command off always after the `try` at main.fettle:2 (pending from an earlier run)"
+    ))
   assertEq(logged(dir), "work off off")
   assertEq(record(dir), "")
   assertEq(planStatus([tryPlan(dir, body("true"))]), 0)
@@ -395,10 +396,10 @@ planShows()
     + "  always\n"
     + step("off")
   assertEq(
-    planText(
-      tryPlan(dir, body),
-      dir,
-    ).lines.drop(1).filter(l -> l.contains("command")).map(l -> l.trim),
+    planText(tryPlan(dir, body), dir).lines
+      .drop(1)
+      .filter(l -> l.contains("command"))
+      .map(l -> l.trim),
     [
       "> command on before the `try` at main.fettle:5",
       "* command undo only if the `try` at main.fettle:5 fails",
@@ -456,10 +457,8 @@ skippedBlock()
   val p = e.plan("web1", facts("debian12"), g, part) match
     Ok(p) -> p
     Err(m) -> fail(m)
-  assert(planText(
-    p,
-    dir,
-  ).contains("? command off always after the `try` at main.fettle:5 (pending from an earlier run): not selected, so it stays pending"))
+  assert(planText(p, dir)
+    .contains("? command off always after the `try` at main.fettle:5 (pending from an earlier run): not selected, so it stays pending"))
   assertEq(planStatus([p]), 0)
   _ = e.apply(p)
   assertEq(logged(dir), "")
@@ -517,10 +516,8 @@ staysOwed()
   val r = tryRun(dir, body, Dropping("echo migrate", false))
   assertEq(logged(dir), "on")
   assertEq(record(dir), "{\"always\":\"command off\"}")
-  assert(showApplied(
-    [r.applied],
-    0,
-  ).contains("failed: web1 the `always` of the `try` at main.fettle:5: the connection was lost and could not be made again: no route to host"))
+  assert(showApplied([r.applied], 0)
+    .contains("failed: web1 the `always` of the `try` at main.fettle:5: the connection was lost and could not be made again: no route to host"))
   // Whoever ran the migration meanwhile, maintenance mode is ended.
   _ = fs.writeText(s"$dir/migrated", "")
   _ = tryRun(dir, body)
@@ -539,7 +536,9 @@ cannotBegin()
   assertEq(fs.exists(s"$dir/migrated"), false)
   assertEq(applyStatus([r.applied]), 1)
   val text = showApplied([r.applied], 0)
-  assert(text.contains("failed: web1 the `before` of the `try` at main.fettle:5: the pending record cannot be written"))
+  assert(text.contains(
+    "failed: web1 the `before` of the `try` at main.fettle:5: the pending record cannot be written"
+  ))
   assert(text.contains("skipped: web1 command migrate: the `try` at main.fettle:5 could not begin: the pending record cannot be written"))
   // With the record writable again, nothing is owed and the block runs whole.
   _ = fs.removeDirAll(s"${pendingIn(dir)}.new")
@@ -601,7 +600,9 @@ mayFailTriggers()
   assert(showApplied([r.applied], 0).contains("failed, as `mayFail` allows: web1 command b"))
   _ = fs.removeDirAll(dir)
 
-@test("a `mayFail` change cut off at its timeout goes on over a new connection, or fails without one")
+@test(
+  "a `mayFail` change cut off at its timeout goes on over a new connection, or fails without one"
+)
 mayFailTimeout()
   for back in [true, false]
     val dir = scratchDir("may-fail-timeout")
@@ -681,7 +682,9 @@ purgeHeldInBlocks()
     )
     _ = fs.removeDirAll(dir)
 
-@test("a purge of a directory in a `try` runs after `always`, begins no block and is not its failure")
+@test(
+  "a purge of a directory in a `try` runs after `always`, begins no block and is not its failure"
+)
 purgeAfterAlways()
   val dir = withOld("purge-after")
   val body = "  before\n" + step("on") + "  try\n" + purged("    ") + step("work")
@@ -741,13 +744,9 @@ purgeInSection()
   val dir = withOld("purge-section")
   val r = tryRun(dir, body("exit 1"))
   assertEq(fs.exists(s"$dir/conf/old"), true)
-  assert(showApplied(
-    [r.applied],
-    0,
-  ).replace(
-    dir,
-    "D",
-  ).contains("skipped: web1 purge D/conf: `command work` did not apply, and may still need what the purge removes"))
+  assert(showApplied([r.applied], 0)
+    .replace(dir, "D")
+    .contains("skipped: web1 purge D/conf: `command work` did not apply, and may still need what the purge removes"))
   assert(record(dir).contains("\"always\""))
   _ = tryRun(dir, body("touch D/worked"))
   assertEq(fs.exists(s"$dir/conf/old"), false)
@@ -900,8 +899,8 @@ private val releasing: string = "  before\n" + step("on") + "  try\n"
   + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n"
 
 @test(
-    "a connection lost in a `try` and made again: the block goes on and nothing is rescued",
-    timeout: 300,
+  "a connection lost in a `try` and made again: the block goes on and nothing is rescued",
+  timeout: 300,
 )
 cutInTry()
   // The file's step, and a command whose guard shows that it ran.
@@ -919,7 +918,9 @@ cutInTry()
     assertEq(record(dir), "")
     _ = fs.removeDirAll(dir)
 
-@test("a connection lost in a `try` for good: no section runs, `always` stays owed, the next apply pays")
+@test(
+  "a connection lost in a `try` for good: no section runs, `always` stays owed, the next apply pays"
+)
 cutInTryForGood()
   val dir = scratchDir("cut-try-lost")
   val t = Cuts(["/release"], false, false)
@@ -1004,7 +1005,9 @@ cutInRescueForGood()
   assertEq(applyStatus([a]), 1)
   _ = fs.removeDirAll(dir)
 
-@test("`mayFail` allows a command whose end nobody knows, but not a connection that is lost for good")
+@test(
+  "`mayFail` allows a command whose end nobody knows, but not a connection that is lost for good"
+)
 cutMayFail()
   val body = "  command \"warm\"\n    run = sh\"echo warm >>D/log\"\n    always = true\n    mayFail = true\n"
     + "  command \"next\"\n    run = sh\"echo next >>D/log\"\n    always = true\n"
