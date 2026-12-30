@@ -4,7 +4,8 @@ import avin.fs
 
 import dev.avinlang.fettle.engine.{
   Applied, Clock, Engine, Failed, Failure, Passing, SystemClock, automaticPause, builtinProvider,
-  leftoverLines, passingOf, repeatable, runningFunction, Running, stepScript, takeInput
+  leftoverLines, passingOf, refusedPause, repeatable, runningFunction, Running, stepScript,
+  takeInput
 }
 
 import dev.avinlang.fettle.graph.{
@@ -186,9 +187,9 @@ awayForGood()
   assertEq((outcomesOf(b), late.at), ("changed", 600000))
   _ = fs.removeDirAll(back)
 
-@test("a host key, a login or a lock refused by a host that was away ends the wait at once")
+@test("a host key or a lock refused by a host that was away ends the wait at once")
 awayThenRefused()
-  for f in [HostKeyRefused, LoginRefused, LockRefused]
+  for f in [HostKeyRefused, LockRefused]
     val dir = pollHost("away-refused")
     val t = Lossy(dir, "mv -f \"$t\"", false, unreachedFor(20) ++ [f])
     val clock = FakeClock()
@@ -196,6 +197,63 @@ awayThenRefused()
     assertEq((outcomesOf(a), t.renewed, clock.at), ("failed", 21, 97000))
     assert(not failedAs(a, 0).reason.contains("tried for"), failedAs(a, 0).reason)
     _ = fs.removeDirAll(dir)
+
+@test("a login refused in the wait is tried again, less often than a host that is away, and said so")
+awayLoginRefused()
+  val dir = pollHost("away-login")
+  // Away for four tries, then up and refusing logins for two.
+  val t = Lossy(dir, "mv -f \"$t\"", false, unreachedFor(4) ++ [LoginRefused, LoginRefused])
+  val clock = FakeClock()
+  val heard = Buffer[string]()
+  val a = lossyApply(dir, graphOf([confAt(dir)]), t, clock, heard)
+  assertEq((outcomesOf(a), t.renewed, clock.at), ("changed", 7, 137000))
+  assertEq(
+    heard.toVector.take(4).mkString(""),
+    "web1  away    refused; waiting up to 10m more for the host to come back\n"
+      + "web1  away    the login was refused and is tried again: refused; waiting up to 10m more for the host to come back\n"
+      + "web1  away    the login was refused and is tried again: refused; waiting up to 9m more for the host to come back\n"
+      + "web1  retry   the connection was lost; connected again\n",
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a login refused until the end of the wait is what the failure names, after four tries")
+awayLoginRefusedForGood()
+  val dir = pollHost("away-login-end")
+  val t = Lossy(dir, "mv -f \"$t\"", false, Vector.tabulate(99, _ -> LoginRefused))
+  val clock = FakeClock()
+  val heard = Buffer[string]()
+  val a = lossyApply(dir, graphOf([confAt(dir)]), t, clock, heard)
+  assertEq((outcomesOf(a), a.severed, t.renewed, clock.at), ("failed", true, 4, 600000))
+  val why = failedAs(a, 0).reason
+  assert(
+    why.endsWith("could not be made again: the login was refused: refused (tried for 10m)"),
+    why,
+  )
+  // The person hears of it every minute, though the host is asked four times in all.
+  assertEq(heard.count(l -> l.startsWith("web1  away")), 10)
+  _ = fs.removeDirAll(dir)
+
+@test("logins refused are never five in ten minutes, however long the wait, and the last is at its end")
+refusedPauses()
+  for minutes in [1, 3, 5, 10, 11, 15, 30, 60]
+    for from in [0, 1000, 95000, 400000]
+      val end = long(from + minutes * 60000)
+      var now = long(from)
+      var refused: Vector[long] = [now]
+      while now < end
+        val pause = refusedPause(refused, now, end - now)
+        assert(pause > 0, s"$minutes $refused")
+        now += pause
+        refused = refused ++ [now]
+      assertEq((minutes, now), (minutes, end))
+      for t in refused
+        val near = refused.filter(x -> x >= t and x < t + 600000).length
+        assert(near <= 4, s"$minutes: $refused")
+      // Nor do sshd's five seconds for each refusal come to the fifteen it acts at.
+      for (a, b) in refused.zip(refused.drop(1))
+        assert(b - a >= 15000 or b == end, s"$minutes: $refused")
+  assertEq(refusedPause([1000], 1000, 599000), 20000)
+  assertEq(refusedPause([1000, 21000], 21000, 579000), 100000)
 
 // A stub host that goes away `times` times, at each script holding `at` once `from` milliseconds have
 // passed, for `away` milliseconds each.

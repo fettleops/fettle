@@ -19,7 +19,7 @@ import dev.avinlang.fettle.report.{
 import dev.avinlang.fettle.select.{Selection, termsOf}
 
 import dev.avinlang.fettle.transport.{
-  HostKeyRefused, LocalTransport, Ran, Transport, TransportError, Unreachable
+  HostKeyRefused, LocalTransport, LoginRefused, Ran, Transport, TransportError, Unreachable
 }
 
 // `at` blocks when their target is in trouble (decisions 341, 347, 350 and 351), and the exact text of
@@ -284,6 +284,23 @@ atAwayLong()
   )
   assertEq((loggedIn(dir), r.pauses, r.applied.reconnected), ("back next", 21, 1))
   assertEq(r.turns.lost("lb1"), false)
+  _ = fs.removeDirAll(dir)
+
+@test("at: a target that refuses the login as its block's turn comes is tried again, less often")
+atLoginRefused()
+  val dir = scratchDir("at-login")
+  val r = aloneRun(
+    dir,
+    ["at lb1"].toVector ++ logs("  ", "back"),
+    (_, n) -> if n <= 2 then Err(TransportError("the login was refused: ssh lb1: no", LoginRefused))
+      else Ok(LocalTransport()),
+  )
+  // After 20 seconds and then 100, in which the person is told once.
+  assertEq((loggedIn(dir), r.pauses, r.applied.reconnected), ("back", 3, 1))
+  assert(
+    r.heard.contains("web1 at lb1  away    the login was refused and is tried again: ssh lb1: no; waiting up to 10m more"),
+    r.heard,
+  )
   _ = fs.removeDirAll(dir)
 
 @test("at: a host a block has waited for in vain is tried once by its own part, and one it lost by blocks")
