@@ -391,6 +391,42 @@ rpmFilesFedora() = rpmFilesOn("fedora44")
 )
 rpmFilesLeap() = rpmFilesOn("leap16")
 
+// A key that a command imports only when its file changes comes in time for the package after it, and is
+// not waited for when the file is there already and nothing imports it (decision 494).
+private rpmKeyByTrigger(image: string)
+  val h = fileHost(image) match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  val keyFile = ["val key = file \"/opt/in/acme.asc\"", s"  source = \"${h.here("key.asc")}\""]
+  val importing =
+    [
+      "command \"import acme's key\"",
+      "  run = cmd\"rpm --import /opt/in/acme.asc\"",
+      "  on key -> run",
+    ]
+  val whole = keyFile ++ importing ++ acme([s"path = \"$acmeDir/signed/$rpm10\""])
+  h.brings(keyFile, "+ file /opt/in/acme.asc")
+  h.refuses(whole, s"`$acmeDir/signed/$rpm10` is signed with a key the host's rpm does not trust")
+  _ = h.sh("rm -f /opt/in/acme.asc")
+  h.brings(
+    whole,
+    s"+ package fettle-acme install 1.0-1 from $acmeDir/signed/$rpm10 (its signing key is not trusted yet)",
+  )
+  assertEq(rpmState(h), "1.0")
+
+@test(
+  "ssh target: an .rpm file's key imported by a triggered command on rocky9",
+  timeout: 600,
+)
+rpmKeyRocky() = rpmKeyByTrigger("rocky9")
+
+@test(
+  "ssh target: an .rpm file's key imported by a triggered command on fedora44",
+  timeout: 600,
+)
+rpmKeyFedora() = rpmKeyByTrigger("fedora44")
+
 // Nothing is installed whose signature is missing, wrong or of a key the host does not trust, until the
 // program says so or brings the key.
 private rpmTrust(h: FileHost)

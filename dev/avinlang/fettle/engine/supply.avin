@@ -4,8 +4,9 @@ import dev.avinlang.fettle.graph.{Node, ResourceId, removal}
 
 // What a resource needs on the host that a resource applied before it may supply in the same run: a
 // program a package installs or a checkout holds, a file a command makes, a user, a repository's package (decision 229).
-// While such a supplier is still to apply, the plan defers the resource to the apply; once the apply
-// reaches the resource and what it needs is still missing, a supplier that failed or was skipped is
+// While such a supplier is still to apply, may change by what is before it, or has an action still to
+// run on it (decision 494), the plan defers the resource to the apply; once the apply reaches
+// the resource and what it needs is still missing, a supplier that failed or was skipped is
 // named as the cause; and so is one that a run of part of the program leaves out (decision 248), by
 // the plan already, as it is not to come. Every provider asks here, so the rule is the same for every kind.
 
@@ -48,15 +49,15 @@ private before(node: Node, ctx: Context) -> Vector[Node] = ctx.graph match
     if at <= 0 then [] else g.nodes.slice(0, at).toVector
   None -> []
 
-// What may still supply `lack` to `node`: the resources before it that the plan being made found still
-// to apply, and the steps of `try` blocks' sections that run ahead of it (decision 411). While a plan
-// is applied only the `before` of a block about to begin is still to come: each resource before the
+// What may still supply `lack` to `node`: the resources before it that the plan being made has still
+// to do something, or perhaps (`Context.toCome`), and the steps of `try` blocks' sections that run ahead
+// of it (decision 411). While a plan is applied only the `before` of a block about to begin is still to come: each resource before the
 // one at hand has had its turn.
 private suppliers(
     node: Node,
     ctx: Context,
     lack: Lack,
-) -> Vector[Node] = (before(node, ctx).filter(n -> ctx.toApply.contains(n.id))
+) -> Vector[Node] = (before(node, ctx).filter(n -> ctx.toCome(n.id))
   ++ ctx.ahead).filter(n -> lack.by(n))
 
 // Whether something still to run before `node` may supply `lack`.

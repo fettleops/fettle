@@ -7189,3 +7189,35 @@ stays out too, its `rescue` having run.
     to try whether that works, and the kernel may take ten milliseconds or more for each entry. Where it does
     not work, that process removes the cgroup and takes the mark of 427f, which whoever ends the step goes by
     where the cgroup is not there.
+
+492. **The VPS examples say which systems they are for, and hold on each** (2026-12-30; found by applying
+    them to real machines). Review with the user. (a) **`examples/ubuntu-vps` is for Ubuntu and Debian**:
+    its `assert` lets both in, its directory keeps its name, and the one difference between them is
+    nginx's HTTP/2 line, chosen by the release. It installs `cron` and `logrotate`, which Debian's
+    images may lack. (b) **`examples/rhel-vps` asks for release 9 or later.** RHEL 8's sshd has no
+    `Include`, so a file in `sshd_config.d` made there would never be read: a green apply, with password
+    logins still allowed. The other way weighed was to edit `sshd_config` itself on 8: a second form of
+    the most delicate role, which every reader of the example would have to read past. (c) **The line of
+    /etc/hosts stands beside the image's own** `127.0.1.1` line. With `manage_etc_hosts: localhost`,
+    cloud-init looks at each boot for a line with the provider's names and, not finding it, adds it and
+    writes the whole file again with tabs; where that line is left alone, it does not touch the file.
+    Ours has a tab too, so it is found again in a file cloud-init has written. (d) **The stock nginx site
+    is removed `after` the new one is enabled**, so it stays when the new one fails. (e) gunicorn's
+    application is an argument, as `wsgi_app` needs 20.1; and its logs are reopened with
+    `systemctl kill --kill-who`, as systemd before 252 refuses `--kill-whom`.
+
+494. **What a resource lacks is left to every resource before it that the run does something to, or
+    may** (found 2026-12-30: a `package` from an .rpm file whose key a `command` imports by `on key ->
+    run` was refused, "signed with a key the host's rpm does not trust", under a plan that showed the
+    import). Review with the user. Extends 229, 220, 411 and 419, for all that asks this question: a
+    program, a file, a directory, a user, a key, a repository's package. (a) **What counts**: a
+    resource the plan changes, or cannot plan; one marked `*`, which may change by what is before it
+    (260, 398, 418); and one an action runs on, or may, from where the action runs (233), so a command
+    triggered by a resource after the one that lacks something brings it nothing. An action an earlier
+    run left pending counts, and one the host that declares an `at` block calls for in it. (b) **What
+    does not**: a trigger none of whose sources changes or may, and an action on a resource `--skip`
+    names. There the lack is an error, as before. (c) A `try` whose resource only has an action to run,
+    or only may change, begins or may, so its `before` counts. (d) A `reboot "if needed"` after a command
+    that only an action runs, or that only may run, may restart the host, and the plan says so. (e) The
+    plan promises no more than for any other supplier: a command that may run and then does not leaves
+    the resource to fail at its turn, in the same words, before anything of it is done.
