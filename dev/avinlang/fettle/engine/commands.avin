@@ -5,8 +5,8 @@ import dev.avinlang.fettle.graph.{
 }
 
 import dev.avinlang.fettle.kinds.{
-  failTextEmpty, okStatusError, sha256BothError, sha256Error, sha256FromError, sha256NeitherError,
-  variableNameError,
+  failTextEmpty, fetchUrlError, guardInput, okStatusError, sha256BothError, sha256Error,
+  sha256FromError, sha256NeitherError, variableNameError,
 }
 
 import dev.avinlang.fettle.shell.{Command, Fed, Output, Program, Shell, feedLine, quote}
@@ -434,7 +434,7 @@ private guardLine(
     s: Setting,
 ) -> Result[Option[string], string] = node.field(name) match
   None -> Ok(None)
-  Some(CommandV(_, _, Some(_), _)) -> Err(s"an `$name` command takes no standard input")
+  Some(CommandV(_, _, Some(_), _)) -> Err(guardInput(name))
   Some(c) -> Ok(Some(settledLine(c, s)?))
 
 // The `run` command of `node`.
@@ -604,11 +604,9 @@ private urlOf(node: Node) -> Result[string, string]
   val url = text(node, "url") match
     Some(u) -> u
     None -> return Err("a download needs a `url`")
-  val schemes = ["https://", "http://", "ftp://", "file://"]
-  if not schemes.exists(s -> url.startsWith(s))
-    return Err(s"`$url` is not an https, http, ftp or file URL")
-  if url.exists(c -> int(c) <= 32 or int(c) == 127)
-    return Err(s"the URL `$url` holds a space or a control character")
+  fetchUrlError(url) match
+    Some(e) -> return Err(e)
+    None -> ()
   Ok(url)
 
 // The `sha256` of a download or an archive, checked as 64 hexadecimal digits and written in lower case.

@@ -3,8 +3,8 @@ module dev.avinlang.fettle.engine
 import dev.avinlang.fettle.graph.{CommandV, MapV, Node, StrV, Value}
 
 import dev.avinlang.fettle.kinds.{
-  cronFixedVariables, cronNameError, cronSchedule, cronScheduleError, cronVariableNameError,
-  cronVariableValueError
+  cronFixedVariables, cronInput, cronLineError, cronNameError, cronSchedule, cronScheduleError,
+  cronVariableNameError, cronVariableValueError
 }
 
 import dev.avinlang.fettle.shell.{Command, Output, Program, Shell, quote}
@@ -138,15 +138,14 @@ private wantsJob(node: Node) -> bool = flag(node, "present").getOrElse(true)
 // quoted words. It is one line, since a job is one line.
 cronCommand(c: Value) -> Result[string, string]
   val line = c match
-    CommandV(_, _, Some(_), _) -> return Err("a cron job's `command` takes no standard input")
+    CommandV(_, _, Some(_), _) -> return Err(cronInput)
     CommandV(t, _, None, true) -> t.trim
     CommandV(program, args, None, false) ->
       Program(program, args.map(a -> word(a)).toVector).render?
     other -> return Err(s"`${other.shown}` is not a command")
-  if line.isEmpty then return Err("a cron job's `command` is empty")
-  if line.exists(c -> int(c) < 32 and c != '\t' or int(c) == 127)
-    return Err("a cron job's `command` is one line with no control characters")
-  Ok(line)
+  cronLineError(line) match
+    Some(e) -> Err(e)
+    None -> Ok(line)
 
 // The job `node` declares, checked.
 cronJobOf(node: Node) -> Result[CronJob, string]

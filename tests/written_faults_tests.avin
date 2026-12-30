@@ -1,0 +1,438 @@
+module tests
+
+import avin.fs
+import dev.avinlang.fettle.project.{checkProject}
+
+// What no host's plan would take is refused by `fettle check` where the source shows it (decision 496):
+// fields that exclude each other, a field a present resource needs, a value written out that its field
+// cannot take. Each case is given twice: written out, which the check refuses, and computed, which the
+// check lets through and the plan refuses in the same words.
+
+// A role `r` holding `lines`, with the parameters `params`.
+private faultRole(lines: Vector[string], params: string = "") -> Vector[string] =
+  [s"role r($params)"] ++ lines.map(l -> s"  $l")
+
+// The errors of checking a role holding `lines`, without their places.
+private faultsIn(lines: Vector[string]) -> string = checkProject(projectOf([
+  ("main.fettle", src(faultRole(lines))),
+])).filter(d -> not d.warning).map(d -> s"${d.code} ${d.message}").mkString("\n")
+
+// The plan of a role holding `lines` on a stub host of the facts `fixture`.
+private faultPlan(lines: Vector[string], fixture: string, params: string = "") -> string
+  val dir = stubHost("written")
+  val g = kindProgram(faultRole(lines, params)).graph
+  val shown = planText(stubPlan(stubEngine(dir, StubTransport(dir)), g, fixture), dir)
+  _ = fs.removeDirAll(dir)
+  shown
+
+// Holds that `lines`, `bad` standing for each `@` in them, is refused by the check as `said` (a code and
+// a message), and that with a name bound to `bad` there the check is silent and the plan says the same
+// message.
+private refusedAlike(
+    lines: Vector[string],
+    bad: string,
+    said: string,
+    fixture: string = "debian12",
+)
+  assertEq(faultsIn(lines.map(l -> l.replace("@", bad))), said, bad)
+  val plan = faultPlan([s"val v = $bad"] ++ lines.map(l -> l.replace("@", "v")), fixture)
+  assert(plan.contains(s"cannot be planned: ${said.slice(6, said.byteLength)}"), plan)
+
+// Holds that `lines`, a resource, is refused by the check as `said`; that with `present = true` it is
+// too; that with a computed `present` the check is silent and the plan refuses it where it is present;
+// and that with `present = false` both take it.
+private refusedPresent(lines: Vector[string], said: string, fixture: string = "debian12")
+  assertEq(faultsIn(lines), said)
+  assertEq(faultsIn(lines ++ ["  present = true"]), said)
+  val computed = faultPlan(lines ++ ["  present = kept"], fixture, "kept: bool = true")
+  assert(computed.contains(s"cannot be planned: ${said.slice(6, said.byteLength)}"), computed)
+  assertEq(faultsIn(lines ++ ["  present = false"]), "")
+  val absent = faultPlan(lines ++ ["  present = false"], fixture)
+  assertEq(absent.contains("cannot be planned"), false, absent)
+
+private val aHash: string = "a".repeat(64)
+
+@test("a `file` takes `content` or `source`, and an `archive` `url` or `source`, not both")
+twoSources()
+  val dir = scratchDir("two-sources")
+  val local = s"$dir/a.tar"
+  _ = fs.writeText(local, "x")
+  refusedPresent(
+    ["file \"/no-such/x\"", "  content = \"x\"", s"  source = \"$local\""],
+    "E0430 a file takes `content` or `source`, not both",
+  )
+  val packed = [
+    "archive \"/no-such/a.tar\"",
+    "  url = \"https://e.com/a.tar\"",
+    s"  source = \"$local\"",
+    s"  sha256 = \"$aHash\"",
+    "  into = \"/no-such/a\"",
+  ]
+  assertEq(faultsIn(packed), "E0430 an archive takes `url` or `source`, not both")
+  // `none` is no URL, and the plan takes the source.
+  assertEq(faultsIn(packed.map(l -> if l.contains("url") then "  url = none" else l)), "")
+  // The second of the two is where the error stands, and the help says which to keep.
+  val lines = faultRole(["file \"/x\"", s"  source = \"$local\"", "  content = \"x\""])
+  assertEq(errorsIn(lines), "main.fettle:3:5 E0430 a file takes `content` or `source`, not both")
+  _ = fs.removeDirAll(dir)
+
+@test("an `archive`'s name ends as one fettle unpacks, once the path is made normal")
+archiveNames()
+  val named = [
+    "archive @",
+    "  url = \"https://e.com/a\"",
+    s"  sha256 = \"$aHash\"",
+    "  into = \"/no-such/a\"",
+  ]
+  refusedAlike(
+    named,
+    "\"/no-such/a.rar\"",
+    "E0434 `/no-such/a.rar` names no archive fettle unpacks: its name ends in none of .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2, .tbz2, .tbz, .tar, .zip",
+  )
+  for title in ["/a.tgz", "/a.TAR.GZ", "/a.zip/", "/a.tar.xz/.", "/a-${v}.tar", "/a${v}"]
+    assertEq(
+      faultsIn(["val v = \"x\""] ++ named.map(l -> l.replace("@", s"\"$title\""))),
+      "",
+      title,
+    )
+
+@test("a `symlink` that is present needs a `target`")
+linkTarget() = refusedPresent(["symlink \"/no-such/l\""], "E0245 a symlink needs a `target`")
+
+@test("a `validate` written out names the staged file, and takes no standard input")
+validateWritten()
+  val noFile = "E0431 a `validate` command names the file it checks as `%s`"
+  val fields = [
+    ["file \"/no-such/x\"", "  content = \"x\"", "  validate = @"],
+    ["lineInFile \"/no-such/x\"", "  line = \"x\"", "  validate = @"],
+    ["blockInFile \"/no-such/x\"", "  name = \"n\"", "  block = \"x\"", "  validate = @"],
+    ["iniSetting \"/no-such/x\"", "  option = \"o\"", "  value = \"x\"", "  validate = @"],
+    [
+      "replaceInFile \"/no-such/x\"", "  pattern = \"a\"", "  replacement = \"b\"", "  validate = @"
+    ],
+  ]
+  for lines in fields
+    refusedAlike(lines, "cmd(\"true\")", noFile)
+    refusedAlike(
+      lines,
+      "cmd(\"check\", \"%s\").stdin(\"x\")",
+      "E0432 a `validate` command takes no standard input",
+    )
+    for ok in [
+      "cmd(\"visudo\", \"-cf\", staged)",
+      "cmd(\"visudo\", \"-cf\", \"%s\")",
+      "cmd(\"check\", \"--file=${staged}\")",
+      "cmd\"visudo -cf $staged\"",
+      "cmd\"visudo -cf %s\"",
+      "sh\"visudo -cf $staged\"",
+      "sh\"visudo -cf %s\"",
+      // What a name holds is the plan's to judge.
+      "cmd(\"check\", arg)",
+      "sh\"check $arg\"",
+    ]
+      val written = lines.map(l -> l.replace("@", ok))
+      assertEq(faultsIn(["val arg = \"%s\""] ++ written), "", ok)
+  for bad in ["cmd\"visudo -c\"", "sh\"visudo -c\"", "cmd(\"visudo\", \"-c\", \"/etc/sudoers\")"]
+    assertEq(faultsIn(fields(0).map(l -> l.replace("@", bad))), noFile, bad)
+  // The file of an absent `file` is not checked.
+  assertEq(
+    faultsIn(["file \"/x\"", "  validate = cmd(\"true\")", "  present = false"]),
+    "",
+  )
+
+@test("no `unless` or `onlyIf` takes standard input, on a kind of the program's either")
+guardStdin()
+  for name in ["unless", "onlyIf"]
+    val said = s"E0432 an `$name` command takes no standard input"
+    refusedAlike(
+      ["command \"c\"", "  run = cmd(\"true\")", s"  $name = @"],
+      "cmd(\"true\").stdin(\"x\")",
+      said,
+    )
+    refusedAlike(
+      ["file \"/no-such/x\"", "  content = \"x\"", s"  $name = @"],
+      "cmd(\"true\").stdin(\"x\")",
+      said,
+    )
+    val kind = [
+      "kind poke(name: string)", "  probe = cmd(\"a\")", "  ok = false", "  apply = cmd(\"b\")",
+      "  show = name", "",
+    ]
+    assertEq(
+      errorsIn(kind ++ faultRole(["poke \"x\"", s"  $name = cmd(\"true\").stdin(\"x\")"])),
+      s"main.fettle:9:${name.byteLength + 8} $said",
+    )
+
+@test("a URL written out is one the host can fetch")
+urlsWritten()
+  val at = (kind: string, title: string, more: Vector[string]) ->
+    [s"$kind \"$title\"", "  url = @", s"  sha256 = \"$aHash\""] ++ more
+  for lines in [
+    at("download", "/no-such/a", []),
+    at("archive", "/no-such/a.tar", ["  into = \"/no-such/a\""]),
+    at("package", "a", []),
+  ]
+    refusedAlike(
+      lines,
+      "\"gopher://e.com/a.deb\"",
+      "E0433 `gopher://e.com/a.deb` is not an https, http, ftp or file URL",
+    )
+    refusedAlike(
+      lines,
+      "\"https://e.com/a b.deb\"",
+      "E0433 the URL `https://e.com/a b.deb` holds a space or a control character",
+    )
+    assertEq(faultsIn(lines.map(l -> l.replace("@", "\"file:///srv/a.deb\""))), "")
+
+@test("a `gitCheckout`'s `repo` written out is one git can be given")
+reposWritten()
+  val lines = ["gitCheckout \"/no-such/a\"", "  repo = @", s"  revision = \"${"a".repeat(40)}\""]
+  refusedAlike(lines, "\"\"", "E0433 a `gitCheckout` needs a `repo`")
+  refusedAlike(
+    lines,
+    "\"/srv/a b\"",
+    "E0433 the repo `/srv/a b` holds a space or a control character",
+  )
+  refusedAlike(
+    lines,
+    "\"--upload-pack=x\"",
+    "E0433 the repo `--upload-pack=x` begins with `-`, which git would read as an option",
+  )
+  assertEq(faultsIn(lines.map(l -> l.replace("@", "\"git@e.com:a/b.git\""))), "")
+
+// The lines of an `aptRepository` with `fields` in the place of those of the same names.
+private aptLines(fields: Vector[(string, string)], title: string = "a") -> Vector[string]
+  val whole = [
+    ("uris", "[\"https://e.com/deb\"]"),
+    ("suites", "[\"stable\"]"),
+    ("components", "[\"main\"]"),
+    ("key", "\"https://e.com/key\""),
+    ("keySha256", s"\"$aHash\""),
+  ]
+  val given = whole.map((n, v) -> fields.find((m, _) -> m == n).getOrElse((n, v)))
+  [s"aptRepository \"$title\""]
+    ++ given.filter((_, v) -> v.nonEmpty).map((n, v) -> s"  $n = $v").toVector
+
+@test("an `aptRepository` that is present needs `uris`, `suites`, `key` and `keySha256`")
+aptNeeds()
+  for (field, why) in [
+    ("uris", "an aptRepository needs `uris`"),
+    ("suites", "an aptRepository needs `suites`"),
+    ("key", "an aptRepository needs `key`, the URL of its signing key"),
+    ("keySha256", "an aptRepository needs `keySha256`, the SHA-256 its key must have"),
+  ]
+    refusedPresent(aptLines([(field, "")]), s"E0245 $why")
+  refusedPresent(aptLines([("uris", "[]")]), "E0245 an aptRepository needs `uris`")
+  assertEq(faultsIn(aptLines([])), "")
+  assertEq(faultsIn(["aptRepository \"a\"", "  present = false"]), "")
+
+@test("an `aptRepository`'s values written out are ones apt reads")
+aptValues()
+  refusedAlike(
+    aptLines([("uris", "[@]")]),
+    "\"https://e.com/a b\"",
+    "E0435 `https://e.com/a b` in `uris` holds white space, a control character or `#`",
+  )
+  refusedAlike(
+    aptLines([("key", "@")]),
+    "\"e.com/key\"",
+    "E0433 `key` is the URL of the signing key (https://…), not `e.com/key`",
+  )
+  refusedAlike(
+    aptLines([("keySha256", "@")]),
+    "\"ABC\"",
+    "E0275 `keySha256` is 64 lowercase hexadecimal digits, not `ABC`",
+  )
+  refusedPresent(
+    aptLines([("components", "")]),
+    "E0435 an aptRepository with no `components` names each suite as an exact path ending in `/`",
+  )
+  assertEq(faultsIn(aptLines([("components", ""), ("suites", "[\"stable/\"]")])), "")
+  refusedPresent(
+    aptLines([], "a b"),
+    "E0435 `a b` is not a repository name (letters, digits, `_`, `-` and `.`, as apt reads them)",
+  )
+
+@test("an `rpmRepository` that is present says where it is and how it is checked")
+rpmFields()
+  val at = (fields: Vector[string]) -> ["rpmRepository \"a\""] ++ fields.map(f -> s"  $f")
+  val url = "baseurl = \"https://e.com/r\""
+  val key = "key = \"https://e.com/key\""
+  val pin = s"keySha256 = \"$aHash\""
+  val refused = (fields: Vector[string], said: string) ->
+    refusedPresent(at(fields), said, "rocky93")
+  refused([key, pin], "E0245 an rpmRepository needs `baseurl`, `metalink` or `mirrorlist`")
+  refused(
+    ["metalink = \"https://e.com/m\"", "mirrorlist = \"https://e.com/l\"", key, pin],
+    "E0430 an rpmRepository takes `metalink` or `mirrorlist`, not both: dnf reads only the metalink",
+  )
+  refused(
+    [url, key],
+    "E0245 an rpmRepository with a `key` needs `keySha256`, the SHA-256 its key must have",
+  )
+  refused([url, pin], "E0245 `keySha256` pins a `key`, and this rpmRepository has none")
+  val noKey = "E0245 an rpmRepository that checks signatures (`gpgcheck`, unless set false, or `repoGpgcheck`) needs `key`, the URL of its signing key"
+  refused([url], noKey)
+  refused([url, "gpgcheck = false", "repoGpgcheck = true"], noKey)
+  assertEq(faultsIn(at([url, "gpgcheck = false"])), "")
+  assertEq(faultsIn(at([url, key, pin])), "")
+  // A computed `gpgcheck` may be `false`.
+  assertEq(faultsIn(["val signed = false"] ++ at([url, "gpgcheck = signed"])), "")
+
+@test("an `rpmRepository`'s values written out are ones dnf reads")
+rpmValues()
+  val at = (field: string) -> ["rpmRepository \"a\"", s"  $field = @", "  gpgcheck = false"]
+    ++ (if field == "description" then ["  baseurl = \"https://e.com/r\""] else [])
+  refusedAlike(
+    at("baseurl"),
+    "\"e.com/r\"",
+    "E0433 `baseurl` is an https://, http://, ftp:// or file:/// URL, not `e.com/r`",
+    "rocky93",
+  )
+  refusedAlike(
+    at("metalink"),
+    "\"https://e.com/a b\"",
+    "E0433 `https://e.com/a b` in `metalink` holds white space, a control character or `#`",
+    "rocky93",
+  )
+  refusedAlike(
+    at("description"),
+    "\"a\\nb\"",
+    "E0435 `description` is one line of text, not empty, without control characters",
+    "rocky93",
+  )
+  assertEq(
+    faultsIn(at("baseurl")
+      .map(l -> l.replace("@", "\"https://e.com/r\"").replace("\"a\"", "\"a b\""))),
+    "E0435 `a b` is not a repository id (letters, digits, `_`, `-` and `.`)",
+  )
+
+@test(
+  "a `cron`'s command is one line with no standard input, and one that is present needs its fields"
+)
+cronWritten()
+  val job = ["cron \"j\"", "  schedule = \"@daily\"", "  command = @@"]
+  val at = (c: string) -> job.map(l -> l.replace("@@", c))
+  val said = "E0436 a cron job's `command` is one line with no control characters"
+  assertEq(faultsIn(at("sh\"a\\nb\"")), said)
+  assertEq(faultsIn(at("cmd(\"echo\", \"a\\nb\")")), said)
+  assertEq(faultsIn(at("sh\" \"")), "E0436 a cron job's `command` is empty")
+  assertEq(
+    faultsIn(at("cmd(\"cat\").stdin(\"x\")")),
+    "E0432 a cron job's `command` takes no standard input",
+  )
+  for (bad, message) in [
+    ("sh\"a\\nb\"", said),
+    ("sh\" \"", "E0436 a cron job's `command` is empty"),
+    ("cmd(\"cat\").stdin(\"x\")", "E0432 a cron job's `command` takes no standard input"),
+  ]
+    val plan = faultPlan([s"val c = $bad"] ++ at("c"), "debian12")
+    assert(plan.contains(message.slice(6, message.byteLength)), plan)
+  assertEq(faultsIn(at("cmd(\"echo\", \"\")")), "")
+  assertEq(faultsIn(at("sh\"a | b\"")), "")
+  // `present = true` written out needs what leaving `present` out does.
+  assertEq(
+    faultsIn(["cron \"j\"", "  present = true"]),
+    "E0245 a `cron` needs the field `schedule`\nE0245 a `cron` needs the field `command`",
+  )
+  assertEq(faultsIn(["cron \"j\"", "  present = false"]), "")
+
+@test("a line and a block written out are ones their file can hold")
+linesWritten()
+  val line = ["lineInFile \"/no-such/x\"", "  line = @"]
+  refusedAlike(line, "\"a\\nb\"", "E0436 `line` is one line, and this holds a line break")
+  refusedAlike(
+    line,
+    "\"a\\r\"",
+    "E0436 `line` ends with a carriage return, which is a line's end, not its text",
+  )
+  val block = ["blockInFile \"/no-such/x\"", "  name = \"n\"", "  block = @"]
+  refusedAlike(
+    block,
+    "\"a\\r\\nb\"",
+    "E0436 line 1 of `block` ends with a carriage return, which is a line's end, not its text",
+  )
+  refusedAlike(
+    block,
+    "\"a\\n# END fettle n\\n\"",
+    "E0436 line 2 of `block` is the block's own marker `# END fettle n`",
+  )
+  // Another comment makes other markers, and a computed one markers nobody knows yet.
+  val other = block.map(l -> l.replace("@", "\"# END fettle n\""))
+  assertEq(faultsIn(other ++ ["  comment = \";\""]), "")
+  assertEq(faultsIn(["val c = \";\""] ++ other ++ ["  comment = c"]), "")
+  assertEq(
+    faultsIn(["blockInFile \"/x\"", "  name = \"n\"", "  present = true"]),
+    "E0245 a `blockInFile` needs the field `block`",
+  )
+  assertEq(faultsIn(["blockInFile \"/x\"", "  name = \"n\"", "  present = false"]), "")
+
+@test("a user's or a group's name written out is one an account can have")
+accountNamesWritten()
+  val said = "E0437 `a b` is not a user or group name: a letter or `_`, then letters, digits, `_`, `.` or `-`, at most 32"
+  for lines in [
+    ["user @"],
+    ["group @"],
+    ["groupMember @", "  user = \"a\""],
+    ["groupMember \"a\"", "  user = @"],
+    ["user \"a\"", "  group = @"],
+    ["user \"a\"", "  groups = [@]"],
+    ["service \"a\"", "  user = @"],
+    ["command \"c\"", "  run = cmd(\"true\")", "  always = true", "  user = @"],
+    ["cron \"j\"", "  schedule = \"0 0 * * *\"", "  command = cmd(\"true\")", "  user = @"],
+  ]
+    refusedAlike(lines, "\"a b\"", said)
+    assertEq(faultsIn(lines.map(l -> l.replace("@", "\"www-data\""))), "", lines(0))
+  // An empty `user` of a command is the login.
+  assertEq(
+    faultsIn(["command \"c\"", "  run = cmd(\"true\")", "  always = true", "  user = \"\""]),
+    "",
+  )
+  // Only the name of an absent account is read.
+  assertEq(faultsIn(["user \"a\"", "  group = \"a b\"", "  present = false"]), "")
+
+@test("a user's numbers, keys and password written out are ones an account can have")
+accountValues()
+  refusedAlike(["user \"a\"", "  uid = @"], "-1", "E0437 `uid` is -1, outside 0 to 4294967294")
+  refusedAlike(
+    ["group \"a\"", "  gid = @"],
+    "4294967295",
+    "E0437 `gid` is 4294967295, outside 0 to 4294967294",
+  )
+  assertEq(faultsIn(["group \"a\"", "  gid = 0"]), "")
+  refusedAlike(
+    ["user \"a\"", "  authorizedKeys = [@]"],
+    "\" \"",
+    "E0460 an authorized key is empty",
+  )
+  refusedAlike(
+    ["user \"a\"", "  authorizedKeys = [@]"],
+    "\"ssh-ed25519 a\\nssh-ed25519 b\"",
+    "E0460 an authorized key is one line",
+  )
+  refusedAlike(
+    ["user \"a\"", "  password = @"],
+    "\"hunter2\"",
+    "E0438 `password` is a crypt(3) hash (`$y$…`, `$6$…`, made with `mkpasswd`), not a password",
+  )
+  for ok in ["!", "*", "$$6$$salt$$hash"]
+    assertEq(faultsIn(["user \"a\"", s"  password = \"$ok\""]), "", ok)
+
+@test("a service's and a package's name and a package's version written out are ones they can have")
+packageNames()
+  refusedAlike(["service @"], "\"a b\"", "E0439 `a b` is not a service name")
+  refusedAlike(["package @"], "\"a b\"", "E0439 `a b` is not a package name")
+  refusedAlike(
+    ["package \"a\"", "  version = @"],
+    "\">= 2\"",
+    "E0439 `>= 2` is not a package version (exact, such as `2.8.4-1`, or `latest`)",
+  )
+  refusedAlike(
+    ["debconf \"a/b\"", "  type = \"string\"", "  value = \"x\"", "  package = @"],
+    "\"a b\"",
+    "E0439 `a b` is not a package name",
+  )
+  for ok in ["nginx", "libstdc++6", "getty@tty1"]
+    assertEq(faultsIn([s"service \"$ok\"", "  enabled = true"]), "", ok)
+  for ok in ["2.8.4-1", "1:2.3~rc1", "latest"]
+    assertEq(faultsIn(["package \"a\"", s"  version = \"$ok\""]), "", ok)

@@ -19,7 +19,10 @@ import dev.avinlang.fettle.graph.{
   within,
 }
 
-import dev.avinlang.fettle.kinds.{refusedPurge}
+import dev.avinlang.fettle.kinds.{
+  fileTwoSources, refusedPurge, stagedPath, symlinkNoTarget, validateInput, validateNoFile
+}
+
 import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The providers of `file`, `directory` and `symlink`. All three share one probe, which prints what
@@ -302,7 +305,7 @@ private contentOf(node: Node, ctx: Context) -> Result[Option[Content], string] =
   node.field("content"),
   node.field("source"),
 ) match
-  (Some(_), Some(_)) -> Err("a file takes `content` or `source`, not both")
+  (Some(_), Some(_)) -> Err(fileTwoSources)
   (Some(StrV(t)), None) -> Ok(Some(Content(t.utf8, false, textOf(t.utf8))))
   (Some(SecretV(source, parts)), None) ->
     val t = ctx.secretOf(SecretV(source, parts))?
@@ -313,29 +316,22 @@ private contentOf(node: Node, ctx: Context) -> Result[Option[Content], string] =
   (None, None) -> Ok(None)
   _ -> Err("a file's `content` is a string or a secret, and its `source` a path")
 
-// What the language's `staged` evaluates to inside `validate`: a path standing for the staged file.
-private val stagedPath: string = "${staged}"
-
 // The `validate` command of `node` as a line of shell checking the staged file `"$t"`: each `%s`
 // in it, and each `staged` (as a word, or as a word interpolated into shell text), stands for that
 // file, and one must be there.
 private validateLine(node: Node) -> Result[Option[string], string] = node.field("validate") match
   None -> Ok(None)
-  Some(CommandV(_, _, Some(_), _)) -> Err("a `validate` command takes no standard input")
+  Some(CommandV(_, _, Some(_), _)) -> Err(validateInput)
   Some(CommandV(text, _, None, true)) ->
     // Inside the shell's double quotes the evaluator wrote the `$` of `staged` escaped, and the
     // parameter stands there as it is; anywhere else it takes quotes of its own.
     val inner = text.replace("\\" + stagedPath, "${1}")
     val t = inner.replace(s"'$stagedPath'", "%s").replace(stagedPath, "%s")
-    if inner == text and not t.contains("%s") then return Err(
-      "a `validate` command names the file it checks as `%s`"
-    )
+    if inner == text and not t.contains("%s") then return Err(validateNoFile)
     Ok(Some(s"/bin/sh -c ${quote(t.replace("%s", "\"$1\""))?} fettle \"$$t\" </dev/null"))
   Some(CommandV(program, args, None, false)) ->
     val words = word(StrV(program)) :: args.map(a -> word(a).replace(stagedPath, "%s"))
-    if not words.exists(w -> w.contains("%s")) then return Err(
-      "a `validate` command names the file it checks as `%s`"
-    )
+    if not words.exists(w -> w.contains("%s")) then return Err(validateNoFile)
     val out = Buffer[string]()
     for w in words
       val pieces = w.split("%s")
@@ -618,7 +614,7 @@ class SymlinkProvider(): Provider
         k -> Err(s"the path is ${kindWords(k)}, not a symlink")
     val target = text(node, "target") match
       Some(t) -> t
-      None -> return Err("a symlink needs a `target`")
+      None -> return Err(symlinkNoTarget)
     f.kind match
       "absent" -> Ok(Delta(Create, s"-> $target", [], None, probed))
       "link" if f.target == target -> Ok(Delta(InSync, "", [], None, probed))

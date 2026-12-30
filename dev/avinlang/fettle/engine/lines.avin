@@ -5,7 +5,7 @@ import dev.avinlang.fettle.graph.{
   removal
 }
 
-import dev.avinlang.fettle.kinds.{portablePattern}
+import dev.avinlang.fettle.kinds.{lineTextError, portablePattern}
 import dev.avinlang.fettle.shell.{Command, Fed, Output, Shell, quote}
 
 // The provider of `lineInFile`: one line of a file whose other lines are not the program's. The
@@ -34,10 +34,6 @@ import dev.avinlang.fettle.shell.{Command, Fed, Output, Shell, quote}
 // the declared one, `+<after>` for the line added after the file's line `<after>` (0 for its start).
 // A pattern the host's `awk` refuses prints `type=pattern`, `field=` naming its field, `--` and what
 // `awk` said.
-
-// The longest `line`, in bytes: a word of a command's environment has a limit on every system, and
-// 64 KiB is under each of them.
-val lineLimit: int = 65536
 
 // The `awk` program: `L` is the line, `R` the pattern of `replaces` (empty when unset), `A` and `F`
 // the patterns of `insertAfter` and `insertBefore` (empty when unset), `S` whether to add the line
@@ -75,15 +71,12 @@ private val lineProgram: string = "BEGIN { l = ENVIRON[\"L\"] \"\"; r = ENVIRON[
 // `awk` refuses is reported as such, before any file is read.
 private val patternProgram: string = "BEGIN { if (\"\" ~ (\"^(\" ENVIRON[\"R\"] \")$\")) { } }"
 
-// The declared line of `node`: one line, with no line break in it and no carriage return at its
-// end, of at most `lineLimit` bytes.
+// The declared line of `node`, checked.
 private lineOf(node: Node) -> Result[string, string]
   val l = text(node, "line").getOrElse("")
-  if l.contains("\n") then return Err("`line` is one line, and this holds a line break")
-  if l.endsWith("\r")
-    return Err("`line` ends with a carriage return, which is a line's end, not its text")
-  if l.byteLength > lineLimit then return Err(s"`line` is longer than $lineLimit bytes")
-  Ok(l)
+  lineTextError(l) match
+    Some(e) -> Err(e)
+    None -> Ok(l)
 
 // The pattern of `node`'s `replaces` as every host's `awk` reads it alike, empty when it has none.
 private patternOf(node: Node) -> Result[string, string] = text(node, "replaces") match

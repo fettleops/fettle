@@ -1,7 +1,7 @@
 module dev.avinlang.fettle.engine
 
 import dev.avinlang.fettle.graph.{BoolV, Node, ResourceId, StrV}
-import dev.avinlang.fettle.kinds.{serviceMaskedConflict}
+import dev.avinlang.fettle.kinds.{serviceMaskedConflict, serviceNameError}
 import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The provider of `service`, on systemd, OpenRC or FreeBSD's rc as the host's `init` fact says
@@ -38,12 +38,6 @@ private initOf(ctx: Context) -> Result[string, string] = ctx.facts match
     )
     other ->
       Err(s"services under $other are not supported yet (systemd, OpenRC and FreeBSD's rc are)")
-
-// Whether `name` may be a service's name: not empty, not starting with `-`, and no white space or
-// control character or `/`.
-validServiceName(name: string) -> bool =
-  name.nonEmpty and not name.startsWith("-") and not name.exists(c ->
-    int(c) <= 32 or int(c) == 127 or c == '/')
 
 // The user whose own manager runs the service `node`, or `None` for the system's manager.
 serviceUser(node: Node) -> Result[Option[string], string] = node.field("user") match
@@ -436,8 +430,9 @@ class ServiceProvider(
     val records: string = helperRecords,
 ): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    if not validServiceName(node.id.title)
-      return Err(s"`${node.id.title}` is not a service name")
+    serviceNameError(node.id.title) match
+      Some(e) -> return Err(e)
+      None -> ()
     val s = quote(node.id.title)?
     val user = serviceUser(node)?
     initOf(ctx)? match
