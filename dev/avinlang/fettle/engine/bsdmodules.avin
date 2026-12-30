@@ -30,15 +30,28 @@ private val bsdHeld: string = raw"""
 // The same for a module that `kldstat -v` does not show under its name, from three parts with a line
 // `==` between them: `kldstat -v`, what `kldxref -d` tells of the loaded files, and what it tells of
 // the module's own file. It is held when a loaded file offers its interface, or when every module of its
-// file is registered already.
+// file is registered already. A driver has a name in each: `pci/em` is `em_pci` to `kldxref`.
 private val bsdHeldOtherwise: string = raw"""
   $0 == "==" { part++; next }
   part == 0 && $3 ~ /^0x/ { f = $5; refs[f] = $2; id[f] = $1; next }
-  part == 0 && NF == 2 && $1 ~ /^[0-9]+$/ { at[$2] = f; next }
+  part == 0 && NF == 2 && $1 ~ /^[0-9]+$/ {
+    at[$2] = f; i = index($2, "/"); if (i) at[substr($2, i + 1) "_" substr($2, 1, i - 1)] = f
+    next
+  }
   part == 1 && /^\// { g = $1; sub(/.*\//, "", g); next }
   part == 1 && $1 == "interface" { i = $2; sub(/\.[0-9]+$/, "", i); if (i == n && g in id) h = g; next }
   part == 2 && $1 == "module" { all++; if ($2 in at) { have++; o = at[$2] } }
   END { if (h == "" && all && have == all) h = o; if (h != "") print h, refs[h], id[h] }
+  """
+
+// The loaded files that depend on an interface the file `f` offers, from what `kldxref -d` tells of the
+// loaded files. `kldstat`'s references do not tell: a module the kernel loaded for another has one, as
+// has one nothing needs.
+private val bsdNeededBy: string = raw"""
+  /^\// { g = $1; sub(/.*\//, "", g); next }
+  $1 == "interface" && g == f { i = $2; sub(/\.[0-9]+$/, "", i); has[i] = 1; next }
+  $1 == "depends" && g != f { i = $3; sub(/\.[0-9]+$/, "", i); n++; from[n] = g; on[n] = i }
+  END { for (k = 1; k <= n; k++) if (on[k] in has && !(from[k] in told)) { told[from[k]] = 1; print from[k] } }
   """
 
 // The boot loader's files that turn on `<n>_load` or `<m>_load`; of several lines the last one counts.
@@ -63,6 +76,7 @@ bsdModuleProbe(root: string, name: string) -> Result[string, string]
   val held = quote(bsdHeld)?
   val otherwise = quote(bsdHeldOtherwise)?
   val loader = quote(bsdLoader)?
+  val neededBy = quote(bsdNeededBy)?
   Ok(s"export LC_ALL=C\nr=$r\nn=$name\n"
     + "if s=$(kldstat -v 2>/dev/null); then echo kldstat=yes; else echo kldstat=no; fi\n"
     + "f=; there=no; dirs=$(sysctl -n kern.module_path 2>/dev/null)\n"
@@ -74,12 +88,16 @@ bsdModuleProbe(root: string, name: string) -> Result[string, string]
     + "done\n"
     + "unset IFS\n"
     + s"h=$$(printf '%s\\n' \"$$s\" | awk -v n=\"$$n\" $held)\n"
+    + "loaded=$(printf '%s\\n' \"$s\" | awk '$3 ~ /^0x/ && $6 ~ /^\\(\\// { print substr($6, 2, length($6) - 2) }')\n"
     + "if [ -z \"$h\" ]; then\n"
-    + "  loaded=$(printf '%s\\n' \"$s\" | awk '$3 ~ /^0x/ && $6 ~ /^\\(\\// { print substr($6, 2, length($6) - 2) }')\n"
     + "  h=$({ printf '%s\\n==\\n' \"$s\"; [ -z \"$loaded\" ] || kldxref -d $loaded 2>/dev/null; echo ==\n"
     + s"    [ -z \"$$f\" ] || kldxref -d \"$$(realpath \"$$f\")\" 2>/dev/null; } | awk -v n=\"$$n\" $otherwise)\n"
     + "fi\n"
-    + "printf 'held=%s\\nthere=%s\\n' \"$h\" \"$there\"\n"
+    // The kernel's own file is not asked about: it is never unloaded.
+    + "u=\ncase $h in ''|*' 1') ;; *)\n"
+    + s"  u=$$(kldxref -d $$loaded 2>/dev/null | awk -v f=\"$${h%% *}\" $neededBy | tr '\\n' ' ') ;;\n"
+    + "esac\n"
+    + "printf 'held=%s\\nthere=%s\\nneeded-by=%s\\n' \"$h\" \"$there\" \"$u\"\n"
     + "printf 'jail=%s\\n' \"$(sysctl -n security.jail.jailed 2>/dev/null)\"\n"
     + "printf 'securelevel=%s\\n' \"$(sysctl -n kern.securelevel 2>/dev/null)\"\n"
     + "m=${h%% *}; m=${m%.ko}; l=\n"
@@ -89,7 +107,9 @@ bsdModuleProbe(root: string, name: string) -> Result[string, string]
     + "done\n"
     + s"[ $$# -eq 0 ] || l=$$(awk -v n=\"$$n\" -v m=\"$${m:-$$n}\" $loader \"$$@\")\n"
     + "printf 'loader=%s\\n' \"$l\"\n"
-    + "if k=$(sysrc -s kld -n kld_list 2>/dev/null); then printf 'list=%s\\n' \"$(printf '%s' \"$k\" | tr '\\n\\t' '  ')\"; fi")
+    // A fresh host sets it nowhere, not in /etc/defaults/rc.conf either, and `sysrc` fails on it.
+    + "if k=$(sysrc -s kld -n kld_list 2>&1); then printf 'list=%s\\n' \"$(printf '%s' \"$k\" | tr '\\n\\t' '  ')\"\n"
+    + "else case $k in *\"unknown variable 'kld_list'\"*) echo list= ;; esac; fi")
 
 // The file name `file` of a module without its `.ko`.
 private withoutKo(file: string) -> string =
@@ -162,8 +182,13 @@ private bsdModuleDelta(
         return Err(s"`$name` is loaded, and this host is a jail, which can unload no module: unload it on the jail's host")
       if level > 0 then return Err(s"`$name` is loaded, and $sealed")
     val refs = held.map(h -> h.refs).getOrElse(1)
-    if refs > 1
-      val says = s"`$name` cannot be unloaded, as another loaded module needs it (kldstat counts $refs references)"
+    val users =
+      p.value("needed-by").split(" ").filter(w -> w.nonEmpty).map(f -> s"`${withoutKo(f)}`")
+    if refs > 1 or users.nonEmpty
+      val says = if users.isEmpty
+      then
+        s"`$name` cannot be unloaded, as another loaded module needs it (kldstat counts $refs references)"
+      else s"`$name` cannot be unloaded, as what is loaded needs it: ${users.mkString(", ")}"
       val frees = (n: Node) ->
         n.id.kind == "kernelModule" and removal(n) or n.id.kind == "command" and not removal(n)
       leftToEarlier(
