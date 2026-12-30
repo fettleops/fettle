@@ -112,8 +112,14 @@ thisRun() -> string
   val second = if at.contains(".") then at.slice(0, at.indexOf('.')) + "Z" else at
   holderText(controllerName(), process.pid(), second)
 
-// What keeps an apply from a host's lock, each with who took the lock or left the step (`holderText`,
-// empty where the host does not say).
+// What the lock on the host `name` says while the run `run` (`holderText`) holds it.
+holderFor(run: string, name: string) -> string = s"$run$forHost$name"
+
+private val forHost: string = ", for "
+
+// What keeps an apply from a host's lock. Another run's has who took the lock or left the step (`holderFor`,
+// empty where the host does not say). This run's own has the host of the inventory it took the lock or left
+// the step for, where that is another one that is the same machine, and else nothing.
 data Blocker
   // Another apply, which fettle hears is at work.
   OtherApply(holder: string)
@@ -125,19 +131,62 @@ data Blocker
   // A step whose apply has gone, or sends nothing, that has not had all of its input; the host ends it
   // `starveTime` after the last of it came.
   StarvedStep(holder: string)
+  // This run's own lock, as an earlier connection or the other host has it; `silent` where the host has
+  // heard nothing from that for a while.
+  OwnLock(at: string, silent: bool)
+  // This run's own step; `starved` where it has not had all of its input.
+  OwnStep(at: string, starved: bool)
+
+// `b`, or this run's own in its place where the run it names is the one that `me` names (`holderFor`).
+private seenBy(b: Blocker, me: string) -> Blocker =
+  b match
+    OtherApply(h) -> ownHost(h, me).map(at -> OwnLock(at, false)).getOrElse(b)
+    SilentApply(h) -> ownHost(h, me).map(at -> OwnLock(at, true)).getOrElse(b)
+    LeftStep(h) -> ownHost(h, me).map(at -> OwnStep(at, false)).getOrElse(b)
+    StarvedStep(h) -> ownHost(h, me).map(at -> OwnStep(at, true)).getOrElse(b)
+    _ -> b
+
+// Where `holder` names the run that `me` does, the host it is for, empty where that is the same one.
+private ownHost(holder: string, me: string) -> Option[string]
+  val (run, host) = runAndHost(holder.trim)
+  val (mine, here) = runAndHost(me.trim)
+  if run.isEmpty or run != mine then None
+  else Some(if host == here then "" else host)
+
+// The run and the host of what `holderFor` wrote.
+private runAndHost(holder: string) -> (string, string)
+  val at = holder.lastIndexOf(forHost)
+  if at < 0 then (holder, "")
+  else (holder.slice(0, at), holder.slice(at + forHost.byteLength, holder.byteLength))
 
 // The line saying an apply waits, `wait` at most, for `b` on `host`.
 waitingLine(host: string, b: Blocker, wait: Duration) -> string
   val most = s"at most ${durationText(wait.toMillis)}"
+  val starves =
+    s"which the host ends ${durationText(starveTime.toMillis)} after the last of it came"
   b match
     OtherApply(h) -> s"fettle: waiting for another fettle apply on $host${heldBy(h)}, $most…"
     SilentApply(h) ->
       s"fettle: waiting for the lock on $host of a fettle apply that no longer answers${heldBy(h)}, which ends within a minute or with the step it left at work, $most…"
     LeftStep(h) ->
-      s"fettle: waiting for a step that an earlier fettle apply left at work on $host${heldBy(h)}, $most…"
-
+      s"fettle: waiting for a step that ${leaver(h)} left at work on $host${heldBy(h)}, $most…"
     StarvedStep(h) ->
-      s"fettle: waiting for a step on $host whose input stopped coming from a fettle apply that no longer answers${heldBy(h)}, which the host ends ${durationText(starveTime.toMillis)} after the last of it came, $most…"
+      s"fettle: waiting for a step on $host whose input stopped coming from a fettle apply that no longer answers${heldBy(h)}, $starves, $most…"
+    OwnLock(at, silent) ->
+      val who =
+        if at.isEmpty then "an earlier connection of this run holds"
+        else s"this run holds${sameMachine(at)}"
+      val ends =
+        if not silent then ""
+        else (if at.isEmpty then " " else ", ")
+          + "and which ends within a minute or with the step at work under it"
+      s"fettle: waiting for the lock on $host, which $who$ends, $most…"
+    OwnStep(at, starved) ->
+      val step = s"a step of this run${sameMachine(at)}" + (if at.isEmpty then "" else ",")
+      if starved
+        s"fettle: waiting for $step on $host whose input stopped coming, $starves, $most…"
+      else
+        s"fettle: waiting for $step that is still at work on $host, $most…"
 
 // Why an apply that waited `wait` for the lock was not run, `b` keeping it still.
 lockHeldText(b: Blocker, wait: Duration) -> string
@@ -148,13 +197,34 @@ lockHeldText(b: Blocker, wait: Duration) -> string
     SilentApply(h) ->
       s"a fettle apply that no longer answers holds its lock${heldBy(h)}: the step it left at work on it did not end in $time"
     LeftStep(h) ->
-      s"a step an earlier apply left at work on it${heldBy(h)} was still running after $time"
+      s"a step ${leaver(h)} left at work on it${heldBy(h)} was still running after $time"
     StarvedStep(h) ->
       s"a step on it was still waiting after $time for input from a fettle apply that no longer answers${heldBy(h)}"
+    OwnLock(at, silent) ->
+      val who = if at.isEmpty then "an earlier connection of this run" else "this run"
+      val ends =
+        if silent then s": the step at work under it did not end in $time"
+        else s", and did not let it go in $time"
+      s"$who holds its lock${sameMachine(at)}$ends"
+    OwnStep(at, starved) ->
+      val step = s"a step of this run${sameMachine(at)}" + (if at.isEmpty then "" else ",")
+      if starved
+        s"$step on it was still waiting for its input after $time"
+      else s"$step was still at work on it after $time"
 
-// Why a run goes no further on a host whose lock `holder` had while the run did not.
-lockLostText(holder: string) -> string =
-  s"this run lost its lock on the host for a time, and another fettle apply${heldBy(holder)} held it meanwhile, so what this run planned may no longer hold; run apply again"
+// Why the run `me` names goes no further on a host whose lock `holder` had while the run did not.
+lockLostText(holder: string, me: string = "") -> string
+  val had = ownHost(holder, me) match
+    Some(at) -> s"held it meanwhile${sameMachine(at)}"
+    None -> s"another fettle apply${heldBy(holder)} held it meanwhile"
+  s"this run lost its lock on the host for a time, and $had, so what this run planned may no longer hold; run apply again"
+
+// The words for the host `at` this run holds a lock or left a step for, which is the same machine.
+private sameMachine(at: string) -> string = if at.isEmpty then "" else s" for $at, the same machine"
+
+// Who left a step, `holder` following in its place (`heldBy`) where the host says who.
+private leaver(holder: string) -> string =
+  if holder.trim.isEmpty then "a fettle apply" else "another fettle apply"
 
 private heldBy(holder: string) -> string = if holder.trim.isEmpty then "" else s" (${holder.trim})"
 
@@ -268,6 +338,12 @@ behindGate(fence: string, script: string) -> string =
 underGate(fence: string, script: string) -> string =
   if fence.isEmpty then script else behindGate(fence, s"$letGateGo\n$script")
 
+// The shell word that is the name of the run whose step the file `$s` names.
+private val stepBy: string = "\"$(sed -n 's/^by://p' \"$s\" 2>/dev/null | head -n 1)\""
+
+// The line that says which step at work kept a taker from the lock, and ends its script.
+private val leftHeld: string = s"printf 'fettle-lock: held %s %s\\n' \"$$w\" $stepBy; exit 4"
+
 val lostMark: string = "fettle-lock: lost"
 val lostStatus: int = 75
 
@@ -297,9 +373,10 @@ lockScript(
 ) -> Result[string, string]
   val f = hostPath(file)?
   val h = quote(holder)?
-  val by = "\"$(sed -n 's/^by://p' \"$s\" | head -n 1)\""
-  val leftBusy = s"printf 'fettle-lock: %s %s\\n' \"$$w\" $by"
-  val leftHeld = s"printf 'fettle-lock: held %s %s\\n' \"$$w\" $by; exit 4"
+  val leftBusy = s"printf 'fettle-lock: %s %s\\n' \"$$w\" $stepBy"
+  // A step that has the gate shut began under the lock's last name, and may not be written down.
+  val gateBusy = "printf 'fettle-lock: %s %s\\n' \"$w\" \"$(who)\""
+  val gateHeld = "printf 'fettle-lock: held %s %s\\n' \"$w\" \"$(who)\"; exit 4"
   val name = s"printf '%s\\n%s\\n' $h $$$$"
   val quiet = (leaseSeconds / 2).max(1)
   val holds =
@@ -361,7 +438,7 @@ lockScript(
       "fi",
       "s=${f%/*}/step",
       "told=",
-      shutLines("\"$f.gate\"", leftBusy, leftHeld),
+      shutLines("\"$f.gate\"", gateBusy, gateHeld),
       "old=$(who)",
       s"$name >\"$$f\"",
       "exec 8>&-",
@@ -456,7 +533,7 @@ takeLock(
     beat: Duration = beatTime,
 ) -> Result[HostLock, string] =
   if t.thisMachine then localLock(file, holder, wait, onWait).flatMap(l ->
-    afterLeftover(t, file, wait).map(_ -> l).mapErr(e ->
+    afterLeftover(t, file, holder, wait).map(_ -> l).mapErr(e ->
       l.release()
       e
     )
@@ -465,17 +542,26 @@ takeLock(
     Some(o) -> keptLock(o, file, holder, wait, onWait, lease, beat)
     None -> heldLock(t, file, holder, wait, onWait)
 
-// Waits for a step an earlier run left at work on this machine and removes what it left, the lock
-// `file` being held, or why it cannot: it was still at work after `wait`.
-private afterLeftover(t: Transport, file: string, wait: Duration) -> Result[unit, string]
+// Waits for a step left at work on this machine and removes what it left, the lock `file` being held by
+// the run `holder` names, or why it cannot: it was still at work after `wait`.
+private afterLeftover(
+    t: Transport,
+    file: string,
+    holder: string,
+    wait: Duration,
+) -> Result[unit, string]
   val step = hostPath(stepFileBeside(file)).mapErr(e -> cannotLock(e))?
   val gate = hostPath(file + ".gate").mapErr(e -> cannotLock(e))?
-  val script = s"n=${wait.toSeconds}\n" + leftoverLines(step, gate, ":", "exit 4") + "\n"
+  val script = s"n=${wait.toSeconds}\n" + leftoverLines(step, gate, ":", leftHeld) + "\n"
   val ran = t.run(script, Array.empty[byte]()).mapErr(e -> cannotLock(e.message))?
   if ran.ending == ExitCode(4)
-    Err(lockHeldText(LeftStep(""), wait))
+    val held = ran.out.lines.filter(l -> l.startsWith(heldMark)).toVector.headOption
+    val b = held.flatMap(l -> blocker(l.stripPrefix(heldMark), holder))
+    Err(lockHeldText(b.getOrElse(LeftStep("")), wait))
   else if not ran.succeeded then Err(cannotLock(ran.err.trim))
   else Ok(())
+
+private val heldMark: string = "fettle-lock: held "
 
 private cannotLock(why: string) -> string = s"its apply lock cannot be taken: $why"
 
@@ -487,8 +573,8 @@ private data News
   // The script ended with nothing more said.
   Ended(why: string)
 
-// The next of its news `h` tells; a script `wait` ran out for refuses.
-private newsOf(h: Holding, wait: Duration) -> News
+// The next of its news `h` tells the run `me` names; a script `wait` ran out for refuses.
+private newsOf(h: Holding, me: string, wait: Duration) -> News
   loop
     val next = h.line() match
       Ok(x) -> x
@@ -502,18 +588,20 @@ private newsOf(h: Holding, wait: Duration) -> News
         if said == "no flock"
           return Refused(cannotLock("neither `flock` (util-linux, or busybox's applet) nor a `lockf` that locks an open file (in the base system since FreeBSD 13.3 and 14.1) is installed on it"))
         if said.startsWith("taken") then return Taken(said.stripPrefix("taken").trim)
-        blocker(said.stripPrefix("held ")) match
+        blocker(said.stripPrefix("held "), me) match
           Some(b) if said.startsWith("held ") -> return Refused(lockHeldText(b, wait))
           Some(b) -> return Waits(b)
           None -> ()
       Some(_) -> ()
 
-private blocker(said: string) -> Option[Blocker] =
-  if said.startsWith("busy") then Some(OtherApply(said.stripPrefix("busy").trim))
+// What the script says keeps the run `me` names from the lock.
+private blocker(said: string, me: string) -> Option[Blocker]
+  val b = if said.startsWith("busy") then Some(OtherApply(said.stripPrefix("busy").trim))
   else if said.startsWith("silent") then Some(SilentApply(said.stripPrefix("silent").trim))
   else if said.startsWith("input") then Some(StarvedStep(said.stripPrefix("input").trim))
   else if said.startsWith("step") then Some(LeftStep(said.stripPrefix("step").trim))
   else None
+  b.map(x -> seenBy(x, me))
 
 private heldLock(
     t: Transport,
@@ -525,7 +613,7 @@ private heldLock(
   val script = lockScript(file, holder, wait.toSeconds).mapErr(e -> cannotLock(e))?
   val h = t.hold(script, Array.empty[byte]()).mapErr(e -> cannotLock(e.reason))?
   loop
-    newsOf(h, wait) match
+    newsOf(h, holder, wait) match
       Waits(b) -> onWait(b)
       Taken(before) -> return Ok(HeldLock(h, before))
       Refused(why) ->
@@ -552,7 +640,7 @@ private keptLock(
   val news = Channel[News]()
   val orders = Channel[Order]()
   val ended = Channel[bool]()
-  _ = spawn(() -> ended.send(keep(open, script, wait, beat, news, orders)))
+  _ = spawn(() -> ended.send(keep(open, script, holder, wait, beat, news, orders)))
   loop
     news.receive() match
       Some(Waits(b)) -> onWait(b)
@@ -576,23 +664,29 @@ private freed(h: Holding, forgetting: bool) -> bool
 // `script` started on `t`, and the first of its news. One that ends with nothing said may never have begun,
 // as becoming root failed. Why is asked then with an empty script, which also finds out what becoming root
 // takes on the host, a terminal say; where that works the script is started once more.
-private begunLock(t: Transport, script: string, wait: Duration) -> Result[(Holding, News), string]
+private begunLock(
+    t: Transport,
+    script: string,
+    me: string,
+    wait: Duration,
+) -> Result[(Holding, News), string]
   var asked = false
   loop
     val h = t.hold(script, Array.empty[byte]()).mapErr(e -> cannotLock(e.reason))?
-    newsOf(h, wait) match
+    newsOf(h, me, wait) match
       Ended(_) if not asked ->
         asked = true
         h.close()
         _ = t.run(":", Array.empty[byte]()).mapErr(e -> cannotLock(e.reason))?
       n -> return Ok((h, n))
 
-// Takes a lock with `script` over the connection `open` makes, telling `news`, and keeps it, a line sent
+// Takes a lock for the run `me` names with `script` over the connection `open` makes, telling `news`, and keeps it, a line sent
 // every `beat`, until `orders` says to let it go or the connection fails. A taker cut off while it waited
 // gives no order, and the lock is let go then. It answers whether what is kept of the last step was removed.
 private keep(
     open: Opening,
     script: string,
+    me: string,
     wait: Duration,
     beat: Duration,
     news: Channel[News],
@@ -604,13 +698,13 @@ private keep(
     Err(e) ->
       news.send(Refused(cannotLock(e.reason)))
       return false
-  begunLock(t, script, wait) match
+  begunLock(t, script, me, wait) match
     Err(why) -> news.send(Refused(why))
     Ok((h, first)) ->
       var n = first
       news.send(n)
       while n is Waits(_)
-        n = newsOf(h, wait)
+        n = newsOf(h, me, wait)
         news.send(n)
       if n is Taken(_) and orders.receive(time.seconds(10)) == Some(Keep)
         var forgetting = false
@@ -650,11 +744,12 @@ private localLock(
   val l = fs.tryLock(path, mode = 0o644).mapErr(e -> cannotLock(e.message))? match
     Some(x) -> x
     None ->
-      onWait(OtherApply(firstLine(path)))
+      val other = () -> seenBy(OtherApply(firstLine(path)), holder)
+      onWait(other())
       withTimeout(wait, _ -> fs.lock(path, mode = 0o644)) match
         Some(Ok(x)) -> x
         Some(Err(e)) -> return Err(cannotLock(e.message))
-        None -> return Err(lockHeldText(OtherApply(firstLine(path)), wait))
+        None -> return Err(lockHeldText(other(), wait))
   fs.writeText(path, holder + "\n") match
     Ok(_) -> Ok(LocalLock(l))
     Err(e) ->
@@ -745,7 +840,7 @@ class LockedTransport(
     take() match
       Ok(l) if holder.nonEmpty and l.before.nonEmpty and l.before != holder ->
         l.release()
-        val why = lockLostText(l.before)
+        val why = lockLostText(l.before, holder)
         barred = Some(why)
         Err(TransportError(why, LockRefused))
       Ok(l) ->

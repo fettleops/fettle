@@ -68,7 +68,7 @@ lockTexts()
   )
   assertEq(
     waitingLine("web1", LeftStep("ctl1"), 600.seconds),
-    "fettle: waiting for a step that an earlier fettle apply left at work on web1 (ctl1), at most 10m…",
+    "fettle: waiting for a step that another fettle apply left at work on web1 (ctl1), at most 10m…",
   )
   assertEq(
     waitingLine("web1", StarvedStep("ctl1"), 600.seconds),
@@ -80,7 +80,7 @@ lockTexts()
   )
   assertEq(
     lockHeldText(LeftStep("ctl1"), 2.seconds),
-    "a step an earlier apply left at work on it (ctl1) was still running after 2s",
+    "a step another fettle apply left at work on it (ctl1) was still running after 2s",
   )
   assertEq(
     lockHeldText(SilentApply("ctl1"), 2.seconds),
@@ -93,6 +93,122 @@ lockTexts()
   assertEq(
     lockHeldText(OtherApply("  "), 2.seconds),
     "another fettle apply holds its lock, and did not let it go in 2s",
+  )
+
+// What a run that takes the lock on web1 as `me` prints and fails with, the host's script telling `lines`.
+private toldTo(me: string, lines: Vector[string]) -> Vector[string]
+  val said = Buffer[string]()
+  val r = takeLock(
+    Holds(lines.map(l -> "fettle-lock: " + l)),
+    "/l",
+    me,
+    2.seconds,
+    b -> said += waitingLine("web1", b, 2.seconds),
+  )
+  r match
+    Err(why) -> said += why
+    Ok(_) -> ()
+  said.toVector
+
+@test("a run that waits for its own step or its own lock says so, and names another run as another")
+whoseWait()
+  val run = holderText("ctl1", 7, "2026-12-30T10:00:00Z")
+  val me = s"$run, for web1"
+  assertEq(
+    toldTo(me, [s"step $me", s"held step $me"]),
+    [
+      "fettle: waiting for a step of this run that is still at work on web1, at most 2s…",
+      "a step of this run was still at work on it after 2s",
+    ],
+  )
+  assertEq(
+    toldTo(me, [s"input $me", s"held input $me"]),
+    [
+      "fettle: waiting for a step of this run on web1 whose input stopped coming, which the host ends 3m after the last of it came, at most 2s…",
+      "a step of this run on it was still waiting for its input after 2s",
+    ],
+  )
+  assertEq(
+    toldTo(me, [s"busy $me", s"held busy $me"]),
+    [
+      "fettle: waiting for the lock on web1, which an earlier connection of this run holds, at most 2s…",
+      "an earlier connection of this run holds its lock, and did not let it go in 2s",
+    ],
+  )
+  assertEq(
+    toldTo(me, [s"silent $me", s"held silent $me"]),
+    [
+      "fettle: waiting for the lock on web1, which an earlier connection of this run holds and which ends within a minute or with the step at work under it, at most 2s…",
+      "an earlier connection of this run holds its lock: the step at work under it did not end in 2s",
+    ],
+  )
+  // A run of the same machine at another time is another run, and so is one on another machine.
+  for other in [
+    holderText("ctl1", 7, "2026-12-30T11:00:00Z") + ", for web1",
+    holderText("ctl2", 7, "2026-12-30T10:00:00Z") + ", for web1",
+  ]
+    assertEq(
+      toldTo(me, [s"step $other", s"held step $other"]),
+      [
+        s"fettle: waiting for a step that another fettle apply left at work on web1 ($other), at most 2s…",
+        s"a step another fettle apply left at work on it ($other) was still running after 2s",
+      ],
+    )
+    assertEq(
+      toldTo(me, [s"held input $other"]),
+      [
+        s"a step on it was still waiting after 2s for input from a fettle apply that no longer answers ($other)",
+      ],
+    )
+  // Who left it is not known.
+  assertEq(
+    toldTo(me, ["step ", "held step "]),
+    [
+      "fettle: waiting for a step that a fettle apply left at work on web1, at most 2s…",
+      "a step a fettle apply left at work on it was still running after 2s",
+    ],
+  )
+
+@test("a run that waits for itself at another host of the inventory, the same machine, says that")
+sameMachineWait()
+  val run = holderText("ctl1", 7, "2026-12-30T10:00:00Z")
+  val me = s"$run, for web1"
+  val it = s"$run, for web2"
+  assertEq(
+    toldTo(me, [s"busy $it", s"silent $it", s"step $it", s"input $it", s"held busy $it"]),
+    [
+      "fettle: waiting for the lock on web1, which this run holds for web2, the same machine, at most 2s…",
+      "fettle: waiting for the lock on web1, which this run holds for web2, the same machine, and which ends within a minute or with the step at work under it, at most 2s…",
+      "fettle: waiting for a step of this run for web2, the same machine, that is still at work on web1, at most 2s…",
+      "fettle: waiting for a step of this run for web2, the same machine, on web1 whose input stopped coming, which the host ends 3m after the last of it came, at most 2s…",
+      "this run holds its lock for web2, the same machine, and did not let it go in 2s",
+    ],
+  )
+  assertEq(
+    toldTo(me, [s"held silent $it"]),
+    [
+      "this run holds its lock for web2, the same machine: the step at work under it did not end in 2s",
+    ],
+  )
+  assertEq(
+    toldTo(me, [s"held step $it"]),
+    ["a step of this run for web2, the same machine, was still at work on it after 2s"],
+  )
+  assertEq(
+    toldTo(me, [s"held input $it"]),
+    [
+      "a step of this run for web2, the same machine, on it was still waiting for its input after 2s",
+    ],
+  )
+  // The lock it lost for a time was its own meanwhile, for the other host.
+  val t = Relocking([["fettle-lock: taken "], [s"fettle-lock: taken $it"]])
+  val l = locked(t, "/l", me, 1.seconds, _ -> ()).ok.get
+  assertEq(
+    l.relock(),
+    Err(TransportError(
+      "this run lost its lock on the host for a time, and held it meanwhile for web2, the same machine, so what this run planned may no longer hold; run apply again",
+      LockRefused,
+    )),
   )
 
 @test("the lock script takes flock on the file without -w, writes the holder quoted, and holds until its input ends")
@@ -898,6 +1014,119 @@ stepKeepsTheLock()
     // The wait for it over, the step was ended.
     assertEq((locker, textAt(s"$dir/log")), (locker, "(missing)"))
     _ = fs.removeDirAll(dir)
+
+// The host whose scripts run in `dir` on this machine, with the programs `lockTools` gave it.
+private class HostIn(val dir: string): Transport
+  private val here = LocalTransport()
+
+  private placed(script: string) -> string = s"PATH=$dir/bin\ncd $dir\n$script"
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
+    here.run(placed(script), input)
+
+  // The script runs to its end first, as its input has ended.
+  override hold(script: string, input: Array[byte]) -> Result[Holding, TransportError] =
+    run(script, input).map(r -> Printing(Holds([], r.err), r.out.lines.toVector))
+
+  override close() -> Result[unit, TransportError] = Ok(())
+
+@test(
+  "a run whose connection ended under its step waits for that as its own, and another run as the other's",
+  timeout: 120,
+)
+ownStepWait()
+  for locker in ["flock", "lockf"]
+    val dir = lockTools("lock-own-step", [])
+    addLocker(dir, locker)
+    lockTaker(dir, "one", 5)
+    val body = s": >$dir/at\nuntil [ -e $dir/go ]; do sleep 0.2; done"
+    _ = fs.writeText(s"$dir/step.sh", stepOf(dir, "one", body))
+    val began = onlyIn(
+      dir,
+      [
+        startTaker("one"),
+        "sh step.sh </dev/null >/dev/null 2>&1 3>&- &",
+        "i=0; until [ -e at ]; do i=$((i + 1)); [ $i -lt 30 ] || exit 9; sleep 1; done",
+        "exec 3>&-; sleep 1",
+      ].mkString("\n"),
+    )
+    assertEq((locker, began.ending), (locker, ExitCode(0)))
+    val said = Buffer[string]()
+    val take = (who: string, wait: Duration) ->
+      takeLock(
+        HostIn(dir),
+        s"$dir/lock",
+        who,
+        wait,
+        b -> said += waitingLine("web1", b, wait),
+      )
+    val own = take("one", 1.seconds).map(_ -> ())
+    val other = take("two", 1.seconds).map(_ -> ())
+    _ = fs.writeText(s"$dir/go", "")
+    val after = take("one", 60.seconds)
+    assertEq((locker, own), (locker, Err("a step of this run was still at work on it after 1s")))
+    assertEq(
+      (locker, other),
+      (
+        locker,
+        Err("a step another fettle apply left at work on it (one) was still running after 1s"),
+      ),
+    )
+    assertEq(
+      (locker, said.toVector.take(2)),
+      (
+        locker,
+        [
+          "fettle: waiting for a step of this run that is still at work on web1, at most 1s…",
+          "fettle: waiting for a step that another fettle apply left at work on web1 (one), at most 1s…",
+        ],
+      ),
+    )
+    assertEq((locker, after.isOk), (locker, true))
+    after.ok.get.release()
+    _ = fs.removeDirAll(dir)
+
+@test("a step that could not be written down is told as that of the run that had the lock")
+unwrittenStepWait()
+  for locker in ["flock", "lockf"]
+    val dir = lockTools("lock-unwritten", [])
+    addLocker(dir, locker)
+    lockTaker(dir, "two", 1)
+    val shut = if locker == "flock" then "flock -n 8" else "lockf -s -t 0 8"
+    val ran = onlyIn(
+      dir,
+      s"echo one >lock\nexec 8>>lock.gate\n$shut || exit 9\nsh two.sh </dev/null 8>&-; echo \"two: $$?\"",
+    )
+    assertEq(
+      (locker, ran.out.lines.toVector),
+      (locker, ["fettle-lock: step one", "fettle-lock: held step one", "two: 4"]),
+    )
+    _ = fs.removeDirAll(dir)
+
+@test("on this machine a step left at work is said to be this run's or another's too")
+localStepWait()
+  val dir = scratchDir("hostlock-local-step")
+  val file = hostLockIn(dir)
+  _ = fs.createDirAll(s"$dir/state")
+  val began = shell(
+    dir,
+    [
+      runningFunction,
+      "sleep 60 >/dev/null 2>&1 & p=$!",
+      s"printf '%s\nby:one\n' \"$$p $$(fettle_since \"$$p\")\" >$dir/state/step",
+      "echo \"$p\"",
+    ].mkString("\n"),
+  )
+  val take = (who: string) ->
+    takeLock(LocalTransport(), file, who, 1.seconds, _ -> ()).map(_ -> ())
+  val (own, other) = (take("one"), take("two"))
+  _ = shell(dir, s"kill ${began.out.trim}")
+  assertEq(own, Err("a step of this run was still at work on it after 1s"))
+  assertEq(
+    other,
+    Err("a step another fettle apply left at work on it (one) was still running after 1s"),
+  )
+  _ = fs.removeDirAll(dir)
 
 @test("a step on this machine goes by the lock's name where no program here locks an open file")
 nothingToLockWith()
