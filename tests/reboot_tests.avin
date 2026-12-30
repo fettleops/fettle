@@ -9,9 +9,9 @@ import avin.time
 import dev.avinlang.fettle.cli.{appliedWithin}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Boots, Clock, Context, Dnf, Engine, Failed, Failure, Others, Pending, Plan, Provider,
-  Reboot, RebootProvider, SystemClock, Turns, bootProbe, readBoots, readPending, readProbed,
-  rebootNeedLines, rebootNote, sameBoot
+  Applied, Boots, Clock, Context, Delta, DirectoryProvider, Dnf, Engine, Failed, Failure, Others,
+  Pending, Plan, Probed, Provider, Reboot, RebootProvider, SelinuxProvider, Step, SystemClock,
+  Turns, bootProbe, readBoots, readPending, readProbed, rebootNeedLines, rebootNote, sameBoot
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -26,6 +26,7 @@ import dev.avinlang.fettle.report.{
 }
 
 import dev.avinlang.fettle.runner.{Go, HostWork, Rollout, fanOut}
+import dev.avinlang.fettle.shell.{Command, Output}
 
 import dev.avinlang.fettle.transport.{
   ExitCode, HostKeyRefused, LocalTransport, LoginRefused, Passphrases, Ran, RenewableTransport,
@@ -134,9 +135,54 @@ private backAtOnce(dir: string) -> Restarting = Restarting(
 private noAnswer() -> Result[unit, TransportError] =
   Err(TransportError("ssh web1: connection refused", Unreachable))
 
-// The providers of the stub host `dir`, its `reboot` reading the files under `dir/root`.
-private rebootKinds(dir: string) -> (string) -> Option[Provider] =
-  k -> if k == "reboot" then Some(RebootProvider(s"$dir/root")) else stubProviders(dir)(k)
+// The providers of the stub host `dir`, its `reboot` reading the files under `dir/root`, its `selinux`
+// those under `dir`, and its `directory` one that has notes.
+private rebootKinds(dir: string) -> (string) -> Option[Provider] = k -> k match
+  "reboot" -> Some(RebootProvider(s"$dir/root"))
+  "selinux" -> Some(SelinuxProvider(dir))
+  "directory" -> Some(Asking())
+  _ -> stubProviders(dir)(k)
+
+// The kind `directory` with two notes of each one that is as declared: that a reboot is required for it,
+// and one of something else.
+private class Asking(): Provider
+  private val inner = DirectoryProvider()
+
+  override probes(node: Node, ctx: Context) -> Result[Vector[Command], string] =
+    inner.probes(node, ctx)
+
+  override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string] =
+    inner.delta(node, outputs, ctx)
+
+  override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string] =
+    inner.steps(node, delta, ctx)
+
+  override notes(node: Node, found: Probed, ctx: Context) -> Vector[string] =
+    ["a reboot is required (for a directory)", s"it is ${found.value("type")}"]
+
+// Gives the stub host `dir` a SELinux that is configured and runs enforcing.
+private withSelinux(dir: string)
+  put(dir, "etc/selinux/config", selinuxConfig("enforcing"))
+  put(dir, "enforce", "Enforcing")
+  put(dir, "bin/getenforce", getenforceStub)
+  put(dir, "bin/setenforce", setenforceStub)
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/getenforce ${sq(dir)}/bin/setenforce")
+
+// A connection whose first try reaches the host `dir` after its restart, which turned SELinux off where
+// that is what is configured. The facts it then has are those of `fixture`.
+private backWithSelinux(dir: string, fixture: string = "debian12") -> Restarting = Restarting(
+  dir,
+  _ ->
+    cameBack(dir)
+    if textAt(s"$dir/etc/selinux/config").contains("SELINUX=disabled")
+      put(dir, "enforce", "Disabled")
+    Ok(()),
+  fixture = fixture,
+)
+
+// The lines of notes in `text`, the scratch directory `dir` in them written `/T`.
+private noteLines(text: string, dir: string) -> Vector[string] =
+  text.replace(dir, "/T").lines.filter(l -> l.startsWith("note: ")).toVector
 
 // A root login's context for `g` on the host of `fixture`, which can be connected to again.
 private reachableContext(fixture: string, g: Graph) -> Context
@@ -995,27 +1041,174 @@ notesOfSectionsRebooted()
     s.add(n)
     s.finish()
   val none = GraphBuilder().finish()
-  for (inSection, after, said) in [
-    (upgrade("safe", 1), Some(reboot("if needed")), false),
-    (upgrade("safe", 1), None, true),
-    (reboot("if needed"), None, false),
+  for noting in [upgrade("safe", 1), node("selinux", "disabled", 1)]
+    for (inSection, after, said) in [
+      (noting, Some(reboot("if needed")), false),
+      (noting, None, true),
+      (reboot("if needed"), None, false),
+    ]
+      val dir = restartable("rb-section-notes")
+      withSelinux(dir)
+      asksForReboot(dir)
+      val b = GraphBuilder()
+      // Where the section reboots, what is before the `try` has the note.
+      if inSection.id.kind == "reboot" then b.add(noting)
+      val k = b.add(command("work", [("run", shc("true")), ("always", BoolV(true))]))
+      after.foreach(n -> _ = b.add(n))
+      val g = b.finish() with {tries = [TryBlock([k], none, none, always(inSection), at(1))]}
+      val e = rebootEngine(backWithSelinux(dir))
+      val a = e.apply(planOf(e, g))
+      assertEq(restarts(dir), if said then 0 else 1)
+      assertEq(
+        (noting.id.kind, inSection.id.kind, showApplied([a], 3).contains("a reboot is required")),
+        (noting.id.kind, inSection.id.kind, said),
+      )
+      _ = fs.removeDirAll(dir)
+
+@test(
+  "a reboot takes the notes that one is required, of any kind, and leaves the others and later ones"
+)
+notesOnceRebooted()
+  val dir = restartable("rb-notes")
+  withSelinux(dir)
+  asksForReboot(dir)
+  val nodes = (rebooting: bool) -> [
+    node("selinux", "disabled", 1),
+    node("directory", s"$dir/before", 2),
   ]
-    val dir = restartable("rb-section-notes")
-    asksForReboot(dir)
-    val b = GraphBuilder()
-    // Where the section reboots, what is before the `try` has the note.
-    if inSection.id.kind == "reboot" then b.add(upgrade("safe", 1))
-    val k = b.add(command("work", [("run", shc("true")), ("always", BoolV(true))]))
-    after.foreach(n -> _ = b.add(n))
-    val g = b.finish() with {tries = [TryBlock([k], none, none, always(inSection), at(1))]}
-    val e = rebootEngine(backAtOnce(dir))
-    val a = e.apply(planOf(e, g))
-    assertEq(restarts(dir), if said then 0 else 1)
-    assertEq(
-      (inSection.id.kind, showApplied([a], 3).contains("a reboot is required")),
-      (inSection.id.kind, said),
+    ++ (if rebooting then [reboot("if needed")] else [])
+    ++ [node("directory", s"$dir/after", 4)]
+  val required =
+    "a reboot is required (SELinux is disabled from the next boot, and permissive until then)"
+  val (asked, was) = (
+    "note: web1 directory /T/before: a reboot is required (for a directory)",
+    "note: web1 directory /T/before: it is dir",
+  )
+  val later = [
+    "note: web1 directory /T/after: a reboot is required (for a directory)",
+    "note: web1 directory /T/after: it is dir",
+  ]
+  val first = rebootEngine(backWithSelinux(dir))
+  val without = first.apply(planOf(first, graphOf(nodes(false))))
+  assertEq(
+    noteLines(showApplied([without], 3), dir),
+    [s"note: web1 selinux disabled: $required", asked, was] ++ later,
+  )
+  // The run goes on after the restart.
+  _ = fs.removeDirAll(s"$dir/after")
+  val e = rebootEngine(backWithSelinux(dir))
+  val a = e.apply(planOf(e, graphOf(nodes(true))))
+  assertEq(restarts(dir), 1)
+  assertEq(noteLines(showApplied([a], 3), dir).filter(l -> l.contains("/after")), later)
+  assertEq(
+    noteLines(showApplied([a], 3), dir).exists(l -> l == asked or l.contains("selinux")),
+    false,
+  )
+  // A plan that a restart ended keeps its other notes too.
+  val none = GraphBuilder().finish()
+  val last = a with {plan = planOf(e, none), outcomes = [], actions = [], notes = []}
+  assertEq(
+    noteLines(showRunApplied([Ok(last with {earlier = [without]})], 3), dir),
+    [was, later(1)],
+  )
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "the notes that a reboot is required go with it where the host's facts cannot be had after it"
+)
+notesWithoutFacts()
+  val dir = restartable("rb-notes-facts")
+  withSelinux(dir)
+  asksForReboot(dir)
+  val e = rebootEngine(backWithSelinux(dir, "none"))
+  val a = e.apply(planOf(
+    e,
+    graphOf([
+      node("selinux", "disabled", 1),
+      node("directory", s"$dir/before", 2),
+      reboot("if needed"),
+    ]),
+  ))
+  assertEq(restarts(dir), 1)
+  assert(failureAt(a, 2).reason.contains("its facts could not be gathered"), failureAt(a, 2).reason)
+  assertEq(noteLines(showApplied([a], 3), dir), ["note: web1 directory /T/before: it is dir"])
+  _ = fs.removeDirAll(dir)
+
+// The targets of a host's blocks, each a stub host of its own, whose directory `dirOf` its name is, that
+// is back at once after a restart.
+private class BackAtOnce(dirOf: (string) -> string): Others
+  val shared: Turns = Turns()
+
+  override turns -> Turns = shared
+  override who -> int = 0
+  override facts(target: string) -> Result[Facts, string] = Ok(neverBackFacts())
+
+  override engine(
+      target: string,
+      change: bool,
+      faulted: Option[string],
+      lent: Vector[Pending],
+  ) -> Result[Engine, TransportError] =
+    Ok(rebootEngine(backWithSelinux(dirOf(target))))
+
+@test("a note that a reboot is required at a target goes once a later block of the run rebooted it")
+notesOfTargetsRebooted()
+  val asks = (target: string) -> [s"at $target", "  selinux \"disabled\""]
+  val reboots = ["at lb1", "  reboot \"if needed\""]
+  val tried = (section: Vector[string]) ->
+    ["try", "  command \"x\"", "    run = sh\"true\"", "    always = true", "always"]
+      ++ section.map(l -> s"  $l")
+  for (body, said) in [
+    (asks("lb1"), ["lb1"]),
+    (["selinux \"disabled\""] ++ asks("lb1") ++ asks("lb2") ++ reboots, ["", "lb2"]),
+    (tried(asks("lb1") ++ asks("lb2")) ++ reboots, ["lb2"]),
+    (asks("lb1") ++ asks("lb2") ++ tried(reboots), ["lb2"]),
+    // What asks for one after it is still to be answered.
+    (reboots ++ asks("lb1"), ["lb1"]),
+  ]
+    val lines = ["role r()"]
+      ++ body.map(l -> s"  $l")
+      ++ [
+        "",
+        "group lb",
+        "  host lb1 at \"203.0.113.10\"",
+        "  host lb2 at \"203.0.113.12\"",
+        "group web",
+        "  host web1 at \"203.0.113.11\"",
+        "",
+        "apply web -> r()",
+      ]
+    val p = projectOf([("main.fettle", src(lines))])
+    val g = evaluate(p.files, "web1", facts("debian12"), x -> p.read(x), p.templates).graph
+    val names = ["web1", "lb1", "lb2"]
+    val dirs = names.map(n -> restartable(s"rb-notes-$n"))
+    val dirOf = (n: string) -> dirs(names.indexOf(n))
+    val dir = dirOf("web1")
+    for d in dirs
+      withSelinux(d)
+      asksForReboot(d)
+    val e = Engine(
+      backWithSelinux(dir),
+      rootContext(),
+      pendingIn(dir),
+      rebootKinds(dir),
+      clock = FakeClock(),
+      others = Some(BackAtOnce(dirOf)),
     )
-    _ = fs.removeDirAll(dir)
+    val a = e.apply(planOf(e, g))
+    assertEq(a.failed, 0, showApplied([a], 3).replace(dir, "/T"))
+    assertEq(
+      (body, restarts(dirOf("lb1"))),
+      (body, if body.exists(l -> l.contains("reboot")) then 1 else 0),
+    )
+    assertEq(
+      (body, noteLines(showApplied([a], 3), dir)),
+      (body, said.map(t ->
+        val on = if t.isEmpty then "web1" else s"web1 at $t"
+        s"note: $on selinux disabled: a reboot is required (SELinux is disabled from the next boot, and permissive until then)")),
+    )
+    for d in dirs
+      _ = fs.removeDirAll(d)
 
 @test("an apply cut off while the host restarts does not restart it again")
 interrupted()

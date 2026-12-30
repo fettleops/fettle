@@ -2780,7 +2780,6 @@ class Engine(
     // A `reboot` in it started the boot this apply goes on in.
     boots = e.boots
     ctx.rebootedFor = boots.rebootedFor
-    if e.moves.nonEmpty then dropRebootNotes(plan)
     moves ++= e.moves
     seen = e.seen
     if held
@@ -2964,6 +2963,7 @@ class Engine(
       ))
     away = false
     moves += (before, after.current.value("boot"))
+    dropRebootNotes(thisHost)
     boots = boots with {boot = after.current.value("boot")}
     slow.clear()
     lookAhead = true
@@ -2977,18 +2977,21 @@ class Engine(
       true,
     ))?
     ctx.facts = Some(fresh)
-    dropRebootNotes(plan)
     rebooted(plan, provider, after.current.value("boot"), record, fired) match
       Some(f) -> Err(f)
       None -> probeOne(provider, node).mapErr(plain)
 
-  // Forgets the notes an `upgrade` had before the host restarted, in the sections that ran too: they are of
-  // a reboot that was required.
-  private dropRebootNotes(plan: Plan)
-    noted.filterInPlace((k, _) -> plan.graph.nodes(k).id.kind != "upgrade")
+  // Forgets the notes that a reboot of `host` is required, as it was rebooted: this engine's, those of the
+  // sections and `at` blocks that ran, and those of the apply it works for. `host` is as its plan names it,
+  // so the target of a block is `web1 at lb1`.
+  private dropRebootNotes(host: string)
+    if thisHost == host then noted.filterInPlace((_, n) -> not ofRequiredReboot(n))
     for (s, i) in tries.runs.toVector.zipWithIndex
-      tries.runs(i) = s with {result = s.result.map(a ->
-        a with {notes = a.notes.filter((k, _) -> a.plan.graph.nodes(k).id.kind != "upgrade")})}
+      tries.runs(i) = s with {result = s.result.map(a -> onceRebooted(a, host))}
+    course.foreach(c ->
+      for (b, i) in c.blocks.toVector.zipWithIndex
+        c.blocks(i) = b with {result = onceRebooted(b.result, host)})
+    above.foreach(e -> e.dropRebootNotes(host))
 
   // How long one try to reach the host may take when `left` milliseconds are left: at most half a
   // minute, and at least a quarter of one, so that a host that answers as the time runs out is still

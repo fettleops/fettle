@@ -139,6 +139,25 @@ private ifOneAsks(names: Vector[string]) -> string
     else s"`${names(0)}` or one of $more others makes"
   s"the host may reboot, if $who it necessary"
 
+// How a note that a reboot is required begins, whichever kind has it.
+private val rebootRequired: string = "a reboot is required"
+
+// The note that the host requires a reboot, which `why` tells the reason or the sign of. Every kind with
+// such a note makes it here, so that `ofRequiredReboot` knows it.
+requiredRebootNote(why: string) -> string = s"$rebootRequired ($why)"
+
+// Whether `note`, one of a resource's (`Provider.notes`), is that a reboot is required: it no longer holds
+// once the host was rebooted. One of a host that asks for it still, after its reboot, is not.
+ofRequiredReboot(note: string) -> bool = note.startsWith(rebootRequired)
+
+// `a` without the notes, in it and in all that ran in it, that a reboot of `host` is required.
+onceRebooted(a: Applied, host: string) -> Applied = a with {
+  notes = if a.plan.host == host then a.notes.filter((_, n) -> not ofRequiredReboot(n))
+    else a.notes,
+  sections = a.sections.map(s -> s with {result = s.result.map(x -> onceRebooted(x, host))}),
+  blocks = a.blocks.map(b -> b with {result = onceRebooted(b.result, host)}),
+}
+
 // The provider of `reboot`; `root` is where the host's `/proc`, `/run`, `/var` and `/lib` are (empty,
 // but a scratch directory in tests).
 class RebootProvider(val root: string = ""): Provider

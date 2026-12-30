@@ -5,7 +5,8 @@ import avin.diff.{diffLines, renderUnified}
 import dev.avinlang.fettle.engine.{
   Applied, Aside, Changed, Create, Elsewhere, Entry, Failed, Failure, Held, Kept, Modify, Needed,
   NotDone, NotTried, Op, Outcome, Owed, Plan, PlannedAction, Reboot, Remove, Restart, Retry, Run,
-  Skipped, Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, isBlock, tryPlans
+  Skipped, Tolerated, Unchanged, Wait, Waited, Working, exposedSecret, isBlock, ofRequiredReboot,
+  tryPlans
 }
 
 import dev.avinlang.fettle.facts.{Facts}
@@ -627,13 +628,13 @@ private notesWithin(a: Applied, restarted: bool) -> Vector[string] = notesOf(a, 
   ++ a.sections.flatMap(s -> s.result.toOption.toVector).flatMap(x -> notesWithin(x, restarted))
   ++ a.blocks.flatMap(b -> notesWithin(b.result, restarted))
 
-// The notes of `a`, each as the apply's ending has it; without those of an `upgrade`, which are of a
-// restart that is required, where the host has `restarted` since.
+// The notes of `a`, each as the apply's ending has it; without those that a reboot is required, where the
+// host has `restarted` since.
 private notesOf(a: Applied, restarted: bool) -> Vector[string]
   val out = Buffer[string]()
   for (k, n) in a.notes
     val id = a.plan.graph.nodes(k).id
-    if not restarted or id.kind != "upgrade"
+    if not restarted or not ofRequiredReboot(n)
       out += s"\nnote: ${a.plan.host} ${resourceLabel(id)}: $n\n"
   for x in a.plan.asides
     x match

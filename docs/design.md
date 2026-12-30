@@ -7293,3 +7293,16 @@ stays out too, its `rescue` having run.
     code already. (e) A `cron` or a `blockInFile` that writes `present = true` needs the fields that one
     without `present` needs; before, the word alone put that off to the plan. (f) A NUL character in a
     value stays the plan's to refuse, whatever the field.
+
+497. **A note that a reboot is required goes with the reboot, whatever kind has it** (2026-12-30; amends 230,
+    301 and 491a). Review with the user. (a) **By what it says, not by its kind.** Only an `upgrade`'s was
+    dropped, so `selinux "disabled"` and a `reboot "if needed"` after it ended in a note that a reboot was
+    required, of a host just rebooted. Every kind makes such a note with one function (`requiredRebootNote`),
+    and the engine and the report ask one (`ofRequiredReboot`), so a kind added later is not forgotten. A
+    resource's other notes stay: those of an `upgrade` were dropped with it. So does the note of a `reboot`
+    that the host still asks for one after it, and what a resource after the reboot notes. (b) **A target
+    too.** A block that reboots its target takes the notes of the blocks the same host had there before,
+    in a section of a `try` or not; those of other targets, and the host's own, stay. (c) **Once the host
+    runs its new boot** they go, also where its facts cannot be had then and the run fails. (d) **Not
+    settled**: what one host of a run notes of a machine that another host of the run reboots later, in a
+    block or as its own, stays, as each host's report is its own.
