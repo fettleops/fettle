@@ -1,0 +1,666 @@
+module tests
+
+import avin.fs
+import avin.collections.mutable.{Map as Table}
+import avin.threads.{Mutex, withTimeout}
+import avin.time.{Duration, seconds}
+
+import dev.avinlang.fettle.cli.{HostApplied, HostPlan, Replanning, hostStages}
+
+import dev.avinlang.fettle.engine.{
+  Applied, Clock, Draft, Engine, OnceBoard, Others, Passes, Pending, Provider, RebootProvider,
+  SystemClock, Turns, bootProbe, bootQuestion, builtinProvider, earlierText, mostReplans,
+  readPending, readProbed, recordScript, thisApply
+}
+
+import dev.avinlang.fettle.eval.{evaluate}
+import dev.avinlang.fettle.facts.{Facts}
+import dev.avinlang.fettle.project.{Project, checkProject}
+
+import dev.avinlang.fettle.report.{
+  NotPlanned, TimedOut, Unplanned, progressLine, rebootLine, replanLine, restartLine,
+  runApplyStatus, sectionLine, showRunApplied
+}
+
+import dev.avinlang.fettle.runner.{HostWork, fanOut}
+import dev.avinlang.fettle.transport.{LocalTransport, Ran, Transport, TransportError}
+
+// A host that restarts in the middle of an apply though fettle did not restart it (decisions 440 and
+// 441): it is planned again and that plan applied, as part of the same apply. Each host is this machine
+// with files of its own that name its boot; a crash is another boot id written there as the connection
+// breaks. Every run is cut off after four minutes, so a host left waiting fails its test.
+
+// The connection lost at a step holding `word`, `times` times, the step having run where `ran`, and the
+// host in another boot after it where `restarts`.
+private data Crash(word: string, ran: bool = false, times: int = 1, restarts: bool = true)
+
+// This machine as the host whose files are under `dir`, with the crashes given.
+private class Crashing(dir: string, crashes: Vector[Crash]): Transport
+  private val inner = LocalTransport()
+  private val met = Buffer[string]()
+  private var down = false
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError]
+    if down then return Err(TransportError("not connected"))
+    val here = s"PATH=${sq(dir)}/bin:$$PATH\nexport PATH\n" + script
+    if script.startsWith("fettle_input=") or script.contains("systemctl reboot")
+      for c in crashes
+        if script.contains(c.word) and met.count(w -> w == c.word) < c.times
+          met += c.word
+          down = true
+          asLocked(script)
+          if c.ran then _ = inner.run(here, input)
+          if c.restarts then restarted(dir)
+          return Err(TransportError("the session broke"))
+    inner.run(here, input)
+
+  // A block closes its connection, and the next one to the host is this one again.
+  override close() -> Result[unit, TransportError] = Ok(())
+
+  override renewable -> bool = true
+
+  override renew() -> Result[unit, TransportError]
+    down = false
+    Ok(())
+
+// The host whose files are under `dir` runs another boot now, and what a restart loses is gone.
+private restarted(dir: string)
+  val n = textAt(s"$dir/boots").trim.toIntOption.getOrElse(1) + 1
+  _ = fs.writeText(s"$dir/boots", s"$n\n")
+  _ = fs.removeDirAll(s"$dir/run")
+  bootInto(dir, s"boot-$n")
+
+// The files of the host `name` under `dir`.
+private hostDir(dir: string, name: string) -> string
+  val d = s"$dir/host-$name"
+  if not fs.exists(d)
+    _ = fs.createDirAll(s"$d/bin")
+    bootInto(d, "boot-1")
+  d
+
+private kindsOf(d: string) -> (string) -> Option[Provider] =
+  k -> if k == "reboot" then Some(RebootProvider(s"$d/root")) else builtinProvider(k)
+
+// How the hosts of a run crash, by name, and how the run goes.
+private data Trouble(
+  crashes: Map[string, Vector[Crash]] = {},
+  stopOnFailure: bool = false,
+  limit: Option[Duration] = None,
+  // Why a host is not planned again, and how long that takes.
+  refuses: string = "",
+  slow: Duration = 0.seconds,
+  // The hosts reached by `at` blocks.
+  targets: Vector[string] = [],
+)
+
+// What a run came to: how each host was applied, and the lines printed, host by host.
+private data Came(applied: Vector[HostApplied], lines: Vector[string])
+
+impl Came
+  at(k: int) -> Applied = applied(k) match
+    Some(Ok(a)) -> a
+    Some(Err(u)) -> fail(s"it was not applied: ${u.why}")
+    None -> fail("it was not applied")
+
+  // The run's ending.
+  ending(dir: string) -> string =
+    showRunApplied(applied.flatMap(h -> h.toVector), 0).replace(dir, "/T")
+
+private debianHere() -> Facts = facts("debian12")
+
+// The lines a host prints.
+private class SaidLines(): Sendable
+  private val lines: Mutex[Buffer[string]] = Mutex(Buffer[string]())
+
+  say(line: string) = lines.with(l -> l += line)
+
+  text -> string = lines.with(l -> l.toVector.mkString(""))
+
+// The targets of `at` blocks, each this machine with its own files.
+private class Boxes(
+    dir: string,
+    host: string,
+    place: int,
+    shared: Turns,
+    reach: Table[string, Crashing],
+    heard: SaidLines,
+): Others
+  override turns -> Turns = shared
+  override who -> int = place
+
+  override facts(target: string) -> Result[Facts, string] = Ok(debianHere())
+
+  override engine(
+      target: string,
+      change: bool,
+      faulted: Option[string],
+      lent: Vector[Pending],
+  ) -> Result[Engine, TransportError]
+    val d = hostDir(dir, target)
+    Ok(Engine(
+      reach.get(target).get,
+      rootContext(),
+      s"$dir/state-$target/pending-for/$host",
+      kindsOf(d),
+      (n, a, o) -> heard.say(progressLine(s"$host at $target", n, a, o)),
+      clock = QuickClock(),
+      faulted = faulted,
+      lent = lent,
+    ))
+
+// The program `lines` applied to `hosts` as `fettle apply` does, `/T` in it written for `dir`.
+private cameTo(
+    dir: string,
+    hosts: Vector[string],
+    lines: Vector[string],
+    trouble: Trouble = Trouble(),
+) -> Came
+  val inventory = ["", "group lb"] ++ trouble.targets.map(h -> s"  host $h at \"203.0.113.10\"")
+    ++ ["group web"] ++ hosts.map(h -> s"  host $h at \"203.0.113.11\"")
+    ++ ["", "apply web -> r()"]
+  val p = projectOf([("main.fettle", src(lines.map(l -> l.replace("/T", dir)) ++ inventory))])
+  assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
+  val (board, turns) = (OnceBoard(), Turns())
+  val heard = hosts.map(_ -> SaidLines())
+  val work = hosts.zipWithIndex.map((name, k) ->
+    hostOn(p, dir, name, k, board, turns, trouble, heard(k)))
+  withTimeout(
+    240.seconds,
+    _ -> fanOut(
+      8,
+      work,
+      (plans: Vector[HostPlan]) -> plans.map(h -> h.exists(x -> x.errors == 0)),
+    ),
+  ) match
+    Some((_, applied)) ->
+      val said = heard.map(h -> h.text).mkString("").replace(dir, "/T")
+      Came(applied, said.lines.map(l -> squeeze(l)).toVector)
+    None -> fail("the run did not end: a host was left waiting")
+
+private hostOn(
+    p: Project,
+    dir: string,
+    name: string,
+    place: int,
+    board: OnceBoard,
+    turns: Turns,
+    trouble: Trouble,
+    heard: SaidLines,
+) -> HostWork[HostPlan, HostApplied] = _ ->
+  val d = hostDir(dir, name)
+  val reaches = (h: string) ->
+    Crashing(hostDir(dir, h), trouble.crashes.get(h).getOrElse([]))
+  val t = reaches(name)
+  val targets = Table[string, Crashing]()
+  for h in trouble.targets
+    targets(h) = reaches(h)
+  val others = Boxes(dir, name, place, turns, targets, heard)
+  val drafted = (over: Transport, passed: Passes) ->
+    val e = evaluate(p.files, name, facts("debian12"), x -> p.read(x), p.templates)
+    val engine = Engine(
+      over,
+      rootContext(),
+      s"$dir/state-$name/pending",
+      kindsOf(d),
+      (n, a, o) -> heard.say(progressLine(name, n, a, o)),
+      trouble.stopOnFailure,
+      clock = QuickClock(),
+      onReboot = (n, limit) -> heard.say(rebootLine(name, n, limit)),
+      board = board,
+      place = place,
+      onSection = (b, w, why) -> heard.say(sectionLine(name, b, w, why)),
+      others = Some(others),
+    )
+    engine.passed = passed
+    engine.draft(name, facts("debian12"), e.graph).map(x -> (engine, x))
+  val again = Replanning(
+    (e, _, passed) ->
+      SystemClock().pause(trouble.slow.toMillis)
+      if trouble.refuses.nonEmpty then Err(trouble.refuses) else drafted(e.transport, passed)
+    ,
+    (r, n) -> heard.say(restartLine(name, r, n, mostReplans)),
+    n -> heard.say(replanLine(name, n)),
+    )
+  hostStages(
+    name,
+    trouble.limit,
+    board,
+    place,
+    () -> drafted(t, Passes()).mapErr(why -> Unplanned(name, NotPlanned, why)),
+    () ->
+      turns.giveAll(place)
+      _ = t.close()
+    ,
+    Some(again),
+    )
+
+// A command that logs its name, and then runs `then_`.
+private logsTo(indent: string, name: string, then_: string = "true") -> Vector[string] = [
+  s"${indent}command \"$name\"",
+  s"$indent  run = sh\"echo $name >>/T/log; $then_\"",
+]
+
+private logOn(dir: string) -> string =
+  fs.readText(s"$dir/log").getOrElse("").lines.mkString(" ")
+
+private owedOn(dir: string, name: string) -> Vector[string] =
+  readPending(fs.readText(s"$dir/state-$name/pending").getOrElse("")).map(p ->
+    s"${p.id.shown}: ${p.action}")
+
+// A file whose change calls for the command `reload`, which runs after another file is made.
+private val reloadSite: Vector[string] = [
+  "role r()", "  val conf = file \"/T/conf\"", "    content = \"v2\"",
+  "  val app = file \"/T/app\"", "    content = \"app\"",
+]
+  ++ logsTo("  ", "reload")
+  ++ ["    on conf, app -> run"]
+
+@test(
+    "restarted in mid-apply: planned again, a restart owed before it still runs, the changes add up",
+    timeout: 300,
+)
+replanned()
+  // Whether the step that was cut off had done its work does not matter to what is counted.
+  for ran in [false, true]
+    val dir = scratchDir("hr-replanned")
+    val c = cameTo(dir, ["web1"], reloadSite, Trouble({"web1": [Crash("/app", ran)]}))
+    val a = c.at(0)
+    assertEq((a.changed, a.failed, a.skipped, a.earlier.length), (3, 0, 0, 1))
+    assertEq(logOn(dir), "reload")
+    assertEq(textAt(s"$dir/app"), "app")
+    assertEq(owedOn(dir, "web1"), [])
+    assertEq(
+      c.lines.take(3),
+      [
+        "web1 changed file /T/conf",
+        "web1 restart the host restarted while fettle was at work on file /T/app; planning it again (1 of at most 3)",
+        if ran then "web1 plan 0 to create, 0 to change, 0 to remove, 1 action."
+        else "web1 plan 1 to create, 0 to change, 0 to remove, 1 action.",
+      ],
+    )
+    assertEq(
+      c.ending(dir).lines(0),
+      "web1  [3/3]  changed 3, reconnected 1, planned again 1",
+    )
+    assertEq(runApplyStatus(c.applied.flatMap(h -> h.toVector)), 0)
+    // Nothing is left for the next apply.
+    assertEq(cameTo(dir, ["web1"], reloadSite).at(0).changed, 0)
+    _ = fs.removeDirAll(dir)
+
+@test("a connection lost and made again to the same boot goes on with the plan as before")
+sameBootGoesOn()
+  val dir = scratchDir("hr-same")
+  val c =
+    cameTo(dir, ["web1"], reloadSite, Trouble({"web1": [Crash("/app", true, restarts = false)]}))
+  val a = c.at(0)
+  assertEq((a.changed, a.failed, a.earlier.length), (3, 0, 0))
+  assertEq(logOn(dir), "reload")
+  _ = fs.removeDirAll(dir)
+
+@test(
+    "a host is planned again three times, and a fourth restart is a failure that says so",
+    timeout: 300,
+)
+givenUpAfterThree()
+  val dir = scratchDir("hr-three")
+  val c = cameTo(dir, ["web1"], reloadSite, Trouble({"web1": [Crash("/app", times = 3)]}))
+  assertEq((c.at(0).changed, c.at(0).failed, c.at(0).earlier.length), (3, 0, 3))
+  _ = fs.removeDirAll(dir)
+  val more = scratchDir("hr-four")
+  val d = cameTo(more, ["web1"], reloadSite, Trouble({"web1": [Crash("/app", times = 4)]}))
+  val a = d.at(0)
+  assertEq((a.changed, a.failed, a.earlier.length), (1, 1, 3))
+  assertEq(d.lines.count(l -> l.startsWith("web1 restart ")), 3)
+  assert(d.lines.contains("web1 failed file /T/app"))
+  assert(d.ending(more).contains("the host restarted, and it had been planned again 3 times in this apply already"))
+  assertEq(runApplyStatus(d.applied.flatMap(h -> h.toVector)), 1)
+  // What is owed is still owed, and the next apply does it.
+  assertEq(logOn(more), "")
+  assertEq(owedOn(more, "web1"), ["command reload: run"])
+  _ = cameTo(more, ["web1"], reloadSite)
+  assertEq(logOn(more), "reload")
+  _ = fs.removeDirAll(more)
+
+// A `try` whose work is a file, with all three sections.
+private val triedFile: Vector[string] = ["role r()", "  before"] ++ logsTo("    ", "on")
+  ++ [
+    "  try",
+    "    file \"/T/app\"",
+    "      content = \"app\"",
+    "  rescue",
+  ] ++ logsTo("    ", "undo")
+  ++ ["  always"] ++ logsTo("    ", "off")
+
+@test("a restart in a `try` runs no `rescue`, and its `always` once, after the work is done")
+alwaysOwed()
+  for (ran, log) in [(false, "on on off"), (true, "on off")]
+    val dir = scratchDir("hr-try")
+    val c = cameTo(dir, ["web1"], triedFile, Trouble({"web1": [Crash("/app", ran)]}))
+    assertEq((c.at(0).failed, c.at(0).earlier.length), (0, 1))
+    assertEq(logOn(dir), log)
+    assertEq(fs.exists(s"$dir/state-web1/pending"), false)
+    _ = fs.removeDirAll(dir)
+
+@test("a restart in a section of a `try` ends the plan there, and each section runs to its end")
+inSection()
+  for (at, log) in [("echo on ", "on off"), ("echo off ", "on off")]
+    val dir = scratchDir("hr-section")
+    val c = cameTo(dir, ["web1"], triedFile, Trouble({"web1": [Crash(at)]}))
+    assertEq((c.at(0).failed, c.at(0).earlier.length), (0, 1))
+    assertEq(logOn(dir), log)
+    assertEq(textAt(s"$dir/app"), "app")
+    _ = fs.removeDirAll(dir)
+
+@test("under --stop-on-failure a restart is no failure, and a host a failure stopped stays stopped")
+stopsOnFailure()
+  val dir = scratchDir("hr-stop")
+  val c =
+    cameTo(dir, ["web1"], reloadSite, Trouble({"web1": [Crash("/app")]}, stopOnFailure = true))
+  assertEq((c.at(0).changed, c.at(0).failed), (3, 0))
+  _ = fs.removeDirAll(dir)
+  val out = scratchDir("hr-stopped")
+  val failing = [
+    "role r()", "  try", "    command \"bad\"", "      run = sh\"exit 1\"", "      always = true",
+    "  rescue"
+  ]
+    ++ logsTo("    ", "undo")
+    ++ ["  always"]
+    ++ logsTo("    ", "off")
+  val d =
+    cameTo(out, ["web1"], failing, Trouble({"web1": [Crash("echo undo ")]}, stopOnFailure = true))
+  assertEq(d.at(0).earlier.length, 0)
+  assert(d.at(0).failed > 0)
+  assertEq(logOn(out), "")
+  // The `always` stays owed.
+  assert(textAt(s"$out/state-web1/pending").trim.nonEmpty)
+  _ = fs.removeDirAll(out)
+
+// Something done once a run, a file of each host after it, and what each host does when it changed.
+private onceSite(guard: string) -> Vector[string] = [
+  "role r()",
+  "  val done = once",
+  "    command \"migrate\"",
+  "      run = sh\"echo ${host.name} >>/T/migrated\"",
+  s"      $guard",
+  "  command \"restart\"",
+  "    run = sh\"echo ${host.name} >>/T/restarted\"",
+  "    on done -> run",
+  "  file \"/T/late-${host.name}\"",
+  "    content = \"late\"",
+]
+
+@test(
+    "once a run: the hosts that wait hear what the host that restarted did, and it does it once",
+    timeout: 300,
+)
+onceAnswers()
+  val unless = "unless = sh\"test -s /T/migrated\""
+  for (host, word, ran, guard) in [
+    // It had just been done when the host restarted; or it had not been.
+    ("a", "/migrated", true, unless),
+    ("a", "/migrated", false, unless),
+    // It was done well before, and would be done at every apply.
+    ("a", "/late-a", false, "always = true"),
+    // A host that had heard of it restarts.
+    ("b", "/late-b", false, unless),
+    ("b", "/restarted", false, unless),
+  ]
+    val dir = scratchDir("hr-once")
+    val c = cameTo(dir, ["a", "b"], onceSite(guard), Trouble({(host): [Crash(word, ran)]}))
+    val what = s"$host $word $ran"
+    assertEq((what, c.at(0).failed + c.at(1).failed), (what, 0))
+    assertEq((what, c.at(0).skipped + c.at(1).skipped), (what, 0))
+    assertEq((what, textAt(s"$dir/migrated")), (what, "a\n"))
+    assertEq((what, textAt(s"$dir/restarted").lines.sorted.toVector), (what, ["a", "b"].toVector))
+    _ = fs.removeDirAll(dir)
+
+@test("a host that restarts too often leaves no host waiting for it")
+onceGivenUp()
+  val dir = scratchDir("hr-once-gone")
+  val c = cameTo(
+    dir,
+    ["a", "b"],
+    onceSite("always = true"),
+    Trouble({"a": [Crash("/migrated", times = 9)]}),
+  )
+  assertEq((c.at(0).failed, c.at(0).earlier.length), (1, 3), c.ending(dir))
+  assert(c.at(1).skipped > 0)
+  _ = fs.removeDirAll(dir)
+
+@test("--host-timeout is one limit for every plan of the host, the planning after a restart included")
+oneLimit()
+  val dir = scratchDir("hr-limit")
+  val c = cameTo(
+    dir,
+    ["web1"],
+    reloadSite,
+    Trouble({"web1": [Crash("/app")]}, limit = Some(20.seconds), slow = 60.seconds),
+  )
+  c.applied(0) match
+    Some(Err(u)) ->
+      assertEq(u.trouble, TimedOut)
+      assertEq(
+        u.why,
+        "it ran longer than --host-timeout, 20s, while it was planned again after a restart",
+      )
+    _ -> fail("it did not run out of time")
+  // Its record is there for the next apply.
+  assertEq(owedOn(dir, "web1"), ["command reload: run"])
+  _ = fs.removeDirAll(dir)
+
+@test("a host that cannot be planned again has failed, with what it did before counted")
+notPlannedAgain()
+  val dir = scratchDir("hr-unplanned")
+  val c = cameTo(
+    dir,
+    ["web1"],
+    reloadSite,
+    Trouble({"web1": [Crash("/app")]}, refuses = "its facts could not be gathered: no space"),
+  )
+  assertEq((c.at(0).changed, c.at(0).failed), (1, 1))
+  assert(c.ending(dir).contains("failed: web1 restarted, and could not be planned again: its facts could not be gathered: no space"))
+  assertEq(runApplyStatus(c.applied.flatMap(h -> h.toVector)), 1)
+  _ = fs.removeDirAll(dir)
+
+// A file that calls for a restart of the host, and one after it.
+private val rebooting: Vector[string] = [
+  "role r()", "  val conf = file \"/T/conf\"", "    content = \"v2\"", "  reboot \"on change\"",
+  "    on conf -> restart", "  file \"/T/app\"", "    content = \"app\"",
+]
+
+@test("a restart fettle makes is no reason to plan again, and one after it is", timeout: 300)
+ownReboot()
+  val own = Crash("systemctl reboot")
+  for (more, passes, boots) in [
+    ([].toVector, 0, "2"),
+    // The connection alone is lost, in the boot the `reboot` started.
+    ([Crash("/app", restarts = false)].toVector, 0, "2"),
+    ([Crash("/app")].toVector, 1, "3"),
+  ]
+    val dir = scratchDir("hr-own")
+    _ = fs.createDirAll(s"${hostDir(dir, "web1")}/root/run/systemd/system")
+    val c = cameTo(dir, ["web1"], rebooting, Trouble({"web1": [own].toVector ++ more}))
+    assertEq((c.at(0).failed, c.at(0).earlier.length), (0, passes))
+    assertEq(textAt(s"${hostDir(dir, "web1")}/boots").trim, boots)
+    assertEq(textAt(s"$dir/app"), "app")
+    assertEq(c.lines.count(l -> l.startsWith("web1 reboot ")), 1)
+    _ = fs.removeDirAll(dir)
+
+@test("a restart that came by itself does the work of the `reboot` that was owed")
+ownRebootOwed()
+  val dir = scratchDir("hr-owed")
+  _ = fs.createDirAll(s"${hostDir(dir, "web1")}/root/run/systemd/system")
+  val lines = rebooting.take(3)
+    ++ [
+      "  file \"/T/app\"",
+      "    content = \"app\"",
+      "  reboot \"on change\"",
+      "    on conf -> restart",
+    ]
+  val c = cameTo(dir, ["web1"], lines, Trouble({"web1": [Crash("/app")]}))
+  assertEq((c.at(0).failed, c.at(0).earlier.length), (0, 1))
+  assertEq(textAt(s"${hostDir(dir, "web1")}/boots").trim, "2")
+  assertEq(c.lines.count(l -> l.startsWith("web1 reboot ")), 0)
+  _ = fs.removeDirAll(dir)
+
+// A block at lb1 between two files of the host, and what each host does when the block changed something.
+private val blockSite: Vector[string] = [
+  "role r()",
+  "  file \"/T/first-${host.name}\"",
+  "    content = \"1\"",
+  "  val there = at \"lb1\"",
+  "    file \"/T/a-${host.name}\"",
+  "      content = \"a\"",
+  "    file \"/T/b-${host.name}\"",
+  "      content = \"b\"",
+  "  command \"told\"",
+  "    run = sh\"echo told-${host.name} >>/T/log\"",
+  "    on there -> run",
+  "  file \"/T/last-${host.name}\"",
+  "    content = \"2\"",
+]
+
+@test("at: a target that restarts has the host that declares the block planned again", timeout: 300)
+targetRestarts()
+  for ran in [false, true]
+    val dir = scratchDir("hr-at")
+    val c =
+      cameTo(dir, ["web1"], blockSite, Trouble({"lb1": [Crash("/b-web1", ran)]}, targets = ["lb1"]))
+    val a = c.at(0)
+    assertEq((a.changed, a.failed, a.earlier.length), (5, 0, 1), c.ending(dir))
+    assertEq(logOn(dir), "told-web1")
+    assertEq(textAt(s"$dir/b-web1"), "b")
+    assertEq(
+      c.lines.filter(l -> l.startsWith("web1 restart ")),
+      [
+        "web1 restart lb1 restarted while fettle was at work on file /T/b-web1; planning web1 again (1 of at most 3)",
+      ],
+    )
+    _ = fs.removeDirAll(dir)
+
+@test(
+    "at: a host that restarts after its block has run is planned again, and tells of the block once",
+    timeout: 300,
+)
+declarerRestarts()
+  for word in ["/last-web1", "echo told"]
+    val dir = scratchDir("hr-at-own")
+    val c = cameTo(
+      dir,
+      ["web1"],
+      blockSite,
+      Trouble({"web1": [Crash(word)]}, targets = ["lb1"]),
+    )
+    assertEq((c.at(0).changed, c.at(0).failed, c.at(0).earlier.length), (5, 0, 1), c.ending(dir))
+    assertEq(logOn(dir), "told-web1")
+    _ = fs.removeDirAll(dir)
+
+@test("at: a target that restarts too often is a failure of the block, and the host goes on")
+targetGivenUp()
+  val dir = scratchDir("hr-at-gone")
+  val c = cameTo(
+    dir,
+    ["web1"],
+    blockSite,
+    Trouble({"lb1": [Crash("/b-web1", times = 9)]}, targets = ["lb1"]),
+  )
+  val a = c.at(0)
+  assertEq((a.failed, a.earlier.length), (1, 3), c.ending(dir))
+  assert(c.ending(dir).contains("the host restarted, and it had been planned again 3 times"))
+  _ = fs.removeDirAll(dir)
+
+@test("a host goes on in the boot a block's `reboot` started, and in no other")
+blockReboots()
+  val t = Turns()
+  assertEq(t.bootAfter("lb1", "one"), "one")
+  t.moved("lb1", [("one", "two"), ("two", "three")])
+  assertEq(t.bootAfter("lb1", "one"), "three")
+  assertEq(t.bootAfter("lb1", "two"), "three")
+  // It had restarted by itself before the block's `reboot`: the boot it was planned in is not followed.
+  assertEq(t.bootAfter("lb1", "zero"), "zero")
+  assertEq(t.bootAfter("web1", "one"), "one")
+
+// A clock on which the host `d` has started its services after `pauses` pauses.
+private class Starting(d: string, pauses: int): Clock
+  private var at: long = 0
+  var waits = 0
+
+  override now() -> long = at
+
+  override pause(ms: long)
+    at += ms
+    waits += 1
+    if waits == pauses then _ = fs.writeText(s"$d/state", "running\n")
+
+@test("a host is planned again once it has started its services, or after two minutes all the same")
+waitsForServices()
+  for (pauses, waits) in [(3, 3), (1000, 60)]
+    val dir = scratchDir("hr-starting")
+    val d = hostDir(dir, "web1")
+    _ = fs.createDirAll(s"$d/root/run/systemd/system")
+    put(d, "state", "starting")
+    put(d, "bin/systemctl", s"#!/bin/sh\ncat ${sq(d)}/state")
+    _ = shOut(s"chmod +x ${sq(d)}/bin/systemctl")
+    val clock = Starting(d, pauses)
+    val e = Engine(
+      Crashing(d, []),
+      rootContext(),
+      pendingIn(dir),
+      kindsOf(d),
+      clock = clock,
+    )
+    assertEq(e.awaitUp(), Ok(()))
+    assertEq(clock.waits, waits)
+    _ = fs.removeDirAll(dir)
+
+@test("the question for the boot alone answers as the whole probe does, and asks for nothing else")
+bootAlone()
+  val dir = scratchDir("hr-boot")
+  bootInto(dir, "one")
+  val asked = (script: string) -> readProbed(shOut(script))
+  assertEq(asked(bootQuestion(s"$dir/root")).value("boot"), "one/42")
+  assertEq(asked(bootProbe(s"$dir/root")).value("boot"), "one/42")
+  assertEq(asked(bootQuestion(s"$dir/root")).get("first"), None)
+  assertEq(bootQuestion().contains("systemctl"), false)
+  assertEq(bootQuestion().contains("autoboot"), false)
+  assert(bootProbe().contains("autoboot"))
+  _ = fs.removeDirAll(dir)
+
+@test("the pending record is on the disk before the change it is for: the file, then its directory")
+recordSynced()
+  // `tool` logs its arguments, and whether the record is in its place by then.
+  val logging = (dir: string, name: string, rest: string) ->
+    put(
+      dir,
+      s"bin/$name",
+      s"#!/bin/sh\necho \"$name $$* $$([ -e ${sq(dir)}/state/pending ] && echo after || echo before)\" >>${sq(dir)}/log\n$rest",
+    )
+  for (tools, log) in [
+    // FreeBSD and BusyBox; coreutils; a `sync` that takes no file; and a host with neither.
+    ([("fsync", "")].toVector, "fsync /T/state/pending.new before\nfsync /T/state after\n"),
+    (
+      [("fsync", "exit 127"), ("sync", "")].toVector,
+      "fsync /T/state/pending.new before\nsync /T/state/pending.new before\nfsync /T/state after\nsync /T/state after\n",
+    ),
+    (
+      [("fsync", "exit 127"), ("sync", "[ $# = 0 ]")].toVector,
+      "fsync /T/state/pending.new before\nsync /T/state/pending.new before\nsync before\nfsync /T/state after\nsync /T/state after\nsync after\n",
+    ),
+    ([("fsync", "exit 127"), ("sync", "exit 127")].toVector, ""),
+  ]
+    val dir = scratchDir("hr-sync")
+    for (name, rest) in tools
+      logging(dir, name, rest)
+    _ = shOut(s"chmod +x ${sq(dir)}/bin/*")
+    val out = shOut(s"PATH=${sq(dir)}/bin:$$PATH; export PATH\nprintf 'one\\n' | sh -c ${sq(recordScript(sq(s"$dir/state/pending")))}; echo $$?")
+    assertEq(out, "0\n")
+    assertEq(textAt(s"$dir/state/pending"), "one\n")
+    if log.nonEmpty then assertEq(squeeze(textAt(s"$dir/log")).replace(dir, "/T"), log)
+    _ = fs.removeDirAll(dir)
+
+@test("a step the restart cut off is told of as this apply's, not an earlier one's")
+toldAsThisOne()
+  assertEq(
+    earlierText("0\npackage nginx\n", thisApply),
+    Some("the host restarted after this apply ran `package nginx`; it went on to its end, and ended well"),
+  )

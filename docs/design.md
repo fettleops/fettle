@@ -5886,7 +5886,8 @@ stays out too, its `rescue` having run.
     ending counts them (`changed 3, retried 2`).
 
 351. **A lost connection is made again** (2026-12-22). Review with the user. (a) For ten minutes
-    (decision 450 says how often, and why so long); a refused host key or login ends it at once. One that cannot be made again fails
+    (decision 450 says how often, and why so long); a refused host key ends it at once, and a refused
+    login is tried again (488). One that cannot be made again fails
     the resource and skips the rest of the host. The first connection of a run is not tried again:
     a host that is down is reported at once. (b) A probe, and a write of the pending record, is run
     again. A step may have finished, so its resource is probed: as declared, it has changed and fires
@@ -6502,7 +6503,7 @@ stays out too, its `rescue` having run.
     `reboot` waits ten too. There is no option of its own: `--host-timeout` ends either wait sooner, and a
     `reboot`'s `timeout` stays that resource's. (b) **How often**: 1, 3 and 7 seconds after the loss, then
     every 5 seconds, and once more as the time ends. (c) **What waiting cannot cure** ends it at once: a
-    host key, a login or a lock that is refused. (d) **The wait is not the step's time**: a step whose
+    host key or a lock that is refused; a refused login is tried again (488). (d) **The wait is not the step's time**: a step whose
     `timeout` runs out while the host is away has not timed out, but is one that a lost connection cut
     off; nor does the wait count in a `waitFor`'s time or in that of a lock waited for. Where the host is
     back before that `timeout`, what is left of the change has the time that is left. (e) **A host is waited
@@ -6516,6 +6517,21 @@ stays out too, its `rescue` having run.
     user. `web1  away    ssh web1: connection refused; waiting up to 9m more for the host to come back`, at
     the first try that fails and then every minute, for a lost connection, for an `at` block's target, and
     after the first minute of a `reboot`. `--host-timeout` running out meanwhile names the wait too.
+
+488. **A login refused by a host this run was logged in to is tried again until the wait's end**
+    (2026-12-25; completes 450). Review with the user. (a) **Why.** While systemd starts, `pam_nologin` refuses
+    every login but root's, and most servers are reached as another user: sshd takes the key, says `System is
+    booting up` and closes the connection. A `reboot` tried again already; both waits follow one rule
+    now, and so does an `at` block's target. (b) **How often.** 20 seconds after the first refusal, 100 after the
+    next ones, and at the wait's end, never more than four in ten minutes: fail2ban bans an address for
+    ten minutes at the fifth failure in ten (`maxretry`, `findtime`). Its `sshd` filter as it comes does not
+    count these refusals; its stricter modes do, and a ban would shut out the person too. sshd's own
+    `PerSourcePenalties` (OpenSSH 9.8) counts five seconds for each and acts at fifteen, which such pauses never
+    reach. 100 seconds is just over the 90 systemd gives a service that hangs. The cost: in a wait of ten
+    minutes a host that refuses for longer than two is found as late as the wait's end. (c) **What is
+    said**: `the login was refused and is tried again: …` at the first refusal and every minute, and a wait
+    that ends so fails with `the login was refused`. (d) A host key that changed, a lock another run took, and a
+    login refused at the first connection of a run still end at once.
 
 436. **A package index is as old as the last refresh that is known to have succeeded** (2026-12-24; a
     new Ubuntu 26.04 cloud image's index of five months ago was taken for a fresh one, never refreshed,
@@ -6661,6 +6677,50 @@ stays out too, its `rescue` having run.
     again by itself, as a built-in kind is (351), where 428 reported `the input was cut short` as its
     failure. (b) **A `command` with `stdin`** begins once all of its input is on the host, and is sent again in
     the same way where it was not (485).
+
+440. **A host that restarts in the middle of its apply is planned again** (2026-12-25; extends 255 and 351).
+    Review with the user. A host may restart without fettle's `reboot`: a power cut, a panic, an operator, a
+    package's script. What was planned for it no longer holds then: a mount, a `sysctl` or a process the plan
+    found is gone. (a) **How it is known**: every plan asks which boot the host runs (`bootQuestion`, 255 and
+    469). Whenever a connection was lost and made again, and no `reboot` of the run was the cause, the boot
+    is asked again before anything else. The same boot goes on as 351 says; another takes no further step of
+    the old plan. A host that does not tell its boot goes on as before. (b) **What follows**: the host is
+    planned afresh over that connection, under the lock taken again with it, with its facts gathered and the
+    program evaluated anew, and that plan is applied without a second question, as the operator has agreed to
+    what the program declares. Before it is planned its services may take up to two minutes to start. (c)
+    **Three times at most.** A fourth restart is a failure like any other, and the host's last: something in
+    the apply may be what restarts it. (d) **It is one apply.** The changes of every plan count and the
+    failures of the last. A resource whose step the restart cut off, and which is then found as declared,
+    counts as changed. `serial`, `--max-failures` and `--stop-on-failure` see one result, and a restart is no
+    failure to them. A host that a failure had stopped already is not planned again. `--host-timeout` is
+    one limit for all of it, the planning included. (e) **What was owed** is in the pending record, which
+    the next plan reads: actions called for run, a `reboot` asked for is done by the restart that came, and
+    a `try` that had begun runs its `always` once its work is done; its `rescue` does not run for a restart. (f)
+    **Hosts that wait for a `once` block** are told nothing of the plan that ended. They hear what the later
+    plan makes of it, what was changed before counted, and a command of the block that had ended well is not
+    run again; one outside such a block is, if its guards let it, as in any later apply. If after the
+    restart the program gives the host a resource of a `once` block that a host after it has taken, that
+    resource fails: to wait could be to wait for ever. (g) **`at` blocks**: when the target restarts, the host that
+    declares the block is planned again, as its program may have read the target's facts; the block's
+    remaining work is then done, and the count of three is the declaring host's. A target with a part of its
+    own still under way finds the restart by itself and is planned again as well. One whose own part had ended
+    is not taken up again: its apply was over, and a restart after an apply is not fettle's to undo. The
+    `reboot` of a block is known to the target's own part, which goes on. (h) A host that cannot be
+    planned again has failed, with why, and what it did before is counted. (i) **What is printed**:
+    `restart the host restarted while fettle was at work on package nginx; planning it again (1 of at most
+    3)`, then `plan` with the new plan's counts, and `planned again 1` in the ending. (j) **Not covered**: a
+    host away for longer than the ten minutes of 450 is given up, and the next apply does the rest.
+
+441. **The pending record is on the disk before the change it is for** (2026-12-25; extends 247). Review with
+    the user. It was written beside and moved into place, which leaves the old or the new text to a process
+    that is killed, but after a power cut a file moved so may be empty or missing, and with it the
+    restarts owed. Now the new file is written out before it takes the old one's place, and the directory after.
+    `fsync` does it on FreeBSD and BusyBox, `sync` with a file on coreutils since 8.24; a `sync` that takes no
+    file writes out everything the host has waiting, which is right and may take longer. Where there is
+    neither, the record is written as before. The removal of an empty record is not written out: one that
+    comes back has its actions run once more, which is harmless. The cost is two small writes to the disk for each
+    change that calls for an action, and for each action that has run: 4 to 8 ms in the test containers. macOS has
+    no `fsync` and its `sync` takes no file, so there it was 0.2 seconds, on a busy machine.
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,

@@ -29,6 +29,8 @@ private class HostTurn()
   var refused = false
   // Whether it could not be connected to when it was last tried for as long as `reconnectWait` says.
   var lost = false
+  // The restarts blocks made there, each the boot before it and the one it started.
+  val moves = Buffer[(string, string)]()
 
 // The turns of one run's hosts, by their names. Who takes one is known by a number of its own, its
 // place in the run's order.
@@ -101,6 +103,18 @@ class Turns(): Sendable
     (s.changed, s.unsettled)
   )
 
+  // A block restarted `host`, each time from the first boot of a pair of `moves` into the second.
+  moved(host: string, moves: Vector[(string, string)]) =
+    hosts.with(t -> of(t, host).moves ++= moves)
+
+  // The boot `host` runs, having run `boot`, where nothing but blocks restarted it.
+  bootAfter(host: string, boot: string) -> string = hosts.with(t ->
+    var out = boot
+    for (from, to) in of(t, host).moves
+      if sameBoot(out, from) then out = to
+    out
+  )
+
   // Says whether the run holds the apply lock of `host`, as its own engine works under it.
   setLocked(host: string, locked: bool) = hosts.with(t -> of(t, host).locked = locked)
 
@@ -128,6 +142,9 @@ trait Others
 
   // The facts of `target`, gathered once a run, or why there are none.
   facts(target: string) -> Result[Facts, string]
+
+  // Forgets the facts of `target`, which has restarted, so that they are gathered again.
+  forget(target: string) = ()
 
   // An engine for a block at `target`, over a connection of its own, which the caller closes; with
   // `change`, one that may change the host, under its apply lock. `faulted` is as `Engine`'s, and
