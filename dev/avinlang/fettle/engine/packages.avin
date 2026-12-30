@@ -6,7 +6,13 @@ import dev.avinlang.fettle.graph.{
   BoolV, DurationV, ListV, Node, ResourceId, StrV, durationText, removal
 }
 
-import dev.avinlang.fettle.kinds.{holdAbsent, holdLatest}
+import dev.avinlang.fettle.kinds.{
+  aptRepositoryNeed, aptSuiteNoComponents, holdAbsent, holdLatest, packageNameError,
+  packageVersionError, repoDescriptionError, repoKeyError, repoNameError, repoPinError,
+  repoUrlError, repoWordError, rpmRepositoryNoKey, rpmRepositoryNoPin, rpmRepositoryNoUrl,
+  rpmRepositoryPinAlone, rpmRepositoryTwoLists, validPackageName
+}
+
 import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 
 // The providers of `package`, `aptRepository` and `rpmRepository`.
@@ -113,38 +119,12 @@ repositoryHost(kind: string, m: Manager, ctx: Context) -> Result[unit, string]
       Err(s"$want; this host's packages come from ${managerName(h)}$other")
     Err(_) -> Err(s"$want, not ${distroName(f)}")
 
-// Whether `c` may stand in a package name or version: ASCII letters and digits and `. + _ -`, and
-// in a version also `~`, `:` and `,` (which FreeBSD writes before an epoch: `1.26.2_1,3`).
-private nameChar(c: char) -> bool =
-  'a' <= c <= 'z'
-    or 'A' <= c <= 'Z'
-    or '0' <= c <= '9'
-    or c == '.'
-    or c == '+'
-    or c == '_'
-    or c == '-'
-
-private versionChar(c: char) -> bool = nameChar(c) or c == '~' or c == ':' or c == ','
-
-// Whether `name` is a package name every manager takes: plain characters, not starting with one a
-// command would read as an option or a hidden file.
-validPackageName(name: string) -> bool =
-  name.nonEmpty
-    and not name.exists(c -> not nameChar(c))
-    and not (name.startsWith("-")
-      or name.startsWith(".")
-      or name.startsWith("+")
-      or name.startsWith("_"))
-
-// Whether `v` is a package version: plain characters, not starting with `-`.
-validVersion(v: string) -> bool =
-  v.nonEmpty and not v.exists(c -> not versionChar(c)) and not v.startsWith("-")
-
 // The version `node` declares: none, `latest`, or an exact one.
 private declaredVersion(node: Node) -> Result[Option[string], string] = node.field("version") match
   None -> Ok(None)
-  Some(StrV(v)) if v == "latest" or validVersion(v) -> Ok(Some(v))
-  Some(StrV(v)) -> Err(s"`$v` is not a package version (exact, such as `2.8.4-1`, or `latest`)")
+  Some(StrV(v)) -> packageVersionError(v) match
+    Some(e) -> Err(e)
+    None -> Ok(Some(v))
   Some(other) -> Err(s"a package's `version` is a string, not `${other.shown}`")
 
 // Whether the package `node` is declared present (the default).
@@ -569,8 +549,9 @@ private unsupported(node: Node, m: Manager, ctx: Context) -> Option[string]
 // host's files are (empty, but a scratch directory in tests).
 class PackageProvider(val root: string = ""): Provider
   override probes(node: Node, ctx: Context) -> Result[Vector[Command], string]
-    if not validPackageName(node.id.title)
-      return Err(s"`${node.id.title}` is not a package name")
+    packageNameError(node.id.title) match
+      Some(e) -> return Err(e)
+      None -> ()
     _ = declaredVersion(node)?
     _ = wantedHold(node)?
     val m = managerOf(ctx)?
@@ -939,24 +920,16 @@ data AptRepo(
     keySha256: string,
 )
 
-// Whether `c` may stand in a repository's file name: what apt reads in `sources.list.d`.
-private repoNameChar(c: char) -> bool =
-  'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or c == '_' or c == '-' or c == '.'
-
-// Whether `w` may stand as one value of a deb822 field: no white space, no control character, no
-// `#`.
-private deb822Word(w: string) -> bool =
-  w.nonEmpty and not w.exists(c -> int(c) <= 32 or int(c) == 127 or c == '#')
-
-// The list of strings `field` of `node`, each checked as a deb822 word.
+// The list of strings `field` of `node`, each checked as a value of a deb822 field.
 private repoWords(node: Node, field: string) -> Result[Vector[string], string]
   val out = Buffer[string]()
   node.field(field) match
     None -> ()
     Some(ListV(items)) -> for v in items
       v match
-        StrV(t) if deb822Word(t) -> out += t
-        StrV(t) -> return Err(s"`$t` in `$field` holds white space, a control character or `#`")
+        StrV(t) -> repoWordError(field, t) match
+          Some(e) -> return Err(e)
+          None -> out += t
         other -> return Err(s"`$field` holds strings, not `${other.shown}`")
     Some(other) -> return Err(s"`$field` is a list of strings, not `${other.shown}`")
   Ok(out.toVector)
@@ -964,49 +937,41 @@ private repoWords(node: Node, field: string) -> Result[Vector[string], string]
 // The repository `node` declares, checked.
 aptRepoOf(node: Node) -> Result[AptRepo, string]
   val name = node.id.title
-  if (name.isEmpty
-      or name.exists(c -> not repoNameChar(c))
-      or name.startsWith(".")
-      or name.startsWith("-"))
-    return Err(
-      s"`$name` is not a repository name (letters, digits, `_`, `-` and `.`, as apt reads them)"
-    )
+  repoNameError("aptRepository", name) match
+    Some(e) -> return Err(e)
+    None -> ()
   val uris = repoWords(node, "uris")?
   val suites = repoWords(node, "suites")?
   val components = repoWords(node, "components")?
   val architectures = repoWords(node, "architectures")?
-  if uris.isEmpty then return Err("an aptRepository needs `uris`")
-  if suites.isEmpty then return Err("an aptRepository needs `suites`")
+  if uris.isEmpty then return Err(aptRepositoryNeed("uris"))
+  if suites.isEmpty then return Err(aptRepositoryNeed("suites"))
   if components.isEmpty and suites.exists(s -> not s.endsWith("/"))
-    return Err(
-      "an aptRepository with no `components` names each suite as an exact path ending in `/`"
-    )
+    return Err(aptSuiteNoComponents)
   val declaredKey = keyUrlOf(node)?
   val key = declaredKey match
     Some(k) -> k
-    None -> return Err("an aptRepository needs `key`, the URL of its signing key")
+    None -> return Err(aptRepositoryNeed("key"))
   val declaredPin = keyPinOf(node)?
   val sha = declaredPin match
     Some(h) -> h
-    None -> return Err("an aptRepository needs `keySha256`, the SHA-256 its key must have")
+    None -> return Err(aptRepositoryNeed("keySha256"))
   Ok(AptRepo(name, uris, suites, components, architectures, key, sha))
 
 // The URL of the signing key `node` declares in `key`, if it declares one.
 private keyUrlOf(node: Node) -> Result[Option[string], string] = node.field("key") match
   None -> Ok(None)
-  Some(StrV(k)) if deb822Word(k) and (k.startsWith("https://")
-      or k.startsWith("http://")
-      or k.startsWith("file:///")) ->
-    Ok(Some(k))
-  Some(StrV(k)) -> Err(s"`key` is the URL of the signing key (https://…), not `$k`")
+  Some(StrV(k)) -> repoKeyError(k) match
+    Some(e) -> Err(e)
+    None -> Ok(Some(k))
   Some(other) -> Err(s"`key` is the URL of the signing key (https://…), not `${other.shown}`")
 
 // The SHA-256 `node` pins its key to in `keySha256`, if it declares one.
 private keyPinOf(node: Node) -> Result[Option[string], string] = node.field("keySha256") match
   None -> Ok(None)
-  Some(StrV(h)) if h.byteLength == 64 and not h.exists(c ->
-    not ('0' <= c <= '9' or 'a' <= c <= 'f')) -> Ok(Some(h))
-  Some(StrV(h)) -> Err(s"`keySha256` is 64 lowercase hexadecimal digits, not `$h`")
+  Some(StrV(h)) -> repoPinError(h) match
+    Some(e) -> Err(e)
+    None -> Ok(Some(h))
   Some(other) -> Err(s"`keySha256` is 64 lowercase hexadecimal digits, not `${other.shown}`")
 
 // The deb822 lines of `r`, its key at `keyFile`.
@@ -1200,10 +1165,9 @@ private repoUrlOf(
     field: string,
 ) -> Result[Option[string], string] = node.field(field) match
   None -> Ok(None)
-  Some(StrV(u)) if not deb822Word(u) ->
-    Err(s"`$u` in `$field` holds white space, a control character or `#`")
-  Some(StrV(u)) if u.startsWith("https://") or u.startsWith("http://") or u.startsWith("ftp://") or u.startsWith("file:///") -> Ok(Some(u))
-  Some(StrV(u)) -> Err(s"`$field` is an https://, http://, ftp:// or file:/// URL, not `$u`")
+  Some(StrV(u)) -> repoUrlError(field, u) match
+    Some(e) -> Err(e)
+    None -> Ok(Some(u))
   Some(other) -> Err(s"`$field` is a string, not `${other.shown}`")
 
 // The bool `node` declares in `field`, or `default`.
@@ -1219,37 +1183,33 @@ private repoFlagOf(
 // The repository `node` declares, checked.
 rpmRepoOf(node: Node) -> Result[RpmRepo, string]
   val name = node.id.title
-  if (name.isEmpty
-      or name.exists(c -> not repoNameChar(c))
-      or name.startsWith(".")
-      or name.startsWith("-"))
-    return Err(s"`$name` is not a repository id (letters, digits, `_`, `-` and `.`)")
+  repoNameError("rpmRepository", name) match
+    Some(e) -> return Err(e)
+    None -> ()
   val description = node.field("description") match
     None -> name
-    Some(StrV(d)) if d.trim.nonEmpty and not d.exists(c -> int(c) < 32 or int(c) == 127) -> d
-    Some(StrV(_)) ->
-      return Err("`description` is one line of text, not empty, without control characters")
+    Some(StrV(d)) -> repoDescriptionError(d) match
+      Some(e) -> return Err(e)
+      None -> d
     Some(other) -> return Err(s"`description` is a string, not `${other.shown}`")
   val baseurl = repoUrlOf(node, "baseurl")?
   val metalink = repoUrlOf(node, "metalink")?
   val mirrorlist = repoUrlOf(node, "mirrorlist")?
   if baseurl.isEmpty and metalink.isEmpty and mirrorlist.isEmpty
-    return Err("an rpmRepository needs `baseurl`, `metalink` or `mirrorlist`")
+    return Err(rpmRepositoryNoUrl)
   if metalink.isDefined and mirrorlist.isDefined
-    return Err(
-      "an rpmRepository takes `metalink` or `mirrorlist`, not both: dnf reads only the metalink"
-    )
+    return Err(rpmRepositoryTwoLists)
   val enabled = repoFlagOf(node, "enabled", true)?
   val gpgcheck = repoFlagOf(node, "gpgcheck", true)?
   val repoGpgcheck = repoFlagOf(node, "repoGpgcheck", false)?
   val key = keyUrlOf(node)?
   val pin = keyPinOf(node)?
   if key.isDefined and pin.isEmpty
-    return Err("an rpmRepository with a `key` needs `keySha256`, the SHA-256 its key must have")
+    return Err(rpmRepositoryNoPin)
   if key.isEmpty and pin.isDefined
-    return Err("`keySha256` pins a `key`, and this rpmRepository has none")
+    return Err(rpmRepositoryPinAlone)
   if key.isEmpty and (gpgcheck or repoGpgcheck)
-    return Err("an rpmRepository that checks signatures (`gpgcheck`, unless set false, or `repoGpgcheck`) needs `key`, the URL of its signing key")
+    return Err(rpmRepositoryNoKey)
   Ok(RpmRepo(
     name,
     description,

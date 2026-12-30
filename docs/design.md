@@ -4249,8 +4249,8 @@ user.
     undoing another) shows it is no guide here: the next script then probes 1 resource, and each
     one after it twice as many as the last. (d) **The worst case**: a script is only run when the
     resource at hand has no answer, so an apply takes no more round trips than one probing each
-    alone, but for one more in (f). Where every resource changes as planned, the same round trips
-    and probes; where each change undoes the next resource, the same round trips and one stretch of
+    alone, but for one more in (f). Where every resource changes as planned, two round trips for each
+    and not three (489g), and the same probes; where each change undoes the next resource, the same round trips and one stretch of
     probes in vain. (e) **A probe that hangs**: those run ahead have five seconds in all, in a
     subshell the script kills then, so the resource at hand and those before the one that hangs
     have their answers. That one is not run ahead again in the run; at its turn it is probed as
@@ -6433,7 +6433,7 @@ stays out too, its `rescue` having run.
 
 428. **How a step ended is read after a lost connection** (2026-12-24; replaces most of 351b's "not
     known"). Review with the user. (a) The shell that waits for a step writes its exit code to `step.code`
-    beside the pending record, by a rename, and the output goes both to the connection and to `step.out`
+    beside the pending record, with its name and in one write, and the output goes both to the connection and to `step.out`
     and `step.err`. Once connected again fettle waits for the step, reads them, and goes on as if nothing
     had happened: a `command` that ended with 7 fails with `exited with status 7` and its last lines, and
     one that ended well has changed the host. It is not run again. (b) **Each step has a name**, so an
@@ -6708,7 +6708,7 @@ stays out too, its `rescue` having run.
     neither, the record is written as before. The removal of an empty record is not written out: one that
     comes back has its actions run once more, which is harmless. The cost is two small writes to the disk for each
     change that calls for an action, and for each action that has run: 4 to 8 ms in the test containers. macOS has
-    no `fsync` and its `sync` takes no file, so there it was 0.2 seconds, on a busy machine.
+    no `fsync` and its `sync` takes no file; its perl writes out the one file there (489e).
 
 454. **One function runs a line as another user, and says when it could not** (2026-12-24). Review with
     the user. Everything that runs as a user goes through it: a `command` with `user`, `as`, guards,
@@ -6969,11 +6969,11 @@ stays out too, its `rescue` having run.
     (2026-12-25; completes 352, 428 and 430). Review with the user. What may not happen is a step run a
     second time while the first is at work. So whatever is killed on the way, whoever takes the lock
     finds the step, or the step does not begin. (a) **The file `step` changes by a rename only**, and names
-    in turn the step's shell, the shell that waits for the step, and with that one the step's own first
-    process. (b) **Each of the three goes on only while the file names the one before it**, which it
-    looks at behind the lock's gate. Whoever takes the lock asks whether a step is at work, and removes
-    what one left, behind the same gate. A step whose shell was killed before the next had its name down
-    therefore either has it down in time or begins nothing. (c) **Where what waits for a step is killed and
+    the shell that waits for the step, and with that one the step's own first process, before the first
+    line of the step runs. (b) **The gate stays shut from the look at the lock until both are named** (489b).
+    Whoever takes the lock asks whether a step is at work, and removes
+    what one left, behind the same gate. A step whose shells were killed on the way therefore either is in
+    the file or begins nothing. (c) **Where what waits for a step is killed and
     the step is not, the step is still at work**: it is waited for, as any other, and ended at its time. It
     used to be ended at once, and on a host without `/proc` it was not found at all. How it ended is
     then not known (428c). (d) **On a full disk** the file cannot be written. The step runs all the same,
@@ -7159,6 +7159,54 @@ stays out too, its `rescue` having run.
     are then lost without a word; and a mode that changes alone, the content staying, is the host's own
     `chmod`, which on ZFS drops the list. (g) Linux and macOS are sent the scripts they were.
 
+489. **A step starts a program on its host only for what a shell cannot do itself** (2026-12-26; keeps what
+    426 to 441, 470 and 485 promise). Review with the user. Those decisions had put 23 programs around
+    every step on Linux, and more than 40 on macOS, where a busy machine takes longer to start them than the
+    step takes to run. It is 6 on Linux now, and 11 on macOS. (a) **What is left, and why**: two looks at
+    locks, the gate and the apply lock (430); one rename, of the step file (470a); one `sleep` for its time
+    (426); and as root the making and removing of its cgroup (427). Where there is no `/proc`, the gate is
+    asked for once more, by the step's own process, and `ps`, `sh`, `date` and `sysctl` tell who the two are
+    and what time it is (470, 486). A step with an input adds one rename, which decides whether it began (485), beside the
+    `cat` and `wc` that take it; one that prints something adds a `tee` for each stream it prints on, by which
+    its output goes on without the connection (428). A shell can take a first line itself, so one that prints
+    nothing, as most do, starts none. **Files are emptied, not removed, and written in place**, where that says
+    the same: an empty `step.code` is no end, and one half written, on a full disk, does not name the step, so how
+    it ended is not known, as before. `step.id` is replaced by a rename only where it holds names that may not
+    begin (470e), which must not be lost. (b) **The gate is shut once and not three times.** The
+    shell that waits for the step shuts it, looks at the lock, writes the step down, and starts the step's first
+    process with the gate still in hand; that process adds itself to the file, and the gate opens when both
+    have let it go. Before, the step's outer shell wrote itself down first, and each looked again behind a
+    gate shut anew. A script that is late and has nothing written down yet is dealt with as 470e has it: the
+    run asks for it by name, and it then never begins. Where there is no `/proc`, a shell does not know its own
+    number, so the step's first process still waits for the gate and goes on only once it is named, for which it
+    waits a few seconds at most while the waiting shell lives, and not at all once that is gone. It did not
+    look for its own name before: with the waiting shell killed in just that moment it ran unknown to anyone.
+    (c) **One shell watches the time and the input**, and not two. While the input comes it counts in steps of
+    five seconds, so a step still being sent its input is ended a little after its time, by some
+    thousandths of a second for each step. (d) **When a step's time is up is written in seconds
+    since the boot** (`up…`, 486), which on Linux a shell reads in `/proc/uptime` with no program. (e) **On macOS the record is written out by perl**: the file, the
+    rename, and the directory, with `F_FULLFSYNC`, which asks the drive too, as neither `sync` nor `fsync` does
+    there. Two `sync` wrote out everything any program had waiting, and took ten times as long. Without perl,
+    or where it fails, they do it still. (f) **It is counted, not timed**: `tests/step_cost_tests.avin` and
+    the container tests name every program a step starts, so one more fails them. (g) **The check of a change
+    takes the probes of the next resources along** (extends 253, whose guarantee stays: no step runs between a
+    probe and its resource's turn). A changed resource cost three round trips: its probe, its step and its check.
+    The check now asks for the resources up to the next change too, so a run of changes costs two each, on a
+    distant host a third less time. A resource is checked by itself where one of its actions runs next, where the
+    plan did not foresee its change, and where less than about a minute of its timeout is left, as a probe that hangs ahead
+    may take five seconds. (h) **A script takes four programs to reach root and not six**: the shell that puts
+    a script together again for whatever login shell the host has becomes `sudo` itself, and the shell `sudo`
+    starts runs the script itself. (i) **A probe starts no program for output there is none of.** (j) **The host
+    forgets the last step as it lets the lock go** (amends 428f), told so over the lock's own connection, behind
+    the gate and with the lock still held. That took a round trip of its own. Where that connection is gone
+    by then, or the lock is this machine's, it is still asked by itself. (k) **The lock's connection runs the lock's
+    script at once**, not an empty script first. Where the script says nothing at all, the empty one is run to
+    find out why, and what becoming root takes there, and the lock's script once more. (l) **A step's cgroup is
+    entered once** (427), by the step's own first process and before the gate opens. It was entered once before
+    to try whether that works, and the kernel may take ten milliseconds or more for each entry. Where it does
+    not work, that process removes the cgroup and takes the mark of 427f, which whoever ends the step goes by
+    where the cgroup is not there.
+
 491. **What fettle leaves out, it says** (2026-12-30; amends 432e, completes 433 and 445). Review with the
     user. (a) **Notes.** An apply's ending has the notes of every resource it dealt with: those of a `try`
     block's sections, which were lost, and those of an `at` block that had nothing left to do, which were
@@ -7220,3 +7268,26 @@ stays out too, its `rescue` having run.
     that only an action runs, or that only may run, may restart the host, and the plan says so. (e) The
     plan promises no more than for any other supplier: a command that may run and then does not leaves
     the resource to fail at its turn, in the same words, before anything of it is done.
+
+496. **`fettle check` refuses what every host's plan would refuse and the source already shows**
+    (2026-12-30; extends 493 to the fields of the built-in kinds). Review with the user. (a) **What it
+    finds**: fields that exclude each other (`content` and `source` of a `file`, `url` and `source` of an
+    `archive`, `metalink` and `mirrorlist` of an `rpmRepository`: `E0430`); a field a present resource
+    needs (`target` of a `symlink`, `uris`, `suites`, `key` and `keySha256` of an `aptRepository`, the
+    address and the key of an `rpmRepository`: `E0245`); a `validate` that does not name the staged file
+    (`E0431`); standard input for a `validate`, a guard or a `cron`'s command (`E0432`); and a value
+    written out that its field cannot take: a URL or repository (`E0433`), an archive's name (`E0434`), a
+    repository's fields (`E0435`), a line, a block or a job's command (`E0436`), an account's name or
+    number (`E0437`), a password that is no hash (`E0438`), the name of a package or a service, or a
+    package's version (`E0439`). A repository's `keySha256` and a user's `authorizedKeys` have the codes
+    such values had (`E0275`, `E0460`). (b) **Only what is certain.** A value that is not written out is
+    the plan's to judge, a string with an interpolation in it too. What only a present resource is held
+    to is asked where `present` is left out or `true`, not where it is `false` or computed. `none` for one
+    of two fields that exclude each other is not a second. The name of a `gitCheckout`'s or a `venv`'s
+    `owner` is not looked at, as the plan takes any name that is the login's own. (c) **One wording.** The
+    check and the providers ask the same functions (`kinds/refusals.avin`), so the messages are the
+    plan's, unchanged; the check adds the place, a code and where it helps what to write. (d) **A code for
+    each sort of mistake, not for each kind**: a sort is explained once, and a kind added later has its
+    code already. (e) A `cron` or a `blockInFile` that writes `present = true` needs the fields that one
+    without `present` needs; before, the word alone put that off to the plan. (f) A NUL character in a
+    value stays the plan's to refuse, whatever the field.

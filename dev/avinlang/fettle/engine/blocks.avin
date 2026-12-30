@@ -3,7 +3,7 @@ module dev.avinlang.fettle.engine
 import dev.avinlang.fettle.graph.{BoolV, Node}
 
 import dev.avinlang.fettle.kinds.{
-  blockLimit, blockLines, blockMarkerError, blockMarkers, portablePattern
+  blockLines, blockMarkerError, blockMarkers, blockTextError, portablePattern
 }
 
 import dev.avinlang.fettle.shell.{Command, Output, quote}
@@ -79,26 +79,15 @@ private markersOf(node: Node) -> Result[(string, string), string]
       None -> ()
   Ok(blockMarkers(name, comment, commentEnd))
 
-// The lines of `node`'s block, empty when it is absent: at most `blockLimit` bytes, no line ending
-// with a carriage return (a line's end, not its text) and none that is one of its markers, which
-// would end or begin the block inside it.
+// The lines of `node`'s block, checked, empty when it is absent.
 private blockOf(node: Node, markers: (string, string)) -> Result[Vector[string], string]
   if not present(node) then return Ok([])
   val block = text(node, "block") match
     Some(b) -> b
     None -> return Err("a present `blockInFile` needs the field `block`")
-  if block.byteLength > blockLimit then return Err(s"`block` is longer than $blockLimit bytes")
-  val lines = blockLines(block)
-  val (begin, end) = markers
-  var i = 0
-  for l in lines
-    i += 1
-    if l.endsWith("\r")
-      return Err(
-        s"line $i of `block` ends with a carriage return, which is a line's end, not its text"
-      )
-    if l == begin or l == end then return Err(s"line $i of `block` is the block's own marker `$l`")
-  Ok(lines)
+  blockTextError(block, Some(markers)) match
+    Some(e) -> Err(e)
+    None -> Ok(blockLines(block))
 
 // Where `node`, a `blockInFile` or a `lineInFile`, puts a block or a line the file does not hold: the
 // patterns of `insertAfter` and `insertBefore`, each empty when unset, and whether `atStart`; at

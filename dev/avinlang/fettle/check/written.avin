@@ -1,0 +1,325 @@
+module dev.avinlang.fettle.check
+
+import dev.avinlang.fettle.kinds.{
+  accountKeyError, accountNameError, accountNumberError, aptRepositoryNeeds, aptSuiteNoComponents,
+  archiveFormat, archiveTwoSources, blockMarkers, blockTextError, cronInput, cronLineError,
+  fetchUrlError, fileTwoSources, gitRepoError, guardInput, lineTextError, normalAbsolute,
+  packageNameError, packageVersionError, passwordHashError, repoDescriptionError, repoKeyError,
+  repoNameError, repoPinError, repoUrlError, repoWordError, rpmRepositoryNoKey, rpmRepositoryNoPin,
+  rpmRepositoryNoUrl, rpmRepositoryPinAlone, rpmRepositoryTwoLists, serviceNameError, stagedPath,
+  symlinkNoTarget, validateInput, validateNoFile
+}
+
+import dev.avinlang.fettle.syntax.{
+  BoolE, CallE, CmdE, Expr, FieldE, FieldS, IntE, ListE, NameE, NoneE, ResourceDecl, ShE, Span,
+  StrE, TextP, UnaryE
+}
+
+// What the plan refuses of a resource on every host and the source already shows (decision 496):
+// fields that exclude each other, one that is missing, a value written out that its field cannot take.
+// Only what is certain is a fault: a computed value is the plan's to judge, in the same words
+// (`kinds/refusals.avin`), and what only a present resource is held to is asked only of one that leaves
+// `present` out or writes `present = true`.
+
+// A fault of a resource, as the checker reports it.
+data WrittenFault(code: string, message: string, span: Span, label: string, help: string)
+
+// The faults of `r`, a resource of a built-in kind.
+writtenFaults(r: ResourceDecl) -> Vector[WrittenFault]
+  val w = Written(r)
+  w.guards()
+  w.validate()
+  r.kind match
+    "file" -> w.file()
+    "symlink" -> w.symlink()
+    "archive" -> w.archive()
+    "download" -> w.text("url", "E0433", "not a URL to fetch", t -> fetchUrlError(t))
+    "aptRepository" -> w.aptRepository()
+    "rpmRepository" -> w.rpmRepository()
+    "gitCheckout" -> w.text("repo", "E0433", "not a repository", t -> gitRepoError(t))
+    "lineInFile" -> w.text("line", "E0436", "not one line", t -> lineTextError(t))
+    "blockInFile" -> w.block()
+    "cron" -> w.cron()
+    "command" -> w.account("user", true)
+    "user" -> w.user()
+    "group" ->
+      w.accountTitle()
+      if w.present then w.number("gid")
+    "groupMember" ->
+      w.accountTitle()
+      w.account("user", false)
+    "authorizedKey" -> w.accountTitle()
+    "knownHost" -> w.account("user", true)
+    "service" ->
+      w.title("E0439", "not a service's name", t -> serviceNameError(t))
+      w.account("user", false)
+    "package" ->
+      w.title("E0439", "not a package's name", t -> packageNameError(t))
+      w.text("version", "E0439", "not a version", t -> packageVersionError(t))
+      w.text("url", "E0433", "not a URL to fetch", t -> fetchUrlError(t))
+    "debconf" -> w.text("package", "E0439", "not a package's name", t -> packageNameError(t))
+    _ -> ()
+  w.faults.toVector
+
+// The faults of the guards of `r`, a resource of any kind.
+guardFaults(r: ResourceDecl) -> Vector[WrittenFault]
+  val w = Written(r)
+  w.guards()
+  w.faults.toVector
+
+// Whether `r` is present for certain: it leaves `present` out or writes `present = true`.
+certainlyPresent(r: ResourceDecl) -> bool = Written(r).present
+
+// The text `e` writes out: a string with no interpolation in it.
+private stringOf(e: Expr) -> Option[string] = e match
+  StrE([], _, _) -> Some("")
+  StrE([TextP(t)], _, _) -> Some(t)
+  _ -> None
+
+// Whether `e` is a command given standard input by `.stdin(…)`.
+private fed(e: Expr) -> bool = e match
+  CallE(FieldE(_, "stdin", _), _, _) -> true
+  _ -> false
+
+// The texts the command `e` is written of, its shell text or its words, where all of it is written out.
+private commandTexts(e: Expr) -> Option[Vector[string]] = e match
+  ShE([TextP(t)], _, _) -> Some([t])
+  CmdE([TextP(t)], _, _) -> Some([t])
+  CallE(NameE("cmd", _), args, _) ->
+    val texts = args.map(a -> stringOf(a.value))
+    if texts.forall(t -> t.isDefined) then Some(texts.flatten.toVector) else None
+  _ -> None
+
+// The resource `r`, with the faults found in it.
+private class Written(r: ResourceDecl)
+  val faults: Buffer[WrittenFault] = Buffer[WrittenFault]()
+
+  private fault(code: string, message: string, span: Span, label: string, help: string = "") =
+    faults += WrittenFault(code, message, span, label, help)
+
+  // The value the field `name` is given and the field's span, if it is set.
+  private field(name: string) -> Option[(Expr, Span)]
+    for s in r.body
+      s match
+        FieldS(n, value, sp) if n == name -> return Some((value, sp))
+        _ -> ()
+    None
+
+  private lacks(name: string) -> bool = field(name).isEmpty
+
+  // Where to report a fault of the field `name`: the field, or the resource that leaves it out.
+  private spanOf(name: string) -> Span = field(name).map((_, sp) -> sp).getOrElse(r.span)
+
+  // Whether the field `name` is given a value; `none` may count as one left out.
+  private gives(name: string) -> bool = field(name).exists((e, _) -> e match
+    NoneE(_) -> false
+    _ -> true)
+
+  // The field `name` where it is written `true` or `false`, or `default` where it is left out; nothing
+  // where it is computed.
+  private flag(name: string, default: bool) -> Option[bool] = field(name) match
+    None -> Some(default)
+    Some((BoolE(b, _), _)) -> Some(b)
+    Some(_) -> None
+
+  // Whether the resource is present for certain.
+  present -> bool = flag("present", true) == Some(true)
+
+  // The text the field `name` writes out.
+  private written(name: string) -> Option[string] = field(name).flatMap((e, _) -> stringOf(e))
+
+  // Refuses the title written out as what `error` refuses.
+  title(code: string, label: string, error: (string) -> Option[string])
+    stringOf(r.title).flatMap(t -> error(t)).foreach(e -> fault(code, e, r.title.extent, label))
+
+  // Refuses the field `name` written out as what `error` refuses.
+  text(name: string, code: string, label: string, error: (string) -> Option[string])
+    field(name).foreach((e, _) -> refuse(e, code, label, error))
+
+  private refuse(e: Expr, code: string, label: string, error: (string) -> Option[string])
+    stringOf(e).flatMap(t -> error(t)).foreach(m -> fault(code, m, e.extent, label))
+
+  // Refuses each element written out of the list the field `name` is.
+  private texts(name: string, code: string, label: string, error: (string) -> Option[string])
+    field(name).foreach(
+      (e, _) -> e match
+        ListE(items, _) -> for item in items
+          refuse(item, code, label, error)
+        _ -> ()
+    )
+
+  // Refuses `second` where `first` is given too.
+  private exclusive(first: string, second: string, message: string, help: string)
+    if gives(first) and gives(second)
+      fault("E0430", message, spanOf(second), s"`$first` is set too", help)
+
+  // --- Commands ----------------------------------------------------------------------------------
+
+  // A guard takes no standard input.
+  guards()
+    for name in ["unless", "onlyIf"]
+      field(name).foreach((e, _) ->
+        if fed(e) then fault("E0432", guardInput(name), e.extent, "given standard input"))
+
+  // A `validate` takes no standard input and names the file it checks, by `staged` or `%s`. An absent
+  // `file` is not checked.
+  validate()
+    if r.kind == "file" and not present then return
+    field("validate").foreach(
+      (e, _) ->
+        if fed(e) then fault("E0432", validateInput, e.extent, "given standard input")
+        else
+          commandTexts(e).foreach(ts ->
+            if not ts.exists(t -> t.contains("%s") or t.contains(stagedPath))
+              fault(
+                "E0431",
+                validateNoFile,
+                e.extent,
+                "names no staged file",
+                "write `staged` where the command takes the file: `validate = cmd(\"visudo\", \"-cf\", staged)`",
+              ))
+    )
+
+  // A `cron`'s command is one line, with no standard input.
+  cron()
+    account("user", false)
+    if not present then return
+    field("command").foreach(
+      (e, _) ->
+        if fed(e) then fault("E0432", cronInput, e.extent, "given standard input")
+        else
+          val error: Option[string] = e match
+            ShE([], _, _) -> cronLineError("")
+            ShE([TextP(t)], _, _) -> cronLineError(t.trim)
+            // The words of a `cmd(…)` are quoted, so an empty one is no empty line.
+            CallE(NameE("cmd", _), args, _) -> args
+              .flatMap(a -> stringOf(a.value).toList)
+              .filter(t -> t.nonEmpty)
+              .flatMap(t -> cronLineError(t).toList)
+              .headOption
+            _ -> None
+          error.foreach(m -> fault("E0436", m, e.extent, "not one line"))
+    )
+
+  // --- Files -------------------------------------------------------------------------------------
+
+  file()
+    if present
+      exclusive(
+        "content",
+        "source",
+        fileTwoSources,
+        "keep `content` for text written in the program, `source` for a file of the project",
+      )
+
+  symlink()
+    if present and lacks("target")
+      fault("E0245", symlinkNoTarget, r.span, "no `target`")
+
+  archive()
+    exclusive(
+      "url",
+      "source",
+      archiveTwoSources,
+      "keep `url` for an archive the host fetches, `source` for one of the project",
+    )
+    text("url", "E0433", "not a URL to fetch", t -> fetchUrlError(t))
+    title(
+      "E0434",
+      "not an archive's name",
+      t -> if t.startsWith("/") then archiveFormat(normalAbsolute(t)).err else None,
+    )
+
+  // The block, with its markers where all three parts of them are written out or left out.
+  block()
+    if not present then return
+    val part = (name: string, default: string) ->
+      if lacks(name) then Some(default) else written(name)
+    val markers = (part("name", ""), part("comment", "#"), part("commentEnd", "")) match
+      (Some(name), Some(comment), Some(end)) -> Some(blockMarkers(name, comment, end))
+      _ -> None
+    text("block", "E0436", "not lines of a block", t -> blockTextError(t, markers))
+
+  // --- Repositories ------------------------------------------------------------------------------
+
+  // The signing key's URL and pin, which both kinds of repository have.
+  private signingKey()
+    text("key", "E0433", "not a key's URL", t -> repoKeyError(t))
+    text("keySha256", "E0275", "not a SHA-256 digest", t -> repoPinError(t))
+
+  // Whether the field `name` is an empty list, left out or written so.
+  private noItems(name: string) -> bool = field(name) match
+    None -> true
+    Some((ListE([], _), _)) -> true
+    Some(_) -> false
+
+  aptRepository()
+    if not present then return
+    title("E0435", "not a repository's name", t -> repoNameError(r.kind, t))
+    for (name, why) in aptRepositoryNeeds
+      if noItems(name)
+        fault("E0245", why, spanOf(name), s"no `$name`")
+    for name in ["uris", "suites", "components", "architectures"]
+      texts(name, "E0435", "not one word", t -> repoWordError(name, t))
+    if noItems("components")
+      texts(
+        "suites",
+        "E0435",
+        "no `components`",
+        t -> if t.endsWith("/") then None else Some(aptSuiteNoComponents),
+      )
+    signingKey()
+
+  rpmRepository()
+    if not present then return
+    title("E0435", "not a repository's id", t -> repoNameError(r.kind, t))
+    text("description", "E0435", "not one line of text", t -> repoDescriptionError(t))
+    val urls = ["baseurl", "metalink", "mirrorlist"]
+    if urls.forall(f -> lacks(f))
+      fault("E0245", rpmRepositoryNoUrl, r.span, "no `baseurl`, `metalink` or `mirrorlist`")
+    exclusive("metalink", "mirrorlist", rpmRepositoryTwoLists, "keep `metalink`")
+    for name in urls
+      text(name, "E0433", "not a URL to fetch", t -> repoUrlError(name, t))
+    signingKey()
+    if gives("key") and lacks("keySha256")
+      fault("E0245", rpmRepositoryNoPin, r.span, "no `keySha256`")
+    if lacks("key")
+      if gives("keySha256")
+        fault("E0245", rpmRepositoryPinAlone, spanOf("keySha256"), "no `key`")
+      else if flag("gpgcheck", true) == Some(true) or flag("repoGpgcheck", false) == Some(true)
+        fault("E0245", rpmRepositoryNoKey, r.span, "no `key`")
+
+  // --- Accounts ----------------------------------------------------------------------------------
+
+  accountTitle()
+    title("E0437", "not a user's or group's name", t -> accountNameError(t))
+
+  // The field `name`, which names a user or a group; with `emptyIsNone` an empty one names none.
+  account(name: string, emptyIsNone: bool)
+    text(
+      name,
+      "E0437",
+      "not a user's or group's name",
+      t -> if emptyIsNone and t.isEmpty then None else accountNameError(t),
+    )
+
+  // The field `name`, a uid or a gid, written out as a number no account has.
+  number(name: string)
+    field(name).foreach(
+      (e, _) ->
+        val n: Option[long] = e match
+          IntE(v, _) -> Some(v)
+          UnaryE("-", IntE(v, _), _) -> Some(-v)
+          _ -> None
+        n.flatMap(v -> accountNumberError(name, v)).foreach(m ->
+          fault("E0437", m, e.extent, "out of range"))
+    )
+
+  user()
+    accountTitle()
+    if not present then return
+    number("uid")
+    account("group", false)
+    texts("groups", "E0437", "not a group's name", t -> accountNameError(t))
+    texts("authorizedKeys", "E0460", "not a public key line", t -> accountKeyError(t.trim))
+    text("password", "E0438", "not a password hash", t -> passwordHashError(t))

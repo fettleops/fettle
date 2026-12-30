@@ -197,7 +197,7 @@ val gateFunctions: string = lockFunctions
   + "\n"
   + [
     "fettle_shut() {",
-    "  ( : >>\"$1\" ) 2>/dev/null || return 1",
+    "  { true >>\"$1\"; } 2>/dev/null || return 1",
     "  exec 8>>\"$1\"",
     "  fettle_gate 8",
     "  case $? in 0|64|127) ;; *) exec 8>&-; return 2 ;; esac",
@@ -224,36 +224,49 @@ shutLines(gate: string, busy: string, held: string) -> string =
     "done",
   ].mkString("\n")
 
-// The lines put before a step (`stepScript`), which let it begin only while the run
-// `holder` names holds the lock on `file`: the file names it, and some process has it locked. Else they
-// print `lostMark` and end with `lostStatus`, nothing done. They hold the file's gate, which a taker needs
-// to write its name, until `letGateGo`; so a taker either comes after the step is in the file `step`,
-// and waits for it, or before, and the step does not begin. A step that cannot be put in the file keeps the
-// gate instead. The lines leave `$fettle_lock`, the lock's file, and `gateFunctions`.
+// The shell functions by which a step (`stepScript`), or a script `behindGate`, begins only while the run
+// `holder` names holds the lock on `file`: the file names it, and some process has it locked.
+// `fettle_opens` succeeds then and holds the file's gate, which a taker needs to write its name, until
+// `letGateGo`; so a taker either comes after the step is in the file `step`, and waits for it, or before,
+// and the step does not begin. A step that cannot be put in the file keeps the gate instead. Else it fails
+// with the status the script is to end with, nothing done, which `fettle_closed` puts in words:
+// `lostStatus` and `lostMark` for a lock that is another's or nobody's. The functions come with
+// `$fettle_lock`, the lock's file, and `gateFunctions`.
 fenceOpens(file: string, holder: string) -> Result[string, string]
   val f = hostPath(file)?
   val h = quote(holder)?
   Ok([
     s"fettle_lock=$f",
     gateFunctions,
-    "fettle_shut \"$fettle_lock.gate\"",
-    "case $? in",
-    "  0) ;;",
-    "  1) echo \"fettle: $fettle_lock.gate cannot be written\" >&2; exit 1 ;;",
-    s"  *) echo '$lostMark' >&2; exit $lostStatus ;;",
-    "esac",
-    s"if [ \"$$(head -n 1 \"$$fettle_lock\")\" != $h ] || ! ( exec 9>>\"$$fettle_lock\"; fettle_taken 9 ); then",
-    s"  echo '$lostMark' >&2; exit $lostStatus",
-    "fi",
+    "fettle_opens() {",
+    "  fettle_shut \"$fettle_lock.gate\"",
+    s"  case $$? in 0) ;; 1) return 1 ;; *) return $lostStatus ;; esac",
+    "  fettle_x=; { IFS= read -r fettle_x <\"$fettle_lock\"; } 2>/dev/null",
+    s"  if [ \"$$fettle_x\" = $h ] && { fettle_taken 9; } 2>/dev/null 9>>\"$$fettle_lock\"; then return 0; fi",
+    s"  return $lostStatus",
+    "}",
+    "fettle_closed() {",
+    s"  case $$1 in 1) echo \"fettle: $$fettle_lock.gate cannot be written\" ;; *) echo '$lostMark' ;; esac >&2",
+    "}",
     "",
   ].mkString("\n"))
 
-// The line that lets go the gate `fenceOpens` holds.
+// The line that lets go the gate `fettle_opens` and `fettle_shut` hold.
 val letGateGo: string = "exec 8>&-"
 
-// `script`, which is no step and which nobody waits for, begun only as `fence` (`fenceOpens`) lets it.
+// `script`, which is no step, begun only as `fence` (`fenceOpens`, or empty) lets it, and run to its end
+// with the gate shut.
+behindGate(fence: string, script: string) -> string =
+  if fence.isEmpty then script
+  else
+    fence
+      + "fettle_opens || { fettle_r=$?; fettle_closed \"$fettle_r\"; exit \"$fettle_r\"; }\n"
+      + script
+
+// `script`, which is no step and which nobody waits for, begun as `behindGate` has it and not held to
+// its end.
 underGate(fence: string, script: string) -> string =
-  if fence.isEmpty then script else s"$fence$letGateGo\n$script"
+  if fence.isEmpty then script else behindGate(fence, s"$letGateGo\n$script")
 
 val lostMark: string = "fettle-lock: lost"
 val lostStatus: int = 75
@@ -271,7 +284,9 @@ lockLost(r: Ran) -> bool = r.ending == ExitCode(lostStatus) and r.err.contains(l
 // by a connection it lost, is ended too: its process is the file's second line. The lock is tried once a
 // second, as busybox's `flock` has no `-w`.
 //
-// With `leaseSeconds`, the script lets the lock go at a line `end` too, saying `fettle-lock: free`, and
+// With `leaseSeconds`, the script lets the lock go at a line `end` too, saying `fettle-lock: free`, or at a
+// line `forget`, once it has removed what is kept of the run's last step (`forgetLine`), behind the gate and
+// with the lock still held, and says `fettle-lock: free forgot`. It lets it go as well
 // once no line has come on its input for that long and no step of the run is at work; after half of that
 // the file's third line says `silent`. A host without `timeout` keeps the lock until its input ends.
 lockScript(
@@ -293,13 +308,13 @@ lockScript(
       [
         // GNU's `timeout` would else take the reader off the terminal it may read from. Each has the lock's
         // file closed, as busybox's leaves a process behind for a second, which would keep the lock.
-        "fg=; if timeout --foreground 5 true 2>/dev/null 9>&-; then fg=--foreground; fi",
-        runningFunction,
-        "if timeout $fg 5 true 2>/dev/null 9>&-; then",
+        "fg=--foreground; d=",
+        "if timeout $fg 5 true 2>/dev/null 9>&- || { fg=; timeout 5 true 2>/dev/null 9>&-; }; then",
         s"  q=; t=$quiet",
         "  while :; do",
-        "    r=0; timeout $fg \"$t\" sh -c 'IFS= read -r x && [ \"$x\" != end ]' 9>&- || r=$?",
+        "    r=0; timeout $fg \"$t\" sh -c 'IFS= read -r x || exit 1; case $x in end) exit 1 ;; forget) exit 3 ;; esac' 9>&- || r=$?",
         "    case $r in",
+        "      3) d=1; break ;;",
         s"      0) if [ -n \"$$q\" ]; then q=; $name >\"$$f\"; fi; t=$quiet; continue ;;",
         "      1|2) break ;;",
         "    esac",
@@ -307,21 +322,24 @@ lockScript(
         "    if ! fettle_running \"$s\"; then break; fi",
         "    t=2",
         "  done",
-        "else while IFS= read -r x && [ \"$x\" != end ]; do :; done; fi",
+        "else while IFS= read -r x; do case $x in end) break ;; forget) d=1; break ;; esac; done; fi",
+        "if [ -n \"$d\" ]; then",
+        s"  ( fettle_shut \"$$f.gate\" && ${forgetLine} ) || d=",
+        "fi",
         "exec 9>&-",
-        "echo 'fettle-lock: free'",
+        "echo \"fettle-lock: free${d:+ forgot}\"",
       ].mkString("\n")
   Ok(
     [
       "umask 022",
       s"f=$f",
-      "mkdir -p \"$(dirname \"$f\")\" || exit 1",
+      "[ -d \"${f%/*}\" ] || mkdir -p \"${f%/*}\" || exit 1",
       "none() { echo 'fettle-lock: no flock'; exit 3; }",
       "command -v flock >/dev/null 2>&1 || command -v lockf >/dev/null 2>&1 || none",
-      lockFunctions,
+      gateFunctions,
       "exec 9>>\"$f\" || exit 1",
       s"n=$waitSeconds",
-      "who() { head -n 1 \"$f\"; }",
+      "who() { x=; IFS= read -r x <\"$f\"; printf '%s\\n' \"$x\"; }",
       s"me=$h",
       s"mine=; if [ \"$$(who)\" = $h ]; then mine=1; fi",
       "r=0; fettle_try 9 || r=$?",
@@ -366,6 +384,15 @@ trait HostLock
   // Lets the lock go. Releasing again does nothing.
   release() -> unit
 
+  // Lets the lock go, what the host keeps of this run's last step (`forgetStepScript`) removed first. It
+  // answers whether that was done; where it was not, the lock is let go or not as `release` has it.
+  forget() -> bool
+    release()
+    false
+
+  // Whether `forget` can remove it.
+  forgets -> bool = false
+
   // Who had the lock before, as its file named them; empty where nobody did.
   before -> string = ""
 
@@ -375,21 +402,35 @@ private class HeldLock(private val h: Holding, private val had: string): HostLoc
 
   override before -> string = had
 
+// What the thread that keeps a lock is told: that the lock was wanted, or to let it go, as it is or with
+// what is kept of the last step removed.
+private data Order
+  Keep
+  LetGo
+  LetGoForgetting
+
 // The lock as a script on the host holds it over a connection of its own, on a thread of its own that
-// lets the script hear from it (`keep`). `orders` takes true to keep the lock and false to let it go.
+// lets the script hear from it (`keep`). `ended` hears whether the last step's leavings were removed.
 private class KeptLock(
-    private val orders: Channel[bool],
-    private val ended: Channel[unit],
+    private val orders: Channel[Order],
+    private val ended: Channel[bool],
     private val had: string,
 ): HostLock
   private var released = false
 
   override release() -> unit
-    if released then return
+    _ = tell(LetGo)
+
+  override forget() -> bool = tell(LetGoForgetting)
+
+  override forgets -> bool = not released
+
+  private tell(o: Order) -> bool
+    if released then return false
     released = true
-    orders.send(false)
+    orders.send(o)
     // A connection that is gone may take a while to be closed; the script does not wait for that.
-    _ = ended.receive(time.seconds(10))
+    ended.receive(time.seconds(10)).getOrElse(false)
 
   override before -> string = had
 
@@ -443,8 +484,10 @@ private data News
   Taken(before: string)
   Waits(b: Blocker)
   Refused(why: string)
+  // The script ended with nothing more said.
+  Ended(why: string)
 
-// The next of its news `h` tells; a script `wait` ran out for, or that ended, refuses.
+// The next of its news `h` tells; a script `wait` ran out for refuses.
 private newsOf(h: Holding, wait: Duration) -> News
   loop
     val next = h.line() match
@@ -453,7 +496,7 @@ private newsOf(h: Holding, wait: Duration) -> News
     next match
       None ->
         val why = h.errors.trim
-        return Refused(cannotLock(if why.isEmpty then "the script that takes it ended" else why))
+        return Ended(cannotLock(if why.isEmpty then "the script that takes it ended" else why))
       Some(l) if l.startsWith("fettle-lock: ") ->
         val said = l.stripPrefix("fettle-lock: ")
         if said == "no flock"
@@ -488,6 +531,9 @@ private heldLock(
       Refused(why) ->
         h.close()
         return Err(why)
+      Ended(why) ->
+        h.close()
+        return Err(why)
 
 // How a lock's own connection to its host is made, on the thread that keeps the lock.
 type Opening = @sendable () -> Result[Transport, TransportError]
@@ -504,62 +550,82 @@ private keptLock(
   val script =
     lockScript(file, holder, wait.toSeconds, lease.toSeconds.max(2)).mapErr(e -> cannotLock(e))?
   val news = Channel[News]()
-  val orders = Channel[bool]()
-  val ended = Channel[unit]()
-  _ = spawn(() ->
-    keep(open, script, wait, beat, news, orders)
-    ended.send(()))
+  val orders = Channel[Order]()
+  val ended = Channel[bool]()
+  _ = spawn(() -> ended.send(keep(open, script, wait, beat, news, orders)))
   loop
     news.receive() match
       Some(Waits(b)) -> onWait(b)
       Some(Taken(before)) ->
-        orders.send(true)
+        orders.send(Keep)
         return Ok(KeptLock(orders, ended, before))
       Some(Refused(why)) -> return Err(why)
+      Some(Ended(why)) -> return Err(why)
       None -> return Err(cannotLock("its connection ended"))
 
-// Has the script `h` let its lock go, and waits until it has or has ended.
-private freed(h: Holding)
-  if h.say("end\n").isErr then return
+// Has the script `h` let its lock go, and waits until it has or has ended; whether it removed what is kept
+// of the last step, as `forgetting` asks.
+private freed(h: Holding, forgetting: bool) -> bool
+  if h.say(if forgetting then "forget\n" else "end\n").isErr then return false
   loop
     h.line() match
       Ok(Some(l)) if not l.startsWith("fettle-lock: free") -> ()
-      _ -> return
+      Ok(Some(l)) -> return l.endsWith(" forgot")
+      _ -> return false
+
+// `script` started on `t`, and the first of its news. One that ends with nothing said may never have begun,
+// as becoming root failed. Why is asked then with an empty script, which also finds out what becoming root
+// takes on the host, a terminal say; where that works the script is started once more.
+private begunLock(t: Transport, script: string, wait: Duration) -> Result[(Holding, News), string]
+  var asked = false
+  loop
+    val h = t.hold(script, Array.empty[byte]()).mapErr(e -> cannotLock(e.reason))?
+    newsOf(h, wait) match
+      Ended(_) if not asked ->
+        asked = true
+        h.close()
+        _ = t.run(":", Array.empty[byte]()).mapErr(e -> cannotLock(e.reason))?
+      n -> return Ok((h, n))
 
 // Takes a lock with `script` over the connection `open` makes, telling `news`, and keeps it, a line sent
 // every `beat`, until `orders` says to let it go or the connection fails. A taker cut off while it waited
-// gives no order, and the lock is let go then.
+// gives no order, and the lock is let go then. It answers whether what is kept of the last step was removed.
 private keep(
     open: Opening,
     script: string,
     wait: Duration,
     beat: Duration,
     news: Channel[News],
-    orders: Channel[bool],
-)
+    orders: Channel[Order],
+) -> bool
+  var forgot = false
   val t = open() match
     Ok(x) -> x
     Err(e) ->
       news.send(Refused(cannotLock(e.reason)))
-      return
-  t.hold(script, Array.empty[byte]()) match
-    Err(e) -> news.send(Refused(cannotLock(e.reason)))
-    Ok(h) ->
-      var taking = true
-      while taking
-        val n = newsOf(h, wait)
-        taking = n is Waits(_)
+      return false
+  begunLock(t, script, wait) match
+    Err(why) -> news.send(Refused(why))
+    Ok((h, first)) ->
+      var n = first
+      news.send(n)
+      while n is Waits(_)
+        n = newsOf(h, wait)
         news.send(n)
-        if n is Taken(_) and orders.receive(time.seconds(10)) == Some(true)
-          var on = true
-          while on
-            on = orders.receive(beat) match
-              Some(more) -> more
-              None -> h.say("\n").isOk
-          // The run may end with this, so the lock is free by then, unless the connection is gone.
-          _ = withTimeout(time.seconds(5), _ -> freed(h))
+      if n is Taken(_) and orders.receive(time.seconds(10)) == Some(Keep)
+        var forgetting = false
+        var on = true
+        while on
+          on = orders.receive(beat) match
+            Some(o) ->
+              forgetting = o == LetGoForgetting
+              o == Keep
+            None -> h.say("\n").isOk
+        // The run may end with this, so the lock is free by then, unless the connection is gone.
+        forgot = withTimeout(time.seconds(5), _ -> freed(h, forgetting)).getOrElse(false)
       h.close()
   _ = t.close()
+  forgot
 
 // A path on this machine, a leading `~/` standing for the home directory.
 localPath(file: string) -> string =
@@ -608,7 +674,7 @@ class LockedTransport(
     first: Option[HostLock],
     private val take: () -> Result[HostLock, string],
     private val onHeld: (bool) -> unit = _ -> (),
-    private val file: string = "",
+    val file: string = "",
     private val holder: string = "",
 ): Transport
   private var lock: Option[HostLock] = first
@@ -616,10 +682,24 @@ class LockedTransport(
   // Why this run may do nothing more on the host: another held the lock while it did not.
   private var barred: Option[string] = None
 
+  // The script that has the host forget the last step, where that is left until the lock is let go.
+  private var forgetting: Option[string] = None
+
+  // Has the host forget the last step as the lock is let go, which costs no round trip of its own; or fails,
+  // where whatever holds the lock cannot. `script` does it where that comes to nothing.
+  forgetsLast(script: string) -> bool
+    val can = lock.exists(l -> l.forgets)
+    if can then forgetting = Some(script)
+    can
+
+  // Has the host keep how the last step ended, as another is about to run.
+  keepsLast() -> unit
+    forgetting = None
+
   // Whether another run has held the lock since this one took it first.
   lapsed -> bool = barred.isDefined
 
-  // The lines that let a step begin only under the lock (`fenceOpens`), and whose step it is; both empty
+  // The functions that let a step begin only under the lock (`fenceOpens`), and whose step it is; both empty
   // where the lock has no file. A lock of this process's own needs them too: fettle may be killed between
   // the step's shell being started and the step being written down.
   gate -> Result[(string, string), string]
@@ -680,7 +760,14 @@ class LockedTransport(
         Err(TransportError(why, if refused then LockRefused else Broken))
 
   override close() -> Result[unit, TransportError]
-    letGo()
+    (forgetting, lock) match
+      (Some(script), Some(l)) ->
+        onHeld(false)
+        lock = None
+        // The lock's own connection may be gone, and the lock still held for a while.
+        if not l.forget() then _ = inner.run(script, Array.empty[byte]())
+      _ -> letGo()
+    forgetting = None
     inner.close()
 
 // `t` with the apply lock on `file` taken (`takeLock`) and held until it is closed, or why it was not;

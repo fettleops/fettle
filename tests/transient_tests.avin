@@ -700,7 +700,7 @@ stepAtWork()
   _ = fs.writeText(s"$dir/step.code", "0\n")
   assertEq(asked(), "no")
   _ = fs.remove(s"$dir/step.code")
-  soon(s"[ -e $f.code ]", s": >$go")
+  soon(s"[ -s $f.code ]", s": >$go")
   assertEq(asked(), "no")
   // A process of the same number that started at another time is another one.
   assertEq(
@@ -748,7 +748,7 @@ stepAtWorkInAnotherZone()
 // `TZ=Asia/Tokyo` and in French, and the same instant in UTC.
 private val freeBsdPs: string = raw"""
   ps() {
-    case "$$*" in *stat=*) echo Is; return ;; esac
+    printf 'Is   '
     case "$${TZ-}/$${LC_ALL-}" in
       /) echo 'Thu Dec 24 21:13:32 2026' ;;
       Asia/Tokyo/) echo 'Fri Dec 25 11:13:32 2026' ;;
@@ -768,7 +768,7 @@ private val bsdDate: string =
 // process prints `start` as its own time, in UTC.
 private freeBsdAt(boot: string, usec: int, start: string) -> string =
   s"$bsdDate\nuname() { echo FreeBSD; }\nsysctl() { echo '{ sec = $boot, usec = $usec } Fri Dec 25 02:13:31 2026'; }\n"
-    + s"ps() { case \"$$*\" in *stat=*) echo Is ;; *) echo '$start' ;; esac; }\n"
+    + s"ps() { echo 'Is   $start'; }\n"
 
 @test(
   "a step at work on FreeBSD is known after its clock was set, and a number used again is another's"
@@ -803,9 +803,9 @@ timeUpByUptime()
   // What FreeBSD 15.0 printed 78 s after its start, an hour on, 81 s after it, and back again.
   val at = (boot: string, usec: int, clock: long, more: string) ->
     shOut(s"sysctl() { echo '{ sec = $boot, usec = $usec } Sat Dec 26 00:51:11 2026'; }\ndate() { echo $clock; }\n$stepAskFunctions\n$more").trim
-  assertEq(at("1798246271", 450420, 1798246349, "fettle_clock"), "78")
+  assertEq(at("1798246271", 450420, 1798246349, "fettle_clock; echo $fettle_u$fettle_t"), "up78")
   val due = (boot: string, usec: int, clock: long) ->
-    at(boot, usec, clock, "u=138; if fettle_due; then echo due; else echo not; fi")
+    at(boot, usec, clock, "if fettle_due up138; then echo due; else echo not; fi")
   assertEq(due("1798246271", 450420, 1798246349), "not")
   assertEq(due("1798249871", 163827, 1798249952), "not")
   assertEq(due("1798246271", 156678, 1798246352), "not")
@@ -813,9 +813,16 @@ timeUpByUptime()
   // A system that does not tell when it started: the clock.
   assertEq(
     shOut(
-      s"sysctl() { return 1; }\ndate() { echo 1798246349; }\n$stepAskFunctions\nfettle_clock"
+      s"sysctl() { return 1; }\ndate() { echo 1798246349; }\n$stepAskFunctions\nfettle_clock; echo \"$$fettle_u$$fettle_t\""
     ).trim,
     "1798246349",
+  )
+  // Nor does it end a step whose time is told by a start it does not know.
+  assertEq(
+    shOut(
+      s"sysctl() { return 1; }\ndate() { echo 1798246349; }\n$stepAskFunctions\nif fettle_due up138; then echo due; else echo not; fi"
+    ).trim,
+    "not",
   )
 
 @test("the start of a process on FreeBSD is one text in every time zone and locale")
@@ -857,7 +864,7 @@ leftoverPastItsTime()
   assertEq(asleep(mine), 0)
   // Another run's too, and the host ends one by itself.
   begin(1, late)
-  soon(s"[ -e $f.code ]")
+  soon(s"[ -s $f.code ]")
   assertEq(asleep(late), 0)
   // One within its time is never ended, whoever left it.
   begin(600, early)

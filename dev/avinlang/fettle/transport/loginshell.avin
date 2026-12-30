@@ -30,7 +30,8 @@ private asFormat(script: string) -> string
 // The command line that has any login shell replace itself with `/bin/sh -c` and `script`, or why there
 // is none. A short script every shell reads alike is in it as it is. Any other goes as the words of a
 // `printf` format, which `/bin/sh` puts together again; line ends at the script's end are dropped, which
-// means nothing to a shell.
+// means nothing to a shell. A script that only starts another program (`exec`), as one that becomes a user
+// does, is run by the shell that put it together, which it replaces; any other has a shell to itself.
 loginLine(script: string) -> Result[string, string]
   val quoted = quote(script)?
   if script.byteLength <= wordLength and script.forall(c -> common(c))
@@ -44,4 +45,8 @@ loginLine(script: string) -> Result[string, string]
     words += s"'${rest.slice(0, end)}'"
     rest = rest.slice(end, rest.byteLength)
   words += s"'$rest'"
-  Ok(s"exec /bin/sh -c 'IFS=; exec /bin/sh -c \"$$(printf \"$$*\")\"' sh ${words.mkString(" ")}")
+  val run =
+    if script.startsWith("exec ")
+      "IFS=; fettle_s=$(printf \"$*\"); unset IFS; set --; eval \"$fettle_s\""
+    else "IFS=; exec /bin/sh -c \"$(printf \"$*\")\""
+  Ok(s"exec /bin/sh -c '$run' sh ${words.mkString(" ")}")
