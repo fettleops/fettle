@@ -26,7 +26,7 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // is at the path without following a final symlink: `type=` `absent`, `file`, `dir`, `link` or
 // `other`; for a file or a directory `attrs=<mode> <owner> <group>` (octal, from GNU or BSD
 // `stat`); for a file `size=` and `sha256=` (from `sha256sum`, `shasum -a 256` or `openssl`,
-// whichever the host has); for a link `target=` in hexadecimal, so any byte survives a line. When a
+// whichever the host has), or `unread=yes` where the login cannot read it; for a link `target=` in hexadecimal, so any byte survives a line. When a
 // file's SHA-256 differs from a non-secret declared content, both are under the diff limit, the
 // probe also prints `--` and the file, for the plan's line diff.
 
@@ -57,6 +57,7 @@ private pathProbe(path: string, wanted: Option[string]) -> Result[Command, strin
       + "elif [ -f \"$p\" ]; then\n"
       + "  echo type=file\n"
       + stat
+      + "  if [ -r \"$p\" ]; then\n"
       + "  s=$(wc -c <\"$p\")\n"
       + "  s=${s##* }\n"
       + "  printf 'size=%s\\n' \"$s\"\n"
@@ -66,6 +67,7 @@ private pathProbe(path: string, wanted: Option[string]) -> Result[Command, strin
       + "  h=${h%% *}\n"
       + "  printf 'sha256=%s\\n' \"$h\"\n"
       + content
+      + "  else echo unread=yes; fi\n"
       + "elif [ -e \"$p\" ] || [ -h \"$p\" ]; then\n"
       + "  echo type=other\n"
       + "else\n"
@@ -117,6 +119,13 @@ private foundIn(p: Probed) -> Result[Found, string]
       p.rest,
     )
   )
+
+// Refuses to replace the file at `path`, which the probe `p` found, where the login cannot read it: what
+// it holds cannot be compared, and what else it has could not be kept (decision 491).
+private replaceable(path: string, p: Probed) -> Result[unit, string] =
+  if p.value("unread") == "yes"
+    Err(s"the login cannot read the file `$path`, so what it holds cannot be compared, nor its access control list and attributes be kept: let the login read it, or become a user who may (`become`)")
+  else Ok(())
 
 // A field's value as the word a command takes.
 private word(v: Value) -> string = v match
@@ -383,6 +392,7 @@ class FileProvider(): Provider
         val words = Buffer[string]()
         content match
           Some(c) if c.sha256 != f.sha256 ->
+            replaceable(node.id.title, probed)?
             changes += FieldChange("content", sizeShown(f.size), sizeShown(long(c.bytes.length)))
             val shownDiff = (c.text, f.content) match
               (

@@ -1,5 +1,7 @@
 module dev.avinlang.fettle.engine
 
+import dev.avinlang.fettle.graph.{Node}
+
 // The SELinux label of what a step makes (decisions 444 and 445). A new file has the type of the
 // directory it is made in, which is wrong where the policy, or a `sefcontext`, has a rule for its own
 // path; so a step gives what it makes the type `restorecon` would. What was there keeps the label it had.
@@ -50,11 +52,33 @@ val linkFunction: string = [
   "}",
 ].map(l -> l + "\n").mkString("")
 
+// Why a tree's labels cannot be kept on a host without `find` or `xargs`.
+private val noFindutils: string =
+  "findutils is not installed, and with SELinux the labels in a tree are kept with its `find` and `xargs`"
+
+// Whether the host has what a tree's labels are kept with, as a condition of the shell.
+private val hasFindutils: string =
+  "command -v find >/dev/null 2>&1 && command -v xargs >/dev/null 2>&1"
+
+// The probe line of a kind that has another program write a tree: `labels=no` where the host has labels
+// to keep in it and lacks what lists them.
+val treeProbe: string =
+  s"if selinuxenabled 2>/dev/null && ! { $hasFindutils; }; then echo labels=no; fi\n"
+
+// `d`, a change of `node` that has another program write a tree, as the host's plan has it: refused on
+// one that could not keep the labels in it (`treeProbe`), unless a resource before it may still bring
+// findutils (decision 491).
+treeChange(node: Node, d: Delta, ctx: Context) -> Result[Delta, string]
+  if d.current.value("labels") != "no" then return Ok(d)
+  val lack = Lack("findutils is not installed", n -> mayInstall(n), titled(["findutils"]))
+  leftToEarlier(node, ctx, lack, s"$noFindutils: declare `package \"findutils\"` before this")?
+  Ok(d with {summary = s"${d.summary} (findutils is not installed yet)".trim})
+
 // For a tree that another program (tar, unzip, pip) writes in: `fettle_before DIR` notes the label of
 // everything in it, and `fettle_after` gives what is new since then the policy's labels and what has
 // lost its own that one again, as tar and `cp -a` replace files. The second does nothing the second time,
 // so a script also sets it as its trap: a step that fails leaves no wrong label for the next one to
-// keep. Other file systems mounted below DIR are left out, and names with a line break in them.
+// keep. `fettle_before` ends the step on a host that has labels and cannot list them. Other file systems mounted below DIR are left out, and names with a line break in them.
 val treeFunctions: string = [
   "fettle_labels() {",
   "  find \"$fettle_tree\" -xdev ! -path '*",
@@ -62,7 +86,10 @@ val treeFunctions: string = [
   "}",
   "fettle_before() {",
   "  fettle_was=",
-  "  if selinuxenabled 2>/dev/null; then fettle_tree=$(cd \"$1\" && pwd -P); fettle_was=$(fettle_labels); fi",
+  "  if selinuxenabled 2>/dev/null; then",
+  s"    if ! { $hasFindutils; }; then echo '${"fettle: " + noFindutils}' >&2; exit 1; fi",
+  "    fettle_tree=$(cd \"$1\" && pwd -P); fettle_was=$(fettle_labels)",
+  "  fi",
   "}",
   "fettle_differ() {",
   "  printf '%s\\n\\n%s\\n' \"$fettle_was\" \"$fettle_now\" | awk -v lost=\"$1\" '",

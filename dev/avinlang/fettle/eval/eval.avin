@@ -19,8 +19,8 @@ import dev.avinlang.json.{Json}
 
 import dev.avinlang.fettle.kinds.{
   ContentT, FieldType, KindSpec, ListT, LocalFileT, LocalTreeT, MapT, OneOrListT, PathT,
-  ReplacementT, StringT, kindNamed, noRemove, normalAbsolute, commandGuards, nestedTry,
-  outsideSection, sectionOnce, sectionReboot
+  ReplacementT, StringT, kindNamed, noRemove, normalAbsolute, hasGuard, nestedTry, neverRuns,
+  neverRunsHelp, outsideSection, sectionOnce, sectionReboot
 }
 
 import dev.avinlang.fettle.localfile.{Lack, TreeEntry, walkTree}
@@ -1204,11 +1204,16 @@ class Evaluator(
         AfterS(refs, sp) -> afters += (refs.flatMap(x -> refsOf(expr(x, env))), sp)
         _ -> ()
     val written = spec.allFields.flatMap(f -> given.get(f.name).map((v, _) -> (f.name, v)).toList)
+    val unguarded = r.kind == "command" and ons.isEmpty and not hasGuard(f -> given.contains(f))
+    // A computed `always` that comes to `false` would leave the command out of every plan unsaid.
+    if unguarded and given.get("always").map((v, _) -> v) == Some(BoolV(false))
+      for s in r.body
+        s match
+          FieldS("always", _, sp) ->
+            error("E0222", neverRuns, sp, "`false` here", [neverRunsHelp(not around.isEmpty)])
+          _ -> ()
     // A section's command runs because its block does, so it needs no guard to say when.
-    val free = not around.isEmpty
-      and r.kind == "command"
-      and ons.isEmpty
-      and not commandGuards.exists(f -> given.contains(f))
+    val free = unguarded and not around.isEmpty and not given.contains("always")
     val fields = if free then written ++ [("always", BoolV(true))] else written
     val id = identityOf(r.kind, title, fields)
     val index = builder.add(Node(id, fields, r.span, user, calls = [calling], once = once))

@@ -4,8 +4,12 @@ module tests
 // SELinux's programs. The real tools' part of it is in `labels_integration_tests.avin`.
 import avin.fs
 
-import dev.avinlang.fettle.engine.{Applied}
-import dev.avinlang.fettle.graph.{CommandV, Node, StrV}
+import dev.avinlang.fettle.engine.{
+  Applied, ArchiveProvider, Engine, Provider, VenvProvider, treeFunctions
+}
+
+import dev.avinlang.fettle.graph.{After, BoolV, CommandV, GraphBuilder, ListV, Node, StrV}
+import dev.avinlang.fettle.transport.{ExitCode, LocalTransport, Ran, Transport, TransportError}
 
 // `selinuxenabled`: yes, unless there is a file `off`.
 private val enabledStub: string = "#!/bin/sh\n[ ! -e \"$STUB/off\" ]\n"
@@ -151,4 +155,120 @@ refusedLabels()
   val node = resourceOf("file", s"$dir/conf.d/one", [("content", StrV("new\n"))])
   assertEq(outcomesOf(labelApplied(dir, [node])), "changed")
   assertEq((textAt(s"$dir/conf.d/one"), logOf(dir)), ("new\n", ""))
+  _ = fs.removeDirAll(dir)
+
+// The line that puts on `PATH` the stubs of `dir` and this machine's programs without `missing`.
+private pathWithout(dir: string, missing: Vector[string]) -> string
+  _ = shOut(s"mkdir ${sq(dir)}/programs && ln -s /bin/* /sbin/* /usr/sbin/* /usr/bin/* ${sq(dir)}/programs/ 2>/dev/null; cd ${sq(dir)}/programs; rm -f ${missing.mkString(" ")}")
+  s"PATH=${sq(dir)}/bin:${sq(dir)}/programs\nexport PATH\nSTUB=${sq(dir)}\nexport STUB\n"
+
+// A stub host with the programs `path` sets.
+private class Lacking(path: string): Transport
+  private val inner = LocalTransport()
+
+  override run(script: string, input: Array[byte]) -> Result[Ran, TransportError] =
+    inner.run(path + script, input)
+
+  override close() -> Result[unit, TransportError] = inner.close()
+
+private val noFindutils: string =
+  "findutils is not installed, and with SELinux the labels in a tree are kept with its `find` and `xargs`: declare `package \"findutils\"` before this"
+
+@test("a tree on a host with SELinux and without findutils is refused by the plan, not left without its labels")
+treeWithoutFind()
+  for missing in ["find", "xargs"]
+    val dir = labelHost("labels-tree")
+    val src = packed(dir, "src.tar.gz", [("app/run", "v1\n")])
+    val g = graphOf([archive(s"$dir/app.tar.gz", s"file://$src", fileSha(src), s"$dir/opt")])
+    val e = Engine(
+      Lacking(pathWithout(dir, [missing])),
+      testContext(),
+      pendingIn(dir),
+      stubProviders(dir),
+    )
+    val p = e.plan("web1", facts("rocky93"), g).ok.get
+    assertEq((missing, planned(p.entries(0).delta)), (missing, s"error: $noFindutils"))
+    assertEq(fs.exists(s"$dir/opt"), false)
+    // Without SELinux the tree has no labels, and nothing is asked of the host.
+    put(dir, "off", "")
+    assertEq(
+      (missing, outcomesOf(e.apply(e.plan("web1", facts("rocky93"), g).ok.get))),
+      (missing, "changed"),
+    )
+    // As declared, it needs no tool.
+    _ = fs.remove(s"$dir/off")
+    assertEq((missing, e.plan("web1", facts("rocky93"), g).ok.get.hasWork), (missing, false))
+    _ = fs.removeDirAll(dir)
+
+@test("a tree waits for the package that brings findutils, and says so")
+treeAfterFindutils()
+  val hash = "ab".repeat(32)
+  val bare = "login=root\ntype=absent\nabove=root\ntool=3.11\nensure=yes\nlabels=no\n"
+  val old = bare.replace("type=absent", "type=venv\nowner=app:app")
+    + "made=3.11.2\npython=3.11\npip=yes\n"
+  val cases: Vector[(Provider, Node, Vector[string], string)] = [
+    (
+      ArchiveProvider(),
+      archive("/srv/a.tar", "https://e.com/a.tar", hash, "/opt/a"),
+      ["type=absent\n", "into=dir\nmissing=\nlabels=no\n", "fetcher=curl\n"],
+      "+ from https://e.com/a.tar into /opt/a (findutils is not installed yet)",
+    ),
+    (
+      VenvProvider(),
+      resourceOf("venv", "/srv/app/venv", []),
+      [bare],
+      "+ Python 3.11 (findutils is not installed yet)",
+    ),
+    (
+      VenvProvider(),
+      resourceOf("venv", "/srv/app/venv", [("packages", ListV([StrV("flask")]))]),
+      [old + "need=- flask *\n"],
+      "~ install flask (findutils is not installed yet)",
+    ),
+  ]
+  for (p, n, printed_, said) in cases
+    val b = GraphBuilder()
+    val k = b.add(resourceOf("package", "findutils"))
+    val t = b.add(n)
+    b.order(k, t, After, at(2))
+    val g = b.finish()
+    val ctx = rootContext()
+    ctx.facts = Some(facts("rocky93"))
+    ctx.graph = Some(g)
+    val outputs = printed_.map(x -> printed(x))
+    val here = g.nodes.find(x -> x.id == n.id).get
+    assertEq(planned(deltaOf(p, here, outputs, ctx)), s"error: $noFindutils")
+    ctx.toApply += g.nodes.find(x -> x.id.kind == "package").get.id
+    assertEq(planned(deltaOf(p, here, outputs, ctx)), said)
+  // What writes nothing in the tree needs no labels kept: one that is as declared, or gives it an owner.
+  val same = resourceOf("venv", "/srv/app/venv", [])
+  assertEq(planned(deltaOf(VenvProvider(), same, [printed(old + "state=done \n")])), "=")
+  val owned = resourceOf("venv", "/srv/app/venv", [("owner", StrV("web"))])
+  assertEq(
+    planned(deltaOf(VenvProvider(), owned, [printed(old + "state=done \n")])),
+    "~ owner app -> web",
+  )
+  val gone = resourceOf("venv", "/srv/app/venv", [("present", BoolV(false))])
+  assertEq(planned(deltaOf(VenvProvider(), gone, [printed(old)])), "-")
+
+@test("a step that cannot list the labels of a tree stops before anything is written in it")
+treeStepWithoutFind()
+  val dir = labelHost("labels-step")
+  _ = fs.createDirAll(s"$dir/opt")
+  val path = pathWithout(dir, ["find"])
+  val script = path
+    + "set -e\n"
+    + treeFunctions
+    + s"fettle_before ${sq(s"$dir/opt")}\necho went on\n"
+  val r = local(script)
+  assertEq(
+    (r.ending == ExitCode(1), r.out, r.err),
+    (
+      true,
+      "",
+      "fettle: findutils is not installed, and with SELinux the labels in a tree are kept with its `find` and `xargs`\n",
+    ),
+  )
+  put(dir, "off", "")
+  assertEq(local(script).out, "went on\n")
   _ = fs.removeDirAll(dir)

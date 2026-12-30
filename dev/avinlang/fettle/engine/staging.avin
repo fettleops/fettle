@@ -12,10 +12,23 @@ val unseenMark: string = "fettle: unseen attributes"
 val unseenNote: string =
   "replaced files without knowing whether they had an access control list or extended attributes, which are then lost: this host cannot read them without the packages `acl` and `attr`"
 
+// The shell function `fettle_readable FILE`, which ends the step where the login cannot read FILE, a
+// regular file: what the file has beside its content could not be carried to the one replacing it
+// (decision 491).
+val readableFunction: string = [
+  "fettle_readable() {",
+  "  if [ ! -r \"$1\" ]; then",
+  "    printf 'fettle: the login cannot read %s, so its access control list and attributes would be lost with it: the file is not replaced\\n' \"$1\" >&2",
+  "    exit 1",
+  "  fi",
+  "}",
+].map(l -> l + "\n").mkString("")
+
 // The shell functions that stage a file, defined once in a script before `stageLines`:
 //
 // `fettle_stage FILE` makes the file that is to replace FILE and puts its path in `fettle_new`. Where
-// FILE is a regular file it can read, the new one has its owner, group, mode, access control list,
+// FILE is a regular file, which the login has to be able to read (`fettle_readable`), the new one has
+// its owner, group, mode, access control list,
 // extended attributes and SELinux label, and is in a directory only this login can enter, so no one
 // can read what is written into it. Otherwise it is an empty file beside FILE, mode 0600, with the
 // SELinux type the policy has for FILE (`fettle_label`), so it is right when it is renamed. On Linux
@@ -54,7 +67,8 @@ val stageFunctions: string = [
   "fettle_stage() {",
   "  fettle_in=; fettle_new=; fettle_unseen=; fettle_at=${1%/*}",
   "  trap fettle_drop EXIT",
-  "  if [ -f \"$1\" ] && [ ! -L \"$1\" ] && [ -r \"$1\" ]; then",
+  "  if [ -f \"$1\" ] && [ ! -L \"$1\" ]; then",
+  "    fettle_readable \"$1\"",
   "    fettle_in=$(mktemp -d \"$fettle_at/.fettle.XXXXXX\")",
   "    fettle_new=$fettle_in/new",
   "    if ! cp --attributes-only --preserve=all \"$1\" \"$fettle_new\" 2>/dev/null; then",
@@ -79,6 +93,7 @@ val stageFunctions: string = [
   "}",
 ].map(l -> l + "\n").mkString("")
   + labelFunction
+  + readableFunction
 
 // The staging functions for the host whose facts `ctx` holds: FreeBSD's own there, `stageFunctions` on
 // every other. A kind that FreeBSD has takes them from here and tells `placeLines` which it has.

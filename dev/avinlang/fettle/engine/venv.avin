@@ -128,7 +128,8 @@ private reportLine(spec: VenvSpec) -> Result[string, string]
 // requirements file is there), `tool=` (the version of the declared interpreter, none without it)
 // and `ensure=` (whether it can make an environment), and of an environment `made=` (the version it
 // was made with), `state=` (fettle's record) and what `venvReport` prints, run as the environment's
-// account, or `refused=` (why the host did not let the login become that account).
+// account, or `refused=` (why the host did not let the login become that account); and `labels=`
+// (`treeProbe`).
 private venvProbe(node: Node, spec: VenvSpec) -> Result[Command, string]
   val d = quote(node.id.title)?
   val report = s"cd / && d=$d && ${reportLine(spec)?}"
@@ -169,6 +170,7 @@ private venvProbe(node: Node, spec: VenvSpec) -> Result[Command, string]
       "        if [ -n \"$fettle_no\" ]; then printf 'refused=%s\\n' \"$fettle_no\"; fi\n      fi\n"
     )
     out.write("    else sh -c \"$c\" 2>/dev/null; fi\n  fi\nfi\n")
+  if present(node) then out.write(treeProbe)
   out.write(":")
   Ok(Shell(out.text))
 
@@ -305,6 +307,14 @@ class VenvProvider(): Provider
     Ok([venvProbe(node, venvSpecOf(node)?)?])
 
   override delta(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
+    val d = needed(node, outputs, ctx)?
+    // An owner or a group alone, and a removal, have no program write in the tree.
+    val writes = d.op == Create
+      or d.op == Modify and not d.changes.forall(c -> c.field == "owner" or c.field == "group")
+    if writes then treeChange(node, d, ctx) else Ok(d)
+
+  // What `node` needs, its tree's labels left aside.
+  private needed(node: Node, outputs: Vector[Output], ctx: Context) -> Result[Delta, string]
     val spec = venvSpecOf(node)?
     val p = probedOnce(outputs)?
     val d = node.id.title
