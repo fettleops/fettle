@@ -616,10 +616,24 @@ showRunApplied(hosts: Vector[Result[Applied, Unplanned]], seconds: long) -> stri
         out.write(s"\n${troubleWord(TimedOut)}: ${u.host}: ${u.why}\n")
       Err(_) -> ()
   for r in results
-    // A note may be found again by each plan a restart ended; one of a restart that is required is done.
-    for n in (r.earlier.flatMap(a -> notesWithin(a, true)) ++ notesWithin(r, false)).distinct
-      out.write(n)
+    out.write(notesEnding(r))
   out.text
+
+// What an apply says after the plans of `hosts` where none that may be applied has work: `Nothing to
+// apply.`, unless a host had trouble, then the notes of each host that may be applied, as an apply's ending
+// has them.
+showNothingApplied(hosts: Vector[Result[Plan, Unplanned]]) -> string =
+  (if runPlanStatus(hosts) == 1 then "" else "Nothing to apply.\n")
+    + hosts
+      .flatMap(h -> h.toOption.toVector)
+      .filter(p -> p.errors == 0)
+      .map(p -> notesEnding(p.asFound))
+      .mkString("")
+
+// The notes of a host in an apply's ending, each once. A note may be found again by each plan a restart
+// ended; one of a restart that is required is done by then.
+private notesEnding(r: Applied) -> string =
+  (r.earlier.flatMap(a -> notesWithin(a, true)) ++ notesWithin(r, false)).distinct.mkString("")
 
 // The notes of `a` and of all that ran in it: the sections of its `try` blocks, and its `at` blocks,
 // each with what ran in them.

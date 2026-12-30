@@ -4,7 +4,7 @@ import avin.fs
 import avin.threads.{withTimeout}
 import avin.time.{seconds}
 
-import dev.avinlang.fettle.cli.{HostApplied, HostPlan, hostStages}
+import dev.avinlang.fettle.cli.{HostApplied, HostPlan, hostStages, nothingToApply}
 
 import dev.avinlang.fettle.engine.{
   Context, Delta, DirectoryProvider, Draft, Engine, OnceBoard, Others, Pending, Probed, Provider,
@@ -15,8 +15,9 @@ import dev.avinlang.fettle.eval.{evaluate}
 import dev.avinlang.fettle.facts.{Facts}
 import dev.avinlang.fettle.graph.{Node}
 import dev.avinlang.fettle.project.{Project, checkProject}
-import dev.avinlang.fettle.report.{NotPlanned, Unplanned, showApplied, showHostPlan}
+import dev.avinlang.fettle.report.{NotPlanned, Unplanned, Unreached, showApplied, showHostPlan}
 import dev.avinlang.fettle.runner.{HostWork, fanOut}
+import dev.avinlang.fettle.select.{ResourceT, Selection}
 import dev.avinlang.fettle.shell.{Command, Output}
 import dev.avinlang.fettle.transport.{LocalTransport, TransportError}
 
@@ -86,6 +87,7 @@ private atRun(
     parallel: int = 8,
     down: Vector[string] = [],
     apply: bool = true,
+    part: Selection = Selection(),
 ) -> AtRun
   val inventory = ["", "group lb"]
     ++ ["lb1", "lb2"].filter(h -> not hosts.contains(h)).map(h -> s"  host $h at \"203.0.113.10\"")
@@ -95,7 +97,7 @@ private atRun(
   val p = projectOf([("main.fettle", src(lines.map(l -> l.replace("/T", dir)) ++ inventory))])
   assertEq(checkProject(p).filter(d -> not d.warning).map(d -> shown(d)).mkString("\n"), "")
   val (board, turns) = (OnceBoard(), Turns())
-  val work = hosts.zipWithIndex.map((name, k) -> atHost(p, dir, name, k, board, turns, down))
+  val work = hosts.zipWithIndex.map((name, k) -> atHost(p, dir, name, k, board, turns, down, part))
   withTimeout(
     60.seconds,
     _ -> fanOut(
@@ -115,6 +117,7 @@ private atHost(
     board: OnceBoard,
     turns: Turns,
     down: Vector[string],
+    part: Selection,
 ) -> HostWork[HostPlan, HostApplied] = _ ->
   val t = LocalTransport()
   val draft: () -> Result[(Engine, Draft), Unplanned] = () ->
@@ -128,7 +131,7 @@ private atHost(
       place = place,
       others = Some(Here(dir, name, place, turns, down)),
     )
-    engine.draft(name, facts("debian12"), e.graph).map(d -> (engine, d)).mapErr(why ->
+    engine.draft(name, facts("debian12"), e.graph, part).map(d -> (engine, d)).mapErr(why ->
       Unplanned(name, NotPlanned, why))
   hostStages(name, None, board, place, draft, () ->
     turns.giveAll(place)
@@ -419,4 +422,97 @@ atSectionNotes()
   assertEq(notesSaid(atRun(dir, ["web1"], lines), dir), said)
   // Each of them is as declared the next time.
   assertEq(notesSaid(atRun(dir, ["web1"], lines), dir), said)
+  _ = fs.removeDirAll(dir)
+
+// What an apply that ends after the plans of `r`, as none has work, says, and its exit status.
+private endedAt(r: AtRun, dir: string) -> Option[(string, int)] =
+  nothingToApply(r.plans).map((text, code) -> (text.replace(dir, "/T"), code))
+
+@test("nothing to apply: the notes are said, those in a `try` and in `at` blocks too, once each")
+nothingNotes()
+  val dir = scratchDir("nothing-notes")
+  val lines = [
+    "role r()", "  directory \"/T/own\"", "  at lb1", "    directory \"/T/there\"", "  try",
+    "    directory \"/T/tried\"", "    at lb1", "      directory \"/T/inner\"", "  rescue",
+    "    directory \"/T/rescued\"",
+  ]
+  val first = atRun(dir, ["web1"], lines)
+  assertEq(endedAt(first, dir), None)
+  // The section that has no reason to run is not looked at, so it has no note.
+  val said = [
+    "note: web1 directory /T/own: it is dir",
+    "note: web1 directory /T/tried: it is dir",
+    "note: web1 at lb1 directory /T/there: it is dir",
+    "note: web1 at lb1 directory /T/inner: it is dir",
+  ]
+  val r = atRun(dir, ["web1"], lines, apply = false)
+  assertEq(
+    endedAt(r, dir),
+    Some(("Nothing to apply.\n" + said.map(l -> s"\n$l\n").mkString(""), 0)),
+  )
+  // They are the notes an apply's ending has for a host with nothing to do.
+  assertEq(notesSaid(atRun(dir, ["web1"], lines), dir), said)
+  _ = fs.removeDirAll(dir)
+
+@test("nothing to apply: a run whose hosts have no notes says the one line")
+nothingWithoutNotes()
+  val dir = scratchDir("nothing-plain")
+  val lines = ["role r()"] ++ stepAt("  ", "one")
+  _ = atRun(dir, ["web1", "web2"], lines)
+  val r = atRun(dir, ["web1", "web2"], lines, apply = false)
+  assertEq(endedAt(r, dir), Some(("Nothing to apply.\n", 0)))
+  // A host in trouble takes the line away.
+  val down = Err(Unplanned("db1", Unreached, "no route to host"))
+  assertEq(nothingToApply(r.plans :+ down), Some(("", 1)))
+  _ = fs.removeDirAll(dir)
+
+@test("nothing to apply: of several hosts those with notes are named, beside one in trouble too")
+nothingSeveralHosts()
+  val dir = scratchDir("nothing-several")
+  val lines = [
+    "role r()",
+    "  if host.name != \"web2\"",
+    s"    directory \"/T/$${host.name}\"",
+    "  if host.name == \"web4\"",
+    "    at lb2",
+    "      directory \"/T/there\"",
+  ]
+  val three = ["web1", "web2", "web3"]
+  _ = atRun(dir, three, lines)
+  val said =
+    "\nnote: web1 directory /T/web1: it is dir\n\nnote: web3 directory /T/web3: it is dir\n"
+  val r = atRun(dir, three, lines, apply = false)
+  assertEq(endedAt(r, dir), Some(("Nothing to apply.\n" + said, 0)))
+  // A host that is not reached, and one whose plan has something that cannot be planned: neither is
+  // applied, so neither has notes.
+  _ = fs.createDirAll(s"$dir/web4")
+  val worse = atRun(dir, ["web1", "web2", "web3", "web4"], lines, down = ["lb2"], apply = false)
+  assertEq(worse.plans(3).exists(p -> p.errors > 0), true)
+  val down = Err(Unplanned("db1", Unreached, "no route to host"))
+  assertEq(endedAt(worse with {plans = worse.plans :+ down}, dir), Some((said, 1)))
+  _ = fs.removeDirAll(dir)
+
+@test("nothing to apply: only what `--only` and `--skip` leave has notes")
+nothingInPart()
+  val dir = scratchDir("nothing-part")
+  val lines =
+    [
+      "role r()", "  directory \"/T/own\"", "  directory \"/T/other\"", "  at lb1",
+      "    directory \"/T/there\""
+    ]
+  _ = atRun(dir, ["web1"], lines)
+  val own = ResourceT("directory", s"$dir/own")
+  val ended = (part: Selection) ->
+    endedAt(atRun(dir, ["web1"], lines, apply = false, part = part), dir)
+  assertEq(
+    ended(Selection([own], [])),
+    Some(("Nothing to apply.\n\nnote: web1 directory /T/own: it is dir\n", 0)),
+  )
+  assertEq(
+    ended(Selection([], [own])),
+    Some((
+      "Nothing to apply.\n\nnote: web1 directory /T/other: it is dir\n\nnote: web1 at lb1 directory /T/there: it is dir\n",
+      0,
+    )),
+  )
   _ = fs.removeDirAll(dir)

@@ -240,9 +240,23 @@ data Plan(
     owed: Vector[string] = [],
     // The part of the program it is a plan of, which a block's plan made at its turn is of too.
     part: Selection = Selection(),
+    // The notes of its own resources found as declared (`Provider.notes`), each with the resource's index;
+    // those of a block's are in the block's plan.
+    notes: Vector[(int, string)] = [],
 )
 
 impl Plan
+  // What the plan comes to where everything in it is as declared: nothing is done, and the resources, those
+  // of its blocks among them, have their notes.
+  asFound -> Applied = Applied(
+    self,
+    entries.map(_ -> Unchanged),
+    [],
+    notes,
+    blocks = entries.zipWithIndex.flatMap((e, k) ->
+      e.within.toVector.map(w -> BlockRun(k, e.node.id.title, w.asFound, true))),
+  )
+
   // The plan and those of its `at` blocks. A block counts as what it holds.
   parts -> Vector[Plan] = [self] ++ entries.flatMap(e -> e.within.toVector)
 
@@ -1344,6 +1358,18 @@ class Engine(
       maybe.filter(a -> standings(a.target) != SetAside),
       d.owed,
       selection,
+      notesIn(taken),
+    )
+
+  // The notes of those of `entries` that are the run's to do here and were found as declared, each with
+  // its index, from what their probes printed: nothing is asked of the host.
+  private notesIn(entries: Vector[Entry]) -> Vector[(int, string)] =
+    entries.zipWithIndex.flatMap((x, k) ->
+      if not x.selected or not x.probed or x.elsewhere or x.guardedOff then []
+      else (x.delta, providers(x.node.id.kind)) match
+        (Ok(d), Some(provider)) if d.inSync ->
+          provider.notes(x.node, d.current, ctx).map(n -> (k, n))
+        _ -> []
     )
 
   // The action `a` of a block of `graph`, with the resources of the host that declares it whose changes
@@ -2296,19 +2322,6 @@ class Engine(
       t -> plan.delegates(t),
     )
 
-  // What becomes of `p`, made by this engine, which finds everything as declared: nothing is asked of the
-  // host or changed, and the resources have their notes.
-  asFound(p: Plan) -> Applied
-    noted.clear()
-    ctx.facts = Some(p.facts)
-    ctx.graph = Some(p.graph)
-    for (x, k) in p.entries.zipWithIndex
-      if x.selected and x.probed and not x.elsewhere and not x.guardedOff
-        (x.delta, providers(x.node.id.kind)) match
-          (Ok(d), Some(provider)) if d.inSync -> note(k, x.node, provider, d)
-          _ -> ()
-    Applied(p, p.entries.map(_ -> Unchanged), [], noted.toVector)
-
   // What the apply that has ended did.
   applied -> Applied
     val c = course.get
@@ -2534,7 +2547,7 @@ class Engine(
         )(0)
         return Some(Failed(Failure(s"`$what` at $target cannot be planned: $why", "", "", [])))
       if p.errors == 0 and not p.hasWork and p.mayActions.isEmpty and not e.finishes(p)
-        c.blocks += BlockRun(i, target, e.asFound(p), true)
+        c.blocks += BlockRun(i, target, p.asFound, true)
         leave()
         // What it owes a resource the run leaves alone stays owed.
         val kept = lent.filter(l -> p.entries.exists(x -> x.node.id == l.id and not x.selected))
