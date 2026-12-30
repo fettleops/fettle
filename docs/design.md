@@ -7003,13 +7003,15 @@ stays out too, its `rescue` having run.
 468. **`kernelModule` on FreeBSD is `kldload` now and `kld_list` at boot** (2026-12-25; extends 300).
     Review with the user. (a) **Seen by `kldstat -v`**, which lists each loaded file with the modules
     in it, the kernel's own first. The title is any name `kldload` takes: the file's (`if_em`) or the
-    interface's (`em`), whose module may be called something else again (`pci/em`). What `kldstat -v`
+    interface's (`if_tap`), and a driver's module is called something else again (`pci/em`, which
+    `kldxref` calls `em_pci`). What `kldstat -v`
     does not show under the title is looked up with `kldxref -d`, in the loaded files and in the
     module's own, as `kldload` fails on a module the kernel has under another name; its `-n` would
     call that a success, so it is not given. A module built into the kernel is loaded, needs no entry,
     and cannot be unloaded. (b) **The boot** is one word in `kld_list`, added and taken out by
     `sysrc -s kld`, which works word by word on the value rc's `kld` script reads, `/etc/rc.conf.d/kld`
-    included. An entry that names the file or its path counts, and goes with `present = false`; the
+    included. On a fresh host it is set nowhere, not in the defaults either, which `sysrc` calls an
+    unknown variable: nothing is loaded. An entry that names the file or its path counts, and goes with `present = false`; the
     others stay. (c) **A module the boot loader loads** (`zfs_load` in `/boot/loader.conf`,
     `loader.conf.d` or `loader.conf.local`) needs no entry. `present = false` on it cannot be planned
     while that line is there, since it would be back after the next start and fettle does not edit
@@ -7019,9 +7021,11 @@ stays out too, its `rescue` having run.
     `command`, an `archive` or a `file` before it may bring it; Linux says so when it is applied. (f)
     **In a jail** nothing can be loaded or unloaded, and rc's `kld` does not run, so `kld_list` there
     would promise what never happens: a loaded module is as declared only with `persistent = false`.
-    (g) A module another one needs cannot be unloaded, which `kldstat`'s references tell the plan; one
-    in use otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel`
-    above 0 loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
+    (g) A module another one needs cannot be unloaded, which the plan is told by `kldxref -d` on the
+    loaded files, and names. `kldstat`'s references tell only where the module was also loaded by
+    itself: one the kernel loaded for another has a single one, as FreeBSD 15.0 showed. One in use
+    otherwise fails with `kldunload`'s words, and stays in `kld_list`. `kern.securelevel` above 0
+    loads and unloads nothing, as `kernel.modules_disabled` does on Linux.
 
 469. **A FreeBSD host's boot is the time its kernel gave `/dev`** (2026-12-25; extends 255). Review with
     the user. (a) **Why not `kern.boottime`**: it is the clock less the time the host has been up, so it
@@ -7080,7 +7084,8 @@ stays out too, its `rescue` having run.
     the host would have to go through all its process numbers in it. (c) **In doubt the step is at work**:
     where the boot's time was had once and not the other time, it is waited for. (d) Linux and macOS are
     read as before: `/proc` counts from the boot, and macOS keeps the time at which the process started.
-    (e) Tried on stand-ins that print what FreeBSD 15 printed; **not run on a host whose clock was set**.
+    (e) Run on a host whose clock was set an hour on and an hour back while a step was at work. When
+    the step's time is up is a clock's matter too: 486.
 
 472. **What dnf replaces is read from `dnf list --obsoletes`, and `safe` is refused where an upgrade
     replaces another package** (2026-12-25; extends 228 and 333). Review with the user. (a) **What
@@ -7258,6 +7263,16 @@ stays out too, its `rescue` having run.
     is told what it waits for: `a step on web1 whose input stopped coming from a fettle apply that no
     longer answers`, which the host ends 3m after the last of it came.
 
+486. **When a step's time is up is told by how long the host has been up, not by its clock**
+    (2026-12-25; amends 426). Review with the user. The step file said it in seconds of `date`. On a
+    FreeBSD host whose clock was set an hour on while a killed fettle's step was at work, the next apply
+    took the step's ten minutes to be over, ended it and ran it again; a Linux host would have done
+    the same, as when `ntpd` first sets a clock that was wrong. Now it is Linux's `/proc/uptime`, and
+    elsewhere the clock less `kern.boottime`, which setting the clock moves along; where a system tells
+    neither, the clock as before. A restart begins the count again, and leaves no step at work whose
+    time could be asked about. What the host itself ends a step by (426a) is a `sleep`, which no clock
+    moves.
+
 487. **On FreeBSD a file replaced keeps its list, attributes and flags too** (2026-12-25; extends 432 and
     433). Review with the user. FreeBSD's `cp -p` copies the access control list and the flags; fettle then
     cleared the flags, copied no extended attribute, and lost the list at its next `chmod`, as ZFS drops
@@ -7281,11 +7296,11 @@ stays out too, its `rescue` having run.
 489. **A step starts a program on its host only for what a shell cannot do itself** (2026-12-26; keeps what
     426 to 441, 470 and 485 promise). Review with the user. Those decisions had put 23 programs around
     every step on Linux, and more than 40 on macOS, where a busy machine takes longer to start them than the
-    step takes to run. It is 6 on Linux now, and 9 on macOS. (a) **What is left, and why**: two looks at
+    step takes to run. It is 6 on Linux now, and 11 on macOS. (a) **What is left, and why**: two looks at
     locks, the gate and the apply lock (430); one rename, of the step file (470a); one `sleep` for its time
     (426); and as root the making and removing of its cgroup (427). Where there is no `/proc`, the gate is
-    asked for once more, by the step's own process, and `ps`, `sh` and `date` tell who the two are and what
-    time it is (470). A step with an input adds one rename, which decides whether it began (485), beside the
+    asked for once more, by the step's own process, and `ps`, `sh`, `date` and `sysctl` tell who the two are
+    and what time it is (470, 486). A step with an input adds one rename, which decides whether it began (485), beside the
     `cat` and `wc` that take it; one that prints something adds a `tee` for each stream it prints on, by which
     its output goes on without the connection (428). A shell can take a first line itself, so one that prints
     nothing, as most do, starts none. **Files are emptied, not removed, and written in place**, where that says
@@ -7303,8 +7318,7 @@ stays out too, its `rescue` having run.
     (c) **One shell watches the time and the input**, and not two. While the input comes it counts in steps of
     five seconds, so a step still being sent its input is ended a little after its time, by some
     thousandths of a second for each step. (d) **When a step's time is up is written in seconds
-    since the boot on Linux** (`up…`), which a shell reads in `/proc/uptime`, and which setting the clock
-    does not move. Elsewhere it is the date. (e) **On macOS the record is written out by perl**: the file, the
+    since the boot** (`up…`, 486), which on Linux a shell reads in `/proc/uptime` with no program. (e) **On macOS the record is written out by perl**: the file, the
     rename, and the directory, with `F_FULLFSYNC`, which asks the drive too, as neither `sync` nor `fsync` does
     there. Two `sync` wrote out everything any program had waiting, and took ten times as long. Without perl,
     or where it fails, they do it still. (f) **It is counted, not timed**: `tests/step_cost_tests.avin` and

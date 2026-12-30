@@ -23,8 +23,11 @@ import dev.avinlang.fettle.transport.{ExitCode, Ran}
 // `fettle_left` sets `r` to those there are now, never to 0, which `kill` takes for its own group; an ended process nobody has waited for is not one.
 //
 // `fettle_clock` sets `fettle_t` to the time in seconds and `fettle_u` to the clock it is by, as a step's end
-// is written in the step file: `up` for the one Linux counts from the boot, which a shell can read, and
-// nothing for the date. `fettle_due <end>` succeeds once that time has come.
+// is written in the step file: `up` for the seconds since the host started, which setting its clock does not
+// change (decision 486), and nothing for the date. Linux says the first in `/proc`, which a shell can read.
+// Elsewhere it is the date less the boot's, `kern.boottime`, which setting the clock moves along; that is
+// asked again after the date, as the clock may be set in between. The date is for a system that tells
+// neither. `fettle_due <end>` succeeds once that time has come.
 //
 // `fettle_ungroup <group>` moves what is left in the cgroup to the one above it, where it would be had there
 // been no cgroup, and removes the cgroup.
@@ -68,7 +71,14 @@ private val endingFunctions: string = raw"""
   fettle_clock() {
     fettle_t=; fettle_u=up
     { IFS='. ' read -r fettle_t fettle_x </proc/uptime; } 2>/dev/null
-    case $$fettle_t in ''|*[!0-9]*) fettle_u=; fettle_t=$(date +%s) ;; esac
+    case $$fettle_t in ''|*[!0-9]*) ;; *) return 0 ;; esac
+    for fettle_x in 1 2 3 4 5; do
+      fettle_b=$(sysctl -n kern.boottime 2>/dev/null) || fettle_b=
+      fettle_t=$(date +%s)
+      if [ -z "$$fettle_b" ] || [ "$$fettle_b" = "$(sysctl -n kern.boottime 2>/dev/null)" ]; then break; fi
+    done
+    fettle_b=$${fettle_b#*sec = }; fettle_b=$${fettle_b%%,*}
+    case $$fettle_b in ''|*[!0-9]*) fettle_u= ;; *) fettle_t=$((fettle_t - fettle_b)) ;; esac
   }
   fettle_due() {
     [ -n "$$1" ] || return 1
