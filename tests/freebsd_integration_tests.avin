@@ -376,20 +376,47 @@ bsdHostListMode()
   val was = h.sh(carriedOf(a))
   assert(was.contains("user:65534:rwxpDdaARWcCos:"), was)
   for (mode, allowed) in [
-    ("0640", "rwxpDdaARWcCos"),
-    ("0644", "r-----a-R-c--s"),
-    ("0600", "------a-R-c--s"),
+    ("0o640", "rwxpDdaARWcCos"),
+    ("0o644", "r-----a-R-c--s"),
+    ("0o600", "------a-R-c--s"),
   ]
     h.converges([s"file \"$a\"", s"  content = \"for $mode\\n\"", s"  mode = $mode"])
     val shown = h.sh(carriedOf(a))
     assert(shown.contains(s"user:65534:$allowed:-------:allow\n"), shown)
     assert(shown.contains("group:65534:-w------------:-------:deny\n"), shown)
-    assert(shown.contains(s"\n${mode.slice(1, 4)} -\nbin\nfettle\n 61 00 ff 0a 0a"), shown)
+    assert(shown.contains(s"\n${mode.slice(2, 5)} -\nbin\nfettle\n 61 00 ff 0a 0a"), shown)
   // What new files of a directory inherit is not given to one that is replaced.
   val d = s"${h.base}/d"
   _ = h.sh(s"mkdir $d; echo old >$d/a; chmod 640 $d/a; setfacl -m u:nobody:rwx:fd:allow $d")
   h.converges([s"file \"$d/a\"", "  content = \"new\\n\""])
   assertEq(h.sh(s"getfacl -qn $d/a | grep -c 65534; stat -f %Lp $d/a"), "0\n640\n")
+
+// A file made in a directory whose list its files inherit has entries of its own marked `I`.
+@test(
+  "ssh target: freebsd: a file whose access list was inherited is edited and keeps it",
+  timeout: 3600,
+)
+bsdHostInheritedList()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  if not h.onZfs()
+    println("skipped: this host's root is not on ZFS, and UFS has no lists as the image mounts it")
+    return
+  val d = s"${h.base}/d"
+  val a = s"$d/a"
+  _ = h.sh(s"mkdir $d; setfacl -a 0 u:nobody:rwx:fd:allow,g:nobody:w:fd:deny $d; echo old >$a")
+  val list = () -> h.sh(s"getfacl -qn $a; stat -f %Lp $a")
+  val was = list()
+  assert(was.contains("user:65534:") and was.contains("group:65534:") and was.contains("I:"), was)
+  h.converges([s"file \"$a\"", "  content = \"new\\n\""])
+  assertEq((h.sh(s"cat $a"), list()), ("new\n", was))
+  h.converges([s"lineInFile \"$a\"", "  line = \"more\""])
+  assertEq((h.sh(s"cat $a"), list()), ("new\nmore\n", was))
+  h.converges([s"file \"$a\"", "  content = \"new\\n\"", "  mode = 0o600"])
+  val shown = list()
+  assert(shown.contains("user:65534:------") and shown.endsWith("\n600\n"), shown)
 
 @test(
   "ssh target: freebsd: a file with a flag that guards it is refused by name and keeps it",
@@ -1742,8 +1769,12 @@ bsdHostKilledClockBack() = waitedForAfter(clockSet(-3600))
 bsdHostKilledFirst() =
   waitedForAfter(s"read -r p x <${stepFileBeside(pendingRecord(true))} && kill -9 $$p")
 
+// `cut` restarts the host the first time it runs.
+private restartOnce(base: string) -> string =
+  s"test -e $base/restarted || { touch $base/restarted; sync; /sbin/reboot; }"
+
 @test(
-  "ssh target: freebsd: a restart in a command is said, and the next apply runs it",
+  "ssh target: freebsd: a command the host restarted under is planned again and run",
   timeout: 3600,
 )
 bsdHostRestart()
@@ -1751,20 +1782,42 @@ bsdHostRestart()
     Some(x) -> x
     None -> return
   defer h.close()
-  _ = h.sh(s"echo /sbin/reboot >${h.base}/cut")
+  _ = h.sh(s"echo '${restartOnce(h.base)}' >${h.base}/cut")
   val boot = h.sh("sysctl -n kern.boottime")
+  h.body(slowBody(h.base, 20))
+  val (applied, text) = h.apply()
+  assertEq(applied, 0, text)
+  assert(text.contains("the connection was lost; connected again"), text)
+  val again = "the host restarted while fettle was at work on command slow; planning it again (1 of at most 3)"
+  assert(text.contains(again), text)
+  assert(text.contains("planned again 1 "), text)
+  assert(h.sh("sysctl -n kern.boottime") != boot, "the host did not restart")
+  val left = "run\nrun\ncount\ncut\nrestarted\nslow\nthen\n"
+  assertEq(h.sh(s"cat ${h.base}/count; ls ${h.base}"), left)
+  h.clean()
+
+@test(
+  "ssh target: freebsd: a command that restarts the host each time fails, and the next apply runs it",
+  timeout: 3600,
+)
+bsdHostRestartsOnAndOn()
+  val h = freebsdHost() match
+    Some(x) -> x
+    None -> return
+  defer h.close()
+  _ = h.sh(s"echo /sbin/reboot >${h.base}/cut")
   h.body(slowBody(h.base, 60))
   val (applied, text) = h.apply()
   assertEq(applied, 1, text)
-  assert(text.contains("the connection was lost; connected again"), text)
-  assert(text.contains("so how it ended is not known"), text)
-  assert(h.sh("sysctl -n kern.boottime") != boot, "the host did not restart")
-  assertEq(h.sh(s"cat ${h.base}/count; ls ${h.base}"), "run\ncount\ncut\nthen\n")
+  assert(text.contains("planning it again (3 of at most 3)"), text)
+  assert(text.contains("failed: box command slow"), text)
+  assert(text.contains("planned again 3 "), text)
+  assertEq(h.sh(s"cat ${h.base}/count; ls ${h.base}"), "run\nrun\nrun\nrun\ncount\ncut\n")
   _ = h.sh(s"echo true >${h.base}/cut")
   h.body(slowBody(h.base, 2))
-  val (again, rest) = h.apply()
-  assertEq(again, 0, rest)
-  assertEq(h.sh(s"cat ${h.base}/count"), "run\nrun\n")
+  val (next, rest) = h.apply()
+  assertEq(next, 0, rest)
+  assertEq(h.sh(s"cat ${h.base}/count"), "run\nrun\nrun\nrun\nrun\n")
   h.clean()
 
 @test(
