@@ -4,6 +4,8 @@
 #
 #   fettle-upkeep     1.0 installed, 1.1 held
 #   fettle-dropped    1.0 installed, 1.1 held, and fettle-successor 1.0, which obsoletes it
+#   fettle-split      1.0 installed, 2.0 held, and fettle-split-part 2.0, both of which obsolete what is
+#                     older than 2.0, as a package that was split does
 #
 # `make-rpm.sh heir` adds a newer version of a third, which replaces another package:
 #
@@ -49,9 +51,12 @@ package /srv/older fettle-upkeep 1.0
 package /srv/older fettle-heir 1.0
 package /srv/older fettle-before 1.0
 package /srv/older fettle-dropped 1.0
+package /srv/older fettle-split 1.0
 package /srv/archive fettle-upkeep 1.1
 package /srv/archive fettle-dropped 1.1
 package /srv/archive fettle-successor 1.0 'Obsoletes: fettle-dropped'
+package /srv/archive fettle-split 2.0 'Obsoletes: fettle-split < 2.0'
+package /srv/archive fettle-split-part 2.0 'Obsoletes: fettle-split < 2.0'
 createrepo_c /srv/archive
 
 rpm -i /srv/older/*.rpm

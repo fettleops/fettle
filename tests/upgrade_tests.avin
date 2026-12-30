@@ -744,6 +744,30 @@ dnfSafeReplacing()
     ],
   )
 
+@test("dnf: a package its own newer version replaces was split: it stays, and its parts are installed in both modes")
+dnfSplitPackage()
+  // As Rocky 9 prints them, a row for each version the repository holds.
+  val sim = "\ngrub2-tools.x86_64         1:2.06-134.el9_9.1   baseos\ngrub2-tools-minimal.x86_64 1:2.06-134.el9_9.1   baseos"
+  val row = (name: string, version: string) ->
+    s"$name.x86_64 1:2.06-$version   baseos\n    grub2-tools.x86_64 1.0-1   @System\n"
+  val replaced = "Obsoleting Packages\n"
+    + ["grub2-tools", "grub2-tools-efi", "grub2-tools-minimal"].flatMap(n ->
+      [row(n, "134.el9"), row(n, "134.el9_9.1")]).mkString("")
+  for mode in ["safe", "full"]
+    assertEq(
+      dnfAnswers("grub2-tools grub2-tools-minimal", sim, replaced, mode).take(4),
+      [
+        s" ~ upgrade $mode 2 to upgrade, 1 to install",
+        " ~ grub2-tools 1.0-1 -> 1:2.06-134.el9_9.1",
+        " ~ grub2-tools-minimal 1.0-1 -> 1:2.06-134.el9_9.1",
+        " + grub2-tools-efi 1:2.06-134.el9_9.1",
+      ],
+    )
+  // Beside it, a package that one of the upgrades replaces is still removed, and refused by `safe`.
+  val both = s"${replaced}grub2-tools-minimal.x86_64 1:2.06-134.el9_9.1   baseos\n    grub2-old.x86_64 1.0-1   @System"
+  val refused = dnfAnswers("grub2-tools grub2-tools-minimal grub2-old", sim, both, "safe").mkString("\n")
+  assert(refused.contains("the upgrade would remove `grub2-old`, which `safe` does not"), refused)
+
 @test("dnf: `needs-restarting -r` asking for a reboot is a note; a host without it notes nothing")
 dnfRebootOnStub()
   val dir = stubHost("up-dnfreboot")

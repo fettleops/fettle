@@ -20,6 +20,8 @@ locales made, another time zone and an SELinux boolean switched and saved. The s
 its sections after those of `--change`. The containers' files were recorded before it took the whole
 of /proc/modules and the kernel's, the locales' and SELinux's own files. dnf's and zypper's were
 recorded in the distributions' own images, as the test images install from a small repository of
-their own. Keep the sections the other files have, look for names and addresses the script did not
-replace, save it here as `<system>.txt`, and add the system's row to each table of
+their own, `dnf.obsoletes` some days after the rest; the servers' files have no such section.
+
+Keep the sections the other files have, look for names and addresses the script did not replace, save
+it here as `<system>.txt`, and add the system's row to each table of
 `tests/real_output_tests.avin`.

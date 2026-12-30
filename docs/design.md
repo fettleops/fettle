@@ -7088,8 +7088,11 @@ stays out too, its `rescue` having run.
     all five, run on Rocky 8, 9 and 10 and Fedora 43 and 44; it installs nothing, honours `excludepkgs`, and
     is run with `LC_ALL=C` as the rest of the probe is. `dnf --assumeno upgrade` was not taken: with `-q`
     dnf4 prints no table, and it exits with 1 whether or not it could be done. (b) The probe asks both,
-    for one more run of dnf at each plan. (c) **A package that has a newer version and is replaced too
-    is planned as removed alone**, as that is what dnf does with it; it was listed twice. (d) **`safe`
+    for one more run of dnf at each plan. (c) **A package that has a newer version and is replaced by
+    others is planned as removed alone**, as that is what dnf does with it; it was listed twice. One that
+    its own newer version replaces as well was split, as `grub2-tools` was, which nearly every EL server
+    has: dnf upgrades it and installs the other parts, with `obsoletes=False` too, and so it is planned in
+    both modes. Tried with dnf 4.7, 4.14 and 4.20 and dnf5 5.2.18 and 5.4.6. (d) **`safe`
     removed packages.** rpm removes what a package it installs obsoletes, whatever dnf's `obsoletes`
     says, so a `safe` upgrade of one whose newer version replaces another removed that other, and the
     plan did not say so. By 333 it is refused now: `the upgrade would remove …, which safe does not`.
