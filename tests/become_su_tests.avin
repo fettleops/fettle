@@ -138,6 +138,22 @@ suPipeKeptFromTerm()
     assertEq((name, fake.left), (name, ""))
     _ = fake.close()
 
+// The `cat` that feeds the pipe waits there for a script that never runs, and it has this script's
+// output open: were it left, no run here would end.
+@test("become su: an su that refuses at once leaves nothing waiting at the input's pipe")
+suPipeOfRefusal()
+  val fake = FakeSu("free")
+  assertEq(
+    fs.writeText(s"${fake.dir}/su", "#!/bin/sh\necho 'su: Sorry' >&2\nexit 1\n").isOk,
+    true,
+  )
+  val script = suScript("root", "cat", "m", password = false, byPipe = true).getOrElse("exit 9")
+  for _ in 0..<40
+    val ran = fake.run(script, "payload\n".utf8).ok.get
+    assertEq((ran.out, ran.err, ran.ending), ("", "su: Sorry\n", ExitCode(1)))
+  assertEq(fake.left, "")
+  _ = fake.close()
+
 @test("become su: the script has a root's path, umask and name and the login's locale, and nothing of fettle's in its environment")
 suEnvironment()
   val fake = FakeSu("linux")

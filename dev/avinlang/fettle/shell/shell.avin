@@ -175,7 +175,10 @@ private val scratch: string = "fettle_d"
 // The commands of `ahead` run after them, for at most `seconds` seconds in all, in a subshell that is
 // killed at that time, so that one that hangs keeps nothing from the others' outputs. Each has its
 // header and output like the rest, numbered on from them, and one that has not ended by then the
-// header `<marker> <index> - 0 0`.
+// header `<marker> <index> - 0 0`. A script that a signal ends kills that subshell too.
+//
+// A file of the scratch directory that is gone ends the script with 125 and no `end`: no command's
+// output is taken for empty because it was lost.
 probeScript(
     commands: Vector[Command],
     marker: string,
@@ -187,7 +190,9 @@ probeScript(
   val out = StringWriter()
   out.write("umask 077\n")
   out.write(s"$scratch=$$(mktemp -d 2>/dev/null) || { echo 'fettle: cannot make a scratch directory' >&2; exit 125; }\n")
-  out.write(s"trap 'rm -rf \"$$$scratch\"' EXIT\n")
+  val stop = if ahead.isEmpty then "" else "kill -9 $fettle_p $fettle_s 2>/dev/null; "
+  if not ahead.isEmpty then out.write("fettle_p= fettle_s=\n")
+  out.write(s"trap '${stop}rm -rf \"$$$scratch\"' EXIT\n")
   out.write("trap 'exit 129' HUP\ntrap 'exit 130' INT\ntrap 'exit 143' TERM\n")
   out.write(feedReads(commands ++ ahead))
   out.write(sayFunction)
@@ -202,9 +207,13 @@ probeScript(
 
 // The shell function that prints the header of a command and what the command printed, given the marker, the
 // command's number and code, and the files its output and its error output are in. A file that is empty, as
-// the one of the error output mostly is, starts no program.
+// the one of the error output mostly is, starts no program; one that is not there ends the script.
 private val sayFunction: string = [
-  "fettle_size() { fettle_n=0; if [ -s \"$1\" ]; then fettle_n=$(wc -c <\"$1\"); fi; }",
+  "fettle_size() {",
+  "  fettle_n=0",
+  "  if [ -s \"$1\" ]; then fettle_n=$(wc -c <\"$1\")",
+  "  elif [ ! -e \"$1\" ]; then echo 'fettle: the output of a probe is gone' >&2; exit 125; fi",
+  "}",
   "fettle_say() {",
   "  fettle_size \"$4\"; fettle_o=$fettle_n; fettle_size \"$5\"",
   "  printf '%s %s %s %s %s\\n' \"$1\" \"$2\" \"$3\" $fettle_o $fettle_n",
@@ -220,8 +229,14 @@ private val sayFunction: string = [
 
 // The lines of a probe script that run `ahead`, the first of them numbered `from`. The subshell keeps
 // each command's output in files of its own and, once it has ended, its code in `<index>.c`. A second
-// subshell kills the first when the time is up; it is stopped once the first has ended. Neither
-// holds the script's own output open, so nothing they leave behind delays the script's end.
+// subshell, the watcher, kills the first when the time is up. Neither holds the script's own output
+// open, so nothing they leave behind delays the script's end.
+//
+// The watcher is stopped by ending its `sleep`, whose status then keeps it from killing anything. No
+// signal is sent to a shell just forked: until such a shell has put off the script's traps, bash may
+// run them in it, the one that removes the scratch directory too, and other shells lose the signal.
+// The command substitution ends when the watcher closes its output, once it has started the `sleep`
+// and said its number, so the script goes on as soon as there is something to stop.
 private aheadLines(
     ahead: Vector[Command],
     from: int,
@@ -236,8 +251,8 @@ private aheadLines(
     val line = isolated(c, i)?
     out.write(s"(\n$line\n) >\"$d/$i.o\" 2>\"$d/$i.e\" </dev/null\necho \"$$?\" >\"$d/$i.c\"\n")
   out.write(") >/dev/null 2>&1 &\nfettle_p=$!\n")
-  out.write(s"( trap 'kill \"$$fettle_s\"; exit 0' TERM; sleep $seconds & fettle_s=$$!; wait \"$$fettle_s\"; kill -9 \"$$fettle_p\" ) >/dev/null 2>&1 &\n")
-  out.write("fettle_w=$!\nwait \"$fettle_p\" 2>/dev/null\nkill \"$fettle_w\" 2>/dev/null\n")
+  out.write(s"fettle_s=$$( ( sleep $seconds >/dev/null & echo \"$$!\"; exec >/dev/null; wait \"$$!\" && kill -9 \"$$fettle_p\" ) 2>/dev/null & )\n")
+  out.write("wait \"$fettle_p\" 2>/dev/null\nkill \"$fettle_s\" 2>/dev/null\nfettle_p= fettle_s=\n")
   out.write(s"fettle_i=$from\nwhile [ \"$$fettle_i\" -lt ${from + ahead.length} ]; do\n")
   out.write(s"  fettle_f=$d/$$fettle_i\n  if [ -s \"$$fettle_f.c\" ]; then\n")
   out.write("    IFS= read -r fettle_c <\"$fettle_f.c\"\n")

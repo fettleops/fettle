@@ -100,12 +100,14 @@ suScript(
         "export FETTLE_IN",
         "mkfifo \"$FETTLE_IN\" || { rm -rf \"$fettle_d\"; exit 125; }",
         "trap : HUP PIPE TERM",
-        "cat <&3 >\"$FETTLE_IN\" &",
-        "fettle_c=$!",
+        // The shell that becomes the `cat` has put off the traps above once it closes its output, for which
+        // the substitution waits. A `kill` that came sooner would be lost, and the `cat` of an su that
+        // refused at once would wait at the pipe for ever, holding this script's output open.
+        "fettle_c=$( ( exec >/dev/null; exec cat <&3 >\"$FETTLE_IN\" ) & echo \"$!\" )",
         fed,
         "fettle_r=$?",
         "trap '' HUP PIPE TERM",
-        // bash says on its error output that it has ended the `cat`.
+        // A `cat` that has written all the input is gone already, which `kill` would say.
         "exec 2>/dev/null",
         "kill $fettle_c",
         "rm -rf \"$fettle_d\"",
