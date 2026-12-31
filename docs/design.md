@@ -1774,7 +1774,8 @@ user.
     holds a resource that cannot be planned is not applied (`not applied`), nor is one with no plan;
     the other hosts are applied, several at once (112), each started in the selection's order. When
     no host that may be applied has work, nothing is asked: the run ends with exit status 1 if any
-    host had trouble, else `Nothing to apply.` and 0. Review with the user.
+    host had trouble, else `Nothing to apply.` and 0; either way the hosts' notes are said (498).
+    Review with the user.
 98. **Each reached host keeps its one session from its plan to the end of the run** (5.7), on the
     host's own thread (112): every host is planned, then every host is applied, up to `--parallel` of
     them at work at once, the applying in `rollout` batches where the inventory asks for them (117,
@@ -7213,7 +7214,7 @@ stays out too, its `rescue` having run.
     block's sections, which were lost, and those of an `at` block that had nothing left to do, which were
     lost as nothing in it was applied; a host's own are said in that case. A note that a reboot is required
     goes when the host is rebooted, whichever part of the run had it. A run that ends with `Nothing to apply.`
-    has no ending, and says none. (b) **A file the login cannot read is not replaced.** It was taken for a
+    has no ending, but says its notes (498). (b) **A file the login cannot read is not replaced.** It was taken for a
     new one, so its list, attributes, label and, without root, its owner were lost without a word, and the
     plan showed `-1 B` for its size. Losing a list changes who may read a file (433a), and here nothing can tell
     whether there is one. `file`, `download` and `archive` are refused by the plan, as `lineInFile` and
@@ -7320,3 +7321,15 @@ stays out too, its `rescue` having run.
     runs its new boot** they go, also where its facts cannot be had then and the run fails. (d) **Not
     settled**: what one host of a run notes of a machine that another host of the run reboots later, in a
     block or as its own, stays, as each host's report is its own.
+
+498. **An apply with nothing to do still says the hosts' notes** (2026-12-30; amends 97 and 491a). Review
+    with the user. A host that waits for a reboot is mostly one with nothing left to apply, and there the
+    note was lost. (a) **What is said**: after `Nothing to apply.`, each note as an apply's ending has it,
+    `note: web1 upgrade safe: a reboot is required (…)`, host by host in the inventory's order, those of
+    `try` blocks and of `at` blocks among them. The line itself, the exit status, and a run without notes
+    are as they were. (b) **A run that ends with 1** because a host had trouble has no such line, and says
+    the notes of the others. A host that may not be applied has none, as in an apply's ending. (c) **Nothing
+    more is asked of a host.** A note comes from what the plan's probe printed, so it is made with the plan
+    and kept in it, a block's in the block's plan. What a run does not look at has no note: what `--only`
+    and `--skip` leave out, what another host does `once`, and a section of a `try` with no reason to run.
+    (d) `fettle plan` does not say them.

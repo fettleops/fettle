@@ -6,7 +6,7 @@ import avin.threads
 import avin.threads.{Mutex}
 import avin.time
 
-import dev.avinlang.fettle.cli.{appliedWithin}
+import dev.avinlang.fettle.cli.{appliedWithin, nothingToApply}
 
 import dev.avinlang.fettle.engine.{
   Applied, Boots, Clock, Context, Delta, DirectoryProvider, Dnf, Engine, Failed, Failure, Others,
@@ -1111,6 +1111,31 @@ notesOnceRebooted()
     noteLines(showRunApplied([Ok(last with {earlier = [without]})], 3), dir),
     [was, later(1)],
   )
+  _ = fs.removeDirAll(dir)
+
+@test("an apply with nothing to do notes the reboot SELinux waits for, until the host was rebooted")
+notesWithNothingToDo()
+  val dir = restartable("rb-notes-nothing")
+  withSelinux(dir)
+  val g = graphOf([node("selinux", "disabled", 1)])
+  val e = rebootEngine(backWithSelinux(dir))
+  assertEq(outcomesOf(e.apply(planOf(e, g))), "changed")
+  val said = () -> nothingToApply([Ok(planOf(rebootEngine(backWithSelinux(dir)), g))])
+  assertEq(
+    said(),
+    Some((
+      "Nothing to apply.\n\nnote: web1 selinux disabled: a reboot is required (SELinux is disabled from the next boot, and permissive until then)\n",
+      0,
+    )),
+  )
+  // A `reboot` in the program restarts it, and the apply after that has nothing to say.
+  asksForReboot(dir)
+  val withReboot = graphOf([node("selinux", "disabled", 1), reboot("if needed")])
+  val e2 = rebootEngine(backWithSelinux(dir))
+  val a = e2.apply(planOf(e2, withReboot))
+  assertEq(restarts(dir), 1)
+  assertEq(noteLines(showApplied([a], 3), dir), [])
+  assertEq(said(), Some(("Nothing to apply.\n", 0)))
   _ = fs.removeDirAll(dir)
 
 @test(

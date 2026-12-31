@@ -20,7 +20,7 @@ import dev.avinlang.fettle.graph.{durationText}
 import dev.avinlang.fettle.report.{
   NotPlanned, NotRun, TimedOut, Unplanned, Unreached, applyTimedOut, awayLine, progressLine,
   rebootLine, reconnectedLine, replanLine, restartLine, retryLine, runApplyStatus, runPlanStatus,
-  sectionLine, showRunApplied, showRunPlan
+  sectionLine, showNothingApplied, showRunApplied, showRunPlan
 }
 
 import dev.avinlang.fettle.syntax.{GroupD}
@@ -974,20 +974,27 @@ apply(args: Vector[string]) -> int
   print(showRunApplied(results, (time.monotonic() - start).toSeconds))
   runApplyStatus(results)
 
+// What an apply that ends after the plans `ps`, as no host that may be applied has work, says
+// (`showNothingApplied`), and its exit status: 1 when a host had trouble, else 0. `None` where one has
+// work.
+nothingToApply(ps: Vector[HostPlan]) -> Option[(string, int)] =
+  if ps.exists(h -> h.exists(p -> p.errors == 0 and p.hasWork)) then None
+  else Some((showNothingApplied(ps), if runPlanStatus(ps) == 1 then 1 else 0))
+
 // The plans `ps` printed and, unless the run ends there, confirmed; `None` to go on and apply, else
 // the run's exit status. A host whose plan has a resource that cannot be planned is not applied, and
-// neither is one with no plan. When no host that may be applied has work, the run ends, and so it does
-// when `--only` and `--skip` name nothing on the hosts planned.
+// neither is one with no plan. When no host that may be applied has work, the run ends, with the hosts'
+// notes (`nothingToApply`), and so it does when `--only` and `--skip` name nothing on the hosts planned.
 private confirmed(ps: Vector[HostPlan], a: RunArgs) -> Option[int]
   printed(false, showRunPlan(ps))
   misselected(a, ps) match
     Some(e) -> return Some(failed(e))
     None -> ()
-  val troubled = runPlanStatus(ps) == 1
-  if not ps.exists(h -> h.exists(p -> p.errors == 0 and p.hasWork))
-    if troubled then return Some(1)
-    println("Nothing to apply.")
-    return Some(0)
+  nothingToApply(ps) match
+    Some((text, code)) ->
+      print(text)
+      return Some(code)
+    None -> ()
   if a.yes then return None
   if not isTerminal(0) or not isTerminal(1)
     return Some(failed("fettle: not at a terminal; pass --yes to apply without asking"))

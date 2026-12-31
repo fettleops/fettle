@@ -2,6 +2,8 @@ module tests
 
 import avin.fs
 
+import dev.avinlang.fettle.cli.{nothingToApply}
+
 import dev.avinlang.fettle.engine.{
   Apk, Apt, Context, Delta, Dnf, Full, PackageProvider, Safe, UpgradeProvider, apkIndexAge,
   apkUpgradeProbe, aptIndexAge, aptUpgradeProbe, dnfUpgradeProbe, pendingUpgrades, readProbed,
@@ -552,6 +554,13 @@ rebootOnStub()
     "web1  [0/0]  changed 0\nweb1: done in 1 s. 0 changed, 0 failed, 0 unreachable.\n\nnote: web1 upgrade safe: "
       + note
       + "\n",
+  )
+  // An apply of this host alone ends after its plan, which says nothing of the reboot.
+  val p = stubPlan(stubEngine(dir, StubTransport(dir)), g, "debian12")
+  assertEq(planText(p, dir).contains("reboot"), false)
+  assertEq(
+    nothingToApply([Ok(p)]),
+    Some((s"Nothing to apply.\n\nnote: web1 upgrade safe: $note\n", 0)),
   )
   _ = fs.removeDirAll(dir)
 
