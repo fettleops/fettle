@@ -108,6 +108,36 @@ suRuns()
     assertEq(fake.left, "")
     _ = fake.close()
 
+// A script that is let go is sent TERM with all it runs, at whatever moment. Each program that makes or
+// removes the directory of the input's pipe sends itself one here, before or after its work.
+@test("become su: the directory of the input's pipe goes though a TERM comes while it is made or removed")
+suPipeKeptFromTerm()
+  for (name, before, after) in [
+    ("mktemp", ":", "kill -TERM $$"),
+    ("mkfifo", ":", "kill -TERM $$"),
+    ("rm", "kill -TERM $$", ":"),
+  ]
+    val fake = FakeSu("linux-csh")
+    val stub = s"${fake.dir}/$name"
+    val lines = [
+      "#!/bin/sh",
+      "PATH=${PATH#*:}",
+      before,
+      s"$name \"$$@\" || exit",
+      after,
+      "exit 0",
+      "",
+    ]
+    assertEq(fs.writeText(stub, lines.mkString("\n")).isOk, true)
+    assertEq(
+      LocalTransport().run(s"chmod +x '$stub'", none()).map(r -> r.ending),
+      Ok(ExitCode(0)),
+    )
+    val t = BecomeTransport(fake, SuPassword("right"))
+    assertEq((name, t.run("cat", "in".utf8).map(r -> r.out)), (name, Ok("in")))
+    assertEq((name, fake.left), (name, ""))
+    _ = fake.close()
+
 @test("become su: the script has a root's path, umask and name and the login's locale, and nothing of fettle's in its environment")
 suEnvironment()
   val fake = FakeSu("linux")

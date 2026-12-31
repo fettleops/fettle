@@ -91,18 +91,20 @@ suScript(
     if not byPipe then [if password then fed else s"exec $fed"]
     else
       [
-        // A held script that is let go is sent TERM, this shell with it, and nobody reads what is said
-        // any more: neither may end this shell before it has cleaned up. What it starts has the signals
-        // as they were.
-        "trap : HUP PIPE TERM",
+        // A held script that is let go is sent TERM, all that runs with it too, and nobody reads what is
+        // said any more. Neither may end this shell before it has cleaned up, nor what makes and removes
+        // the directory, which ignore both. What else is started has the signals as they were.
+        "trap '' HUP PIPE TERM",
         "fettle_d=$(mktemp -d \"${TMPDIR:-/tmp}/fettle.XXXXXX\") || exit 125",
         "FETTLE_IN=$fettle_d/in",
         "export FETTLE_IN",
         "mkfifo \"$FETTLE_IN\" || { rm -rf \"$fettle_d\"; exit 125; }",
+        "trap : HUP PIPE TERM",
         "cat <&3 >\"$FETTLE_IN\" &",
         "fettle_c=$!",
         fed,
         "fettle_r=$?",
+        "trap '' HUP PIPE TERM",
         // bash says on its error output that it has ended the `cat`.
         "exec 2>/dev/null",
         "kill $fettle_c",
