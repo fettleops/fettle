@@ -171,6 +171,20 @@ endedByTheHost()
   assertEq(shOut(endStepScript(f, "a")), "ended\n")
   _ = fs.removeDirAll(dir)
 
+@test("a step is not ended because the time of the one before it is up, told only once it had begun")
+anotherStepsTime()
+  val dir = scratchDir("step-past")
+  val f = sq(s"$dir/step")
+  val late = (name: string) -> s"echo $name >>${sq(s"$dir/step.over")}; echo on; exit 3"
+  val r = local(stepScript(Running(f, "b", left = Some(600)), late("a")))
+  assertEq((r.ending, r.out), (ExitCode(3), "on\n"))
+  assertEq(asked(f, "b") is LostEnded(_), true)
+  // Its own name is what ends it, beside another's too.
+  val own = local(stepScript(Running(f, "c", left = Some(600)), s"echo b >>${sq(s"$dir/step.over")}; ${late("c")}"))
+  assertEq(own.ending, ExitCode(124))
+  assertEq(said(asked(f, "c")), "over")
+  _ = fs.removeDirAll(dir)
+
 @test("a step given up is ended when asked, and one that ended by itself is not said to have been")
 endedWhenAsked()
   val dir = scratchDir("step-asked")

@@ -164,6 +164,9 @@ private val endingFunctions: string = raw"""
 // begun (`fettle_void`): its script may be late, and another is sent in its place. Such a step changes no file,
 // which may be another's: `fettle_copy` waits for a first line, which says whether it is to keep the output.
 //
+// `<step>.over` holds the names of the steps whose time was up, and only a step's own name ends it
+// (`fettle_past`, decision 483): the one before it may write its name there when this one has begun.
+//
 // A step does nothing on the host before it has all of its input (decision 485). While it is taken,
 // `<step>.taking` is there and names the file it goes to (`fettle_taking`); `fettle_took` renames that to
 // `<step>.took`, and whoever ends the step for want of input renames it to `<step>.cut`. Only one of the
@@ -208,6 +211,13 @@ private val stepFunctions: string = raw"""
     printf %s "$$fettle_x$$fettle_z" >"$$fettle_f"
     if [ -n "$$fettle_z" ]; then exec tee -a "$$fettle_f"; fi
   }
+  fettle_past() {
+    [ -e "$$fettle_step.over" ] || return 1
+    while IFS= read -r fettle_x; do
+      if [ "$$fettle_x" = "$$fettle_id" ]; then return 0; fi
+    done <"$$fettle_step.over"
+    return 1
+  } 2>/dev/null
   fettle_note() { { printf '%s\n' "$$2" >"$$fettle_step.$$1"; } 2>/dev/null; }
   fettle_watch() {
     trap 'kill -9 "$!"; exit' TERM; trap '' HUP
@@ -244,7 +254,7 @@ private val stepFunctions: string = raw"""
     trap '' TERM
     fettle_n=$(fettle_since "$$fettle_c")
     [ "$$fettle_n" = "$$fettle_s" ] || fettle_same "$$fettle_n" "$$fettle_s" || exit 0
-    fettle_note over 1
+    { printf '%s\n' "$$fettle_id" >>"$$fettle_step.over"; } 2>/dev/null
     fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"
   }
   fettle_taking() { ( umask 077; printf '%s\n' "$$1" >"$$fettle_step.taking" ) 2>/dev/null || :; }
@@ -288,7 +298,7 @@ private val stepFunctions: string = raw"""
       $letGateGo
       fettle_mine || exit $lostStatus
     fi
-    [ ! -e "$$fettle_step.over" ] || exit 124
+    if fettle_past; then exit 124; fi
     fettle_enter
     $letGateGo
   }
@@ -359,7 +369,7 @@ private val stepFunctions: string = raw"""
     fi
     while :; do fettle_h=; wait "$$fettle_c"; fettle_r=$?; [ -n "$$fettle_h" ] || break; done
     if [ -n "$$fettle_w" ]; then { kill "$$fettle_w"; wait "$$fettle_w"; } 2>/dev/null; fi
-    if [ -e "$$fettle_step.over" ]; then fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=over
+    if fettle_past; then fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=over
     elif [ -e "$$fettle_step.cut" ]; then
       fettle_end "$$fettle_g" "$$fettle_c" "$$fettle_k"; fettle_r=cut; echo '$inputCutShort' >&2
     elif [ -e "$$fettle_step.taking" ]; then fettle_r=cut; fi
@@ -465,7 +475,8 @@ private val leftStepFunctions: string = raw"""
       done; } <"$$s"
   }
   fettle_stop() {
-    ( umask 077; echo 1 >"$$s.over" ) 2>/dev/null || :
+    i=; { read -r i <"$$s.id"; } 2>/dev/null || :
+    ( umask 077; printf '%s\n' "$$i" >>"$$s.over" ) 2>/dev/null || :
     fettle_ended
   }
   fettle_ended() {

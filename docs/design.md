@@ -7213,6 +7213,14 @@ stays out too, its `rescue` having run.
     redirect to a relative address without a leading `/` fails, and a chunked answer that ends
     within a chunk passes for whole, which only the SHA-256 finds, so it is not tried again.
 
+483. **A step ends only for its own time** (found 2026-12-30: a host cut off at its limit was applied
+    again, and in up to half of the runs a step of the second apply failed with the status 124). Two things may
+    end a step whose time is up: the host's own watcher, and fettle, which asks. Both leave word of it in
+    `<step>.over` beside the step file, which every step of the host shares. A watcher that had looked, found
+    its step at work and wrote only then may do so when the next step has begun, and that one took it for
+    its own: a `rescue` or an `always` was not run, for a limit it never had. So the file holds the names
+    of the steps whose time is up, a line each, and a step looks for its own.
+
 484. **A line or a block declared absent beside an edit made on the control machine is planned with a
     second probe.** Removals run last (135), so on one path an absent `lineInFile` or `blockInFile`
     comes after the `replaceInFile`s and `iniSetting`s, whose result only the control machine knows,
