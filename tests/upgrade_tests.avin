@@ -667,6 +667,25 @@ private dnfAnswers(packages: string, sim: string, replaced: string, mode: string
 private val replacedBefore =
   "Obsoleting packages\nfettle-after.noarch      1.0-1 fettle-base\n    fettle-before.noarch 1.0-1 <unknown>"
 
+// What dnf4's `check-update` prints, with or without upgrades, while a kernel older than the newest
+// installed one is running.
+private val olderKernel =
+  "Security: kernel-core-4.18.0-553.201.1.el8_10.x86_64 is an installed security update\n"
+    + "Security: kernel-core-4.18.0-553.150.1.el8_10.x86_64 is the currently running version"
+
+@test("dnf4's words of an installed kernel that is not the running one are no packages")
+dnf4OlderKernel()
+  for mode in ["safe", "full"]
+    assertEq(dnfAnswers("bash", olderKernel, "", mode), [" no changes"])
+    assertEq(
+      dnfAnswers("bash", s"$olderKernel\n\nbash.x86_64     1.1-1     baseos", "", mode),
+      [s" ~ upgrade $mode 1 to upgrade", " ~ bash 1.0-1 -> 1.1-1"],
+    )
+    assertEq(
+      dnfAnswers("bash", s"\nbash.x86_64     1.1-1     baseos\n$olderKernel", "", mode),
+      [s" ~ upgrade $mode 1 to upgrade", " ~ bash 1.0-1 -> 1.1-1"],
+    )
+
 @test("dnf5's check-update output is read: its headings are no packages, and what it replaces counts once")
 dnf5SimulationRead()
   assertEq(
