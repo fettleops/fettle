@@ -1,0 +1,24 @@
+module dev.avinlang.fettle.engine
+
+// The command that stops a script, saying so, on a host that has no `program`: put before a use of
+// it whose failure the shell would pass over, for a program that not every supported system has
+// (`neededPrograms` holds those that all have).
+programNeeded(program: string) -> string =
+  s"command -v $program >/dev/null 2>&1 || { echo 'fettle: the host has no `$program`' >&2; exit 1; }"
+
+// The shell function `fettle_walk DIR [WORD]`, which calls `fettle_entry ENTRY [WORD]` for each entry
+// of the directory DIR; the script that has it defines `fettle_entry`, which walks on into a
+// directory by calling `fettle_walk` itself, before or after what it does with the directory. The
+// shell's own patterns list a directory, so the host needs no `find`, which openSUSE's smallest
+// installation lacks: the three of them give every name but `.` and `..`, one with a blank, a newline
+// or a leading dot as it is, and a pattern that matched nothing names no file. An entry begins with
+// DIR and a slash, so no program takes a leading `-` in a name for an option. A directory that cannot
+// be read would list as empty, so it stops the script. Of the script's variables only `fettle_e` is
+// touched.
+val walkFunction: string = "fettle_walk() {\n"
+  + "  if [ ! -r \"$1\" ] || [ ! -x \"$1\" ]; then\n"
+  + "    printf 'fettle: the directory %s cannot be read\\n' \"$1\" >&2\n"
+  + "    exit 1\n  fi\n"
+  + "  for fettle_e in \"$1\"/* \"$1\"/.[!.]* \"$1\"/..?*; do\n"
+  + "    if [ -e \"$fettle_e\" ] || [ -L \"$fettle_e\" ]; then fettle_entry \"$fettle_e\" \"$2\"; fi\n"
+  + "  done\n}\n"

@@ -24,9 +24,11 @@ if [ -f "$f" ]; then cat "$f"; fi'
 fettle_say MARKER 0 "$?" "$fettle_d/o" "$fettle_d/e"
 (
 /bin/sh -c 'n=admins
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 if command -v getent >/dev/null 2>&1; then e=$(getent group "$n" | head -n 1)
 else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/group); fi
 printf '\''group=%s\n'\'' "$e"'
@@ -34,17 +36,30 @@ printf '\''group=%s\n'\'' "$e"'
 fettle_say MARKER 1 "$?" "$fettle_d/o" "$fettle_d/e"
 (
 /bin/sh -c 'n=ana
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 r=/var/lib/fettle/user-ana
 if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: '\''NR == 1 { $2 = "x"; print }'\'')
+else e=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { $2 = "x"; print; exit }'\'' /etc/passwd); fi
+if [ "$t" = pw ] && [ -r /etc/master.passwd ]; then
+  m=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { print $1, "x", $3, $4, $8, $9, $10; exit }'\'' /etc/master.passwd)
+  e=${m:-$e}
+fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
 printf '\''passwd=%s\n'\'' "$e"
+if [ "$t" = pw ]; then
+g=$(printf '\''%s\n'\'' "$e" | cut -d: -f4)
+p=$(getent group | awk -F: -v g="$g" '\''$3 == g { print $1; exit }'\'')
+printf '\''primary=%s\n'\'' "${p:-$g}"
+printf '\''groups=%s\n'\'' "$(getent group | awk -F: -v n="$n" '\''{ c = split($4, a, ","); for (i = 1; i <= c; i++) if (a[i] == n) { print $1; break } }'\'' | tr '\''\n'\'' '\'' '\'')"
+else
 printf '\''primary=%s\n'\'' "$(id -gn "$n")"
 printf '\''groups=%s\n'\'' "$(id -Gn "$n")"
+fi
 h=$(printf '\''%s\n'\'' "$e" | cut -d: -f6)
 if [ -L "$h/.ssh" ]; then echo ssh=link
 else
@@ -141,10 +156,14 @@ fettle_procs() {
     done
   else ps -A -o pid= -o ppid= -o stat= | while read -r q l t; do case $t in Z*) ;; *) echo "$q $l" ;; esac; done; fi
 }
+fettle_groups() {
+  for c in "$1"/*/ "$1"/.[!.]*/; do if [ -d "$c" ]; then fettle_groups "${c%/}"; fi; done
+  printf '%s\n' "$1"
+}
 fettle_left() {
   r=
   if [ -n "$g" ]; then
-    r=$(find "$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
+    r=$(fettle_groups "$g" | while IFS= read -r q; do cat "$q/cgroup.procs"; done 2>/dev/null | grep -vx 0 | tr '\n' ' ')
     return 0
   fi
   if [ -r /proc/self/stat ]; then
@@ -211,7 +230,7 @@ fettle_ungroup() (
   while ! rmdir "$1" && [ "$n" -lt 20 ]; do
     r=$(cat "$1/cgroup.procs") || exit 0
     for q in $r; do echo "$q" >"${1%/*}/cgroup.procs"; done
-    find "$1" -mindepth 1 -depth -type d -exec rmdir {} \;
+    fettle_groups "$1" | while IFS= read -r q; do [ "$q" = "$1" ] || rmdir "$q"; done
     [ -n "$r" ] || { fettle_nap; n=$((n + 3)); }
     n=$((n + 1))
   done
@@ -250,6 +269,13 @@ fettle_copy() {
   printf %s "$fettle_x$fettle_z" >"$fettle_f"
   if [ -n "$fettle_z" ]; then exec tee -a "$fettle_f"; fi
 }
+fettle_past() {
+  [ -e "$fettle_step.over" ] || return 1
+  while IFS= read -r fettle_x; do
+    if [ "$fettle_x" = "$fettle_id" ]; then return 0; fi
+  done <"$fettle_step.over"
+  return 1
+} 2>/dev/null
 fettle_note() { { printf '%s\n' "$2" >"$fettle_step.$1"; } 2>/dev/null; }
 fettle_watch() {
   trap 'kill -9 "$!"; exit' TERM; trap '' HUP
@@ -286,7 +312,7 @@ fettle_watch() {
   trap '' TERM
   fettle_n=$(fettle_since "$fettle_c")
   [ "$fettle_n" = "$fettle_s" ] || fettle_same "$fettle_n" "$fettle_s" || exit 0
-  fettle_note over 1
+  { printf '%s\n' "$fettle_id" >>"$fettle_step.over"; } 2>/dev/null
   fettle_end "$fettle_g" "$fettle_c" "$fettle_k"
 }
 fettle_taking() { ( umask 077; printf '%s\n' "$1" >"$fettle_step.taking" ) 2>/dev/null || :; }
@@ -330,7 +356,7 @@ fettle_own() {
     exec 8>&-
     fettle_mine || exit 75
   fi
-  [ ! -e "$fettle_step.over" ] || exit 124
+  if fettle_past; then exit 124; fi
   fettle_enter
   exec 8>&-
 }
@@ -401,7 +427,7 @@ fettle_main() {
   fi
   while :; do fettle_h=; wait "$fettle_c"; fettle_r=$?; [ -n "$fettle_h" ] || break; done
   if [ -n "$fettle_w" ]; then { kill "$fettle_w"; wait "$fettle_w"; } 2>/dev/null; fi
-  if [ -e "$fettle_step.over" ]; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over
+  if fettle_past; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over
   elif [ -e "$fettle_step.cut" ]; then
     fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=cut; echo 'fettle: the input was cut short' >&2
   elif [ -e "$fettle_step.taking" ]; then fettle_r=cut; fi
@@ -454,9 +480,11 @@ fettle_say() {
 printf '%s begin\n' MARKER
 (
 /bin/sh -c 'n=admins
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 if command -v getent >/dev/null 2>&1; then e=$(getent group "$n" | head -n 1)
 else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/group); fi
 printf '\''group=%s\n'\'' "$e"'
@@ -465,17 +493,30 @@ fettle_say MARKER 0 "$?" "$fettle_d/o" "$fettle_d/e"
 (
 (
 /bin/sh -c 'n=ana
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 r=/var/lib/fettle/user-ana
 if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: '\''NR == 1 { $2 = "x"; print }'\'')
+else e=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { $2 = "x"; print; exit }'\'' /etc/passwd); fi
+if [ "$t" = pw ] && [ -r /etc/master.passwd ]; then
+  m=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { print $1, "x", $3, $4, $8, $9, $10; exit }'\'' /etc/master.passwd)
+  e=${m:-$e}
+fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
 printf '\''passwd=%s\n'\'' "$e"
+if [ "$t" = pw ]; then
+g=$(printf '\''%s\n'\'' "$e" | cut -d: -f4)
+p=$(getent group | awk -F: -v g="$g" '\''$3 == g { print $1; exit }'\'')
+printf '\''primary=%s\n'\'' "${p:-$g}"
+printf '\''groups=%s\n'\'' "$(getent group | awk -F: -v n="$n" '\''{ c = split($4, a, ","); for (i = 1; i <= c; i++) if (a[i] == n) { print $1; break } }'\'' | tr '\''\n'\'' '\'' '\'')"
+else
 printf '\''primary=%s\n'\'' "$(id -gn "$n")"
 printf '\''groups=%s\n'\'' "$(id -Gn "$n")"
+fi
 h=$(printf '\''%s\n'\'' "$e" | cut -d: -f6)
 if [ -L "$h/.ssh" ]; then echo ssh=link
 else
@@ -572,10 +613,14 @@ fettle_procs() {
     done
   else ps -A -o pid= -o ppid= -o stat= | while read -r q l t; do case $t in Z*) ;; *) echo "$q $l" ;; esac; done; fi
 }
+fettle_groups() {
+  for c in "$1"/*/ "$1"/.[!.]*/; do if [ -d "$c" ]; then fettle_groups "${c%/}"; fi; done
+  printf '%s\n' "$1"
+}
 fettle_left() {
   r=
   if [ -n "$g" ]; then
-    r=$(find "$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
+    r=$(fettle_groups "$g" | while IFS= read -r q; do cat "$q/cgroup.procs"; done 2>/dev/null | grep -vx 0 | tr '\n' ' ')
     return 0
   fi
   if [ -r /proc/self/stat ]; then
@@ -642,7 +687,7 @@ fettle_ungroup() (
   while ! rmdir "$1" && [ "$n" -lt 20 ]; do
     r=$(cat "$1/cgroup.procs") || exit 0
     for q in $r; do echo "$q" >"${1%/*}/cgroup.procs"; done
-    find "$1" -mindepth 1 -depth -type d -exec rmdir {} \;
+    fettle_groups "$1" | while IFS= read -r q; do [ "$q" = "$1" ] || rmdir "$q"; done
     [ -n "$r" ] || { fettle_nap; n=$((n + 3)); }
     n=$((n + 1))
   done
@@ -681,6 +726,13 @@ fettle_copy() {
   printf %s "$fettle_x$fettle_z" >"$fettle_f"
   if [ -n "$fettle_z" ]; then exec tee -a "$fettle_f"; fi
 }
+fettle_past() {
+  [ -e "$fettle_step.over" ] || return 1
+  while IFS= read -r fettle_x; do
+    if [ "$fettle_x" = "$fettle_id" ]; then return 0; fi
+  done <"$fettle_step.over"
+  return 1
+} 2>/dev/null
 fettle_note() { { printf '%s\n' "$2" >"$fettle_step.$1"; } 2>/dev/null; }
 fettle_watch() {
   trap 'kill -9 "$!"; exit' TERM; trap '' HUP
@@ -717,7 +769,7 @@ fettle_watch() {
   trap '' TERM
   fettle_n=$(fettle_since "$fettle_c")
   [ "$fettle_n" = "$fettle_s" ] || fettle_same "$fettle_n" "$fettle_s" || exit 0
-  fettle_note over 1
+  { printf '%s\n' "$fettle_id" >>"$fettle_step.over"; } 2>/dev/null
   fettle_end "$fettle_g" "$fettle_c" "$fettle_k"
 }
 fettle_taking() { ( umask 077; printf '%s\n' "$1" >"$fettle_step.taking" ) 2>/dev/null || :; }
@@ -761,7 +813,7 @@ fettle_own() {
     exec 8>&-
     fettle_mine || exit 75
   fi
-  [ ! -e "$fettle_step.over" ] || exit 124
+  if fettle_past; then exit 124; fi
   fettle_enter
   exec 8>&-
 }
@@ -832,7 +884,7 @@ fettle_main() {
   fi
   while :; do fettle_h=; wait "$fettle_c"; fettle_r=$?; [ -n "$fettle_h" ] || break; done
   if [ -n "$fettle_w" ]; then { kill "$fettle_w"; wait "$fettle_w"; } 2>/dev/null; fi
-  if [ -e "$fettle_step.over" ]; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over
+  if fettle_past; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over
   elif [ -e "$fettle_step.cut" ]; then
     fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=cut; echo 'fettle: the input was cut short' >&2
   elif [ -e "$fettle_step.taking" ]; then fettle_r=cut; fi
@@ -866,7 +918,7 @@ sync "$r.new" 2>/dev/null || sync
 mv -f "$r.new" "$r"
 useradd -G admins -s /bin/bash -m ana || {
   c=$?
-  if ! awk -F: -v n="$n" '$1 == n { f = 1 } END { exit !f }' /etc/passwd; then rm -f "$r"; fi
+  if ! awk -F: -v n="$n" '$1 == n { f = 1 } END { exit !f }' /etc/passwd && [ ! -e "${h:-/nonexistent}" ]; then rm -f "$r"; fi
   exit $c
 }
 rm -f "$r"
@@ -939,10 +991,14 @@ fettle_procs() {
     done
   else ps -A -o pid= -o ppid= -o stat= | while read -r q l t; do case $t in Z*) ;; *) echo "$q $l" ;; esac; done; fi
 }
+fettle_groups() {
+  for c in "$1"/*/ "$1"/.[!.]*/; do if [ -d "$c" ]; then fettle_groups "${c%/}"; fi; done
+  printf '%s\n' "$1"
+}
 fettle_left() {
   r=
   if [ -n "$g" ]; then
-    r=$(find "$g" -name cgroup.procs -exec cat {} + 2>/dev/null | grep -vx 0 | tr '\n' ' ')
+    r=$(fettle_groups "$g" | while IFS= read -r q; do cat "$q/cgroup.procs"; done 2>/dev/null | grep -vx 0 | tr '\n' ' ')
     return 0
   fi
   if [ -r /proc/self/stat ]; then
@@ -1009,7 +1065,7 @@ fettle_ungroup() (
   while ! rmdir "$1" && [ "$n" -lt 20 ]; do
     r=$(cat "$1/cgroup.procs") || exit 0
     for q in $r; do echo "$q" >"${1%/*}/cgroup.procs"; done
-    find "$1" -mindepth 1 -depth -type d -exec rmdir {} \;
+    fettle_groups "$1" | while IFS= read -r q; do [ "$q" = "$1" ] || rmdir "$q"; done
     [ -n "$r" ] || { fettle_nap; n=$((n + 3)); }
     n=$((n + 1))
   done
@@ -1048,6 +1104,13 @@ fettle_copy() {
   printf %s "$fettle_x$fettle_z" >"$fettle_f"
   if [ -n "$fettle_z" ]; then exec tee -a "$fettle_f"; fi
 }
+fettle_past() {
+  [ -e "$fettle_step.over" ] || return 1
+  while IFS= read -r fettle_x; do
+    if [ "$fettle_x" = "$fettle_id" ]; then return 0; fi
+  done <"$fettle_step.over"
+  return 1
+} 2>/dev/null
 fettle_note() { { printf '%s\n' "$2" >"$fettle_step.$1"; } 2>/dev/null; }
 fettle_watch() {
   trap 'kill -9 "$!"; exit' TERM; trap '' HUP
@@ -1084,7 +1147,7 @@ fettle_watch() {
   trap '' TERM
   fettle_n=$(fettle_since "$fettle_c")
   [ "$fettle_n" = "$fettle_s" ] || fettle_same "$fettle_n" "$fettle_s" || exit 0
-  fettle_note over 1
+  { printf '%s\n' "$fettle_id" >>"$fettle_step.over"; } 2>/dev/null
   fettle_end "$fettle_g" "$fettle_c" "$fettle_k"
 }
 fettle_taking() { ( umask 077; printf '%s\n' "$1" >"$fettle_step.taking" ) 2>/dev/null || :; }
@@ -1128,7 +1191,7 @@ fettle_own() {
     exec 8>&-
     fettle_mine || exit 75
   fi
-  [ ! -e "$fettle_step.over" ] || exit 124
+  if fettle_past; then exit 124; fi
   fettle_enter
   exec 8>&-
 }
@@ -1199,7 +1262,7 @@ fettle_main() {
   fi
   while :; do fettle_h=; wait "$fettle_c"; fettle_r=$?; [ -n "$fettle_h" ] || break; done
   if [ -n "$fettle_w" ]; then { kill "$fettle_w"; wait "$fettle_w"; } 2>/dev/null; fi
-  if [ -e "$fettle_step.over" ]; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over
+  if fettle_past; then fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=over
   elif [ -e "$fettle_step.cut" ]; then
     fettle_end "$fettle_g" "$fettle_c" "$fettle_k"; fettle_r=cut; echo 'fettle: the input was cut short' >&2
   elif [ -e "$fettle_step.taking" ]; then fettle_r=cut; fi
@@ -1224,8 +1287,8 @@ fettle_body() {
 mktemp() { fettle_t=$(command mktemp "$@") || return; { printf '%s\n' "$fettle_t" >>"$fettle_step"; } 2>/dev/null || :; printf '%s\n' "$fettle_t"; }
 set -e
 n=ana
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '$1 == n { print; exit }' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: 'NR == 1 { $2 = "x"; print }')
+else e=$(awk -F: -v OFS=: -v n="$n" '$1 == n { $2 = "x"; print; exit }' /etc/passwd); fi
 h=$(printf '%s\n' "$e" | cut -d: -f6)
 g=$(id -gn "$n")
 if [ -z "$h" ] || [ ! -d "$h" ]; then echo "fettle: the home directory of $n does not exist" >&2; exit 1; fi
@@ -1340,17 +1403,30 @@ fettle_say() {
 printf '%s begin\n' MARKER
 (
 /bin/sh -c 'n=ana
-if command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then echo tools=shadow
-elif command -v busybox >/dev/null 2>&1; then echo tools=busybox
-else echo tools=none; fi
+if [ -x /usr/sbin/pw ] && [ -f /etc/master.passwd ]; then t=pw
+elif command -v useradd >/dev/null 2>&1 || [ -x /usr/sbin/useradd ] || [ -x /sbin/useradd ]; then t=shadow
+elif command -v busybox >/dev/null 2>&1; then t=busybox
+else t=none; fi
+echo "tools=$t"
 r=/var/lib/fettle/user-ana
 if [ -f "$r" ]; then printf '\''cut=%s\n'\'' "$(cat "$r")"; fi
-if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | head -n 1)
-else e=$(awk -F: -v n="$n" '\''$1 == n { print; exit }'\'' /etc/passwd); fi
+if command -v getent >/dev/null 2>&1; then e=$(getent passwd "$n" | awk -F: -v OFS=: '\''NR == 1 { $2 = "x"; print }'\'')
+else e=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { $2 = "x"; print; exit }'\'' /etc/passwd); fi
+if [ "$t" = pw ] && [ -r /etc/master.passwd ]; then
+  m=$(awk -F: -v OFS=: -v n="$n" '\''$1 == n { print $1, "x", $3, $4, $8, $9, $10; exit }'\'' /etc/master.passwd)
+  e=${m:-$e}
+fi
 if [ -z "$e" ]; then echo passwd=; exit 0; fi
 printf '\''passwd=%s\n'\'' "$e"
+if [ "$t" = pw ]; then
+g=$(printf '\''%s\n'\'' "$e" | cut -d: -f4)
+p=$(getent group | awk -F: -v g="$g" '\''$3 == g { print $1; exit }'\'')
+printf '\''primary=%s\n'\'' "${p:-$g}"
+printf '\''groups=%s\n'\'' "$(getent group | awk -F: -v n="$n" '\''{ c = split($4, a, ","); for (i = 1; i <= c; i++) if (a[i] == n) { print $1; break } }'\'' | tr '\''\n'\'' '\'' '\'')"
+else
 printf '\''primary=%s\n'\'' "$(id -gn "$n")"
 printf '\''groups=%s\n'\'' "$(id -Gn "$n")"
+fi
 h=$(printf '\''%s\n'\'' "$e" | cut -d: -f6)
 if [ -L "$h/.ssh" ]; then echo ssh=link
 else

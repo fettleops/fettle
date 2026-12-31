@@ -1,4 +1,5 @@
-FROM debian:12
+ARG BASE=debian:12
+FROM ${BASE}
 
 ARG PUBKEY
 ENV container=docker DEBIAN_FRONTEND=noninteractive

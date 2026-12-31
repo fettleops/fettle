@@ -1,6 +1,8 @@
 module tests
 
-import dev.avinlang.fettle.engine.{Engine, GroupProvider, UserProvider, builtinProvider}
+import dev.avinlang.fettle.engine.{
+  Engine, GroupProvider, UserProvider, builtinProvider, creationLines
+}
 
 import dev.avinlang.fettle.graph.{BoolV, IntV, Node, PathV, StrV, Value}
 import dev.avinlang.fettle.report.{showPlan}
@@ -157,3 +159,14 @@ busyboxHomeChecked()
   val none = printed("tools=busybox\npasswd=\n")
   assert(stepsOfAna(none).contains("fettle_to="))
   assert(not stepsOfAna(none, [("system", BoolV(true))]).contains("fettle_to="))
+
+@test("the record of an account that was not made goes, unless a part of its home is there, still to be filled")
+recordOfFailedMaking()
+  // What is left in a new directory where the tool runs `made` and fails, `home` being what it was to make.
+  val left = (made: string, home: string) ->
+    shOut("d=$(mktemp -d /tmp/fettle.XXXXXX)\nn=fettle-no-such-user\nr=$d/record\n"
+      + s"h=$home\necho x >\"$$r\"\n( ${creationLines(s"( $made; exit 12 )")} )\necho \"$$?\"\nls \"$$d\"\n").lines.mkString(" ")
+  assertEq(left(":", "$d/home"), "12")
+  assertEq(left("mkdir \"$h\"", "$d/home"), "12 home record")
+  // An account that is to have no home, or whose home was there before, has none to fill.
+  assertEq(left(":", ""), "12")

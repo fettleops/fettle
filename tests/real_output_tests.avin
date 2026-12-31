@@ -150,12 +150,19 @@ realAptUpgrades()
     assertEq((system, ups.length, ups.headOption.getOrElse("")), (system, count, first))
     assertEq((system, linesWith(said, "not recorded")), (system, []))
 
+// What `dnf list --obsoletes` printed. The servers were recorded without it: for them it is the list under
+// the heading `Obsoleting Packages` that `check-update` printed there, which dnf 4 makes alike.
+private val replacedAnswer: string =
+  "!if grep -qxF '### dnf.obsoletes' \"$RECORDED\"; then replay dnf.obsoletes; fi; "
+    + "said dnf.upgrade-full | awk '/^Obsoleting/ { on = 1 } on'"
+
 private val dnfPrograms: Vector[(string, Vector[(string, string)])] = [
   (
     "dnf",
     [
       ("'-q check-update --setopt=obsoletes=False'", "dnf.upgrade-safe dnf.check-update"),
       ("'-q check-update --setopt=obsoletes=True'", "dnf.upgrade-full"),
+      ("'-q list --obsoletes --setopt=obsoletes=True'", replacedAnswer),
       ("'-q -C --disablerepo=* versionlock list'", "dnf.locks dnf.versionlock"),
       ("'needs-restarting --help'", "dnf.needs-restarting-help dnf.version"),
       ("'-q needs-restarting -r'", "dnf.needs-restarting"),
@@ -374,6 +381,23 @@ realDnfUpgrades()
       val ups = linesWith(said, "upgrade:")
       assertEq((system, ups.length, missed(said)), (system, count, []))
       assertEq((system, ups.filter(u -> u.split(' ').length != 2).toVector), (system, []))
+
+@test("dnf: what an upgrade of each server installs beside its upgrades and removes, in both modes")
+realDnfReplaced()
+  val parts = "grub2-tools-efi grub2-tools-extra"
+  for (system, installed, removed) in [
+    ("cloud-rocky8", "", ""),
+    ("cloud-alma8", "", ""),
+    ("cloud-rocky9", parts, "fwupd-plugin-flashrom rsyslog-logrotate"),
+    ("cloud-alma9", parts, "rsyslog-logrotate"),
+    ("cloud-rocky10", "", "fwupd-plugin-flashrom"),
+    ("cloud-alma10", "", ""),
+  ]
+    for mode in [Safe, Full]
+      val said = replayed(system, dnfUpgradeProbe(mode), dnfPrograms)
+      val named = (what: string) ->
+        linesWith(said, what).map(l -> l.drop(what.byteLength).split('=')(0)).sorted.mkString(" ")
+      assertEq((system, named("install:"), named("remove:")), (system, installed, removed))
 
 private val zypperPrograms: Vector[(string, Vector[(string, string)])] = [
   (

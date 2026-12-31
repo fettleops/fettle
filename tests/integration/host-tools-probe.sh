@@ -303,6 +303,7 @@ if have dnf; then
   rec dnf.versions - "dnf -q repoquery --whatprovides tar $o"
   rec dnf.upgrade-safe - 'dnf -q check-update --setopt=obsoletes=False'
   rec dnf.upgrade-full - 'dnf -q check-update --setopt=obsoletes=True'
+  rec dnf.obsoletes - 'dnf -q list --obsoletes --setopt=obsoletes=True'
   if ! have needs-restarting; then dnf -y -q install dnf-utils >/dev/null 2>&1; fi
   rec needs-restarting.r needs-restarting 'needs-restarting -r'
   rec dnf.needs-restarting-help - 'dnf needs-restarting --help'

@@ -8,7 +8,7 @@ import dev.avinlang.fettle.shell.{Command, Output, Shell, quote}
 // user's entry and the group's (`getent`, or `/etc/passwd` and `/etc/group`); the user is a member
 // when the group's member list names it, or when the group is its primary group. A member is added
 // with `usermod -a -G` (the shadow utilities) or busybox's `addgroup <user> <group>`, and removed
-// with `gpasswd -d` or busybox's `delgroup <user> <group>`. A primary group is never taken away: the
+// with `gpasswd -d` or busybox's `delgroup <user> <group>`; FreeBSD's `pw groupmod` does both. A primary group is never taken away: the
 // user's `group` field says which group that is.
 
 // What a `groupMember` declares: its group, its user, and whether the user is to be in the group.
@@ -102,9 +102,15 @@ class GroupMemberProvider(): Provider
 
   override steps(node: Node, delta: Delta, ctx: Context) -> Result[Vector[Step], string]
     val w = wantedMember(node)?
-    val busybox = accountToolsOf(delta.current)? == "busybox"
+    val tools = accountToolsOf(delta.current)?
     val (u, g) = (quote(w.user)?, quote(w.group)?)
     val line = delta.op match
-      Remove -> if busybox then s"delgroup $u $g" else s"gpasswd -d $u $g"
-      _ -> if busybox then s"addgroup $u $g" else s"usermod -a -G $g $u"
+      Remove -> tools match
+        ShadowTools -> s"gpasswd -d $u $g"
+        BusyboxTools -> s"delgroup $u $g"
+        PwTools -> s"pw groupmod $g -d $u"
+      _ -> tools match
+        ShadowTools -> s"usermod -a -G $g $u"
+        BusyboxTools -> s"addgroup $u $g"
+        PwTools -> s"pw groupmod $g -m $u"
     Ok([Step(script(line + "\n"), Array.empty[byte](), line)])
