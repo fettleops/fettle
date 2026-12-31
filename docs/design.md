@@ -1585,9 +1585,11 @@ user.
     the login user (10, decision 14). A connection's secrets are read by the engine's `reveal` (40),
     one final line end dropped; `facts` and `trust` take no vault options yet, so a `secret.vault`
     password is refused there. Review with the user.
-64. **libssh2 is linked statically** (`c-linking { static = ["sodium", "ssh/libssh2"] }`, one block,
-    since a second `c-linking` replaces the first's list), with OpenSSL's `libssl`/`libcrypto`
-    archives; `libz` and the system's libraries stay dynamic. Review with the user.
+64. **libssh2 and OpenSSL are linked statically** (`c-linking { static = ["sodium", "ssh/libssh2", "libssl",
+    "libcrypto"] }`, one block, since a second `c-linking` replaces the first's list): one copy of
+    OpenSSL serves libssh2 and the `https` of `avin.net.http`, which reads the system's certificates where
+    OpenSSL's own directory has none. `libz` and the system's libraries stay dynamic, so the executable
+    runs on a Mac without Homebrew. Review with the user.
 65. **Integration tests skip, not fail, without targets**; `tests/integration/run.zsh` brings the
     targets up and runs only them with `FETTLE_INTEGRATION=required`, under which a skip fails. Tests
     that need special users or tools (requiretty users, doas) set them up themselves on the target.
