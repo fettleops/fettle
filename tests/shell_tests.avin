@@ -1,5 +1,6 @@
 module tests
 
+import avin.fs
 import avin.time
 
 import dev.avinlang.fettle.shell.{
@@ -224,6 +225,95 @@ probingAheadQuick()
   val began = time.monotonic()
   assertEq(aheadOutputs([], [cmd("printf", "a")], 40), "0|a|")
   assertEq((time.monotonic() - began).toMillis < 35000, true)
+
+// The shells of this machine that a host may have as its `/bin/sh`.
+private shellsHere() -> Vector[string] = [
+  "/bin/sh", "/bin/dash", "/bin/bash", "/usr/bin/dash"
+].filter(s -> fs.exists(s))
+
+// What `shell` prints for `script`, with its error output, and its code after them.
+private saidBy(shell: string, dir: string, script: string) -> string
+  assertEq(fs.writeText(s"$dir/script", script).isOk, true)
+  LocalTransport().run(s"$shell '$dir/script' 2>&1; echo \"= $$?\"", Array.empty[byte]()) match
+    Ok(r) -> r.out
+    Err(e) -> s"error: ${e.message}"
+
+// The processes of this machine that are a `sleep` of `seconds`.
+private sleepers(seconds: int) -> string =
+  LocalTransport()
+    .run(s"ps -A -o args | grep '^sleep $seconds$$' || :", Array.empty[byte]())
+    .map(r -> r.out)
+    .getOrElse("?")
+
+// A shell just forked still has the traps of the one that started it, and runs them or loses the signal
+// (bash 5.3 removed the scratch directory so, dash and busybox left the watcher). `kill` is a function
+// here that says what the process it is given runs, a second after it was started.
+@test(
+  "a probe script sends its signal to the watcher's `sleep`, never to a shell it has just started"
+)
+probingAheadSignals()
+  val script = probeScript([], "m", [Shell("sleep 1; printf a")], 7391).getOrElse("exit 9")
+  for shell in shellsHere()
+    val dir = fs.createTempDir("fettle-shell").getOrElse("/nonexistent")
+    val said = saidBy(
+      shell,
+      dir,
+      s"kill() { case $$1 in -9) ;; *) ps -o args= -p \"$$1\" >>'$dir/told' ;; esac; command kill \"$$@\"; }\n$script",
+    )
+    assertEq((shell, said), (shell, "m begin\nm 0 0 1 0\nam end\n= 0\n"))
+    assertEq((shell, fs.readText(s"$dir/told").getOrElse("").trim), (shell, "sleep 7391"))
+    assertEq((shell, sleepers(7391)), (shell, ""))
+    _ = fs.removeDirAll(dir)
+
+@test("a probe script that a signal ends leaves no directory, no watcher and nothing at work")
+probingAheadEnded()
+  val ways = [("TERM", 143), ("HUP", 129)]
+  for (shell, (signal, code)) in shellsHere().flatMap(s -> ways.map(w -> (s, w)))
+    val dir = fs.createTempDir("fettle-shell").getOrElse("/nonexistent")
+    val script = probeScript(
+      [],
+      "m",
+      [Shell(s": >'$dir/begun'; sleep 2"), Shell(s": >'$dir/second'")],
+      7392,
+    ).getOrElse("exit 9")
+    assertEq(
+      fs.writeText(s"$dir/probe", s"mktemp() { mkdir '$dir/d'; echo '$dir/d'; }\n$script").isOk,
+      true,
+    )
+    val said = saidBy(
+      shell,
+      dir,
+      s"$shell '$dir/probe' >'$dir/out' & p=$$!\nuntil [ -e '$dir/begun' ]; do sleep 0.1; done\nsleep 1\nkill -$signal $$p; wait $$p; echo \"probe $$?\"; [ -e '$dir/d' ] && echo left\nsleep 3; exit 0",
+    )
+    assertEq((shell, said.contains(s"probe $code\n")), (shell, true))
+    assertEq((shell, said.contains("left\n")), (shell, false))
+    assertEq((shell, fs.exists(s"$dir/second")), (shell, false))
+    assertEq((shell, sleepers(7392)), (shell, ""))
+    assertEq(fs.readText(s"$dir/out"), Ok("m begin\n"))
+    _ = fs.removeDirAll(dir)
+
+// Each command here takes a file of the scratch directory away, as whatever cleans `/tmp` may.
+@test("an output that is lost is an error, never an empty output")
+probingLost()
+  val files = [("o", 1, 0), ("e", 1, 0), ("1.o", 1, 1), ("1.e", 1, 1)]
+  for (shell, (name, first, ahead)) in shellsHere().flatMap(s -> files.map(f -> (s, f)))
+    val dir = fs.createTempDir("fettle-shell").getOrElse("/nonexistent")
+    val lose = Shell(s"printf a; unlink '$dir/d/$name'")
+    val commands = if ahead == 0 then [lose] else [cmd("printf", "x")]
+    val script =
+      probeScript(commands, "m", if ahead == 0 then [] else [lose], 30).getOrElse("exit 9")
+    val said = saidBy(shell, dir, s"mktemp() { mkdir '$dir/d'; echo '$dir/d'; }\n$script")
+    assertEq(
+      (shell, name, said.contains("fettle: the output of a probe is gone\n")),
+      (shell, name, true),
+    )
+    assertEq((shell, name, said.endsWith("\n= 125\n")), (shell, name, true))
+    assertEq(
+      (shell, name, parseProbeAhead(said.utf8, "m", first, ahead).isErr),
+      (shell, name, true),
+    )
+    assertEq((shell, name, fs.exists(s"$dir/d")), (shell, name, false))
+    _ = fs.removeDirAll(dir)
 
 @test("only a command run ahead may have no output")
 parsingAhead()

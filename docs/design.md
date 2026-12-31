@@ -7478,3 +7478,20 @@ stays out too, its `rescue` having run.
     and kept in it, a block's in the block's plan. What a run does not look at has no note: what `--only`
     and `--skip` leave out, what another host does `once`, and a section of a `try` with no reason to run.
     (d) `fettle plan` does not say them.
+
+499. **No script signals a shell it has just started** (2026-12-31; amends 253e). Review with the user. The
+    script of the probes run ahead stopped its watcher, a subshell, with TERM as soon as the probes had
+    ended. A shell just forked has the traps of the one that forked it until it puts them off. bash 5.3
+    ran them there, so the watcher removed the scratch directory while the script still read it, and
+    the answer lost bytes; dash and busybox lost the signal, and the watcher stayed for all its time and
+    then killed whatever had the process number by then. (a) **What is stopped is the watcher's
+    `sleep`**, a program with no traps, and the status of a `sleep` that was stopped keeps the watcher from
+    killing anything. (b) **Its number comes through a command substitution**, which ends when the watcher
+    closes its output, with the `sleep` started: no signal goes out too soon, and nothing is looked at in
+    turns. No program more is started. (c) **A script that a signal ends** stops both subshells too; they
+    ran on before. A program that hangs in one of them is left behind by this as it is when the time
+    is up. (d) **A lost output is no empty output**: a file of the scratch directory that is gone ends the
+    script with 125 and no end line. Before, it was the answer that the command had printed nothing. (e) The
+    `cat` that feeds the pipe of a script under `su` (csh as the login shell) is started the same way. An
+    `su` that refused at once could leave it waiting at the pipe for ever, with the connection's output
+    open.
