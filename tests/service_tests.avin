@@ -8,8 +8,13 @@ import dev.avinlang.fettle.engine.{
 }
 
 import dev.avinlang.fettle.facts.{Facts}
-import dev.avinlang.fettle.graph.{BoolV, Graph, GraphBuilder, Node, ResourceId, StrV, Value}
+
+import dev.avinlang.fettle.graph.{
+  BoolV, Graph, GraphBuilder, Node, PathV, ResourceId, StrV, Value
+}
+
 import dev.avinlang.fettle.kinds.{validServiceName}
+import dev.avinlang.fettle.report.{showApplied}
 import dev.avinlang.fettle.shell.{Shell}
 
 // The `service` provider on systemd and OpenRC: its probe, the states it reads, what it finds to do,
@@ -817,6 +822,75 @@ startAfterInstallDoesRestart()
   assertEq(logOf(dir).contains("restart"), false)
   assertEq(fs.exists(pendingIn(dir)), false)
   _ = fs.removeDirAll(dir)
+
+// What a stub host whose package `caddy` puts its unit in place, stopped, ends an apply with: the graph is
+// that package, a file for each of `actions`, and the service, which each file calls the action on.
+private startedCount(name: string, actions: Vector[string]) -> (string, Vector[string])
+  val dir = stubHost(name)
+  put(dir, "repo/caddy", "2.9.1")
+  val b = GraphBuilder()
+  _ = b.add(node("package", "caddy", 1))
+  val files = actions.map(a -> b.add(node("file", s"$dir/$a.conf", 2, [("content", StrV(a))])))
+  val s = b.add(svc("caddy", 3, upAndOn))
+  for (f, a) in files.zip(actions)
+    b.trigger([f], s, a, at(3))
+  val e = stubEngine(dir, StubTransport(dir))
+  val p = stubPlan(e, b.finish(), "debian12")
+  _ = fs.writeText(
+    s"$dir/bin/apt-get",
+    aptGetStub
+      + "printf 'loaded\\n' >\"$STUB/units/caddy.service.load\"; printf 'disabled\\n' >\"$STUB/units/caddy.service.enabled\"\n",
+  )
+  _ = shOut(s"chmod +x ${sq(dir)}/bin/apt-get")
+  val a = e.apply(p)
+  assertEq(logOf(dir).contains("restart") or logOf(dir).contains("reload"), false)
+  assertEq(fs.exists(pendingIn(dir)), false)
+  _ = fs.removeDirAll(dir)
+  (showApplied([a], 0).lines(0), p.actions.map(x -> x.action))
+
+@test(
+  "a service started in the run ends the count at the whole, its planned reload and restart not run"
+)
+startedCountIsWhole()
+  assertEq(startedCount("svc-count-1", ["reload"]), ("web1  [4/4]  changed 3", ["reload"]))
+  assertEq(startedCount("svc-count-2", ["restart"]), ("web1  [4/4]  changed 3", ["restart"]))
+  // The plan shows both as one restart.
+  assertEq(
+    startedCount("svc-count-3", ["reload", "restart"]),
+    ("web1  [5/5]  changed 4", ["restart"]),
+  )
+
+@test("a planned reload whose work a restart that only may run did is got to, and so is that restart where it did not run")
+reloadUnderMayRestart()
+  for runs in [true, false]
+    val dir = caddyHost("svc-count-may")
+    val b = GraphBuilder()
+    val conf = b.add(node("file", s"$dir/Caddyfile", 1, [("content", StrV("a\n"))]))
+    _ = b.add(node("file", s"$dir/y", 2, [("content", StrV("y"))]))
+    val c = b.add(command(
+      "c",
+      [
+        ("run", shc("true")),
+        ("removes", PathV(s"$dir/y")),
+        ("unless", shc(if runs then "false" else s"test -e ${sq(dir)}/y")),
+      ],
+    ))
+    val s = b.add(svc("caddy", 4, upAndOn))
+    b.trigger([conf], s, "reload", at(4))
+    b.trigger([c], s, "restart", at(4))
+    val e = stubEngine(dir, StubTransport(dir))
+    val p = stubPlan(e, b.finish(), "debian12")
+    assertEq(
+      (p.actions.map(a -> a.action), p.mayActions.map(a -> a.action)),
+      (["reload"], ["restart"]),
+    )
+    val a = e.apply(p)
+    assertEq(logOf(dir), if runs then "systemctl restart caddy\n" else "systemctl reload caddy\n")
+    assertEq(
+      showApplied([a], 0).lines(0),
+      if runs then "web1  [5/5]  changed 4" else "web1  [5/5]  changed 3",
+    )
+    _ = fs.removeDirAll(dir)
 
 @test("a service declared by an alias of its unit is as enabled as the unit, which the alias enables and disables")
 aliasOnStub()

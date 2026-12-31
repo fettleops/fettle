@@ -4,12 +4,12 @@ import avin.fs
 import dev.avinlang.fettle.cli.{apply as applyCommand, plan as planCommand}
 
 import dev.avinlang.fettle.engine.{
-  Applied, Clock, Engine, Others, Pending, Plan, Turns, builtinProvider
+  Applied, Clock, Engine, Others, Pending, Plan, Provider, Turns, builtinProvider, providersWith
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
 import dev.avinlang.fettle.facts.{Facts}
-import dev.avinlang.fettle.graph.{StrV}
+import dev.avinlang.fettle.graph.{NoOwnKinds, OwnKinds, StrV}
 import dev.avinlang.fettle.project.{checkProject}
 
 import dev.avinlang.fettle.report.{
@@ -37,6 +37,7 @@ private class Alone(
     look: (string) -> Transport,
     clock: Clock,
     heard: Buffer[string],
+    there: (string) -> OwnKinds,
 ): Others
   val shared: Turns = Turns()
   private var made = 0
@@ -65,6 +66,7 @@ private class Alone(
       faulted = faulted,
       lent = lent,
       stepFile = Some(s"$dir/state-$target/step"),
+      providers = providersWith(there(target)),
     ))
 
 // An engine whose lines name the host `name`.
@@ -78,12 +80,15 @@ private engineNamed(
     faulted: Option[string] = None,
     lent: Vector[Pending] = [],
     stepFile: Option[string] = None,
+    stopOnFailure: bool = false,
+    providers: (string) -> Option[Provider] = k -> builtinProvider(k),
 ) -> Engine = Engine(
   t,
   testContext(),
   pending,
-  k -> builtinProvider(k),
+  providers,
   listener = (n, a, o) -> heard += progressLine(name, n, a, o),
+  stopOnFailure = stopOnFailure,
   onRetry = r -> heard += retryLine(name, r),
   onReconnect = () -> heard += reconnectedLine(name),
   onAway = (why, left) -> heard += awayLine(name, why, left),
@@ -104,7 +109,8 @@ private val hereToo: (string) -> Transport = _ -> LocalTransport()
 
 // The role `body`, `/T` in it written for `dir`, applied to web1, its targets lb1 and lb2 reached by
 // `reach`, and by `look` while it is planned; web1 itself is reached by `own`, and is `lost` where a
-// block has waited for it in vain. The text answered has `/T` for `dir` again.
+// block has waited for it in vain. The text answered has `/T` for `dir` again. `kinds` declares kinds
+// for the role.
 aloneRun(
     dir: string,
     body: Vector[string],
@@ -113,8 +119,11 @@ aloneRun(
     look: (string) -> Transport = hereToo,
     own: Transport = LocalTransport(),
     lost: bool = false,
+    kinds: Vector[string] = [],
+    stopOnFailure: bool = false,
 ) -> AloneRun
-  val lines = ["role r()"]
+  val lines = kinds.map(l -> l.replace("/T", dir))
+    ++ ["role r()"]
     ++ body.map(l -> "  " + l.replace("/T", dir))
     ++ [
       "",
@@ -132,10 +141,18 @@ aloneRun(
   assertEq(e.diagnostics.map(d -> shown(d)).mkString("\n"), "")
   val clock = FakeClock()
   val heard = Buffer[string]()
-  val others = Alone(dir, reach, look, clock, heard)
+  val others = Alone(dir, reach, look, clock, heard, e.there)
   others.shared.setLost("web1", lost)
-  val engine =
-    engineNamed("web1", own, s"$dir/state-web1/pending", clock, heard, others = Some(others))
+  val engine = engineNamed(
+    "web1",
+    own,
+    s"$dir/state-web1/pending",
+    clock,
+    heard,
+    others = Some(others),
+    stopOnFailure = stopOnFailure,
+    providers = providersWith(e.kinds),
+  )
   val plan = engine.plan("web1", targetFacts(), e.graph, part).ok.get
   val a = engine.apply(plan)
   AloneRun(plan, a, heard.mkString("").replace(dir, "/T"), clock.pauses.length, others.shared)
@@ -392,7 +409,7 @@ atSinceThePlan()
     val dir = scratchDir("at-since")
     _ = fs.writeText(s"$dir/conf", "new")
     val heard = Buffer[string]()
-    val others = Alone(dir, here, hereToo, FakeClock(), heard)
+    val others = Alone(dir, here, hereToo, FakeClock(), heard, _ -> NoOwnKinds)
     val t = Renewing()
     val e =
       engineNamed("lb1", t, s"$dir/state-lb1/pending", FakeClock(), heard, others = Some(others))

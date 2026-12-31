@@ -7,7 +7,7 @@ import avin.time.{Duration, seconds}
 import dev.avinlang.fettle.cli.{HostApplied, HostPlan, hostStages}
 
 import dev.avinlang.fettle.engine.{
-  Claim, Did, DidNot, Draft, Engine, NotDone, OnceBoard, OnceKey, SystemClock, builtinProvider
+  Claim, Did, DidNot, Draft, Engine, NotDone, OnceBoard, OnceKey, SystemClock, providersWith
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -110,7 +110,7 @@ private hostOf(
         t,
         testContext(),
         s"$dir/state-$name/pending",
-        k -> builtinProvider(k),
+        providersWith(e.kinds),
         clock = if setting.cuts.contains(name) then QuickClock() else SystemClock(),
         board = board,
         place = place,
@@ -908,3 +908,47 @@ onceFormatted()
   val text = "role r()\n  val done = once\n    package \"curl\"\n  once\n    package \"jq\"\n    package \"git\"\n      after done\n"
   assertEq(reformat(text), text)
   assertEq(reformat(text.replace("= once", "=   once")), text)
+
+@test("once: a service the host that does the block started counts its reload there, whole on every host")
+onceStartedCount()
+  val dir = startHost("once-count")
+  val inside = startKind ++ ["role r()", "  once"] ++ startSite.map(l -> "    " + l)
+  val f = fleet(dir, ["a", "b"], inside)
+  assertEq(onceCounts(f), ["a  [4/4]  changed 3", "b  [0/0]  changed 0"])
+  assertEq(textAt(s"$dir/log"), "up web\n")
+  _ = fs.removeDirAll(dir)
+
+@test("once: each host's own service, started after what the block changed, is whole on every host")
+onceStartedAfter()
+  val dir = startHost("once-count-each")
+  val each = startKind
+    ++ ["role r()", "  val done = once"]
+    ++ startSite.take(5).map(l -> "    " + l)
+    ++ ["  app host.name", "    on done -> reload"]
+  val f = fleet(dir, ["a", "b"], each)
+  assertEq(onceCounts(f), ["a  [4/4]  changed 3", "b  [2/2]  changed 1"])
+  assertEq(sortedAt(s"$dir/log"), ["up a", "up b"])
+  for h in ["a", "b"]
+    assertEq((h, fs.readText(s"$dir/state-$h/pending").getOrElse("")), (h, ""))
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "once: a reload another host called for, which the start of the service did, is not left pending"
+)
+onceStartedForAnother()
+  val dir = startHost("once-count-other")
+  val lines = startKind
+    ++ ["role r()", "  val conf = file \"/T/conf-${host.name}\"", "    content = \"c\"", "  once"]
+    ++ startSite.take(3).map(l -> "    " + l)
+    ++ ["    app \"web\"", "      on conf -> reload"]
+  val f = fleet(dir, ["a", "b"], lines)
+  assertEq(textAt(s"$dir/log"), "up web\n")
+  for h in ["a", "b"]
+    assertEq((h, fs.readText(s"$dir/state-$h/pending").getOrElse("")), (h, ""))
+  assertEq(onceCounts(f)(0), "a  [4/4]  changed 3")
+  _ = fs.removeDirAll(dir)
+
+// The first line of each host's ending.
+private onceCounts(f: Fleet) -> Vector[string] = f.applied.map(h -> h match
+  Some(Ok(a)) -> showApplied([a], 0).lines(0)
+  _ -> "not applied")

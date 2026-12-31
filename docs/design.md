@@ -4498,8 +4498,12 @@ user.
     included, and every resource and action that did work the plan did not show (a resource a
     `command` before it changed), so it never shows more done than the whole: an item is got to
     unless a failure skipped it, an action that may run and was not wanted is got to, and an action
-    run in place of a planned one on the same resource (a restart for a reload) answers for it. `*`
-    is not `?`, which marks what a run of part of the program leaves undone.
+    run in place of a planned one on the same resource (a restart for a reload) answers for it. So an
+    apply in which nothing failed ends at the whole (Review with the user): an action the plan shows
+    that had nothing left to do at its turn is got to, whether a change of its resource did its work
+    (a service started in the run after its configuration), another action did, or its source turned
+    out as declared. Only a failure, a stop or a lost host that kept an item from its turn leaves the
+    count below the whole. `*` is not `?`, which marks what a run of part of the program leaves undone.
 261. **A package can carry an example project of itself: a directory with its own `fettle.hocon` is
     another project, and a dependency can name a package by `path`** (2026-12-15; completes 212).
     An example holds hosts (`group web`, `apply web -> …`), which no package may declare (`E0158`),

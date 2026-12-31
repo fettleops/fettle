@@ -10,7 +10,7 @@ import dev.avinlang.fettle.cli.{HostApplied, HostPlan, Replanning, hostStages}
 import dev.avinlang.fettle.engine.{
   Applied, Clock, Draft, Engine, OnceBoard, Others, Passes, Pending, Provider, RebootProvider,
   SystemClock, Turns, bootProbe, bootQuestion, builtinProvider, earlierText, mostReplans,
-  readPending, readProbed, recordScript, thisApply
+  providersWith, readPending, readProbed, recordScript, thisApply
 }
 
 import dev.avinlang.fettle.eval.{evaluate}
@@ -78,8 +78,11 @@ private hostDir(dir: string, name: string) -> string
     bootInto(d, "boot-1")
   d
 
-private kindsOf(d: string) -> (string) -> Option[Provider] =
-  k -> if k == "reboot" then Some(RebootProvider(s"$d/root")) else builtinProvider(k)
+private kindsOf(
+    d: string,
+    others: (string) -> Option[Provider] = k -> builtinProvider(k),
+) -> (string) -> Option[Provider] =
+  k -> if k == "reboot" then Some(RebootProvider(s"$d/root")) else others(k)
 
 // How the hosts of a run crash, by name, and how the run goes.
 private data Trouble(
@@ -201,7 +204,7 @@ private hostOn(
       over,
       rootContext(),
       s"$dir/state-$name/pending",
-      kindsOf(d),
+      kindsOf(d, providersWith(e.kinds)),
       (n, a, o) -> heard.say(progressLine(name, n, a, o)),
       trouble.stopOnFailure,
       clock = QuickClock(),
@@ -503,7 +506,30 @@ ownRebootOwed()
   assertEq((c.at(0).failed, c.at(0).earlier.length), (0, 1))
   assertEq(textAt(s"${hostDir(dir, "web1")}/boots").trim, "2")
   assertEq(c.lines.count(l -> l.startsWith("web1 reboot ")), 0)
+  assertEq(
+    c.ending(dir).lines(0),
+    "web1  [2/2]  changed 2, reconnected 1, planned again 1",
+  )
   _ = fs.removeDirAll(dir)
+
+@test(
+  "the count is whole where a service that started did its reload, before a restart or after it"
+)
+restartedCount()
+  // The run is cut off before the service starts, after it, and not at all.
+  for (word, ending) in [
+    ("installing", "web1  [5/5]  changed 4, reconnected 1, planned again 1"),
+    ("/last", "web1  [4/4]  changed 4, reconnected 1, planned again 1"),
+    ("", "web1  [5/5]  changed 4"),
+  ]
+    val dir = startHost("hr-count")
+    val lines = startKind ++ ["role r()"] ++ startSite.map(l -> "  " + l)
+      ++ ["  file \"/T/last\"", "    content = \"x\""]
+    val crashes = if word.isEmpty then [] else [Crash(word)]
+    val c = cameTo(dir, ["web1"], lines, Trouble({"web1": crashes}))
+    assertEq((word, c.ending(dir).lines(0)), (word, ending))
+    assertEq(logOn(dir), "up web")
+    _ = fs.removeDirAll(dir)
 
 // A block at lb1 between two files of the host, and what each host does when the block changed something.
 private val blockSite: Vector[string] = [

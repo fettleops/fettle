@@ -398,9 +398,10 @@ private troubleWord(t: Trouble) -> string = t match
 // How many items a host's apply got to, and how many it works through (decision 260): the resources
 // the plan shows, to change, that may change or that cannot be planned, and the actions it shows, that
 // will run or may; and, beyond them, each resource and action that did work the plan did not show. An
-// item skipped because of a failure is not got to. An action run in place of a planned one on the same
-// resource (a restart doing a reload's work) answers for it. Got to never exceeds the whole. An `at`
-// block is no item: those it holds are (decision 347).
+// item skipped because of a failure is not got to; an action that had nothing left to do at its turn
+// (`Applied.settled`) is. An action run in place of a planned one on the same resource (a restart doing
+// a reload's work) answers for it. Got to never exceeds the whole. An `at` block is no item: those it
+// holds are (decision 347).
 progress(a: Applied) -> (int, int)
   // What was done by the plans a restart ended is not in the last one.
   val before = a.earlier.map(x -> x.changed).sum
@@ -422,7 +423,10 @@ progress(a: Applied) -> (int, int)
     else if e.changing or e.op.isEmpty or e.may
       total += 1
       if not skipped then done += 1
-    else if not skipped and a.outcomes(i) != Unchanged
+    // One that failed only as an action on it did is that action's item.
+    else if (not skipped
+        and a.outcomes(i) != Unchanged
+        and not a.actions.exists(r -> r.target == i and r.outcome is Failed(_)))
       total += 1
       done += 1
     i += 1
@@ -452,11 +456,14 @@ progress(a: Applied) -> (int, int)
           total += 1
           done += 1
         None -> ()
-  // An action that may run and did not, as nothing that would start it changed, was got to.
-  for x in a.plan.mayActions
-    if (not met.contains((x.target, x.action))
-        and x.sources.forall(s -> a.outcomes(s) == Unchanged or a.outcomes(s) == Elsewhere(false)))
-      done += 1
+  // An action that had nothing left to do was got to, and so was one that may run and did not, as nothing
+  // that would start it changed.
+  for key in planned
+    val maybe = a.plan.mayActions.filter(x -> (x.target, x.action) == key)
+    val unwanted = not maybe.isEmpty
+      and maybe.flatMap(x -> x.sources).forall(s ->
+        a.outcomes(s) == Unchanged or a.outcomes(s) == Elsewhere(false))
+    if not met.contains(key) and (a.settled.contains(key) or unwanted) then done += 1
   // The steps of the sections that ran, each counted as it is in an apply of its own.
   for s in a.sections
     s.result.toOption.foreach(x ->

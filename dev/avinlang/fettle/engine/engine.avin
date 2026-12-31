@@ -459,6 +459,9 @@ data Applied(
     // planned again after this one, if that failed.
     earlier: Vector[Applied] = [],
     unplanned: Option[string] = None,
+    // The actions of the plan whose turn came and that had nothing left to do, each with its target: no
+    // source of it changed, or a change or another action did its work (decision 260). None is in `actions`.
+    settled: Vector[(int, string)] = [],
 )
 
 // A restart in the middle of an apply that fettle did not make: of the host the plan is for, or of `at`,
@@ -540,6 +543,8 @@ private val startingPause: long = 2000
 private class Course(val plan: Plan)
   val outcomes: Buffer[Outcome] = plan.graph.nodes.map(_ -> unchanged).toBuffer()
   val runs = Buffer[ActionRun]()
+  // The actions of the plan that had nothing left to do at their turn (`Applied.settled`).
+  val settled = Buffer[(int, string)]()
   // What the host's pending record holds.
   val record: Buffer[Pending] = plan.recorded.toBuffer()
   val fired = Buffer[(int, string)]()
@@ -2338,6 +2343,7 @@ class Engine(
       severed,
       planAgain,
       c.interrupted.toVector,
+      settled = c.settled.toVector,
     )
 
   // Goes on with the apply `begin` made ready, to its end, answering `None`; or to a resource that
@@ -2421,7 +2427,7 @@ class Engine(
                 outcomes(j) = Failed(f)
                 recordBlocked(target, outcomes(j))
                 listener(target, a, outcomes(j))
-              None -> ()
+              None -> settle(c, j, a)
             continue
           if not ends(i) then span = 1
           val source = sourceBlocked(g, j, a, outcomes)
@@ -2451,6 +2457,7 @@ class Engine(
           reportFolded(runs)
           runs.filterInPlace(r -> not (r.target == j and r.action == a and r.outcome == Unchanged))
           runs += ActionRun(j, a, outcome)
+          c.settled.filterInPlace(x -> x != (j, a))
           listener(target, a, outcome)
           outcome match
             Failed(_) ->
@@ -2460,6 +2467,7 @@ class Engine(
           if halts(outcome)
             c.stopped = Some(j)
             break
+        if c.stopped.isEmpty and tries.halted.isEmpty and planAgain.isEmpty then settleAfter(c, i)
       giveTurn()
       if planAgain.isDefined then break
       answer(c, i, false)
@@ -2808,6 +2816,31 @@ class Engine(
       ) then cutOff = e.cutOff
     )
     SectionRun(t, word, result)
+
+  // Keeps that the action `a` on the resource at `j` had nothing left to do, where the plan shows it and
+  // it did not run.
+  private settle(c: Course, j: int, a: string)
+    val shown = (c.plan.actions ++ c.plan.mayActions).exists(x -> x.target == j and x.action == a)
+    if (shown
+        and not c.settled.contains((j, a))
+        and not c.runs.exists(r -> r.target == j and r.action == a))
+      c.settled += (j, a)
+
+  // Settles the actions the plan shows after the resource at `i`, and no later, that did not run now that
+  // the actions there have: nothing called for them, or an action that ran did their work. One that a
+  // failure kept from running, of its target, of a source of it or of what was to do its work, is not
+  // settled.
+  private settleAfter(c: Course, i: int)
+    val g = c.plan.graph
+    val shown = c.plan.actions ++ c.plan.mayActions
+    for x in shown
+      val (j, a) = (x.target, x.action)
+      val last = shown.filter(y -> y.target == j and y.action == a).map(y -> y.after).max
+      val kept = blocked(c.outcomes, j)
+        or sourceBlocked(g, j, a, c.outcomes).isDefined
+        or x.sources.exists(s -> c.outcomes(s).blocks or c.outcomes(s).tolerated)
+        or c.runs.exists(r -> r.target == j and r.outcome.skipped and subsumes(j, g, r.action, a))
+      if last == i and not kept then settle(c, j, a)
 
   // Adds the actions a restart of the host did the work of to `runs`, as having changed nothing more.
   private reportFolded(runs: Buffer[ActionRun])

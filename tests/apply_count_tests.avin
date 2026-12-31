@@ -1,0 +1,212 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{Engine}
+import dev.avinlang.fettle.graph.{GraphBuilder, StrV}
+import dev.avinlang.fettle.report.{showApplied, showRunApplied}
+import dev.avinlang.fettle.transport.{LocalTransport, Transport}
+
+// The count an apply ends with (decision 260): an item is short of the whole only where a failure, a
+// stop or a lost host kept it from its turn. An action the plan shows that had nothing left to do then is
+// got to, as one whose service started in the run and so read its new configuration.
+
+// A service of the test's own, run by `/T/bin/ctl`, which a command puts in place in the run, so that the
+// plan cannot tell whether the service is up. Starting it does what its `reload` and `again` do; its
+// `restart` is another command, which fails while `/T/broken` exists.
+val startKind: Vector[string] = [
+  "kind app(name: string)",
+  "  probe = cmd(\"/T/bin/ctl\", \"state\", name)",
+  "  ok = probe.stdout == \"up\\n\"",
+  "  val up = cmd(\"/T/bin/ctl\", \"up\", name)",
+  "  apply = up",
+  "  show = \"start\"",
+  "  action reload = up",
+  "  action again = up",
+  "  action restart = cmd(\"/T/bin/ctl\", \"restart\", name)",
+  "",
+]
+
+private val putCtl: Vector[string] = [
+  "command \"install\"",
+  "  run = sh\"echo installing; cp /T/ctl /T/bin/ctl\"",
+  "  creates = \"/T/bin/ctl\"",
+]
+
+// `ctl` put in place, a file, and the service `web`, which the file's change reloads: four items, of which
+// the reload has nothing to do, as the service starts after its file.
+val startSite: Vector[string] = putCtl
+  ++ ["val conf = file \"/T/conf\"", "  content = \"c\"", "app \"web\"", "  on conf -> reload"]
+
+// A directory for a program of `startKind`; `ctl` is where it runs from already where `there`.
+startHost(name: string, there: bool = false) -> string
+  val dir = scratchDir(name)
+  _ = fs.createDirAll(s"$dir/bin")
+  _ = fs.writeText(
+    s"$dir/ctl",
+    s"#!/bin/sh\ncase $$1 in\nstate) cat ${sq(dir)}/up-$$2 2>/dev/null; exit 0;;\nrestart) [ ! -e ${sq(dir)}/broken ] || exit 3;;\nesac\necho up >${sq(dir)}/up-$$2\necho \"$$1 $$2\" >>${sq(dir)}/log\n",
+  )
+  _ = shOut(s"chmod +x ${sq(dir)}/ctl")
+  if there then _ = shOut(s"cp ${sq(dir)}/ctl ${sq(dir)}/bin/ctl")
+  dir
+
+// The first line of the ending of `body` applied to web1, and what `ctl` and the commands logged.
+private countOf(
+    dir: string,
+    body: Vector[string],
+    stop: bool = false,
+    own: Transport = LocalTransport(),
+) -> (string, string)
+  val r = aloneRun(dir, body, own = own, kinds = startKind, stopOnFailure = stop)
+  (
+    showRunApplied([Ok(r.applied)], 0).lines(0),
+    fs.readText(s"$dir/log").getOrElse("").lines.mkString(" "),
+  )
+
+// A command `name` that exits with `code`.
+private exits(name: string, code: int) -> Vector[string] =
+  [s"command \"$name\"", s"  run = sh\"exit $code\"", "  always = true"]
+
+@test("the count is whole where a service that started did the work of each action planned on it")
+startedCounts()
+  val dir = startHost("count-started")
+  assertEq(countOf(dir, startSite), ("web1  [4/4]  changed 3", "up web"))
+  assertEq(countOf(dir, startSite), ("web1  [0/0]  changed 0", "up web"))
+  _ = fs.removeDirAll(dir)
+  val two = startHost("count-started-two")
+  val body = putCtl
+    ++ [
+      "val conf = file \"/T/conf\"",
+      "  content = \"c\"",
+      "val unit = file \"/T/unit\"",
+      "  content = \"u\"",
+      "app \"web\"",
+      "  on conf -> reload",
+      "  on unit -> again",
+    ]
+  assertEq(countOf(two, body), ("web1  [6/6]  changed 4", "up web"))
+  _ = fs.removeDirAll(two)
+
+@test("the count is whole where a service started in a `try`, in an `at` block or in both")
+startedInBlocks()
+  val tried = ["try"].toVector ++ indented(startSite) ++ ["rescue"] ++ indented(exits("undo", 0))
+  for (name, body) in [
+    ("try", tried),
+    ("at", ["at lb1"].toVector ++ indented(startSite)),
+    ("both", ["at lb1"].toVector ++ indented(tried)),
+  ]
+    val dir = startHost(s"count-$name")
+    assertEq((name, countOf(dir, body)), (name, ("web1  [4/4]  changed 3", "up web")))
+    _ = fs.removeDirAll(dir)
+
+@test("an action whose source turned out as declared at its turn is got to")
+sourceAsDeclared()
+  val dir = startHost("count-as-declared")
+  val body = [
+    "command \"gen\"",
+    "  run = sh\"printf c >/T/conf\"",
+    "  creates = \"/T/conf\"",
+    "val conf = file \"/T/conf\"",
+    "  content = \"c\"",
+    "command \"told\"",
+    "  run = sh\"echo told >>/T/log\"",
+    "  on conf -> run",
+  ]
+  assertEq(countOf(dir, body), ("web1  [3/3]  changed 1", ""))
+  _ = fs.removeDirAll(dir)
+
+@test("a failure that keeps an action from running leaves the count below the whole")
+failureKeepsAction()
+  // The source failed, so the reload it calls for was not got to, though the service started.
+  val dir = startHost("count-source-failed")
+  val body = putCtl
+    ++ ["val conf = command \"conf\"", "  run = sh\"exit 1\"", "  always = true"]
+    ++ ["app \"web\"", "  on conf -> reload"]
+  assertEq(countOf(dir, body), ("web1  [3/4]  changed 2, failed 1", "up web"))
+  _ = fs.removeDirAll(dir)
+  // `mayFail` lets the source fail, and the reload is still not run for it.
+  val may = startHost("count-source-may-fail")
+  val lenient = body.take(6) ++ ["  mayFail = true"] ++ body.drop(6)
+  assertEq(countOf(may, lenient).0.split("  ").toVector(1), "[3/4]")
+  _ = fs.removeDirAll(may)
+  // The target failed: `ctl` is not what was to be there.
+  val bad = startHost("count-target-failed")
+  _ = fs.writeText(s"$bad/ctl", "#!/bin/sh\n[ $1 = state ]\n")
+  assertEq(countOf(bad, startSite), ("web1  [3/4]  changed 2, failed 1", ""))
+  _ = fs.removeDirAll(bad)
+
+// Two services that are up, both restarted by one file.
+private val restartTwo: Vector[string] = [
+  "val conf = file \"/T/conf\"", "  content = \"c\"", "app \"one\"", "  on conf -> restart",
+  "app \"two\"", "  on conf -> restart",
+]
+
+@test("`--stop-on-failure`: what comes after the failure is not got to, what had its turn is")
+stopKeepsActions()
+  // The first restart fails; the second has its turn only where the run goes on. One that failed is got to.
+  for (stop, ending) in [
+    (false, "web1  [3/3]  changed 1, failed 2"),
+    (true, "web1  [2/3]  changed 1, failed 1, skipped 1"),
+  ]
+    val dir = startHost("count-stop", true)
+    for f in ["broken", "up-one", "up-two"]
+      _ = fs.writeText(s"$dir/$f", "up\n")
+    assertEq((stop, countOf(dir, restartTwo, stop).0), (stop, ending))
+    _ = fs.removeDirAll(dir)
+  // The reload was done by the start before the failure; the command after it was not got to.
+  val dir = startHost("count-stop-after")
+  val body = startSite ++ exits("bad", 1) ++ exits("last", 0)
+  assertEq(countOf(dir, body, true).0, "web1  [5/6]  changed 3, failed 1, skipped 1")
+  _ = fs.removeDirAll(dir)
+  // A reload that waits for a file after the failure is not got to.
+  val late = startHost("count-stop-before")
+  val waits = putCtl
+    ++ ["val conf = file \"/T/conf\"", "  content = \"c\""]
+    ++ exits("bad", 1)
+    ++ [
+      "val last = file \"/T/last\"",
+      "  content = \"l\"",
+      "app \"web\"",
+      "  on conf, last -> reload",
+    ]
+  assertEq(countOf(late, waits, true).0, "web1  [3/6]  changed 2, failed 1, skipped 2")
+  _ = fs.removeDirAll(late)
+
+@test("`--stop-on-failure`: of the actions after one resource, those after the one that failed are not got to")
+stopAmongActions()
+  for (stop, ending) in [
+    (false, "web1  [3/3]  changed 1, failed 2"),
+    (true, "web1  [2/3]  changed 1, failed 1"),
+  ]
+    val dir = scratchDir("count-stop-among")
+    _ = fs.writeText(s"$dir/flag", "")
+    val b = GraphBuilder()
+    val one = b.add(node("command", "one", 1))
+    val two = b.add(node("command", "two", 2))
+    val conf = b.add(node("file", s"$dir/conf", 3, [("content", StrV("c"))]))
+    b.trigger([conf], one, "run", at(4))
+    b.trigger([conf], two, "run", at(4))
+    val e = Engine(
+      LocalTransport(),
+      testContext(),
+      pendingIn(dir),
+      withLogging(s"$dir/log", s"$dir/flag"),
+      stopOnFailure = stop,
+    )
+    val a = e.apply(planWith(e, b.finish()))
+    assertEq((stop, showApplied([a], 0).lines(0)), (stop, ending))
+    _ = fs.removeDirAll(dir)
+
+@test("a host lost in the middle: what was still to come is not got to, actions among it")
+lostKeepsActions()
+  val body = startSite
+    ++ ["val last = file \"/T/last\"", "  content = \"l\"", "app \"two\"", "  on last -> reload"]
+  val dir = startHost("count-lost")
+  val after = countOf(dir, body, own = Cuts(["/last"], false, false)).0
+  // Four before the loss, the file it was lost at, and neither the second service nor its reload.
+  assertEq(after, "web1  [5/7]  changed 3, failed 1, skipped 1")
+  _ = fs.removeDirAll(dir)
+  val early = startHost("count-lost-early")
+  val before = countOf(early, body, own = Cuts(["installing"], false, false)).0
+  assertEq(before, "web1  [1/7]  changed 0, failed 1, skipped 4")
+  _ = fs.removeDirAll(early)
