@@ -5,21 +5,22 @@ import dev.avinlang.fettle.kinds.{upgradeModeError}
 import dev.avinlang.fettle.shell.{Command, Output, Shell}
 
 // The provider of `upgrade` (decision 228): every installed package the host's manager has a newer
-// version of, upgraded in one transaction. The title is the mode. `safe` upgrades and removes
-// nothing (`apt-get upgrade`, `dnf upgrade` of the packages the probe found, `apk upgrade`); `full`
-// lets the manager install, replace and remove what the upgrade needs (`apt-get dist-upgrade`, `dnf
-// upgrade` with obsoletes and erasing allowed, `apk upgrade --available`). zypper's are `update` and
-// `dist-upgrade`; pacman and FreeBSD's pkg have `full` only, as neither can promise to remove nothing.
+// version of, upgraded in one transaction. The title is the mode. `safe` removes
+// nothing but, on dnf, a package that the newer version of another one replaces (`apt-get upgrade`, `dnf
+// upgrade` of the packages the probe found, `apk upgrade`); `full` lets the manager install, replace
+// and remove what the upgrade needs (`apt-get dist-upgrade`, `dnf upgrade` with obsoletes and erasing allowed, `apk upgrade --available`). zypper's are `update` and
+// `dist-upgrade`; pacman and FreeBSD's pkg have `full` only, as neither can keep to that.
 //
 // The probe asks the manager to simulate the upgrade and prints, for each package it would touch,
 // `upgrade:<name>=<installed> <new>` (the installed version left out where it is not known),
-// `install:<name>=<version>` or `remove:<name>=<version>`; apt's and apk's `index-age=` as the
-// package probe prints it; and `reboot=<detail>` when the host says it needs a reboot. The index is
+// `install:<name>=<version>` or `remove:<name>=<version>`, the last followed by the names of the
+// packages that replace it, where the manager tells them (dnf and pacman); apt's and apk's `index-age=`
+// as the package probe prints it; and `reboot=<detail>` when the host says it needs a reboot. The index is
 // refreshed under the rule `package` follows, at most once a run whichever refreshes it.
 
 // The mode of an `upgrade`.
 data UpgradeMode
-  // Nothing is removed (nor, on apt, newly installed).
+  // No package is removed unless an upgraded one replaces it (nor, on apt, newly installed).
   Safe
   // What the upgrade needs may be installed, replaced or removed.
   Full
@@ -47,7 +48,8 @@ private val aptSimulated: string = "$1 == \"Inst\" { if ($3 ~ /^\\[/) { o = $3; 
 // upgraded and stays, and what else replaces it is installed beside it, in either mode. With `full`
 // set, any other package that is replaced is removed, whether or not it has a newer version. Without
 // it, only what one of the upgrades replaces is, as rpm removes what a package it installs obsoletes
-// whatever dnf's `obsoletes` is set to. Of a package listed in several versions, the last is installed.
+// whatever dnf's `obsoletes` is set to; an upgrade that is itself replaced does not happen, and replaces
+// nothing. Of a package listed in several versions, the last is installed.
 private val dnfChecked: string = "$1 == \"have\" { have[$2] = $3; next } "
   + "$0 == \"replaced\" { part = 1; skip = 1; k = 0; next } "
   + "/^Obsoleting/ { skip = !part; k = 0; next } "
@@ -59,10 +61,12 @@ private val dnfChecked: string = "$1 == \"have\" { have[$2] = $3; next } "
   + "else if (n == by) split_up[n] = 1; "
   + "else { from[++pairs] = cur; what[pairs] = by; to[pairs] = ver; old[pairs] = w[0]; lost[pairs] = n; was[pairs] = w[1] } } "
   + "END { for (i = 1; i <= pairs; i++) { "
-  + "stays = lost[i] in split_up; if (!stays && !full && !(from[i] in up)) continue; "
+  + "stays = lost[i] in split_up; if (!stays && !full && (!(from[i] in up) || (from[i] in gone))) continue; "
   + "if (!(from[i] in up)) { if (!(from[i] in added)) added[from[i]] = ++rows; "
   + "more[added[from[i]]] = \"install:\" what[i] \"=\" to[i] } "
-  + "if (!stays && !(old[i] in gone)) { gone[old[i]] = 1; more[++rows] = \"remove:\" lost[i] \"=\" was[i] } } "
+  + "if (stays || ((old[i], what[i]) in told)) continue; told[old[i], what[i]] = 1; "
+  + "if (!(old[i] in gone)) { gone[old[i]] = ++rows; more[rows] = \"remove:\" lost[i] \"=\" was[i] } "
+  + "more[gone[old[i]]] = more[gone[old[i]]] \" \" what[i] } "
   + "for (i = 1; i <= ups; i++) if (!(id[i] in gone)) "
   + "print \"upgrade:\" name[i] \"=\" ((id[i] in have) ? have[id[i]] \" \" : \"\") new[i]; "
   + "for (i = 1; i <= rows; i++) print more[i] }"
@@ -189,11 +193,12 @@ upgradeAllLine(
 
 // Why the manager `m` cannot upgrade in `mode`, if it cannot (decision 333).
 private modeRefused(m: Manager, mode: UpgradeMode) -> Option[string] = (m, mode) match
-  (Pacman | Pkg, Safe) -> Some(s"${managerName(m)} has no upgrade that promises to remove nothing, as `safe` does: write `upgrade \"full\"` for ${familyOf(m)}")
+  (Pacman | Pkg, Safe) -> Some(s"${managerName(m)} has no upgrade that removes only what an upgraded package replaces, as `safe` does: write `upgrade \"full\"` for ${familyOf(m)}")
   _ -> None
 
 // What the probe `p` found the upgrade would do, one line each as the plan shows it under the
-// resource: `~ <name> <installed> -> <new>`, `+ <name> <version>`, `- <name> <version>`.
+// resource: `~ <name> <installed> -> <new>`, `+ <name> <version>`, `- <name> <version>`, the last with
+// `(replaced by <name>, …)` where the probe tells what replaces it.
 pendingUpgrades(p: Probed) -> Vector[string]
   val out = Buffer[string]()
   for (k, v) in p.entries
@@ -202,8 +207,15 @@ pendingUpgrades(p: Probed) -> Vector[string]
       val words = v.split(" ").filter(w -> w.nonEmpty)
       out += (if words.length >= 2 then s"~ $name ${words(0)} -> ${words(1)}" else s"~ $name -> $v")
     else if k.startsWith("install:") then out += s"+ ${k.drop(8)} $v"
-    else if k.startsWith("remove:") then out += s"- ${k.drop(7)} $v"
+    else if k.startsWith("remove:")
+      val by = replacersIn(v)
+      val why = if by.isEmpty then "" else s" (replaced by ${by.mkString(", ")})"
+      out += s"- ${k.drop(7)} ${v.split(" ")(0)}$why"
   out.toVector
+
+// What replaces a package that the upgrade removes, by the value `v` of its `remove:` line.
+private replacersIn(v: string) -> Vector[string] =
+  v.split(" ").filter(w -> w.nonEmpty).drop(1).toVector
 
 // The plan's summary of `pending`: how many packages are upgraded, installed and removed.
 upgradeSummary(pending: Vector[string]) -> string
@@ -260,7 +272,9 @@ class UpgradeProvider(val root: string = ""): Provider
     val m = managerOf(ctx)?
     val pending = pendingUpgrades(p)
     if upgradeModeOf(node.id.title)? == Safe
-      p.entries.find((k, _) -> k.startsWith("remove:")) match
+      // Only dnf's `safe` lets an upgraded package replace another one (decision 501).
+      p.entries.find((k, v) ->
+        k.startsWith("remove:") and (m != Dnf or replacersIn(v).isEmpty)) match
         Some((k, _)) ->
           return Err(s"the upgrade would remove `${k.drop(7)}`, which `safe` does not: `upgrade \"full\"` does")
         None -> ()

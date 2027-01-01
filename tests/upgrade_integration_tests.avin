@@ -17,8 +17,11 @@ private class Archived(
     val more: string,
     // The lines `safe` plans.
     val safe: Vector[string],
-    // The package `safe` then refuses to remove; none where the manager leaves such an upgrade.
+    // The package `safe` then refuses to remove; none where the manager leaves such an upgrade, or takes
+    // it as `replacing` says.
     val refused: string,
+    // The lines `safe` then plans, an upgrade that replaces an installed package; none but on dnf.
+    val replacing: Vector[string],
     // The lines `full` plans.
     val full: Vector[string],
     // The installed packages of the test, `<name> <version>` a line, sorted, and what they are before,
@@ -34,6 +37,7 @@ private val aptArchive = Archived(
   "",
   ["~ fettle-upkeep 1.0 -> 1.1"],
   "",
+  [],
   [
     "- fettle-before 1.0", "+ fettle-part 1.0", "~ fettle-grown 1.0 -> 2.0",
     "~ fettle-heir 1.0 -> 2.0"
@@ -49,6 +53,7 @@ private val apkArchive = Archived(
   "grown",
   ["~ fettle-upkeep 1.0-r0 -> 1.1-r0"],
   "fettle-lib",
+  [],
   [
     "~ fettle-ahead 3.0-r0 -> 2.0-r0",
     "+ fettle-part 1.0-r0",
@@ -70,10 +75,14 @@ private val dnfArchive = Archived(
     "+ fettle-split-part 2.0-1",
     "~ fettle-upkeep 1.0-1 -> 1.1-1",
   ],
-  "fettle-before",
+  "",
   [
-    "~ fettle-heir 1.0-1 -> 2.0-1", "- fettle-before 1.0-1", "+ fettle-successor 1.0-1",
-    "- fettle-dropped 1.1-1"
+    "~ fettle-heir 1.0-1 -> 2.0-1",
+    "- fettle-before 1.0-1 (replaced by fettle-heir)",
+  ],
+  [
+    "+ fettle-successor 1.0-1",
+    "- fettle-dropped 1.1-1 (replaced by fettle-successor)",
   ],
   "rpm -qa --qf '%{NAME} %{VERSION}\\n' 'fettle-*' | sort",
   "fettle-before 1.0, fettle-dropped 1.0, fettle-heir 1.0, fettle-split 1.0, fettle-upkeep 1.0",
@@ -125,5 +134,9 @@ upgradeFromArchive(name: string)
       s"the upgrade would remove `${a.refused}`, which `safe` does not: `upgrade \"full\"` does",
     )
     assertEq((h.plan(), installed()), (1, a.afterSafe))
+  if a.replacing.nonEmpty
+    takes("safe", a.replacing)
+    val now = installed()
+    assert(now.contains("fettle-heir 2.0") and not now.contains("fettle-before"), now)
   takes("full", a.full)
   assertEq(installed(), a.afterFull)

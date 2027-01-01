@@ -71,7 +71,7 @@ upgradeSchema()
   assertEq(upgradeModeOf("safe"), Ok(Safe))
   assertEq(upgradeModeOf("full"), Ok(Full))
   val why = (t: string) ->
-    s"an `upgrade` is titled by its mode, `safe` (nothing is removed) or `full` (what the upgrade needs may be installed or removed), and `$t` is neither"
+    s"an `upgrade` is titled by its mode, `safe` (no package is removed unless an upgraded one replaces it) or `full` (what the upgrade needs may be installed or removed), and `$t` is neither"
   for bad in ["dist", "Safe", "yes", "", " safe"]
     assertEq(upgradeModeOf(bad), Err(why(bad)))
   // A computed title that is not a mode cannot be planned, in the same words.
@@ -85,7 +85,7 @@ upgradeModeChecked()
   assertEq(errorsIn(lines("\"full\"")), "")
   assertEq(
     errorsIn(lines("\"dist\"")),
-    "main.fettle:2:11 E0295 an `upgrade` is titled by its mode, `safe` (nothing is removed) or `full` (what the upgrade needs may be installed or removed), and `dist` is neither",
+    "main.fettle:2:11 E0295 an `upgrade` is titled by its mode, `safe` (no package is removed unless an upgraded one replaces it) or `full` (what the upgrade needs may be installed or removed), and `dist` is neither",
   )
   assertEq(errorsIn(lines("\"\"")).contains("E0295"), true)
   // An interpolated title is checked when the host is planned.
@@ -176,13 +176,16 @@ upgradeLockWait()
 @test("what the probe printed becomes the plan's list: upgraded, installed and removed packages")
 upgradePendingLines()
   val p = readProbed("index-age=60\nupgrade:libssl3=3.0.14-1~deb12u2 3.0.15-1~deb12u1\ninstall:linux-image-6.1.0-28-amd64=6.1.119-1\n"
-    + "remove:oldpkg=1.0-1\nupgrade:python3-x=1.2.3-4.el9\nreboot=\n")
+    + "remove:oldpkg=1.0-1\nremove:part=1.0-1 heir\nremove:shared=2-1 left right\n"
+    + "upgrade:python3-x=1.2.3-4.el9\nreboot=\n")
   assertEq(
     pendingUpgrades(p),
     [
       "~ libssl3 3.0.14-1~deb12u2 -> 3.0.15-1~deb12u1",
       "+ linux-image-6.1.0-28-amd64 6.1.119-1",
       "- oldpkg 1.0-1",
+      "- part 1.0-1 (replaced by heir)",
+      "- shared 2-1 (replaced by left, right)",
       "~ python3-x -> 1.2.3-4.el9",
     ],
   )
@@ -599,7 +602,7 @@ dnfOnStub()
       " ~ upgrade full 1 to upgrade, 1 to install, 1 to remove",
       " ~ nginx 1.20.1-16.el9_4.1 -> 1.20.1-17.el9_5",
       " + newthing 2.0-1.el9",
-      " - oldthing 1.0-1.el9",
+      " - oldthing 1.0-1.el9 (replaced by newthing)",
     ],
   )
   val af = ef.apply(pf)
@@ -645,7 +648,7 @@ dnfSimulationRead()
       " ~ openssl-libs 1:3.0.7-27.el9 -> 1:3.2.2-6.el9_5",
       " ~ grub2-tools 1:2.06-80.el9 -> 1:2.06-92.el9",
       " + newthing 2.0-1.el9",
-      " - oldthing 1.0-1.el9",
+      " - oldthing 1.0-1.el9 (replaced by newthing)",
     ],
   )
   _ = fs.removeDirAll(dir)
@@ -699,7 +702,7 @@ dnf5SimulationRead()
       " ~ upgrade full 1 to upgrade, 1 to install, 1 to remove",
       " ~ fettle-upkeep 1.0-1 -> 1.1-1",
       " + fettle-after 1.0-1",
-      " - fettle-before 1.0-1",
+      " - fettle-before 1.0-1 (replaced by fettle-after)",
     ],
   )
 
@@ -721,9 +724,9 @@ dnf52SimulationRead()
       " ~ upgrade full 1 to upgrade, 2 to install, 2 to remove",
       " ~ fettle-same 1.0-1 -> 2.0-1",
       " + fettle-new 2.0-1",
-      " - fettle-gone 1.0-1",
+      " - fettle-gone 1.0-1 (replaced by fettle-new)",
       " + fettle-after 1.0-1",
-      " - fettle-before 1.0-1",
+      " - fettle-before 1.0-1 (replaced by fettle-after)",
     ],
   )
 
@@ -745,32 +748,133 @@ dnf52OnStub()
     [
       " ~ upgrade full 1 to install, 1 to remove",
       " + newthing 2.0-1",
-      " - oldthing 1.0-1",
+      " - oldthing 1.0-1 (replaced by newthing)",
     ],
   )
   assertEq(outcomesOf(stubEngine(dir, StubTransport(dir)).apply(p)), "changed")
   assertEq(plan("full").hasWork, false)
   _ = fs.removeDirAll(dir)
 
-@test("dnf: a newer version that replaces another package is refused by safe and taken by full")
+@test(
+  "dnf: both modes take a newer version that replaces another package, and say what replaces it"
+)
 dnfSafeReplacing()
   val sim = "\nfettle-heir.x86_64     2.0-1   two"
   val replaced = "Obsoleting Packages\nfettle-heir.x86_64     2.0-1   two\n    fettle-part.noarch 1.0-1   @System"
-  val refused = dnfAnswers("fettle-heir fettle-part", sim, replaced, "safe").mkString("\n")
-  assert(
-    refused.contains(
-      "the upgrade would remove `fettle-part`, which `safe` does not: `upgrade \"full\"` does"
-    ),
-    refused,
-  )
+  for mode in ["safe", "full"]
+    assertEq(
+      dnfAnswers("fettle-heir fettle-part", sim, replaced, mode),
+      [
+        s" ~ upgrade $mode 1 to upgrade, 1 to remove",
+        " ~ fettle-heir 1.0-1 -> 2.0-1",
+        " - fettle-part 1.0-1 (replaced by fettle-heir)",
+      ],
+    )
+
+// Two rows of `dnf list --obsoletes`: version 2.0-1 of `by` replaces `old`.
+private replacing(by: string, old: string) -> string =
+  s"$by.noarch     2.0-1   two\n    $old.noarch 1.0-1   @System\n"
+
+@test("dnf: one package replaces several, and several replace one, each named once")
+dnfManyReplaced()
+  val sim = "\nheir.noarch     2.0-1   two\nother.noarch     2.0-1   two"
+  // A replacement is listed once for each version the repository holds.
+  val replaced = "Obsoleting Packages\n"
+    + replacing("heir", "a")
+    + replacing("heir", "b")
+    + replacing("heir", "b")
+    + replacing("heir", "c")
+    + replacing("other", "c")
+  for mode in ["safe", "full"]
+    assertEq(
+      dnfAnswers("heir other a b c", sim, replaced, mode),
+      [
+        s" ~ upgrade $mode 2 to upgrade, 3 to remove",
+        " ~ heir 1.0-1 -> 2.0-1",
+        " ~ other 1.0-1 -> 2.0-1",
+        " - a 1.0-1 (replaced by heir)",
+        " - b 1.0-1 (replaced by heir)",
+        " - c 1.0-1 (replaced by heir, other)",
+      ],
+    )
+
+@test("dnf: safe names only what is upgraded as the replacer, and leaves what only a new package replaces")
+dnfReplacedByNew()
+  val sim = "\nheir.noarch     2.0-1   two"
+  val replaced = "Obsoleting Packages\n"
+    + replacing("fresh", "a")
+    + replacing("heir", "a")
+    + replacing("fresh", "b")
   assertEq(
-    dnfAnswers("fettle-heir fettle-part", sim, replaced, "full").take(3),
+    dnfAnswers("heir a b", sim, replaced, "safe"),
     [
-      " ~ upgrade full 1 to upgrade, 1 to remove",
-      " ~ fettle-heir 1.0-1 -> 2.0-1",
-      " - fettle-part 1.0-1",
+      " ~ upgrade safe 1 to upgrade, 1 to remove",
+      " ~ heir 1.0-1 -> 2.0-1",
+      " - a 1.0-1 (replaced by heir)",
     ],
   )
+  assertEq(
+    dnfAnswers("heir a b", sim, replaced, "full"),
+    [
+      " ~ upgrade full 1 to upgrade, 1 to install, 2 to remove",
+      " ~ heir 1.0-1 -> 2.0-1",
+      " + fresh 2.0-1",
+      " - a 1.0-1 (replaced by fresh, heir)",
+      " - b 1.0-1 (replaced by fresh)",
+    ],
+  )
+
+@test(
+  "dnf: of two upgrades that replace each other, safe upgrades one, so its command names a package"
+)
+dnfReplaceEachOther()
+  assertEq(
+    dnfAnswers(
+      "left right",
+      "\nleft.noarch     2.0-1   two\nright.noarch     2.0-1   two",
+      "Obsoleting Packages\n" + replacing("left", "right") + replacing("right", "left"),
+      "safe",
+    ),
+    [
+      " ~ upgrade safe 1 to upgrade, 1 to remove",
+      " ~ left 1.0-1 -> 2.0-1",
+      " - right 1.0-1 (replaced by left)",
+    ],
+  )
+
+@test("dnf: safe upgrades by name what replaces a package, and refuses any other removal, naming only that")
+dnfSafeMixed()
+  val safe = upgrade("safe", 1)
+  val replaced = "upgrade:heir=1 2\nremove:part=1 heir\n"
+  assertEq(
+    upgradeNeeds(safe, "rocky93", replaced),
+    "~ 1 to upgrade, 1 to remove\n~ heir 1 -> 2\n- part 1 (replaced by heir)",
+  )
+  assertEq(
+    upgradeSteps(safe, "rocky93", replaced),
+    "dnf upgrade -y --setopt=obsoletes=False heir",
+  )
+  assertEq(
+    upgradeNeeds(safe, "rocky93", s"${replaced}remove:other=1\n"),
+    "error: the upgrade would remove `other`, which `safe` does not: `upgrade \"full\"` does",
+  )
+  assertEq(
+    upgradeNeeds(upgrade("full", 1), "rocky93", s"${replaced}remove:other=1\n"),
+    "~ 1 to upgrade, 2 to remove\n~ heir 1 -> 2\n- part 1 (replaced by heir)\n- other 1",
+  )
+
+@test("apt and apk: safe refuses every removal, and full lists it")
+otherManagersRemoving()
+  for fixture in ["debian12", "alpine320"]
+    val text = "index-age=60\nupgrade:a=1 2\nremove:c=4\n"
+    assertEq(
+      upgradeNeeds(upgrade("safe", 1), fixture, text),
+      "error: the upgrade would remove `c`, which `safe` does not: `upgrade \"full\"` does",
+    )
+    assertEq(
+      upgradeNeeds(upgrade("full", 1), fixture, text),
+      "~ 1 to upgrade, 1 to remove\n~ a 1 -> 2\n- c 4",
+    )
 
 @test("dnf: a package its own newer version replaces was split: it stays, and its parts are installed in both modes")
 dnfSplitPackage()
@@ -791,11 +895,18 @@ dnfSplitPackage()
         " + grub2-tools-efi 1:2.06-134.el9_9.1",
       ],
     )
-  // Beside it, a package that one of the upgrades replaces is still removed, and refused by `safe`.
+  // Beside it, a package that one of the upgrades replaces is removed.
   val both = s"${replaced}grub2-tools-minimal.x86_64 1:2.06-134.el9_9.1   baseos\n    grub2-old.x86_64 1.0-1   @System"
-  val refused =
-    dnfAnswers("grub2-tools grub2-tools-minimal grub2-old", sim, both, "safe").mkString("\n")
-  assert(refused.contains("the upgrade would remove `grub2-old`, which `safe` does not"), refused)
+  assertEq(
+    dnfAnswers("grub2-tools grub2-tools-minimal grub2-old", sim, both, "safe"),
+    [
+      " ~ upgrade safe 2 to upgrade, 1 to install, 1 to remove",
+      " ~ grub2-tools 1.0-1 -> 1:2.06-134.el9_9.1",
+      " ~ grub2-tools-minimal 1.0-1 -> 1:2.06-134.el9_9.1",
+      " + grub2-tools-efi 1:2.06-134.el9_9.1",
+      " - grub2-old 1.0-1 (replaced by grub2-tools-minimal)",
+    ],
+  )
 
 @test("dnf: `needs-restarting -r` asking for a reboot is a note; a host without it notes nothing")
 dnfRebootOnStub()

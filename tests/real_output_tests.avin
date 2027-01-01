@@ -388,16 +388,18 @@ realDnfReplaced()
   for (system, installed, removed) in [
     ("cloud-rocky8", "", ""),
     ("cloud-alma8", "", ""),
-    ("cloud-rocky9", parts, "fwupd-plugin-flashrom rsyslog-logrotate"),
-    ("cloud-alma9", parts, "rsyslog-logrotate"),
-    ("cloud-rocky10", "", "fwupd-plugin-flashrom"),
+    ("cloud-rocky9", parts, "fwupd-plugin-flashrom by fwupd, rsyslog-logrotate by rsyslog"),
+    ("cloud-alma9", parts, "rsyslog-logrotate by rsyslog"),
+    ("cloud-rocky10", "", "fwupd-plugin-flashrom by fwupd"),
     ("cloud-alma10", "", ""),
   ]
     for mode in [Safe, Full]
       val said = replayed(system, dnfUpgradeProbe(mode), dnfPrograms)
-      val named = (what: string) ->
-        linesWith(said, what).map(l -> l.drop(what.byteLength).split('=')(0)).sorted.mkString(" ")
-      assertEq((system, named("install:"), named("remove:")), (system, installed, removed))
+      val added = linesWith(said, "install:").map(l -> l.drop(8).split('=')(0)).sorted.mkString(" ")
+      val gone = linesWith(said, "remove:").map(l ->
+        val words = l.drop(7).split(' ')
+        s"${words(0).split('=')(0)} by ${words.drop(1).mkString(" ")}").sorted.mkString(", ")
+      assertEq((system, added, gone), (system, installed, removed))
 
 private val zypperPrograms: Vector[(string, Vector[(string, string)])] = [
   (

@@ -5457,7 +5457,8 @@ user.
     repository holds; the plan lists it. (b) pacman and pkg remove what an upgrade replaces or
     conflicts with and have no option not to, so `safe` cannot be planned there and the message says
     to write `full`; a `safe` that sometimes removed packages would be a promise broken quietly. For
-    the same reason a `safe` upgrade whose simulation removes a package, on any manager, is refused.
+    the same reason a `safe` upgrade whose simulation removes a package, on any manager, is refused
+    (since 501 not one that an upgraded package replaces, on dnf).
     (c) The probes are `pacman -Sup` with what each package replaces, `zypper --xmlout … --dry-run`,
     which only root may run (another user's `safe` is planned from `list-updates`, and `full` says to
     set `become`), and `pkg upgrade -n`. (d) A reboot is needed on Arch as on Alpine, when the running
@@ -7099,7 +7100,8 @@ stays out too, its `rescue` having run.
     both modes. Tried with dnf 4.7, 4.14 and 4.20 and dnf5 5.2.18 and 5.4.6. (d) **`safe`
     removed packages.** rpm removes what a package it installs obsoletes, whatever dnf's `obsoletes`
     says, so a `safe` upgrade of one whose newer version replaces another removed that other, and the
-    plan did not say so. By 333 it is refused now: `the upgrade would remove …, which safe does not`.
+    plan did not say so. By 333 it is refused now: `the upgrade would remove …, which safe does not`
+    (501: it is taken, and the plan says so).
     A package only replaced, by one that is not installed, is still left by `safe`. (e) **Not seen by the
     plan**: a replacement that only a new dependency brings.
 
@@ -7501,3 +7503,20 @@ stays out too, its `rescue` having run.
     `cat` that feeds the pipe of a script under `su` (csh as the login shell) is started the same way. An
     `su` that refused at once could leave it waiting at the pipe for ever, with the connection's output
     open.
+
+501. **`safe` takes a package that an upgraded one replaces, and the plan says what replaces it** (user,
+    2027-01-01; changes 472 (d) and the last sentence of 333 (b)). Refusing them made `safe` of no use on
+    the stock Rocky Linux 9 and 10 images, where a newer `fwupd` replaces `fwupd-plugin-flashrom`. What a
+    package declares to replace is as much its packager's word as its new version is, and what it did goes
+    on in the package that stays. (a) **On dnf**, a package that the newer version of an installed one
+    replaces is removed by `safe`, and its row is `- fwupd-plugin-flashrom <version> (replaced by fwupd)`;
+    several that replace it are named with commas between. What is upgraded is still given to dnf by name,
+    with `obsoletes=False`, and rpm does the rest. (b) **Any other removal is refused** in the words there
+    were, and the message names that package, never one that is replaced. (c) **A package only replaced by
+    one that is not installed is left by `safe`**, as in 472; where an upgraded one replaces it too,
+    `safe` names only that one. An upgrade that is itself replaced does not happen, so it replaces
+    nothing. (d) **The other managers keep their `safe`**: apt and apk do not say why a package goes, so
+    each removal is refused; zypper's leaves a package that another one replaces (333); pacman and pkg have
+    none. (e) **`full` says `replaced by` too** where the manager tells it: dnf, and pacman by `%R`. (f)
+    E0295 says what `safe` is in those terms, and so does the refusal of `safe` on pacman and pkg. (g)
+    **Not seen by the plan**, as in 472: a replacement that only a new dependency brings.

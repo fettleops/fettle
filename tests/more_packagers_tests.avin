@@ -334,7 +334,7 @@ pacmanUpgrades()
   val out = ran(dir, pacmanUpgradeProbe(s"$dir/root"))
   assertEq(
     pendingUpgrades(readProbed(out)),
-    ["+ after 1.0-1", "- before 1.0-1", "~ demo 1.0-1 -> 2.0-1"],
+    ["+ after 1.0-1", "- before 1.0-1 (replaced by after)", "~ demo 1.0-1 -> 2.0-1"],
   )
   // With a repository's database missing nothing is simulated, and the index has no age.
   _ = fs.remove(s"$dir/root/var/lib/pacman/sync/core.db")
@@ -350,7 +350,7 @@ pacmanUpgrades()
   )
   assertEq(
     upgradeNeeds(archHost, "safe", ""),
-    "error: pacman has no upgrade that promises to remove nothing, as `safe` does: write `upgrade \"full\"` for Arch Linux",
+    "error: pacman has no upgrade that removes only what an upgraded package replaces, as `safe` does: write `upgrade \"full\"` for Arch Linux",
   )
 
 // --- zypper ----------------------------------------------------------------------------------------
@@ -570,6 +570,11 @@ zypperUpgrades()
     upgradeNeeds(suseHost, "safe", "index-age=60\nremove:before=1.0-1\n"),
     "error: the upgrade would remove `before`, which `safe` does not: `upgrade \"full\"` does",
   )
+  // zypper's `safe` leaves a package another one replaces, so a replacement is no exception here.
+  assertEq(
+    upgradeNeeds(suseHost, "safe", "index-age=60\nupgrade:demo=1 2\nremove:before=1.0-1 demo\n"),
+    "error: the upgrade would remove `before`, which `safe` does not: `upgrade \"full\"` does",
+  )
 
 @test("a zypper host asks for a reboot by `needs-rebooting`, and one without it cannot tell")
 zypperReboots()
@@ -707,7 +712,7 @@ pkgUpgrades()
   )
   assertEq(
     upgradeNeeds(bsdHost, "safe", ""),
-    "error: pkg has no upgrade that promises to remove nothing, as `safe` does: write `upgrade \"full\"` for FreeBSD",
+    "error: pkg has no upgrade that removes only what an upgraded package replaces, as `safe` does: write `upgrade \"full\"` for FreeBSD",
   )
 
 @test("a hold is read from what each manager's probe prints")
