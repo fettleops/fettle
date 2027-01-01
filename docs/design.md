@@ -7519,4 +7519,6 @@ stays out too, its `rescue` having run.
     each removal is refused; zypper's leaves a package that another one replaces (333); pacman and pkg have
     none. (e) **`full` says `replaced by` too** where the manager tells it: dnf, and pacman by `%R`. (f)
     E0295 says what `safe` is in those terms, and so does the refusal of `safe` on pacman and pkg. (g)
-    **Not seen by the plan**, as in 472: a replacement that only a new dependency brings.
+    **Not seen by the plan**, as in 472: a replacement that only a new dependency brings. Nor is an
+    installed package that still needs the replaced one: dnf (4.14, tried on Rocky Linux 9) then refuses
+    the whole `safe` upgrade, and nothing is upgraded or removed.
