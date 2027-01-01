@@ -1,0 +1,201 @@
+module tests
+
+import avin.fs
+
+import dev.avinlang.fettle.engine.{
+  Apk, Applied, Apt, Dnf, Engine, Manager, Pacman, Pkg, Zypper, lockAsk, lockHolder
+}
+
+import dev.avinlang.fettle.report.{lockedLine, retryLine}
+import dev.avinlang.fettle.transport.{LocalTransport}
+
+// Who holds a package manager's lock, told before a step waits for it (decision 500).
+
+// Runs `script` here, which must succeed.
+private lockShell(script: string)
+  LocalTransport().run(script, Array.empty[byte]()) match
+    Ok(r) if r.succeeded -> ()
+    Ok(r) -> fail(s"${r.endingText}: ${r.err}")
+    Err(e) -> fail(e.message)
+
+// Has the process `pid`, whose command line is `words`, run on the stub host `dir`.
+private lockRuns(dir: string, pid: int, words: Vector[string])
+  _ = fs.createDirAll(s"$dir/root/proc/$pid/fd")
+  lockShell(
+    s"printf '%s\\000' ${words.map(w -> sq(w)).mkString(" ")} >${sq(dir)}/root/proc/$pid/cmdline"
+  )
+
+// Has the process `pid` hold the lock on `file`, as the kernel tells it: `kind` is the line's own start,
+// and the file is among those the process has open where `opened`.
+private lockHolds(
+    dir: string,
+    pid: int,
+    file: string,
+    opened: bool = true,
+    kind: string = "1: POSIX  ADVISORY  WRITE",
+)
+  val at = s"${sq(dir)}/root$file"
+  lockShell(s"set -e\nmkdir -p \"$$(dirname $at)\" ${sq(dir)}/root/proc/$pid/fd\n: >>$at\n"
+    + s"i=$$(ls -di $at | awk '{ print $$1 }')\n"
+    + s"echo \"$kind $pid fc:01:$$i 0 EOF\" >>${sq(dir)}/root/proc/locks\n"
+    + (if opened then s"ln -s $at ${sq(dir)}/root/proc/$pid/fd/4\n" else ""))
+
+// What the question for `m` answers on the stub host `dir`.
+private lockAsked(dir: string, m: Manager) -> Option[string]
+  val ask = lockAsk(m, 300, s"$dir/root").get
+  LocalTransport().run(ask.script, Array.empty[byte]()) match
+    Ok(r) ->
+      assertEq((r.succeeded, r.err), (true, ""))
+      lockHolder(r.out)
+    Err(e) -> fail(e.message)
+
+private val lockUpgrader: Vector[string] =
+  ["/usr/bin/python3", "/usr/bin/unattended-upgrade", "--token=hunter2"]
+
+private val lockFrontend: string = "/var/lib/dpkg/lock-frontend"
+
+// `upgrade "safe"` applied on the stub host `dir`, its lines of locks and retries going into `heard`.
+private lockApplied(dir: string, heard: Buffer[string]) -> Applied
+  val e = Engine(
+    StubTransport(dir),
+    testContext(),
+    pendingIn(dir),
+    stubProviders(dir),
+    onRetry = r -> heard += retryLine("web1", r),
+    onLocked = (n, holder, wait) -> heard += lockedLine("web1", n, holder, wait),
+    clock = FakeClock(),
+  )
+  e.apply(stubPlan(e, graphOf([upgrade("safe", 1)]), "debian12"))
+
+private val lockedSaid: string =
+  "web1  locked  upgrade safe: unattended-upgrade (process 2283) holds the package manager's lock; waiting up to 30m for it\n"
+
+@test(
+  "an upgrade that finds the lock held says who holds it and how long it waits, and runs as ever"
+)
+upgradeSaysWhoHoldsTheLock()
+  val dir = upgradableDebian("lock-held", true)
+  lockRuns(dir, 2283, lockUpgrader)
+  lockHolds(dir, 2283, lockFrontend)
+  val heard = Buffer[string]()
+  assertEq(outcomesOf(lockApplied(dir, heard)), "changed")
+  assertEq(heard.mkString(""), lockedSaid)
+  assertEq(logOf(dir), s"$aptUpgradeLogged\n")
+  _ = fs.removeDirAll(dir)
+
+@test("an upgrade that finds the lock free says nothing of it")
+upgradeWithTheLockFree()
+  val dir = upgradableDebian("lock-free", true)
+  val heard = Buffer[string]()
+  assertEq(outcomesOf(lockApplied(dir, heard)), "changed")
+  assertEq(heard.mkString(""), "")
+  _ = fs.removeDirAll(dir)
+
+@test("the refresh of a stale index and the upgrade after it tell of one holder once")
+refreshAndUpgradeTellOnce()
+  val dir = upgradableDebian("lock-stale", false)
+  lockRuns(dir, 2283, lockUpgrader)
+  lockHolds(dir, 2283, "/var/lib/apt/lists/lock")
+  val heard = Buffer[string]()
+  assertEq(outcomesOf(lockApplied(dir, heard)), "changed")
+  assertEq(heard.mkString(""), lockedSaid)
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a step tried again because of the lock does not tell of the same holder twice, but of another"
+)
+retriesTellOfEachHolder()
+  val dir = upgradableDebian("lock-retry", true)
+  lockRuns(dir, 2283, lockUpgrader)
+  lockRuns(dir, 2284, ["/usr/bin/dpkg", "--configure", "-a"])
+  lockHolds(dir, 2283, lockFrontend)
+  val (d, l) = (sq(dir), s"${sq(dir)}/root/proc/locks")
+  // The first two tries find the archives' lock taken, for which apt does not wait; then another process
+  // has the lock.
+  lockShell(s"mv $d/bin/apt-get $d/bin/apt-get.real")
+  put(
+    dir,
+    "bin/apt-get",
+    "#!/bin/sh\ncase \" $* \" in *' -s '*) exec \"$0.real\" \"$@\" ;; esac\n"
+      + s"n=$$(cat $d/tries 2>/dev/null || echo 0)\necho $$((n + 1)) >$d/tries\n"
+      + s"if [ $$n = 1 ]; then sed 's/ 2283 / 2284 /' $l >$l.new; mv $l.new $l; ln -s $d/root$lockFrontend $d/root/proc/2284/fd/4; fi\n"
+      + "if [ $n -lt 2 ]; then echo 'E: Could not get lock /var/cache/apt/archives/lock. It is held by process 2283' >&2; exit 100; fi\n"
+      + "exec \"$0.real\" \"$@\"\n",
+  )
+  lockShell(s"chmod 755 $d/bin/apt-get")
+  val heard = Buffer[string]()
+  assertEq(outcomesOf(lockApplied(dir, heard)), "changed")
+  val again = (s: string) ->
+    s"web1  retry   upgrade safe: another program holds the lock it needs; again in $s\n"
+  assertEq(
+    heard.mkString(""),
+    lockedSaid
+      + again("5s")
+      + again("10s")
+      + lockedSaid.replace("unattended-upgrade (process 2283)", "dpkg (process 2284)"),
+  )
+  _ = fs.removeDirAll(dir)
+
+@test("a process that waits for the lock, or has another file of the same number, does not hold it")
+notEveryLineIsAHolder()
+  val dir = stubHost("lock-lines")
+  lockRuns(dir, 10, ["/usr/bin/apt-get", "update"])
+  lockHolds(dir, 10, lockFrontend, kind = "1: -> POSIX  ADVISORY  WRITE")
+  lockRuns(dir, 11, ["/usr/sbin/cron"])
+  lockHolds(dir, 11, lockFrontend, opened = false)
+  lockHolds(dir, -1, lockFrontend, opened = false, kind = "3: OFDLCK ADVISORY  WRITE")
+  assertEq(lockAsked(dir, Apt), None)
+  lockRuns(dir, 12, ["/usr/bin/dpkg", "--configure", "-a"])
+  lockHolds(dir, 12, "/var/lib/dpkg/lock")
+  assertEq(lockAsked(dir, Apt), Some("dpkg (process 12)"))
+  _ = fs.removeDirAll(dir)
+
+@test(
+  "a holder is named by its program or its interpreter's script, and by nothing else of its words"
+)
+holdersNamed()
+  for (words, name) in [
+    (["/usr/bin/python3.10", "-u", "/usr/bin/unattended-upgrade", "-d"], "unattended-upgrade"),
+    (["/usr/bin/perl", "-w", "/usr/sbin/needrestart"], "needrestart"),
+    (["/bin/sh", "/usr/lib/apt/apt.systemd.daily", "install"], "apt.systemd.daily"),
+    (["/bin/sh", "-c", "apt-get update; PASS=hunter2 deploy"], "sh"),
+    (["python3", "-c", "print('hunter2')"], "python3"),
+    (["apt-get", "install", "hunter2"], "apt-get"),
+    (["/opt/a b/odd$(id)"], "oddid"),
+  ]
+    val dir = stubHost("lock-names")
+    lockRuns(dir, 77, words)
+    lockHolds(dir, 77, lockFrontend)
+    assertEq(lockAsked(dir, Apt), Some(s"$name (process 77)"))
+    _ = fs.removeDirAll(dir)
+  assertEq(lockHolder("77 \n"), Some("process 77"))
+  assertEq(lockHolder("\n"), None)
+
+@test(
+  "each manager's own locks are read: the kernel's list, and the files that hold a process's number"
+)
+everyManagersLocks()
+  for (m, file) in [
+    (Apk, "/lib/apk/db/lock"),
+    (Dnf, "/var/lib/dnf/system-repo.lock"),
+    (Dnf, "/usr/lib/sysimage/rpm/.rpm.lock"),
+  ]
+    val dir = stubHost("lock-kernel")
+    lockRuns(dir, 9, ["/usr/bin/tool", "add"])
+    lockHolds(dir, 9, file, kind = "2: FLOCK  ADVISORY  WRITE")
+    assertEq(lockAsked(dir, m), Some("tool (process 9)"))
+    _ = fs.removeDirAll(dir)
+  for (m, file) in [(Dnf, "var/cache/dnf/metadata_lock.pid"), (Zypper, "run/zypp.pid")]
+    val dir = stubHost("lock-number")
+    _ = fs.createDirAll(s"$dir/root/${file.slice(0, file.lastIndexOf("/"))}")
+    // Left by a process that is gone, then empty, then held.
+    put(dir, s"root/$file", "9")
+    assertEq(lockAsked(dir, m), None)
+    lockRuns(dir, 9, ["/usr/bin/python3", "/usr/bin/dnf", "makecache"])
+    assertEq(lockAsked(dir, m), Some("dnf (process 9)"))
+    put(dir, s"root/$file", "")
+    assertEq(lockAsked(dir, m), None)
+    _ = fs.removeDirAll(dir)
+  assertEq((lockAsk(Pacman, 300, "").isEmpty, lockAsk(Pkg, 300, "").isEmpty), (true, true))
+  // dnf waits for as long as the step may run.
+  assertEq([Apt, Dnf].map(m -> lockAsk(m, 300, "").get.wait), [300000, 600000])

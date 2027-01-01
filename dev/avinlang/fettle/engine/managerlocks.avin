@@ -1,0 +1,78 @@
+module dev.avinlang.fettle.engine
+
+// Who holds a package manager's lock (decision 500). A manager waits for its lock without a word that
+// reaches fettle before it ends, and a host that upgrades itself after a boot holds it for a quarter of
+// an hour. So a step that takes the lock carries the question who has it, which the engine asks of the
+// host just before the step; what the step does, and how long it waits, does not hang on the answer.
+
+// The question who holds the lock a step takes: a script that changes nothing and prints `<process>
+// <program>` for the first holder it finds, or nothing, and for how many milliseconds the step waits.
+data LockAsk(script: string, wait: long)
+
+// The files under the host's `root` that the programs of `m` lock, as the kernel's `/proc/locks` tells, and
+// those that hold the number of the process that has the lock. dnf4 and zypper have the second kind,
+// dnf5 and rpm the first. Of pacman, whose lock is a file that names nobody, and of FreeBSD's pkg,
+// where there is no `/proc/locks`, nothing is asked.
+private managerLockFiles(m: Manager) -> (Vector[string], Vector[string]) = m match
+  Apt -> (
+    [
+      "/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock",
+      "/var/cache/apt/archives/lock",
+    ],
+    [],
+  )
+  Dnf -> (
+    [
+      "/var/lib/dnf/system-repo.lock",
+      "/run/dnf/rpmtransaction.lock",
+      "/var/lib/rpm/.rpm.lock",
+      "/usr/lib/sysimage/rpm/.rpm.lock",
+    ],
+    [
+      "/var/cache/dnf/metadata_lock.pid",
+      "/var/cache/dnf/download_lock.pid",
+      "/var/lib/dnf/rpmdb_lock.pid",
+    ],
+  )
+  Apk -> (["/lib/apk/db/lock", "/usr/lib/apk/db/lock"], [])
+  Zypper -> ([], ["/run/zypp.pid"])
+  Pacman | Pkg -> ([], [])
+
+// The function `told` that prints the process `$1` with the name of its program and ends the script. The
+// program of an interpreter is the script it runs, as `unattended-upgrade` is python's; nothing else of
+// a command line is printed, as it may hold a secret.
+private val toldFunction: string = "told() {\n"
+  + "  n=$(tr '\\000' '\\n' <\"$r/proc/$1/cmdline\" 2>/dev/null | awk '"
+  + "NR == 1 { sub(/.*\\//, \"\"); n = $0; if ($0 !~ /^(python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|sh|bash|dash)$/) exit; next } "
+  + "/^-[a-zA-Z]*[cemE]/ { exit } /^-/ { next } { sub(/.*\\//, \"\"); n = $0; exit } "
+  + "END { gsub(/[^A-Za-z0-9._+-]/, \"\", n); print n }')\n"
+  + "  echo \"$1 $n\"\n  exit 0\n}\n"
+
+// The question for a step of `m` that waits up to `wait` seconds for the lock, on a host whose files are
+// under `root`. dnf waits for as long as the step may run, which is twice that (`lockWait`).
+lockAsk(m: Manager, wait: long, root: string) -> Option[LockAsk]
+  val (locked, named) = managerLockFiles(m)
+  if locked.isEmpty and named.isEmpty then return None
+  val r = "'" + root.replace("'", "'\\''") + "'"
+  // A file's number is its own only within its file system, so the process must have the file open too.
+  val byKernel =
+    if locked.isEmpty then ""
+    else s"for f in ${locked.mkString(" ")}; do\n"
+      + "  f=$r$f\n  [ -e \"$f\" ] || continue\n"
+      + "  i=$(ls -di \"$f\" | awk '{ print $1 }')\n"
+      + "  for p in $(awk -v i=\"$i\" '$2 != \"->\" && $5 > 0 { n = split($6, a, \":\"); if (a[n] == i) print $5 }' \"$r/proc/locks\" 2>/dev/null); do\n"
+      + "    for d in \"$r/proc/$p/fd\"/*; do [ ! \"$d\" -ef \"$f\" ] || told \"$p\"; done\n"
+      + "  done\ndone\n"
+  val byNumber =
+    if named.isEmpty then ""
+    else s"for f in ${named.mkString(" ")}; do\n"
+      + "  p=$(cat \"$r$f\" 2>/dev/null)\n"
+      + "  case $p in ''|*[!0-9]*) continue ;; esac\n"
+      + "  [ ! -d \"$r/proc/$p\" ] || told \"$p\"\ndone\n"
+  val seconds = if m == Dnf then wait * 2 else wait
+  Some(LockAsk(s"r=$r\n$toldFunction$byKernel${byNumber}exit 0\n", seconds * 1000))
+
+// The holder a `LockAsk`'s script printed, in words: `unattended-upgrade (process 2283)`.
+lockHolder(printed: string) -> Option[string] = printed.trim.lines.headOption.map(l ->
+  val at = l.indexOf(" ")
+  if at < 0 then s"process $l" else s"${l.drop(at + 1)} (process ${l.take(at)})")
