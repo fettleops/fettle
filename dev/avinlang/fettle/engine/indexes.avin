@@ -78,7 +78,12 @@ refreshStep(m: Manager, wait: long, root: string) -> Step = m match
     val line = managerCommand(m, "update", wait)
     val hook = indexStamp(m, root).map(f ->
       s" -o 'APT::Update::Post-Invoke-Success::={ ${touchStamp(f)}; } 2>/dev/null'")
-    Step(s"set -e\n$line${hook.getOrElse("")}\n", Array.empty[byte](), line)
+    Step(
+      s"set -e\n$line${hook.getOrElse("")}\n",
+      Array.empty[byte](),
+      line,
+      lock = lockAsk(m, wait, root),
+    )
   Apk -> commandStep(m, managerCommand(m, "update", wait), wait, root)
   Zypper -> stamped(m, commandStep(m, managerCommand(m, "refresh", wait), wait, root), root)
   Dnf -> commandStep(m, managerCommand(m, "clean expire-cache", wait), wait, root)

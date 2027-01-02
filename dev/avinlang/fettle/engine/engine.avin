@@ -639,6 +639,8 @@ recordScript(f: string) -> string =
 // to and for how many milliseconds it is still tried (decision 451). `stepFile` names the step at work
 // on the host, where that is not beside the pending record (decision 352). `onEarlier`, given where the
 // apply lock is held, hears how a step ended that an apply cut off left at work (decision 428).
+// `onLocked` hears, as a step begins that takes a package manager's lock, which program of the host holds
+// it, and for how many milliseconds the step may wait (decision 500).
 class Engine(
     val transport: Transport,
     val ctx: Context,
@@ -661,6 +663,7 @@ class Engine(
     val lent: Vector[Pending] = [],
     val stepFile: Option[string] = None,
     val onEarlier: Option[(string) -> unit] = None,
+    val onLocked: (Node, string, long) -> unit = (_, _, _) -> (),
 )
   // The engine whose apply this one works for, as a section of its or a block: what is tried and made
   // again here counts there too.
@@ -757,6 +760,9 @@ class Engine(
 
   // The command of the step at work, as a report shows it.
   private var running = ""
+
+  // The resource last told of as waiting for a package manager's lock, and the holder.
+  private var toldHolder: Option[(ResourceId, string)] = None
 
   // The outputs of the probes run since the host last changed, by their commands.
   private val probed = Table[string, Vector[Output]]()
@@ -2010,6 +2016,7 @@ class Engine(
     if otherBoot then return Some(Failure(goneFor, step.shown, "", [], false, true))
     forget()
     running = step.shown
+    of.foreach(n -> step.lock.foreach(l -> tellLocked(n, l)))
     val file = stepWord match
       Ok(f) -> f
       Err(e) -> return Some(Failure(e, step.shown, "", []))
@@ -2066,6 +2073,16 @@ class Engine(
             LostUnfed if sent < 3 -> ()
             _ -> return Some(f)
     None
+
+  // Tells who holds the lock that a step of `node` takes, where a program does, once for each holder. A
+  // connection that breaks here is found broken, and made again, by the step that follows.
+  private tellLocked(node: Node, lock: LockAsk)
+    val holder = transport.run(lock.script, Array.empty[byte]()).ok.flatMap(r -> lockHolder(r.out))
+    holder match
+      Some(h) if toldHolder != Some((node.id, h)) ->
+        toldHolder = Some((node.id, h))
+        onLocked(node, h, lock.wait)
+      _ -> ()
 
   // A name for the next step, which no other step of this run or another's has.
   private nextStepId() -> string
@@ -2782,6 +2799,7 @@ class Engine(
       ),
       others = others,
       stepFile = stepFile,
+      onLocked = onLocked,
     )
     e.above = Some(self)
     e.boots = boots

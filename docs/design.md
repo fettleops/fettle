@@ -7504,6 +7504,25 @@ stays out too, its `rescue` having run.
     `su` that refused at once could leave it waiting at the pipe for ever, with the connection's output
     open.
 
+500. **A wait for the package manager's lock says who holds it** (found 2027-01-01; completes 231 and 350).
+    Review with the user. `upgrade "safe"` on a freshly started Ubuntu 22.04 took 1334 seconds with one
+    line in them. Measured again on the same system: alone, the upgrade took 90 seconds; beside the host's own
+    `unattended-upgrade`, which upgrades one package after the other, 778, of which 739 were spent waiting in
+    `apt-get` for its lock. The wait is right, and stays as it was: what the host does by itself is
+    neither stopped nor hurried. But a manager says that it waits in its own output, which fettle has only when the
+    step has ended. (a) **Before each step that takes a manager's lock**, fettle asks the host who has it and,
+    where a program does, prints `web1  locked  upgrade safe: unattended-upgrade (process 2283) holds the
+    package manager's lock; waiting up to 30m for it`, once for each holder a resource meets. The time is
+    how long the step's own wait may last (231); dnf has no limit of its own, so for it the resource's
+    `timeout`. (b) **The question takes no lock and decides nothing**: the step runs at once whatever the
+    answer, so a wrong or a missing one costs a line and no time. It is one short round trip for each such step.
+    (c) **How it is known**: the process that `/proc/locks` names for the manager's lock files, where it has the
+    file open too, as a file's number alone may be another file system's; for dnf4 and zypper the number in
+    their `.pid` files, where that process runs. (d) **Only the program's name is printed**, or the name of the
+    script an interpreter runs, never the rest of a command line, which may hold a secret. (e) Nothing
+    is asked of pacman, whose lock file names nobody, nor of FreeBSD, which has no `/proc/locks`. A lock
+    taken in the moment between the question and the step is waited for without a line.
+
 501. **`safe` takes a package that an upgraded one replaces, and the plan says what replaces it** (user,
     2027-01-01; changes 472 (d) and the last sentence of 333 (b)). Refusing them made `safe` of no use on
     the stock Rocky Linux 9 and 10 images, where a newer `fwupd` replaces `fwupd-plugin-flashrom`. What a
