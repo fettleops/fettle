@@ -5,7 +5,11 @@ trap 'rm -rf "$fettle_d"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-fettle_size() { fettle_n=0; if [ -s "$1" ]; then fettle_n=$(wc -c <"$1"); fi; }
+fettle_size() {
+  fettle_n=0
+  if [ -s "$1" ]; then fettle_n=$(wc -c <"$1")
+  elif [ ! -e "$1" ]; then echo 'fettle: the output of a probe is gone' >&2; exit 125; fi
+}
 fettle_say() {
   fettle_size "$4"; fettle_o=$fettle_n; fettle_size "$5"
   printf '%s %s %s %s %s\n' "$1" "$2" "$3" $fettle_o $fettle_n
@@ -462,11 +466,16 @@ fettle_start
 ## script 2
 umask 077
 fettle_d=$(mktemp -d 2>/dev/null) || { echo 'fettle: cannot make a scratch directory' >&2; exit 125; }
-trap 'rm -rf "$fettle_d"' EXIT
+fettle_p= fettle_s=
+trap 'kill -9 $fettle_p $fettle_s 2>/dev/null; rm -rf "$fettle_d"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-fettle_size() { fettle_n=0; if [ -s "$1" ]; then fettle_n=$(wc -c <"$1"); fi; }
+fettle_size() {
+  fettle_n=0
+  if [ -s "$1" ]; then fettle_n=$(wc -c <"$1")
+  elif [ ! -e "$1" ]; then echo 'fettle: the output of a probe is gone' >&2; exit 125; fi
+}
 fettle_say() {
   fettle_size "$4"; fettle_o=$fettle_n; fettle_size "$5"
   printf '%s %s %s %s %s\n' "$1" "$2" "$3" $fettle_o $fettle_n
@@ -533,10 +542,10 @@ fi'
 echo "$?" >"$fettle_d/1.c"
 ) >/dev/null 2>&1 &
 fettle_p=$!
-( trap 'kill "$fettle_s"; exit 0' TERM; sleep 5 & fettle_s=$!; wait "$fettle_s"; kill -9 "$fettle_p" ) >/dev/null 2>&1 &
-fettle_w=$!
+fettle_s=$( ( sleep 5 >/dev/null & echo "$!"; exec >/dev/null; wait "$!" && kill -9 "$fettle_p" ) 2>/dev/null & )
 wait "$fettle_p" 2>/dev/null
-kill "$fettle_w" 2>/dev/null
+kill "$fettle_s" 2>/dev/null
+fettle_p= fettle_s=
 fettle_i=1
 while [ "$fettle_i" -lt 2 ]; do
   fettle_f=$fettle_d/$fettle_i
@@ -1389,7 +1398,11 @@ trap 'rm -rf "$fettle_d"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-fettle_size() { fettle_n=0; if [ -s "$1" ]; then fettle_n=$(wc -c <"$1"); fi; }
+fettle_size() {
+  fettle_n=0
+  if [ -s "$1" ]; then fettle_n=$(wc -c <"$1")
+  elif [ ! -e "$1" ]; then echo 'fettle: the output of a probe is gone' >&2; exit 125; fi
+}
 fettle_say() {
   fettle_size "$4"; fettle_o=$fettle_n; fettle_size "$5"
   printf '%s %s %s %s %s\n' "$1" "$2" "$3" $fettle_o $fettle_n
